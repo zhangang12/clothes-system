@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { exportSampleExcel } from '../sampleExcel';
+import { exportSampleExcel, sampleExcelFilename } from '../sampleExcel';
 import { exportToXlsx, flatten, imageCount, stubImageOk, stubImageFail, numericCells } from './xlsxTestKit';
 
 // 读回 xlsx 的夹具统一收在 xlsxTestKit（合同/报价导出的用例也在用同一份）
@@ -23,6 +23,24 @@ beforeEach(() => {
   vi.restoreAllMocks();
 });
 afterEach(() => { vi.unstubAllGlobals(); });
+
+// #150（2026-09-22 Grace）：导出的文件名 = 款号 + 工艺单
+describe('样衣导出文件名', () => {
+  it('款号 + 工艺单；款号空时用样衣编号兜底；文件名非法字符换成 -', () => {
+    expect(sampleExcelFilename({ style_no: 'DT014', sample_no: 'S-20260922-011' })).toBe('DT014工艺单.xlsx');
+    expect(sampleExcelFilename({ style_no: 'I27.230.03929' })).toBe('I27.230.03929工艺单.xlsx');
+    expect(sampleExcelFilename({ style_no: '', sample_no: 'S-20260922-011' })).toBe('S-20260922-011工艺单.xlsx');
+    expect(sampleExcelFilename({ style_no: ' AB/12:C ' })).toBe('AB-12-C工艺单.xlsx');
+    expect(sampleExcelFilename({})).toBe('样衣工艺单.xlsx');
+  });
+
+  it('真正导出时，下载链接上就是这个名字', async () => {
+    let downloaded = '';
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { downloaded = this.download; });
+    await exportSampleExcel({ ...base, style_no: 'DT014', sample_no: 'S-20260922-011' });
+    expect(downloaded).toBe('DT014工艺单.xlsx');
+  });
+});
 
 describe('样衣导出 Excel（真 .xlsx）', () => {
   it('款号按文本存，不会被 Excel 当数字截断成 27.23', async () => {
@@ -69,7 +87,7 @@ describe('样衣导出 Excel（真 .xlsx）', () => {
   it('文件名用 .xlsx 后缀（换格式后别再发 .xls，否则 Excel 会报「格式与扩展名不符」）', async () => {
     const { name } = await exportAndRead(base);
     expect(name).toMatch(/\.xlsx$/);
-    expect(name).toContain('S-20260715-001');
+    expect(name).toBe('I27.230.03929工艺单.xlsx'); // #150：按款号命名（原来是样衣编号）
   });
 
   it('无材料明细也能正常导出', async () => {

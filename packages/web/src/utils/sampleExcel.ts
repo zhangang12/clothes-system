@@ -20,6 +20,16 @@ import { splitColorGroups, maxColorGroups, colorGroupLabel } from './colorGroups
 const d10 = (v: unknown): string => (v ? fmtDate(v) : ''); // datetime 先转本地再取日期（B091）
 const val = (v: unknown): string => (v === null || v === undefined ? '' : String(v));
 
+/**
+ * 导出文件名：款号 + 工艺单（2026-09-22 #150 Grace：「导出的表格名字能不能自动命名为款号+工艺单」）。
+ * 原来是「样衣-样衣编号」，工厂和业务都按款号找文件。款号为空时用样衣编号兜底；
+ * Windows/macOS 文件名里不能出现的字符换成「-」，免得浏览器把名字改乱。
+ */
+export function sampleExcelFilename(detail: any): string {
+  const name = String(detail?.style_no || detail?.sample_no || '样衣').trim().replace(/[\\/:*?"<>|\r\n\t]/g, '-');
+  return `${name}工艺单.xlsx`;
+}
+
 export async function exportSampleExcel(detail: any): Promise<void> {
   const ExcelJS = await import('exceljs');
   const wb = new ExcelJS.Workbook();
@@ -167,7 +177,7 @@ export async function exportSampleExcel(detail: any): Promise<void> {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `样衣-${detail.sample_no || detail.style_no || 'export'}.xlsx`;
+  a.download = sampleExcelFilename(detail);
   document.body.appendChild(a);
   a.click();
   a.remove();
