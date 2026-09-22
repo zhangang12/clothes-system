@@ -503,7 +503,9 @@ async function ensureQuoteOption() {
     return;
   }
   try {
-    const res: any = await quoteApi.get(Number(qid));
+    // 静默：看不到这张报价（客户机密未授权，后端与「不存在」同响应）时只是回显裸 ID，
+    // 不能冒「报价单 #377 不存在」的红字——2026-09-22 财务打开订单 120 实测到（B103 补拉引入）
+    const res: any = await quoteApi.get(Number(qid), { silent: true });
     const q = res.data ?? res;
     if (q?.id != null) { quotes.value = [q, ...quotes.value]; rememberQuoteCustomer(q); }
   } catch { /* 补拉失败不阻断编辑，最多回显裸 ID（与修复前一致） */ }

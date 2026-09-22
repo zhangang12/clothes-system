@@ -346,7 +346,8 @@ describe('OrderEditView · 2026-09-20 审查', () => {
   it('B103 关联报价不在搜到的那批里时按 id 补拉进选项（否则回显裸数字 ID）', async () => {
     mockQuoteGet.mockResolvedValue({ data: { id: 9, quote_no: 'Q-9', style_no: 'ST-1', customer_id: 42 } });
     const w = await mounted(baseDetail());
-    await vi.waitFor(() => expect(mockQuoteGet).toHaveBeenCalledWith(9));
+    // 必须静默：看不到这张报价（客户未授权）时后端回 404，不带 silent 拦截器会冒「报价单不存在」红字
+    await vi.waitFor(() => expect(mockQuoteGet).toHaveBeenCalledWith(9, { silent: true }));
     expect((w.vm as any).quotes.some((q: any) => String(q.id) === '9')).toBe(true);
     expect(w.vm.buildDto().customer_id).toBe(42);    // 补拉的同时把客户也记下来（B105）
   });

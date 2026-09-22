@@ -4,8 +4,8 @@ import type { Quotation } from '@i9/types';
 export const quoteApi = {
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, { data: any }>('/quotes', { params }),
-  get: (id: number) =>
-    http.get<unknown, { data: any }>(`/quotes/${id}`),
+  get: (id: number, config?: Record<string, unknown>) =>
+    http.get<unknown, { data: any }>(`/quotes/${id}`, config as any),
   create: (dto: Record<string, unknown>) =>
     http.post<unknown, { data: Quotation }>('/quotes', dto),
   update: (id: number, dto: Record<string, unknown>) =>
