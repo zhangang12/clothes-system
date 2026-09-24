@@ -41,8 +41,8 @@
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="$router.push(`/contracts/${row.id}/edit`)">{{ row.portal_status === 'DRAFT' && canEdit ? '编辑' : '查看' }}</el-button>
             <el-button link type="primary" size="small" @click="viewDetail(row)">详情</el-button>
-            <el-button v-if="canEdit" link size="small" @click="$router.push(`/contracts/new?type=${row.type}&copy_from=${row.id}`)">复制</el-button>
-            <el-button v-if="canEdit && row.type === 'MATERIAL'" link size="small" @click="$router.push(`/contracts/new?type=SUPPLEMENT&parent_id=${row.id}&copy_from=${row.id}`)">补料</el-button>
+            <el-button v-if="canEdit" link size="small" @click="goCopy(row)">复制</el-button>
+            <el-button v-if="canEdit && row.type === 'MATERIAL'" link size="small" @click="goSupplement(row)">补料</el-button>
             <el-button link size="small" @click="printRow(row)">PDF</el-button>
             <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
             <!-- 状态流转按钮带 loading（B110 同类）：网络慢时再点一次不会发第二个请求 -->
@@ -234,7 +234,7 @@
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Search, Plus, Download } from '@element-plus/icons-vue';
 import { contractApi } from '@/api/contract';
@@ -250,6 +250,17 @@ import { localDateStr, isPastDue, amountText } from './contractChecks';
 
 const authStore = useAuthStore();
 const route = useRoute();
+const router = useRouter();
+// 复制 / 补料的跳转放在脚本里、用 query 对象拼（2026-09-24 #154 YSM）：原来把
+// `...&copy_from=` 直接写在模板的 @click 里，Vue 编译模板时把「&copy」当成 HTML 实体「©」，
+// 地址变成 `parent_id=68©_from=68`——补料合同拿不到原合同（「补料合同必须指定原合同」），
+// 列表「复制」也带不上源合同。7-09 起一直如此；编辑页的同名按钮写在脚本里，所以没坏。
+function goCopy(row: any) {
+  router.push({ path: '/contracts/new', query: { type: row.type, copy_from: String(row.id) } });
+}
+function goSupplement(row: any) {
+  router.push({ path: '/contracts/new', query: { type: 'SUPPLEMENT', parent_id: String(row.id), copy_from: String(row.id) } });
+}
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS));
 const canReview = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.SUPERVISOR));
