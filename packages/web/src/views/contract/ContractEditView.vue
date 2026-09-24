@@ -149,6 +149,17 @@
         <el-tooltip placement="top" content="把勾中的行原样再来一份，插在它自己下面">
           <el-button size="small" :disabled="!selectedLines.length" @click="copySelectedLines">⧉ 复制选中</el-button>
         </el-tooltip>
+        <!-- #156（2026-09-24 YSM：「这交期能批量填吗」）：勾了行只填勾中的，一行没勾就填全部 -->
+        <el-popover v-model:visible="bulkDateVisible" trigger="click" placement="bottom-start" :width="260">
+          <template #reference>
+            <el-button size="small">📅 批量设交期</el-button>
+          </template>
+          <div class="bulk-date">
+            <el-date-picker v-model="bulkDate" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%" placeholder="选一个交期" />
+            <div class="bulk-date-hint">{{ selectedLines.length ? `填到勾中的 ${selectedLines.length} 行` : `没勾行：填到全部 ${form.materials.length} 行` }}</div>
+            <el-button size="small" type="primary" :disabled="!bulkDate || !form.materials.length" @click="applyBulkDate">应用</el-button>
+          </div>
+        </el-popover>
         <el-button size="small" type="primary" plain @click="openImportDialog">📥 从订单带入</el-button>
       </div>
       <el-table :data="form.materials" border size="small" v-keynav @selection-change="(v: any[]) => (selectedLines = v)">
@@ -339,7 +350,7 @@ import { splitLinesOf } from '@/utils/splitLines';
 import { ORDER_SPLIT_MODE_LABEL, UserRole } from '@i9/types';
 import { todayStr } from '@/utils/format';
 import { useRemoteOptions, listParams } from '@/utils/remoteOptions';
-import { blankPriceRows, blankPriceMessage } from './contractChecks';
+import { blankPriceRows, blankPriceMessage, applyBulkDeliveryDate } from './contractChecks';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -537,6 +548,15 @@ function removeStyleNo(s: string) {
 
 // 货物明细
 const selectedLines = ref<any[]>([]);
+// #156 批量设交期：勾了行只填勾中的，一行没勾就填全部（几十行分色分码时一行行点太慢）
+const bulkDateVisible = ref(false);
+const bulkDate = ref('');
+function applyBulkDate() {
+  const n = applyBulkDeliveryDate(form.materials, selectedLines.value, bulkDate.value);
+  if (!n) return;
+  ElMessage.success(`已把 ${n} 行的交期设为 ${bulkDate.value}`);
+  bulkDateVisible.value = false;
+}
 // 历史同款价提示(P3#41/CON C3半):同款号+品名最近合同单价,点击带入
 async function fetchPriceHint(row: any) {
   const styleNo = row.style_no || styleNoList.value[0] || '';
@@ -938,6 +958,8 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.bulk-date { display: flex; flex-direction: column; gap: 8px; }
+.bulk-date-hint { font-size: 12px; color: var(--el-text-color-secondary); }
 .no-order-tip { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.4; margin-top: 2px; }
 .edit-page { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .toolbar-card, .section-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 6px; padding: 12px 16px; }

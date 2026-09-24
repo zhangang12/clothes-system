@@ -34,6 +34,12 @@ export const paymentRequestApi = {
     http.post<unknown, { data: any }>(`/payments/requests/${id}/records`, dto),
   getRecords: (id: number) =>
     http.get<unknown, { data: any[] }>(`/payments/requests/${id}/records`),
+  // #151 只读详情（对账单号/合同号/经办人姓名/付款流水）
+  getDetail: (id: number) =>
+    http.get<unknown, { data: any }>(`/payments/requests/${id}`),
+  // #155 已批准/已付款后补传发票（只改发票号与附件）
+  attachInvoice: (id: number, dto: { invoice_no?: string; invoice_url?: string }) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/invoice`, dto),
   markPaid: (id: number, slipUrl: string) =>
     http.patch<unknown, any>(`/payments/requests/${id}/paid`, { slip_url: slipUrl }),
   // 只挂水单不记账（#130：业务/船务给已批准/已付款的申请传水单，财务确认付款时自动带入）

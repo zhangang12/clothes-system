@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { ref, computed } from 'vue';
 import { UserRole, resolveMenuKeys, isAdminRole } from '@i9/types';
 import { clearListState } from '@/utils/listState';
 import { clearAllDrafts } from '@/utils/formDraft';
@@ -55,5 +55,17 @@ export const useAuthStore = defineStore('auth', () => {
     return resolveMenuKeys(role.value, menuKeys.value).includes(key);
   }
 
-  return { token, role, realName, menuKeys, setAuth, clearAuth, hasRole, canMenu };
+  // 当前登录账号 id：取自令牌 payload 的 sub（后端 JwtStrategy 也按它认人）。
+  // 只用于前端决定「本人才能做」的按钮显示与否（如删自己的草稿，#152），真正的把关仍在后端
+  const userId = computed<number | null>(() => {
+    const t = token.value;
+    if (!t) return null;
+    try {
+      const b64 = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      const sub = Number(JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))).sub);
+      return Number.isFinite(sub) && sub > 0 ? sub : null;
+    } catch { return null; }
+  });
+
+  return { token, role, realName, menuKeys, userId, setAuth, clearAuth, hasRole, canMenu };
 });

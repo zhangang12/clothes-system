@@ -38,7 +38,9 @@ describe('预付款与付款的角色口径', () => {
     }
   });
 
-  it('UT-PP-05: 删除付款申请仍限管理员', () => {
-    expect(rolesOf('removePaymentRequest')).toEqual([UserRole.ADMIN]);
+  // #152（2026-09-24 老板拍板）：删除草稿从仅管理员放开到财务与业务——业务限本人创建的（service 把关，见 payment.service.spec）
+  it('UT-PP-05: 删除付款申请：管理员、财务、业务（业务限本人草稿）；版师等其它角色仍不行', () => {
+    expect(rolesOf('removePaymentRequest')).toEqual([UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS]);
+    expect(rolesOf('removePaymentRequest')).not.toContain(UserRole.PATTERNMAKER);
   });
 });

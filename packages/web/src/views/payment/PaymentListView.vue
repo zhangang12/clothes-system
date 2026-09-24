@@ -246,8 +246,10 @@
               <el-tag :type="prTagType(row.approval_status)" size="small">{{ prStatusLabel(row.approval_status) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="330" fixed="right">
+          <el-table-column label="操作" width="360" fixed="right">
             <template #default="{ row }">
+              <!-- #151（2026-09-24 YSM）：只读详情，所有看得到这一页的人都能点 -->
+              <el-button link type="primary" size="small" @click="openPRDetail(row)">详情</el-button>
               <el-button link size="small" @click="exportPRRow(row)">导出Excel</el-button>
               <!-- 改草稿（2026-08-10 King：非合同付款草稿建错了没法调）。
                    业务只能改自己建的，后端同样把关 -->
@@ -291,6 +293,12 @@
                 link type="primary" size="small"
                 @click="openMarkPaid(row)"
               >{{ row.slip_url ? '换水单' : '传水单' }}</el-button>
+              <!-- #155（2026-09-24 YSM：「付款后来发票了，咋不能传系统呢」）：批准后补传发票，只改发票号与附件 -->
+              <el-button
+                v-if="['APPROVED', 'PAID'].includes(row.approval_status) && canUploadSlip"
+                link type="primary" size="small"
+                @click="openPRInvoice(row)"
+              >{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
               <el-tooltip v-if="row.approval_status === 'PENDING' && canEdit" placement="top"
                 content="需先由管理员/主管批准这笔申请，批准后此处变为可点，即可登记付款金额并上传水单">
                 <span><el-button link size="small" disabled>付款（待批准）</el-button></span>
@@ -300,7 +308,8 @@
                 link size="small"
                 @click="openMarkPaid(row)"
               >付款记录</el-button>
-              <el-popconfirm v-if="row.approval_status === 'DRAFT' && isAdmin" title="确认删除？" @confirm="doPRRemove(row.id)">
+              <!-- #152（2026-09-24 YSM：「我咋撤回呢」）：草稿建错了自己能删；业务只看得到自己建的草稿的删除按钮 -->
+              <el-popconfirm v-if="row.approval_status === 'DRAFT' && canDeleteDraft(row)" title="确认删除这张草稿？" @confirm="doPRRemove(row.id)">
                 <template #reference>
                   <el-button link type="danger" size="small">删除</el-button>
                 </template>
@@ -568,6 +577,70 @@
       </template>
     </el-dialog>
   </div>
+
+    <!-- #151 付款申请只读详情 -->
+    <el-dialog v-model="prDetailVisible" :title="`付款申请详情 ${prDetail?.pr_no ?? ''}`" width="780px">
+      <div v-loading="prDetailLoading">
+        <el-descriptions v-if="prDetail" :column="2" border size="small">
+          <el-descriptions-item label="申请编号">{{ prDetail.pr_no }}</el-descriptions-item>
+          <el-descriptions-item label="状态"><el-tag size="small" :type="prTagType(prDetail.approval_status)">{{ prStatusLabel(prDetail.approval_status) }}</el-tag></el-descriptions-item>
+          <el-descriptions-item label="类型">{{ prDetail.type === 'CONTRACT' ? '合同付款' : '非合同付款' }}</el-descriptions-item>
+          <el-descriptions-item label="工厂">{{ prDetail.factory_name || (prDetail.factory_id ? '工厂#' + prDetail.factory_id : '—') }}</el-descriptions-item>
+          <el-descriptions-item label="对账单号">{{ prDetail.reconcile_no || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="合同号">{{ prDetail.contract_no || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="相关款号">{{ prDetail.related_style_no || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="账期 / 到期日">{{ prDetail.account_period_days != null ? prDetail.account_period_days + ' 天' : '—' }} / {{ prDetail.due_date ? String(prDetail.due_date).slice(0, 10) : '—' }}</el-descriptions-item>
+          <el-descriptions-item label="申请金额">{{ money(prDetail.amount) }}</el-descriptions-item>
+          <el-descriptions-item label="冲抵预付">{{ money(prDetail.prepay_offset) }}</el-descriptions-item>
+          <el-descriptions-item label="应付总额"><b>{{ payableOf(prDetail).toFixed(2) }}</b></el-descriptions-item>
+          <el-descriptions-item label="已付 / 余额">{{ money(prDetail.paid_total) }} / <b>{{ prBalance(prDetail).toFixed(2) }}</b></el-descriptions-item>
+          <el-descriptions-item label="收款银行">{{ prDetail.bank_name || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="收款账号">{{ prDetail.bank_account || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="发票">
+            <span>{{ prDetail.invoice_no || '' }}</span>
+            <el-link v-for="(u, i) in filesOf(prDetail.invoice_url)" :key="u" type="primary" style="margin-left:6px"
+              @click="preview?.open(u, `发票 ${prDetail.invoice_no || ''}`.trim())">{{ filesOf(prDetail.invoice_url).length > 1 ? `第${i + 1}份` : '查看' }}</el-link>
+            <span v-if="!prDetail.invoice_no && !filesOf(prDetail.invoice_url).length">—</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="水单">
+            <el-link v-if="prDetail.slip_url" type="primary" @click="preview?.open(prDetail.slip_url, '付款水单')">查看</el-link><span v-else>—</span>
+          </el-descriptions-item>
+          <el-descriptions-item label="申请人">{{ prDetail.created_by_name || '—' }} · {{ fmtDateTime(prDetail.created_at) || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="提交">{{ prDetail.submitted_by_name || '—' }}<template v-if="prDetail.submitted_at"> · {{ fmtDateTime(prDetail.submitted_at) }}</template></el-descriptions-item>
+          <el-descriptions-item label="审批">{{ prDetail.approved_by_name || '—' }}<template v-if="prDetail.approved_at"> · {{ fmtDateTime(prDetail.approved_at) }}</template></el-descriptions-item>
+          <el-descriptions-item label="付款">{{ prDetail.paid_by_name || '—' }}<template v-if="prDetail.slip_uploaded_at"> · {{ fmtDateTime(prDetail.slip_uploaded_at) }}</template></el-descriptions-item>
+          <el-descriptions-item v-if="prDetail.reject_reason" label="驳回原因" :span="2">{{ prDetail.reject_reason }}</el-descriptions-item>
+          <el-descriptions-item label="说明" :span="2">{{ prDetail.description || '—' }}</el-descriptions-item>
+        </el-descriptions>
+        <template v-if="prDetail?.records?.length">
+          <div class="detail-sub">付款记录</div>
+          <el-table :data="prDetail.records" size="small" border>
+            <el-table-column type="index" label="批次" width="56" align="center" />
+            <el-table-column label="方式" width="90"><template #default="{ row }">{{ payMethodLabel(row.pay_method) }}</template></el-table-column>
+            <el-table-column prop="pay_date" label="付款日期" width="104" />
+            <el-table-column label="金额" width="110" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
+            <el-table-column label="水单" width="70" align="center"><template #default="{ row }"><el-link v-if="row.slip_url" type="primary" @click="preview?.open(row.slip_url, '付款水单')">查看</el-link><span v-else>—</span></template></el-table-column>
+            <el-table-column prop="remark" label="备注" min-width="90" />
+          </el-table>
+        </template>
+      </div>
+      <template #footer><el-button @click="prDetailVisible = false">关闭</el-button></template>
+    </el-dialog>
+
+    <!-- #155 批准后补传发票 -->
+    <el-dialog v-model="prInvoiceVisible" :title="`传发票 ${prInvoiceTarget?.pr_no ?? ''}`" width="520px">
+      <el-form label-width="84px">
+        <el-form-item label="发票号"><el-input v-model="prInvoiceForm.invoice_no" maxlength="100" placeholder="选填" /></el-form-item>
+        <el-form-item label="发票附件">
+          <file-upload v-model="prInvoiceForm.invoice_url" :limit="3" multiple accept="image/*,.pdf" tip="发票照片或 PDF，最多 3 份" />
+        </el-form-item>
+      </el-form>
+      <el-alert type="info" show-icon :closable="false" title="只更新发票号和附件，不改金额与付款状态" />
+      <template #footer>
+        <el-button @click="prInvoiceVisible = false">取消</el-button>
+        <el-button type="primary" :loading="prInvoiceSaving" :disabled="!prInvoiceForm.invoice_no.trim() && !prInvoiceForm.invoice_url" @click="doAttachPRInvoice">保存</el-button>
+      </template>
+    </el-dialog>
 
     <FilePreviewDialog ref="preview" />
 </template>
@@ -968,6 +1041,44 @@ function onSlipPaste(e: ClipboardEvent) {
   }
 }
 
+// #152：业务只能删自己建的草稿（与后端 removePaymentRequest 同一口径）；管理员/主管/财务可删任何草稿
+const canDeleteDraft = (row: any) => canEdit.value
+  || (authStore.hasRole(UserRole.BUSINESS) && authStore.userId != null && Number(row.created_by) === authStore.userId);
+
+// #151：付款申请只读详情
+const prDetailVisible = ref(false);
+const prDetailLoading = ref(false);
+const prDetail = ref<any>(null);
+const money = (v: unknown) => (v == null || v === '' ? '—' : (+(v as any)).toFixed(2));
+async function openPRDetail(row: any) {
+  prDetail.value = { ...row, records: [] };
+  prDetailVisible.value = true;
+  prDetailLoading.value = true;
+  try { prDetail.value = ((await paymentRequestApi.getDetail(row.id)) as any).data ?? prDetail.value; }
+  finally { prDetailLoading.value = false; }
+}
+
+// #155：批准后补传发票
+const prInvoiceVisible = ref(false);
+const prInvoiceSaving = ref(false);
+const prInvoiceTarget = ref<any>(null);
+const prInvoiceForm = reactive({ invoice_no: '', invoice_url: '' });
+function openPRInvoice(row: any) {
+  prInvoiceTarget.value = row;
+  Object.assign(prInvoiceForm, { invoice_no: row.invoice_no ?? '', invoice_url: row.invoice_url ?? '' });
+  prInvoiceVisible.value = true;
+}
+async function doAttachPRInvoice() {
+  if (prInvoiceSaving.value) return;
+  prInvoiceSaving.value = true;
+  try {
+    await paymentRequestApi.attachInvoice(prInvoiceTarget.value.id, { invoice_no: prInvoiceForm.invoice_no.trim(), invoice_url: prInvoiceForm.invoice_url || '' });
+    ElMessage.success('发票已保存');
+    prInvoiceVisible.value = false;
+    loadPR();
+  } finally { prInvoiceSaving.value = false; }
+}
+
 async function doPRRemove(id: number) {
   await paymentRequestApi.remove(id);
   ElMessage.success('删除成功');
@@ -1102,6 +1213,7 @@ function clearReconcileFilter() {
 </script>
 
 <style scoped>
+.detail-sub { margin: 14px 0 6px; font-weight: 600; color: var(--el-text-color-primary); }
 .page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; }
 .page-toolbar .toolbar-tip { font-size: 12px; color: var(--el-text-color-secondary); }
 /* 已付清 / 部分付款 行底色（2026-08-10 qiao）。用浅色底而非文字色：

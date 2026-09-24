@@ -14,6 +14,7 @@ import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
 import { UpdatePaymentRequestDto } from './dto/update-payment-request.dto';
 import { AddPaymentRecordDto } from './dto/add-payment-record.dto';
 import { AttachPrepayStatementDto } from './dto/attach-prepay-statement.dto';
+import { AttachPrInvoiceDto } from './dto/attach-pr-invoice.dto';
 import { MarkPaidDto } from './dto/mark-paid.dto';
 import { QueryPaymentRequestDto } from './dto/query-payment-request.dto';
 import { QueryFactoryStatementDto } from './dto/query-factory-statement.dto';
@@ -139,6 +140,22 @@ export class PaymentController {
     return this.service.getPaymentRecords(id);
   }
 
+  // #151：只读详情。与列表同一道菜单授权（看得见「付款管理」就能看详情），不另加 @Roles
+  @Get('requests/:id')
+  @MenuAccess('payments')
+  @ApiOperation({ summary: '付款申请只读详情（对账单号/合同号/经办人姓名/付款流水）' })
+  getRequestDetail(@Param('id', ParseIntPipe) id: number) {
+    return this.service.getPaymentRequestDetail(id);
+  }
+
+  // #155：已批准/已付款的申请补传发票。范围与挂水单相同（PAYMENT_SLIP_ROLES，前端按钮共用）
+  @Patch('requests/:id/invoice')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  @ApiOperation({ summary: '给已批准/已付款的申请补传发票（只改发票号与附件）' })
+  attachInvoice(@Param('id', ParseIntPipe) id: number, @Body() dto: AttachPrInvoiceDto) {
+    return this.service.attachInvoice(id, dto);
+  }
+
   // #130：只挂水单不记账。范围（业务+船务+财务+管理员/主管）与前端按钮共用 PAYMENT_SLIP_ROLES；
   // 记账（records/paid）仍只有财务/管理员
   @Patch('requests/:id/slip')
@@ -176,10 +193,11 @@ export class PaymentController {
     return this.service.updatePaymentRequest(id, dto, { id: req.user.id, role: req.user.role });
   }
 
+  // #152（2026-09-24）：从仅管理员放开到财务/业务；业务限本人创建的草稿（service 把关）
   @Delete('requests/:id')
-  @Roles(UserRole.ADMIN)
-  @ApiOperation({ summary: '删除付款申请（草稿状态，逻辑删除）' })
-  removePaymentRequest(@Param('id', ParseIntPipe) id: number) {
-    return this.service.removePaymentRequest(id);
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '删除付款申请（仅草稿，逻辑删除；业务限本人创建的）' })
+  removePaymentRequest(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.removePaymentRequest(id, { id: req.user.id, role: req.user.role });
   }
 }

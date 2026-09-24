@@ -278,3 +278,20 @@ describe('auth store', () => {
     });
   });
 });
+
+// #152（2026-09-24）：前端按令牌里的 sub 认「本人」，决定删除草稿按钮给不给显示（后端另行把关）
+describe('auth store userId（取自令牌 sub）', () => {
+  const jwt = (payload: object) => `h.${btoa(JSON.stringify(payload)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')}.s`;
+  it('能从令牌里读出 sub；非 JWT 或没有 sub 时为 null', () => {
+    setActivePinia(createPinia());
+    const auth = useAuthStore();
+    auth.setAuth({ access_token: jwt({ sub: 20, username: 'Amanda' }), role: UserRole.BUSINESS, real_name: '王玲' });
+    expect(auth.userId).toBe(20);
+    auth.setAuth({ access_token: 'tok', role: UserRole.BUSINESS, real_name: 'x' });
+    expect(auth.userId).toBeNull();
+    auth.setAuth({ access_token: jwt({ username: 'x' }), role: UserRole.BUSINESS, real_name: 'x' });
+    expect(auth.userId).toBeNull();
+    auth.clearAuth();
+    expect(auth.userId).toBeNull();
+  });
+});

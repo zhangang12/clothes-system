@@ -15,6 +15,7 @@ import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
 import { UpdatePaymentRequestDto } from './dto/update-payment-request.dto';
 import { AddPaymentRecordDto } from './dto/add-payment-record.dto';
 import { QueryPaymentRequestDto } from './dto/query-payment-request.dto';
+import { AttachPrInvoiceDto } from './dto/attach-pr-invoice.dto';
 
 // 付款日期须是真实存在的 YYYY-MM-DD（B127）：'2026-13-45' 这类只判非空就写 DATE 列会 500，前置成 400
 const isRealYmd = (s: unknown): boolean => {
@@ -679,14 +680,70 @@ export class PaymentService {
     });
   }
 
-  async removePaymentRequest(id: number): Promise<void> {
+  async removePaymentRequest(id: number, user: { id: number; role?: string }): Promise<void> {
     const pr = await this.prRepo.findOne({ where: { id, deleted: 0 } });
     if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
     if (pr.approval_status !== PaymentApprovalStatus.DRAFT) {
       throw new BadRequestException('只有草稿状态才可删除');
     }
+    // #152（2026-09-24 YSM：「我咋撤回呢」——草稿建错了自己删不掉）：删除从仅管理员放开到财务与业务；
+    // 业务只能删自己建的，与「改草稿」（updatePaymentRequest）同一口径
+    const privileged = isAdminRole(user.role) || user.role === UserRole.FINANCE;
+    if (!privileged && Number(pr.created_by) !== Number(user.id)) {
+      throw new ForbiddenException('只能删除自己创建的付款申请草稿');
+    }
     pr.deleted = 1;
     await this.prRepo.save(pr);
+  }
+
+  /**
+   * #155（2026-09-24 YSM）：批准后才到的发票补传进系统。只改发票号/发票附件两列，不碰金额与状态。
+   * 草稿走「编辑」；待审批/已驳回不开放——与挂水单同一口径，批准后才进入付款环节。
+   * 用 update 只写这两列：save 会把整行按读出时的值写回，与同时进行的付款登记互相覆盖。
+   */
+  async attachInvoice(id: number, dto: AttachPrInvoiceDto): Promise<PaymentRequest> {
+    const pr = await this.prRepo.findOne({ where: { id, deleted: 0 } });
+    if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
+    if (![PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)) {
+      throw new BadRequestException('付款申请批准后才能补传发票；草稿请点「编辑」填写');
+    }
+    const patch: Partial<PaymentRequest> = {};
+    if (dto.invoice_no !== undefined) patch.invoice_no = String(dto.invoice_no).trim() || (null as any);
+    if (dto.invoice_url !== undefined) patch.invoice_url = String(dto.invoice_url).trim() || (null as any);
+    if (Object.keys(patch).length) await this.prRepo.update({ id }, patch);
+    return { ...pr, ...patch } as PaymentRequest;
+  }
+
+  /**
+   * #151（2026-09-24 YSM：「付款后打不开看详情页」）：付款申请只读详情。列表只带了工厂名与申请人，
+   * 详情再补对账单号/合同号、提交/审批/付款经办人姓名与分批付款流水。
+   */
+  async getPaymentRequestDetail(id: number): Promise<any> {
+    const pr: any = await this.prRepo.findOne({ where: { id, deleted: 0 } });
+    if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
+    await this.enrichNames([pr]); // factory_name / created_by_name
+    const uids = [...new Set([pr.submitted_by, pr.approved_by, pr.paid_by].map(Number).filter(Boolean))];
+    const nameOf = new Map<number, string>();
+    if (uids.length) {
+      const rows = await this.dataSource.query(
+        'SELECT id, COALESCE(NULLIF(real_name, \'\'), username) nm FROM sys_user WHERE id IN (?)', [uids]);
+      for (const x of rows) nameOf.set(+x.id, x.nm);
+    }
+    const nm = (uid: unknown) => (uid ? nameOf.get(Number(uid)) ?? null : null);
+    pr.submitted_by_name = nm(pr.submitted_by);
+    pr.approved_by_name = nm(pr.approved_by);
+    pr.paid_by_name = nm(pr.paid_by);
+    pr.reconcile_no = null;
+    pr.contract_no = null;
+    if (pr.reconcile_id) {
+      const [rec] = await this.dataSource.query(
+        'SELECT r.reconcile_no, c.contract_no FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id WHERE r.id = ?',
+        [pr.reconcile_id]);
+      pr.reconcile_no = rec?.reconcile_no ?? null;
+      pr.contract_no = rec?.contract_no ?? null;
+    }
+    pr.records = await this.recordRepo.find({ where: { pr_id: id }, order: { id: 'ASC' } });
+    return pr;
   }
 
   // 付清联动(H8):对账单须由 CONFIRMED 翻 PAID 且恰好命中一行;

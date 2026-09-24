@@ -477,7 +477,53 @@ describe('PaymentService', () => {
   it('UT-PAY-12 removePaymentRequest throws BadRequest if status is not DRAFT', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING });
     mockPrRepo.findOne.mockResolvedValue(pr);
-    await expect(service.removePaymentRequest(1)).rejects.toThrow(BadRequestException);
+    await expect(service.removePaymentRequest(1, { id: 99, role: 'ADMIN' })).rejects.toThrow(BadRequestException);
+  });
+
+  // #152（2026-09-24 YSM）：删除草稿放开到财务/业务；业务只能删自己建的
+  describe('#152 删除草稿付款申请', () => {
+    it('业务删自己建的草稿 → 逻辑删除', async () => {
+      mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: PaymentApprovalStatus.DRAFT, created_by: '42' }));
+      await service.removePaymentRequest(1, { id: 42, role: 'BUSINESS' });
+      expect(mockPrRepo.save).toHaveBeenLastCalledWith(expect.objectContaining({ deleted: 1 }));
+    });
+    it('业务删别人建的草稿 → 403，不删', async () => {
+      mockPrRepo.save.mockClear();
+      mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: PaymentApprovalStatus.DRAFT, created_by: '7' }));
+      await expect(service.removePaymentRequest(1, { id: 42, role: 'BUSINESS' })).rejects.toThrow(ForbiddenException);
+      expect(mockPrRepo.save).not.toHaveBeenCalled();
+    });
+    it('财务/主管可删任何人的草稿；已提交的谁都删不了', async () => {
+      mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: PaymentApprovalStatus.DRAFT, created_by: '7' }));
+      await expect(service.removePaymentRequest(1, { id: 3, role: 'FINANCE' })).resolves.toBeUndefined();
+      mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: PaymentApprovalStatus.DRAFT, created_by: '7' }));
+      await expect(service.removePaymentRequest(1, { id: 5, role: 'SUPERVISOR' })).resolves.toBeUndefined();
+      mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: PaymentApprovalStatus.PENDING, created_by: '42' }));
+      await expect(service.removePaymentRequest(1, { id: 42, role: 'BUSINESS' })).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  // #155（2026-09-24 YSM）：批准后补传发票，只改发票两列
+  describe('#155 补传发票', () => {
+    beforeEach(() => { (mockPrRepo as any).update = jest.fn().mockResolvedValue({ affected: 1 }); mockPrRepo.save.mockClear(); });
+    it('已批准/已付款：只更新发票号与附件，不整行 save（免得盖掉同时进行的付款登记）', async () => {
+      for (const st of [PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID]) {
+        mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: st }));
+        const out = await service.attachInvoice(1, { invoice_no: ' 26332000001 ', invoice_url: '/uploads/a.pdf' });
+        expect((mockPrRepo as any).update).toHaveBeenLastCalledWith({ id: 1 }, { invoice_no: '26332000001', invoice_url: '/uploads/a.pdf' });
+        expect(out.invoice_no).toBe('26332000001');
+      }
+      expect(mockPrRepo.save).not.toHaveBeenCalled();
+    });
+    it('草稿/待审批/已驳回 → 400；只传一个字段就只改一个；空串=清除', async () => {
+      for (const st of [PaymentApprovalStatus.DRAFT, PaymentApprovalStatus.PENDING, PaymentApprovalStatus.REJECTED]) {
+        mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: st }));
+        await expect(service.attachInvoice(1, { invoice_no: 'X' })).rejects.toThrow(BadRequestException);
+      }
+      mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: PaymentApprovalStatus.APPROVED }));
+      await service.attachInvoice(1, { invoice_url: '' });
+      expect((mockPrRepo as any).update).toHaveBeenLastCalledWith({ id: 1 }, { invoice_url: null });
+    });
   });
 
   // UT-PAY-15: findPaymentRequests applies factory + 申请日期 range filter (工厂+日期组合检索)
@@ -1054,6 +1100,26 @@ describe('付款申请列表补出申请人（#119）', () => {
       (sql.includes('sys_user') ? [{ id: 9, nm: '姚霜梅' }, { id: 10, nm: 'business_user' }] : []));
     const r: any = await svc.findPaymentRequests({} as any);
     expect(r.items.map((x: any) => x.created_by_name)).toEqual(['姚霜梅', 'business_user']);
+  });
+
+  // #151（2026-09-24）：只读详情补齐对账单号/合同号、经办人姓名与付款流水
+  it('#151 详情：申请人/提交人/审批人/付款人姓名、对账单号与合同号、付款流水都带出来', async () => {
+    mockPrRepo.findOne.mockResolvedValue({ id: 50, created_by: '9', submitted_by: '3', approved_by: '1', paid_by: null, reconcile_id: '30', factory_id: '70', deleted: 0 });
+    mockDataSource.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM factory')) return [{ id: 70, nm: '浙江点线面' }];
+      if (sql.includes('sys_user')) return [{ id: 9, nm: '姚霜梅' }, { id: 3, nm: '财务' }, { id: 1, nm: '管理员' }];
+      if (sql.includes('FROM reconciliation')) return [{ reconcile_no: 'DZ-001', contract_no: 'HT-001' }];
+      return [];
+    });
+    mockRecordRepo.find.mockResolvedValue([{ id: 1, pr_id: 50, amount: '100.0000' }]);
+    const d: any = await svc.getPaymentRequestDetail(50);
+    expect(d).toMatchObject({
+      factory_name: '浙江点线面', created_by_name: '姚霜梅', submitted_by_name: '财务', approved_by_name: '管理员',
+      paid_by_name: null, reconcile_no: 'DZ-001', contract_no: 'HT-001',
+    });
+    expect(d.records).toHaveLength(1);
+    mockPrRepo.findOne.mockResolvedValue(null);
+    await expect(svc.getPaymentRequestDetail(999)).rejects.toThrow(NotFoundException);
   });
 
   it('UT-PR-NAME-2: 一次批量查，不按行逐条查账号（列表最多 100 行）', async () => {

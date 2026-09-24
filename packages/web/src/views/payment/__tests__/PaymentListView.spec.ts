@@ -33,6 +33,8 @@ const mockPRMarkPaid = vi.fn();
 const mockPRAddRecord = vi.fn();
 const mockPRGetRecords = vi.fn().mockResolvedValue({ data: [] });
 const mockPRRemove = vi.fn();
+const mockPRGetDetail = vi.fn();
+const mockPRAttachInvoice = vi.fn().mockResolvedValue({ data: {} });
 
 vi.mock('@/api/payment', () => ({
   prepaymentApi: {
@@ -54,6 +56,8 @@ vi.mock('@/api/payment', () => ({
     addRecord: (...a: any[]) => mockPRAddRecord(...a),
     getRecords: (...a: any[]) => mockPRGetRecords(...a),
     remove: (...a: any[]) => mockPRRemove(...a),
+    getDetail: (...a: any[]) => mockPRGetDetail(...a),
+    attachInvoice: (...a: any[]) => mockPRAttachInvoice(...a),
   },
 }));
 
@@ -123,6 +127,72 @@ function mountView(role: UserRole) {
     },
   });
 }
+
+// 带 sub 的假令牌：前端按 sub 认「本人」（#152 删除按钮只给本人草稿）
+const tokenFor = (sub: number) => `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')}.s`;
+function mountViewAs(role: UserRole, sub: number) {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  useAuthStore().setAuth({ access_token: tokenFor(sub), role, real_name: '测试用户' });
+  return mount(PaymentListView, { global: { plugins: [pinia, ElementPlus], stubs: paymentStubs } });
+}
+
+describe('#151 / #152 / #155 付款申请：详情、删除草稿、补传发票（2026-09-24 YSM）', () => {
+  beforeEach(() => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPrepayGetBalance.mockResolvedValue(0);
+    mockPRRemove.mockClear(); mockPRGetDetail.mockReset(); mockPRAttachInvoice.mockClear();
+  });
+
+  it('#152 删除：业务只在自己建的草稿上看得到；财务看得到所有草稿；已提交的谁都没有', async () => {
+    mockPRList.mockResolvedValue({ data: [
+      makePR({ id: 1, pr_no: 'PR-MINE', created_by: '42' }),
+      makePR({ id: 2, pr_no: 'PR-OTHER', created_by: '7' }),
+      makePR({ id: 3, pr_no: 'PR-SENT', created_by: '42', approval_status: 'PENDING' }),
+    ], total: 3 });
+    const biz = mountViewAs(UserRole.BUSINESS, 42);
+    await vi.waitFor(() => expect(biz.text()).toContain('PR-OTHER'));
+    const del = biz.findAll('button').filter((b) => b.text() === '删除');
+    expect(del).toHaveLength(1);
+    await biz.find('.confirm-btn').trigger('click');
+    expect(mockPRRemove).toHaveBeenCalledWith(1);
+    const fin = mountViewAs(UserRole.FINANCE, 3);
+    await vi.waitFor(() => expect(fin.text()).toContain('PR-OTHER'));
+    expect(fin.findAll('button').filter((b) => b.text() === '删除')).toHaveLength(2);
+  });
+
+  it('#151 详情：点「详情」取详情接口，显示对账单号、经办人与付款记录', async () => {
+    mockPRList.mockResolvedValue({ data: [makePR({ approval_status: 'PAID' })], total: 1 });
+    mockPRGetDetail.mockResolvedValue({ data: {
+      ...makePR({ approval_status: 'PAID', paid_total: '3000.00' }), reconcile_no: 'DZ-001', contract_no: 'HT-009',
+      created_by_name: '姚霜梅', approved_by_name: '管理员', factory_name: '浙江点线面',
+      records: [{ id: 1, pay_method: 'BANK', pay_date: '2026-09-20', amount: '3000.0000', remark: '首付' }],
+    } });
+    const w = mountViewAs(UserRole.BUSINESS, 42);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await w.findAll('button').find((b) => b.text() === '详情')!.trigger('click');
+    await vi.waitFor(() => expect(mockPRGetDetail).toHaveBeenCalledWith(1));
+    await vi.waitFor(() => expect(w.text()).toContain('DZ-001'));
+    for (const t of ['HT-009', '姚霜梅', '管理员', '浙江点线面', '首付']) expect(w.text()).toContain(t);
+  });
+
+  it('#155 传发票：已批准/已付款的行有按钮（业务也有），保存只提交发票号与附件；草稿/待审批没有', async () => {
+    mockPRList.mockResolvedValue({ data: [
+      makePR({ id: 5, pr_no: 'PR-OK', approval_status: 'APPROVED' }),
+      makePR({ id: 6, pr_no: 'PR-WAIT', approval_status: 'PENDING' }),
+    ], total: 2 });
+    const w = mountViewAs(UserRole.BUSINESS, 42);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-WAIT'));
+    const btns = w.findAll('button').filter((b) => b.text() === '传发票');
+    expect(btns).toHaveLength(1);
+    await btns[0].trigger('click');
+    const vm = w.vm as any;
+    vm.prInvoiceForm.invoice_no = ' 26332000009 ';
+    vm.prInvoiceForm.invoice_url = '/api/v1/uploads/file?p=misc/a.pdf';
+    await vm.doAttachPRInvoice();
+    expect(mockPRAttachInvoice).toHaveBeenCalledWith(5, { invoice_no: '26332000009', invoice_url: '/api/v1/uploads/file?p=misc/a.pdf' });
+  });
+});
 
 describe('PaymentListView', () => {
   beforeEach(() => {

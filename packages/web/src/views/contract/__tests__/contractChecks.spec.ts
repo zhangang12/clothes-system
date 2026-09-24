@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { blankPriceRows, blankPriceMessage, localDateStr, isPastDue, amountText } from '../contractChecks';
+import { blankPriceRows, blankPriceMessage, localDateStr, isPastDue, amountText, applyBulkDeliveryDate } from '../contractChecks';
 
 const src = (f: string) => readFileSync(join(process.cwd(), 'src', 'views', 'contract', f), 'utf8');
 
@@ -100,5 +100,21 @@ describe('合同页守卫（2026-09-20 审查）', () => {
     const s = src('ContractEditView.vue');
     expect(s).toMatch(/companiesFailed\.value = true/);
     expect(s).toMatch(/if \(companiesFailed\.value && !form\.company_id\) return '本司主体列表加载失败/);
+  });
+});
+
+// #156（2026-09-24 YSM）：合同明细批量设交期
+describe('applyBulkDeliveryDate 批量设交期', () => {
+  it('勾了行只改勾中的，其余不动', () => {
+    const rows = [{ delivery_date: '2026-09-05' }, { delivery_date: '2026-09-05' }, { delivery_date: '' }];
+    expect(applyBulkDeliveryDate(rows, [rows[0], rows[2]], '2026-10-05')).toBe(2);
+    expect(rows.map((r) => r.delivery_date)).toEqual(['2026-10-05', '2026-09-05', '2026-10-05']);
+  });
+  it('一行没勾就改全部；没选日期什么都不改', () => {
+    const rows = [{ delivery_date: '2026-09-05' }, { delivery_date: '' }];
+    expect(applyBulkDeliveryDate(rows, [], '')).toBe(0);
+    expect(rows.map((r) => r.delivery_date)).toEqual(['2026-09-05', '']);
+    expect(applyBulkDeliveryDate(rows, [], '2026-11-01')).toBe(2);
+    expect(rows.every((r) => r.delivery_date === '2026-11-01')).toBe(true);
   });
 });

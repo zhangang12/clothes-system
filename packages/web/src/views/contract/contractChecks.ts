@@ -49,3 +49,14 @@ export function amountText(currency: unknown, amount: unknown): string {
   if (!Number.isFinite(n)) return '—';
   return `${currency ?? ''} ${n.toFixed(2)}`.trim();
 }
+
+/**
+ * #156（2026-09-24 YSM：「这交期能批量填吗」）批量设交期：勾了行只改勾中的，一行没勾就改全部。
+ * 直接改行对象（勾中的行就是明细里的同一个对象）；返回改了几行，供提示用。
+ */
+export function applyBulkDeliveryDate(all: any[], selected: any[], date: string): number {
+  if (!date) return 0;
+  const targets = selected.length ? selected : all;
+  targets.forEach((r) => { r.delivery_date = date; });
+  return targets.length;
+}
