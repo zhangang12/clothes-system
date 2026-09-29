@@ -744,6 +744,9 @@ onMounted(load);
 .terms-agree { display: flex; justify-content: center; margin-bottom: 10px; font-size: 13px; color: #646566; }
 .await-hint { margin-top: 10px; text-align: center; font-size: 13px; color: #969799; }
 .invoice-form { padding: 16px 0; }
+/* 弹窗内容区限高、内部滚动（2026-09-29 #158 King：合同 142 物料二十多行，「确认出货」按物料行填写时
+   弹窗顶出屏幕，背后页面又被遮罩锁住，拉不动也点不到「确认」）。「我要对账」列全部发货批次，同样会撑长 */
+.van-dialog .invoice-form { max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .invoice-upload { padding: 12px 16px 4px; }
 .upload-label { display: block; margin-bottom: 8px; font-size: 14px; color: #646566; }
 .loading-state {
