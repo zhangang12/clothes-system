@@ -269,14 +269,16 @@
                 content="提交审批需要财务或管理员操作；你可以先编辑好内容，再请财务提交">
                 <span><el-button link size="small" disabled>提交（需财务）</el-button></span>
               </el-tooltip>
+              <!-- #159（2026-09-29 老板拍板 A）：财务也能批准/驳回（后端 approve/reject 一直是 ADMIN/FINANCE），
+                   原来按钮只给管理员/主管，27 张申请压在「待审批」，财务付了钱也登记不了、传不了水单 -->
               <el-button
-                v-if="row.approval_status === 'PENDING' && isAdmin"
+                v-if="row.approval_status === 'PENDING' && canEdit"
                 link type="success" size="small"
                 :loading="busyKey === `approve:${row.id}`" :disabled="!!busyKey"
                 @click="doApprove(row)"
               >批准</el-button>
               <el-button
-                v-if="row.approval_status === 'PENDING' && isAdmin"
+                v-if="row.approval_status === 'PENDING' && canEdit"
                 link type="warning" size="small"
                 @click="openReject(row)"
               >驳回</el-button>
@@ -299,10 +301,6 @@
                 link type="primary" size="small"
                 @click="openPRInvoice(row)"
               >{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
-              <el-tooltip v-if="row.approval_status === 'PENDING' && canEdit" placement="top"
-                content="需先由管理员/主管批准这笔申请，批准后此处变为可点，即可登记付款金额并上传水单">
-                <span><el-button link size="small" disabled>付款（待批准）</el-button></span>
-              </el-tooltip>
               <el-button
                 v-if="row.approval_status === 'PAID' || +(row.paid_total ?? 0) > 0"
                 link size="small"
@@ -670,7 +668,6 @@ import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
 
 const authStore = useAuthStore();
 const preview = ref<any>(null);
-const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.FINANCE));
 // 「新建付款申请」单独放行 BUSINESS：后端 POST /payments/requests 是
 // @Roles(ADMIN, FINANCE, BUSINESS)，注释写明「业务可发起无合同付款」，

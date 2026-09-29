@@ -281,12 +281,23 @@ describe('PaymentListView', () => {
     expect(wrapper.findAll('button').find((b) => b.text() === '驳回')).toBeTruthy();
   });
 
-  it('hides "批准" and "驳回" for PENDING request as FINANCE (not admin)', async () => {
-    // In this component, approve/reject use `isAdmin` (not `canEdit`)
+  // #159（2026-09-29 老板拍板 A）：财务也能批准/驳回（后端 approve/reject 一直是 ADMIN/FINANCE）；业务仍然不行
+  it('#159 财务在待审批的申请上看得到「批准」「驳回」，点批准走审批接口；不再显示灰色「付款（待批准）」', async () => {
     mockPRList.mockResolvedValue({ data: [makePR({ approval_status: 'PENDING' })], total: 1 });
+    mockPRApprove.mockResolvedValue({});
     const wrapper = mountView(UserRole.FINANCE);
     await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
 
+    expect(wrapper.findAll('button').find((b) => b.text() === '驳回')).toBeTruthy();
+    expect(wrapper.findAll('button').find((b) => b.text() === '付款（待批准）')).toBeUndefined();
+    await wrapper.findAll('button').find((b) => b.text() === '批准')!.trigger('click');
+    await vi.waitFor(() => expect(mockPRApprove).toHaveBeenCalledWith(1));
+  });
+
+  it('#159 业务在待审批的申请上仍然看不到「批准」「驳回」', async () => {
+    mockPRList.mockResolvedValue({ data: [makePR({ approval_status: 'PENDING' })], total: 1 });
+    const wrapper = mountView(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
     expect(wrapper.findAll('button').find((b) => b.text() === '批准')).toBeUndefined();
     expect(wrapper.findAll('button').find((b) => b.text() === '驳回')).toBeUndefined();
   });
