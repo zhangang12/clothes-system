@@ -1,5 +1,6 @@
 import axios, { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { ElMessage } from 'element-plus';
+import { UPLOAD_413_MSG } from '@i9/types';
 import { progressStart, progressDone } from '../utils/progress';
 import { useTabsStore } from '../stores/tabs';
 
@@ -85,7 +86,8 @@ http.interceptors.response.use(
       // 【silent】给「页面附加信息」类请求用（下拉选项、徽标统计这种）：后端只读接口挂了
       // @MenuAccess 之后，没有该菜单的账号取选项必 403，红字会糊在一个跟他要做的事无关的地方。
       // 调用方自己处理失败（给空列表 + 就地说明），不走全局红字。**动钱/保存类请求一律不许用它。**
-      errToast(err.response?.data?.msg ?? (status === 401 ? '用户名或密码错误' : '网络错误'));
+      // 413：文件超过上限。nginx 回的是 HTML、后端回的是英文「File too large」，都给不出人话（#164），统一换成同一句
+      errToast(status === 413 ? UPLOAD_413_MSG : (err.response?.data?.msg ?? (status === 401 ? '用户名或密码错误' : '网络错误')));
     }
     return Promise.reject(err);
   },

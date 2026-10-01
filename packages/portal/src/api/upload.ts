@@ -1,4 +1,6 @@
+import { showToast } from 'vant';
 import { http } from './index';
+import { UPLOAD_MAX_BYTES, uploadOversizeMsg } from '@i9/types';
 
 export interface UploadResult {
   url: string;
@@ -8,13 +10,23 @@ export interface UploadResult {
   mimeType: string;
 }
 
+/** 上传单独给 120 秒超时：与后台同口径（B089）。全局 15 秒对 20MB 的发票 PDF 走慢上行必失败，服务端却可能已落盘 */
+export const UPLOAD_TIMEOUT_MS = 120_000;
+
 export const uploadApi = {
   // 复用后端 /api/v1/uploads 端点（供应商 JWT 通过 JwtAuthGuard）
   upload: (file: File, opts?: { sensitive?: boolean }) => {
+    // #164：超过上限上传前就拦，说清文件多大、上限多少（各处上传框失败时只在缩略图上写「上传失败」，原因靠这条提示）
+    if (file.size > UPLOAD_MAX_BYTES) {
+      const msg = uploadOversizeMsg(file.name, file.size);
+      showToast({ message: msg, duration: 4000 });
+      return Promise.reject(new Error(msg));
+    }
     const fd = new FormData();
     fd.append('file', file);
     return http.post<unknown, { data: UploadResult }>(opts?.sensitive ? '/uploads?sensitive=1' : '/uploads', fd, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: UPLOAD_TIMEOUT_MS,
     });
   },
 };

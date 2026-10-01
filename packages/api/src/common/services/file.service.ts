@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
+import { UPLOAD_MAX_BYTES } from '@i9/types';
 
 export interface UploadedFileInfo {
   originalName: string;
@@ -60,7 +61,7 @@ export class FileService implements OnModuleInit {
           cb(null, `${uuidv4()}${ext}`);
         },
       }),
-      limits: { fileSize: 20 * 1024 * 1024 }, // 20MB
+      limits: { fileSize: UPLOAD_MAX_BYTES }, // 20MB，与前端上传前检查同一个数（@i9/types）
       fileFilter: (_req, file, cb) => {
         const allowed = [
           'image/jpeg', 'image/png', 'image/webp',

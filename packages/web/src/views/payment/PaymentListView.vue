@@ -657,7 +657,7 @@ import type { FormInstance, FormRules } from 'element-plus';
 import { prepaymentApi, paymentRequestApi } from '@/api/payment';
 import FactorySelect from '@/components/FactorySelect.vue';
 import ContractPicker from '@/components/ContractPicker.vue';
-import { uploadApi } from '@/api/upload';
+import { uploadApi, uploadErrMsg } from '@/api/upload';
 import { signedUrl } from '@/utils/secureFile';
 import { fileNameOf, kindOf } from '@/utils/filePreview';
 import { txt } from '@/utils/clearable';
@@ -1017,8 +1017,8 @@ async function uploadSlipFile(file: File) {
     const res: any = await uploadApi.upload(file, { sensitive: true }); // 水单属敏感附件
     slipUrl.value = (res?.data ?? res)?.url ?? '';
     if (slipUrl.value) ElMessage.success('水单上传成功');
-  } catch {
-    ElMessage.error('水单上传失败');
+  } catch (e) {
+    errToast(uploadErrMsg(e, '水单上传失败')); // #164：超限说清多大
   } finally { slipUploading.value = false; }
 }
 // el-upload 拦截默认上传，改走自定义上传

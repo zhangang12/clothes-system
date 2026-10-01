@@ -314,7 +314,7 @@ import type { FormInstance, FormRules } from 'element-plus';
 import { Back, Check, Plus, Minus, Promotion, CopyDocument, Printer, Delete, Download } from '@element-plus/icons-vue';
 import { sampleApi } from '@/api/sample';
 import { quoteApi } from '@/api/quote';
-import { uploadApi } from '@/api/upload';
+import { uploadApi, uploadErrMsg } from '@/api/upload';
 import { useAuthStore } from '@/stores/auth';
 import { customerApi } from '@/api/customer';
 import { factoryApi } from '@/api/factory';
@@ -913,7 +913,7 @@ async function uploadMatImage(option: any, row: any) {
     const res: any = await uploadApi.upload(option.file as File);
     row.image = (res.data ?? res)?.url ?? '';
     option.onSuccess?.(res);
-  } catch (e: any) { ElMessage.error('上传失败'); option.onError?.(e); }
+  } catch (e: any) { errToast(uploadErrMsg(e)); option.onError?.(e); } // #164：超限说清多大
 }
 async function pushPatternmaker() {
   if (!editId.value) return;

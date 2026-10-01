@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { showToast } from 'vant';
+import { UPLOAD_413_MSG } from '@i9/types';
 
 export const http = axios.create({
   baseURL: '/api/v1',
@@ -28,6 +29,9 @@ http.interceptors.response.use(
     if (err.response?.status === 401) {
       localStorage.removeItem('portal_token');
       window.location.href = '/portal/login';
+    } else if (err.response?.status === 413) {
+      // 文件超过上限：nginx 回 HTML、后端回英文，都给不出人话（#164）
+      showToast({ message: UPLOAD_413_MSG, duration: 4000 });
     } else {
       showToast(err.response?.data?.msg ?? '网络错误');
     }

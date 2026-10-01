@@ -30,7 +30,7 @@
     </template>
   </el-upload>
 
-  <div v-if="!disabled" class="fu-hint">支持拖入文件 / Ctrl+V 粘贴截图 · 大图自动压缩后上传</div>
+  <div v-if="!disabled" class="fu-hint">支持拖入文件 / Ctrl+V 粘贴截图 · 单个文件不超过 {{ UPLOAD_MAX_MB }} MB</div>
   </div>
 
   <el-dialog v-model="previewVisible" :width="previewKind === 'sheet' ? '90%' : '640px'" append-to-body :title="previewKind === 'sheet' ? previewFile?.name : ''">
@@ -64,8 +64,9 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Plus, Upload } from '@element-plus/icons-vue';
-import { http } from '@/api';
-import { UPLOAD_TIMEOUT_MS } from '@/api/upload';
+import { errToast } from '@/api';
+import { uploadApi, uploadErrMsg } from '@/api/upload';
+import { UPLOAD_MAX_MB } from '@i9/types';
 import { signedUrl, openFile } from '@/utils/secureFile';
 import { parseXlsx, isXlsxName, isLegacyXlsName, type SheetData } from '@/utils/sheetPreview';
 import { compressImage } from '@/utils/imageCompress';
@@ -105,6 +106,27 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>();
 
 const effectiveLimit = computed(() => (props.multiple ? props.limit : 1));
+// 按文件名判类型（URL 带查询串，靠 URL 尾巴认扩展名不准）。放在 rebuildList 之前：immediate watch 会在这里就调用它
+const isImageName = (name?: string) => /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name || '');
+const isPdfName = (name?: string) => /\.(pdf)$/i.test(name || '');
+/**
+ * 非图片附件的缩略图（2026-09-30 #164 Helen 截图：订单「大货尺寸表」里传的 Excel 显示成一张破图）。
+ * picture-card 拿 file.url 当 <img src> 画缩略图，PDF / Excel 画不出来就是破图标；这里给一张写着类型的文件图。
+ * 只换显示用的 url：预览、下载、删除都认 raw（原始地址），不受影响。
+ */
+function fileTile(name?: string): string {
+  const ext = (name?.split('.').pop() || '').toLowerCase();
+  const isSheet = /^(xlsx|xls|csv)$/.test(ext);
+  const label = ext === 'pdf' ? 'PDF' : isSheet ? 'Excel' : (ext ? ext.toUpperCase().slice(0, 5) : '文件');
+  const color = ext === 'pdf' ? '#B03A2E' : isSheet ? '#1E7B45' : '#6F7178';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88" viewBox="0 0 88 88">'
+    + '<rect width="88" height="88" fill="#F4F1EA"/>'
+    + `<path d="M30 16h20l10 10v44a2 2 0 0 1-2 2H30a2 2 0 0 1-2-2V18a2 2 0 0 1 2-2z" fill="#fff" stroke="${color}" stroke-width="2"/>`
+    + `<path d="M50 16v10h10" fill="none" stroke="${color}" stroke-width="2"/>`
+    + `<text x="44" y="56" font-family="Arial,Helvetica,sans-serif" font-size="11" font-weight="700" fill="${color}" text-anchor="middle">${label}</text>`
+    + '</svg>';
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
 const urls = () => (props.modelValue ? props.modelValue.split(',').filter(Boolean) : []);
 const toList = () => urls().map((u, i) => ({ name: decodeURIComponent(u.split('=').pop() || `文件${i + 1}`).split('/').pop() || `文件${i + 1}`, url: u }));
 const fileList = ref<any[]>([]);
@@ -115,7 +137,8 @@ let rebuildSeq = 0;
 async function rebuildList() {
   const mine = ++rebuildSeq;
   const list = toList().map((it) => ({ ...it, raw: it.url }));
-  for (const it of list) it.url = await signedUrl(it.raw);
+  // 图片才需要签名链接做缩略图；PDF / Excel 用类型图（#164），点开时 onPreview 按 raw 现取签名
+  for (const it of list) it.url = isImageName(it.name) ? await signedUrl(it.raw) : fileTile(it.name);
   if (mine === rebuildSeq) fileList.value = list;
 }
 watch(() => props.modelValue, rebuildList, { immediate: true });
@@ -174,16 +197,12 @@ function onDrop(e: DragEvent) {
 }
 
 async function doUpload(opt: any) {
-  const fd = new FormData();
   // 大图先在浏览器里压小再传（Grace 反馈上传要等 1-2 分钟；实测服务器侧 2MB 只要 2.9s，
   // 瓶颈是整张手机原图走用户上行带宽）。压不动/不该压时 compressImage 原样返回。
   const file = await compressImage(opt.file);
-  fd.append('file', file);
   try {
-    // 上传单独给 120s 超时（B089）：大文件慢上行走全局 15s 必报失败，服务端却可能已落盘
-    const res: any = await http.post(props.sensitive ? '/uploads?sensitive=1' : '/uploads', fd, {
-      headers: { 'Content-Type': 'multipart/form-data' }, timeout: UPLOAD_TIMEOUT_MS,
-    });
+    // uploadApi：120s 超时（B089）+ 上传前查大小，超 20MB 直接说清多大、不发请求（#164）
+    const res: any = await uploadApi.upload(file, { sensitive: props.sensitive });
     const url = res.data?.url ?? res.url;
     const next = props.multiple ? [...urls(), url] : [url];
     emit('update:modelValue', next.join(','));
@@ -191,7 +210,8 @@ async function doUpload(opt: any) {
     ElMessage.success('上传成功');
   } catch (e: any) {
     opt.onError?.(e);
-    ElMessage.error(e?.response?.data?.msg ?? '上传失败');
+    // #164：超限 / 413 说清是文件太大；errToast 与全局拦截器同句去重，不再一错弹两条（「网络错误」+「上传失败」）
+    errToast(uploadErrMsg(e));
   }
 }
 // el-upload 内部对新增项也用 raw 存原生 File,故仅认字符串型 raw(我们回填的原始 URL)
@@ -200,8 +220,6 @@ function onRemove(file: any) {
   const orig = origUrlOf(file);
   emit('update:modelValue', urls().filter((u) => u !== orig).join(','));
 }
-const isImageName = (name?: string) => /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name || '');
-const isPdfName = (name?: string) => /\.pdf$/i.test(name || '');
 // 下载文件:同源 /uploads,<a download> 可强制下载;敏感附件走签名链接
 async function download(file: any) {
   const a = document.createElement('a');

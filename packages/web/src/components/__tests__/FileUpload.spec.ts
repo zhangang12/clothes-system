@@ -3,8 +3,9 @@ import { mount, flushPromises } from '@vue/test-utils';
 import ElementPlus, { ElMessage } from 'element-plus';
 
 const mockPost = vi.fn();
-vi.mock('@/api', () => ({ http: { post: (...a: any[]) => mockPost(...a) } }));
-vi.mock('@/api/upload', () => ({ UPLOAD_TIMEOUT_MS: 120000 }));
+const mockToast = vi.fn();
+// @/api/upload 用真的（上传前查大小、错误转人话都在里面）；它依赖的 http 与 errToast 打桩
+vi.mock('@/api', () => ({ http: { post: (...a: any[]) => mockPost(...a) }, errToast: (m: string) => mockToast(m) }));
 const mockSigned = vi.fn((u: string) => Promise.resolve(u));
 vi.mock('@/utils/secureFile', () => ({
   signedUrl: (u: string) => mockSigned(u),
@@ -15,6 +16,7 @@ vi.mock('@/utils/sheetPreview', () => ({ parseXlsx: vi.fn(), isXlsxName: () => f
 vi.mock('@/utils/imageCompress', () => ({ compressImage: async (f: File) => f }));
 
 import FileUpload from '../FileUpload.vue';
+import { UPLOAD_413_MSG } from '@i9/types';
 
 /**
  * #136（2026-09-14 Helen：「上传了 PDF 资料，传错的怎么删除」）。
@@ -134,5 +136,70 @@ describe('FileUpload 附件列表重建与粘贴（B140 / B141）', () => {
     await flushPromises();
 
     expect(ElMessage.warning).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * #164（2026-09-30 Helen：「订单管理里不能上传PDF附件」）。
+ * ① 真因是 PDF 超过 20MB 被拒，页面只说「上传失败」；② 订单附件是 picture-card，传上去的 Excel/PDF 画成一张破图。
+ */
+const XLSX = '/api/v1/uploads/file?p=misc%2F2026%2F09%2F042ac095.xlsx';
+const PNG = '/api/v1/uploads/file?p=misc%2F2026%2F09%2Fc.png';
+const pasteFile = (file: File) => {
+  const e: any = new Event('paste');
+  e.clipboardData = { items: [{ kind: 'file', type: file.type, getAsFile: () => file }] };
+  document.dispatchEvent(e);
+};
+const bigFile = (name: string, mb: number) => {
+  const f = new File(['x'], name, { type: 'application/pdf' });
+  Object.defineProperty(f, 'size', { value: mb * 1024 * 1024 });
+  return f;
+};
+
+describe('FileUpload 非图片缩略图与大小上限（#164）', () => {
+  it('picture-card 里的 PDF / Excel 画成文件类型图，不拿原地址当图片（不再是破图）', async () => {
+    const w = await mountUpload({ modelValue: `${A},${XLSX},${PNG}`, multiple: true, listType: 'picture-card' });
+    const srcs = w.findAll('img').map((i: any) => i.attributes('src'));
+    expect(srcs.length).toBe(3);
+    expect(decodeURIComponent(srcs[0])).toMatch(/^data:image\/svg\+xml.*PDF/);
+    expect(decodeURIComponent(srcs[1])).toMatch(/^data:image\/svg\+xml.*Excel/);
+    expect(srcs[2]).toBe(PNG); // 图片照旧显示本图
+    // 只给图片取签名；PDF/Excel 点开时 onPreview 再按原始地址取
+    expect(mockSigned).toHaveBeenCalledTimes(1);
+    expect(mockSigned).toHaveBeenCalledWith(PNG);
+  });
+
+  it('删除 PDF 时按原始地址删，不受显示用的类型图影响', async () => {
+    const w = await mountUpload({ modelValue: `${A},${PNG}`, multiple: true, listType: 'text', accept: '*' });
+    await delButtons(w)[0].trigger('click');
+    expect(w.emitted('update:modelValue')?.at(-1)).toEqual([PNG]);
+  });
+
+  it('超过 20MB：不发请求，提示里写清文件名、大小和上限', async () => {
+    mountFU({ modelValue: '', multiple: true, listType: 'picture-card', accept: '*' });
+    await flushPromises();
+    pasteFile(bigFile('大货纸板.pdf', 31.6));
+    await flushPromises();
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledTimes(1);
+    const msg = mockToast.mock.calls[0][0];
+    expect(msg).toContain('大货纸板.pdf');
+    expect(msg).toContain('31.6 MB');
+    expect(msg).toContain('20 MB');
+  });
+
+  it('服务器回 413：提示「文件超过上限」，不是「上传失败」', async () => {
+    mockPost.mockRejectedValue({ response: { status: 413, data: '<html>413</html>' } });
+    mountFU({ modelValue: '', multiple: true, listType: 'picture-card', accept: '*' });
+    await flushPromises();
+    pasteFile(new File(['x'], 'a.pdf', { type: 'application/pdf' }));
+    await flushPromises();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockToast).toHaveBeenCalledWith(UPLOAD_413_MSG);
+  });
+
+  it('上传框下方写明单个文件上限', async () => {
+    const w = await mountUpload({ modelValue: '', listType: 'picture-card' });
+    expect(w.find('.fu-hint').text()).toContain('20 MB');
   });
 });

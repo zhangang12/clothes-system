@@ -362,7 +362,7 @@ import { orderApi } from '@/api/order';
 import { reconciliationApi } from '@/api/reconciliation';
 import type { DocLink } from '@/components/DocLinks.vue';
 import { companyApi } from '@/api/company';
-import { uploadApi } from '@/api/upload';
+import { uploadApi, uploadErrMsg } from '@/api/upload';
 import { signedUrl } from '@/utils/secureFile';
 import { useFormDraft } from '@/utils/formDraft';
 import { fmtDateTime } from '@/utils/format';
@@ -733,7 +733,7 @@ async function uploadTo(option: any, apply: (url: string) => void, sensitive = f
     const url = (res.data ?? res)?.url;
     if (url) { apply(url); ElMessage.success('上传成功'); }
     option.onSuccess?.(res);
-  } catch (e: any) { errToast(e?.response?.data?.msg ?? '上传失败'); option.onError?.(e); }
+  } catch (e: any) { errToast(uploadErrMsg(e)); option.onError?.(e); } // #164：超限说清多大，不再只说「上传失败」
 }
 
 // 保存（新建 / 草稿编辑）

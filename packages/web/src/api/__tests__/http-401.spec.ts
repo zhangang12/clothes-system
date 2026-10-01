@@ -113,3 +113,14 @@ describe('silent 请求（下拉选项这类附加信息）', () => {
     expect(href.value).toContain('/login');
   });
 });
+
+describe('413 文件太大（#164）', () => {
+  it('nginx 回的 HTML 413 不再显示「网络错误」，换成说清上限的那句', async () => {
+    const { ElMessage } = await import('element-plus');
+    const { UPLOAD_413_MSG } = await import('@i9/types');
+    const { onReject } = await loadRejectHandler('/orders/134/edit');
+    await onReject({ response: { status: 413, data: '<html>413</html>' }, config: {} }).catch(() => {});
+    expect(ElMessage.error).toHaveBeenCalledWith(UPLOAD_413_MSG);
+    expect(ElMessage.error).not.toHaveBeenCalledWith('网络错误');
+  });
+});
