@@ -13,13 +13,21 @@
 > - **船期列**（daisy #120 再提）——8-31 老板说不做；除非老板重新表态，不提。
 > - `/uploads/file` 缺参数 400 噪音——等业务侧 F12 Initiator 截图，不主动追。
 > - **#157 qiao**「一张付款申请下陆续添加多笔付款/多张发票/多条费用明细」（旧系统截图，按月快递费）——9-29 老板说"先放一放"，与 #135 同类，保持 PENDING，不回复、不提。
+> - **#160 qiao**「预付款发票上传后可以更改为货款吧」——10-01 老板说「合并考虑到 135 和 157 的方案里面」，保持 PENDING，不回复、不提；方案页 https://claude.ai/artifact/BGYXrxH7w3WAUxvKqyqsoP 已补 #160。
 > - **#135 daisy**「不同订单同一供应商合并一张预付款/付款申请、统一开一张发票」——9-14 老板说"先放一放"，保持 PENDING，不回复、不提。方案（A 预付款挂多张合同 / B 付款申请挂多张对账单 / C 一票对多单）见 9-14 条目，重启时从那里接。
 
 > 同日追加：**反馈的「全量查询」可以按账号开通了（King + 主管）**。查下来分两种情况：**主管本来就有**——`RolesGuard` 与前端 `hasRole` 都按「SUPERVISOR 视同 ADMIN」放行，`resolveMenuKeys` 给管理级角色返回全量菜单，接口和侧栏都通，无需改动；**King 是 BUSINESS**，三道都挡着：路由 `meta.admin`、侧栏 `canMenu('feedbacks')`（`feedbacks` 标了 `adminOnly`，不进业务默认菜单）、接口 `@Roles(ADMIN)`。
 > 【为什么不是简单放开角色】改成 `@Roles(BUSINESS)` 等于所有业务都能看；把他提成主管等于把整套管理权限一起给出去。系统里其实早有账号级开关 `sys_user.menu_keys`（账号管理里逐项勾选），但它**只管前端**——菜单给了、点进去仍 403。
 > 【做法】新增 `MenuGuard` + `@MenuAccess('feedbacks')`，把**同一套** `resolveMenuKeys` 口径接到接口层（两处规则一旦分叉就会出现「侧栏有、点进去没有」）；`JwtStrategy` 的 `select` 顺带取 `menu_keys`（本来每请求就查这一行，不增加查询，且改完菜单**立刻生效**不必重登）；路由 `/feedbacks` 由 `meta.admin` 改为 `meta.menu='feedbacks'`。**只开「查」**：列表与导出走菜单授权，**回复 / 标记已处理仍限 ADMIN/主管**，页面上对只读账号直接不渲染那一列（按钮摆着点下去只会 403）。King 的账号菜单已在生产配好（业务默认菜单 + `feedbacks`）。api jest **465**（+9）；**变异测试 4 次**全部如期变红。
 
-> 最新：**10-01 拉反馈：#164 Helen「订单管理里不能上传PDF附件」——PDF 本来就能传，失败是文件超过上限，页面却只说「网络错误 / 上传失败」**。生产 nginx 日志：9-30 订单 134 连续 4 次、样衣新建 1 次 **413**（>25MB 被 nginx 拒，API 日志无记录）；同期两份 Excel 正常上传。另一处：订单附件是 picture-card，传上去的 PDF/Excel 拿原地址当 `<img>` 画，显示成破图（她截图「大货尺寸表」那张就是）。
+> 最新：**10-01 下午：老板拍板的三件已做完——上传上限 20MB→100MB、#161/#162 报价加「PDF 资料」（只存档）、#163 待审批的付款申请也能传发票**。
+> **上限**：`@i9/types UPLOAD_MAX_MB=100`（multer 与两端上传前检查共用）；后台/门户上传超时 120s→10 分钟；`infra/nginx.conf` 与**服务器 /etc/nginx/conf.d/i9.conf** `client_max_body_size 25M→110M`（发版脚本不覆盖 nginx 配置，服务器上手工改，改前备份 `i9.conf.bak-20261001`）。
+> **报价资料**：**schema：`quotation.attachments TEXT NULL`**（init.sql + gen-column-sync 重生成）；新建/编辑/复制带上（复制同图片），不进打印/导出、转订单不带；页面「图片与资料」第三格，文件列表形式、可多份、收 PDF/Excel/图片。
+> **#163**：`attachInvoice` 放开 PENDING（草稿仍走「编辑」，已驳回仍拒）；列表「传发票」在待审批行也显示。
+> **验证**：api **851** / web **857** / portal **23**、三包 tsc；变异 10 处全红。存量库升级：HEAD 前 init.sql 建库 → 跑新 hotfix-schema 两遍 0 报错 → 与新 init.sql 结构/索引 diff 为 0（仅 contract.contract_no 注释早有差异），存量报价行保留、attachments=NULL。真后端（升级后的库）：60MB PDF 201、101MB 413；待审批单补传发票 200 且状态/金额不变、草稿 400。真浏览器：报价页拖入 2 份 PDF 保存，回读 attachments 恰 2 条；付款页待审批行有「传发票/换发票」、草稿行没有。门户仍只跑了单测。
+> **#160 并入 #135/#157 方案**（老板 10-01），不回复。
+
+> 前一轮：**10-01 拉反馈：#164 Helen「订单管理里不能上传PDF附件」——PDF 本来就能传，失败是文件超过上限，页面却只说「网络错误 / 上传失败」**。生产 nginx 日志：9-30 订单 134 连续 4 次、样衣新建 1 次 **413**（>25MB 被 nginx 拒，API 日志无记录）；同期两份 Excel 正常上传。另一处：订单附件是 picture-card，传上去的 PDF/Excel 拿原地址当 `<img>` 画，显示成破图（她截图「大货尺寸表」那张就是）。
 > **改了什么**：①上限收进 `@i9/types`（`UPLOAD_MAX_MB=20` / `uploadOversizeMsg` / `UPLOAD_413_MSG`），后端 multer、后台、门户共用；后台 `uploadApi.upload` 与门户 `uploadApi.upload` **上传前查大小**，超了直接提示「「xx.pdf」有 31.6 MB，超过 20 MB 的上限，没有上传…」，不发请求；②两端拦截器 413 统一换成同一句（nginx HTML / 后端英文 `File too large` 都不再直出）；FileUpload、合同担保人/材料照、样衣材料图、付款水单 4 处 catch 改用 `uploadErrMsg`；③FileUpload 非图片在 picture-card 里显示 PDF / Excel 类型图（只换显示用 url，预览/下载/删除仍认原始地址，非图片不再白取签名）；提示行加「单个文件不超过 20 MB」；④门户上传补 120 秒超时（B089 当时只修了后台）。**上限本身没动（20MB / nginx 25M）**，要不要提高待老板定。
 > **验证**：web **854** / portal **23** / api **848**、三包 tsc；变异 8 处全红。本地新库真后端+真浏览器（订单编辑页）：21MB PDF 拖入→提示文件名与大小、0 次请求；小 PDF 拖入→上传成功并显示 PDF 图、保存后回读 att_board 为该 PDF；PDF/Excel 缩略图 naturalWidth=88 正常加载。门户只跑了单测，没在真门户里点。
 > **同批待老板拍板（未动）**：#161/#162 Helen 报价里插 PDF 资料（报价图片位只收图片，属新需求）；#160 qiao「预付款发票上传后可以更改为货款吧」、#163 qiao「货款是批准以后才能上传发票吗」（问题，现状：建单/草稿可填发票，待审批没有入口，批准后有「传发票」）；上限是否提高。
@@ -419,6 +427,7 @@
 
 ## 最近变更（新→旧，保留最近若干条）
 
+- （本次·**10-01 老板拍板三件：上限 100MB / 报价 PDF 资料 / 待审批可传发票**）`feat(api,web,portal,types,infra)` **schema：`quotation.attachments TEXT NULL`**；上传上限 100MB、超时 10 分钟、nginx 110M（服务器已手工同步）；`attachInvoice` 放开待审批。api **851**（+3）/ web **857**（+3）/ portal **23**，变异 10 处全红；存量库升级 diff 为 0、二次执行幂等。
 - （本次·**10-01 #164 上传超限说清楚 + 非图片缩略图**）`fix(web,portal,api,types)` 上限常量收进 @i9/types 三端共用；后台/门户上传前查大小、413 统一中文提示；FileUpload 的 PDF/Excel 显示类型图不再破图；门户上传 120s 超时。web **854**（+11）/ portal **23**（+2）/ api **848**，变异 8 处全红。**零 DB 结构变更，上限数值未改**。
 - （本次·**9-22 生产回归修复**）`fix(api,web)` 新增 `@IsIdLike()`（校验形状不转换），订单/样衣材料行 id 改用它、订单服务落库前 id 统一 String()；付款 DTO 四个数字字段加 @Type；报价未授权客户提示说清出路 + 选样衣时当场提醒；客户名称前端必填；报价加载完成前不给保存；样衣色组空值兜底。新增 `real-payload-dto.spec.ts`（生产真实请求体回归）。api **819** / web **827**。
 - （本次·**审查 161 条并行修复批完成**，老板 9-20 指令「别等我排，派多路并行修复和验证，别改出次生问题，关注体验」）8 路按文件归属并行修，主线做集成：**161 条里修掉 144、部分修 10、暂缓 7（6 条需拍板 + 1 条需加唯一索引）**。共享工具：`api/common/utils/local-date.ts`（todayLocal/toLocalDateStr/dateColToStr）、web `format.todayStr()`、web `utils/filePreview.ts`、`views/contract/contractChecks.ts`。**零 schema 变更**（仅 `sys_dict` 加 `uk_dict_type_label` 唯一键）。回归：api jest **809**（批前 528）、web vitest **824**（批前 632），四包 tsc + build 全绿；各组自测变异 200+ 次，主线另抽查 4 路（付款负数冲抵闸、对账批次悲观锁、文件预览判型、合同打印 4 位单价）全部如期变红。

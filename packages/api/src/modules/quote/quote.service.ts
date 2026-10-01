@@ -139,7 +139,7 @@ export class QuoteService {
         currency: dto.currency ?? 'USD', exchange_rate: rate,
         trade_country: dto.tradeCountry, settlement_method: dto.settlementMethod, price_terms: dto.priceTerms,
         salesperson: dto.salesperson, profit_rate: dto.profitRate ?? 0, quote_qty: dto.quoteQty,
-        image1: dto.image1, image2: dto.image2, total_remark: dto.totalRemark,
+        image1: dto.image1, image2: dto.image2, attachments: dto.attachments, total_remark: dto.totalRemark,
         status: QuoteStatus.DRAFT, created_by: createdBy, deleted: 0,
       }));
       const items = dto.items?.length ? this.buildItems(quote.id, dto.items, rate) : [];
@@ -292,7 +292,7 @@ export class QuoteService {
       ['exchangeRate', 'exchange_rate'], ['tradeCountry', 'trade_country'],
       ['settlementMethod', 'settlement_method'], ['priceTerms', 'price_terms'], ['salesperson', 'salesperson'],
       ['profitRate', 'profit_rate'], ['quoteQty', 'quote_qty'], ['image1', 'image1'], ['image2', 'image2'],
-      ['totalRemark', 'total_remark'],
+      ['attachments', 'attachments'], ['totalRemark', 'total_remark'],
     ];
     // 改值留痕(P2#21):汇率/利润率/数量 原值→新值
     const before = { exchange_rate: quote.exchange_rate, profit_rate: quote.profit_rate, quote_qty: quote.quote_qty };
@@ -681,7 +681,7 @@ export class QuoteService {
         currency: src.currency, exchange_rate: src.exchange_rate, trade_country: src.trade_country,
         settlement_method: src.settlement_method, price_terms: src.price_terms, salesperson: src.salesperson,
         profit_rate: src.profit_rate, quote_qty: src.quote_qty,
-        image1: src.image1, image2: src.image2, total_remark: src.total_remark,
+        image1: src.image1, image2: src.image2, attachments: src.attachments, total_remark: src.total_remark,
         status: QuoteStatus.DRAFT,
         created_by: createdBy, deleted: 0,
       }));

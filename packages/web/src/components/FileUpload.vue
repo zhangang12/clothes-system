@@ -201,7 +201,7 @@ async function doUpload(opt: any) {
   // 瓶颈是整张手机原图走用户上行带宽）。压不动/不该压时 compressImage 原样返回。
   const file = await compressImage(opt.file);
   try {
-    // uploadApi：120s 超时（B089）+ 上传前查大小，超 20MB 直接说清多大、不发请求（#164）
+    // uploadApi：长超时（B089）+ 上传前查大小，超上限直接说清多大、不发请求（#164）
     const res: any = await uploadApi.upload(file, { sensitive: props.sensitive });
     const url = res.data?.url ?? res.url;
     const next = props.multiple ? [...urls(), url] : [url];

@@ -302,3 +302,35 @@ describe('QuoteEditView 样衣上的最终买家未授权（生产上 Dean/Nina 
   });
 });
 
+
+// ── 2026-09-30 #161/#162 Helen：「报价里能不能插 PDF 资料，现在只能截图」；10-01 老板拍板只作为附件存档 ──
+describe('QuoteEditView · PDF 资料（#161/#162）', () => {
+  const PDF = '/api/v1/uploads/file?p=misc%2F2026%2F10%2Fspec.pdf';
+  beforeEach(() => {
+    mockCustomerList.mockResolvedValue({ data: [{ id: 1, customer_no: 'C-001', name: '在列客户' }] });
+    mockSampleList.mockResolvedValue({ data: [] });
+    mockCustomerGet.mockResolvedValue({ data: { id: 1, customer_no: 'C-001', name: '在列客户', contacts: [] } });
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, attachments: PDF, items: [] } });
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.params = { id: '7' }; mockRoute.meta = {}; });
+
+  it('打开报价带出已存的资料，保存原样提交；删光发空串（发 undefined 后端当「不改」，删不掉）', async () => {
+    const vm: any = mountView().vm;
+    await vi.waitFor(() => expect(vm.form.attachments).toBe(PDF));
+    expect(vm.buildDto().attachments).toBe(PDF);
+    vm.form.attachments = '';
+    expect(vm.buildDto().attachments).toBe('');
+  });
+
+  it('上传框收 PDF、可多份、按文件列表显示（PDF 不当图片画），并注明只存档', async () => {
+    const w = mountView();
+    await vi.waitFor(() => expect((w.vm as any).form.attachments).toBe(PDF));
+    const up = w.findAllComponents({ name: 'FileUpload' }).find((c) => c.props('modelValue') === PDF || c.attributes('modelvalue') === PDF);
+    expect(up).toBeTruthy();
+    const attrs = { ...up!.attributes(), ...up!.props() } as any;
+    expect(String(attrs.accept)).toContain('.pdf');
+    expect(attrs['list-type'] ?? attrs.listType).toBe('text');
+    expect(attrs.multiple === '' || attrs.multiple === 'true' || attrs.multiple === true).toBe(true);
+    expect(String(attrs.tip)).toContain('只存档');
+  });
+});

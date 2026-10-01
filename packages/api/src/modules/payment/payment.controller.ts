@@ -148,7 +148,7 @@ export class PaymentController {
     return this.service.getPaymentRequestDetail(id);
   }
 
-  // #155：已批准/已付款的申请补传发票。范围与挂水单相同（PAYMENT_SLIP_ROLES，前端按钮共用）
+  // #155：已批准/已付款的申请补传发票（10-01 #163 起待审批也可）。范围与挂水单相同（PAYMENT_SLIP_ROLES，前端按钮共用）
   @Patch('requests/:id/invoice')
   @Roles(...PAYMENT_SLIP_ROLES)
   @ApiOperation({ summary: '给已批准/已付款的申请补传发票（只改发票号与附件）' })

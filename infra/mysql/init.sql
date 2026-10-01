@@ -393,6 +393,7 @@ CREATE TABLE IF NOT EXISTS `quotation` (
   `quote_qty`        INT            DEFAULT NULL COMMENT '报价数量',
   `image1`           VARCHAR(255)   DEFAULT NULL,
   `image2`           VARCHAR(255)   DEFAULT NULL,
+  `attachments`      TEXT           DEFAULT NULL COMMENT '附件资料(PDF等,逗号分隔多份;只存档,不进打印/导出;10-01 #161/#162)',
   `rmb_total`        DECIMAL(16,2)  DEFAULT NULL COMMENT '报价人民币价格(含利润率)',
   `usd_total`        DECIMAL(16,2)  DEFAULT NULL COMMENT '报价美元价格',
   `total_remark`     TEXT           DEFAULT NULL COMMENT '备注说明',

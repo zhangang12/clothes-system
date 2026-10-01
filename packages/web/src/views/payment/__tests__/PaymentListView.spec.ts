@@ -176,15 +176,20 @@ describe('#151 / #152 / #155 付款申请：详情、删除草稿、补传发票
     for (const t of ['HT-009', '姚霜梅', '管理员', '浙江点线面', '首付']) expect(w.text()).toContain(t);
   });
 
-  it('#155 传发票：已批准/已付款的行有按钮（业务也有），保存只提交发票号与附件；草稿/待审批没有', async () => {
+  it('#155/#163 传发票：待审批/已批准/已付款的行有按钮（业务也有），保存只提交发票号与附件；草稿/已驳回没有', async () => {
     mockPRList.mockResolvedValue({ data: [
       makePR({ id: 5, pr_no: 'PR-OK', approval_status: 'APPROVED' }),
       makePR({ id: 6, pr_no: 'PR-WAIT', approval_status: 'PENDING' }),
-    ], total: 2 });
+      makePR({ id: 7, pr_no: 'PR-DRAFT', approval_status: 'DRAFT' }),
+      makePR({ id: 8, pr_no: 'PR-REJ', approval_status: 'REJECTED' }),
+    ], total: 4 });
     const w = mountViewAs(UserRole.BUSINESS, 42);
-    await vi.waitFor(() => expect(w.text()).toContain('PR-WAIT'));
+    await vi.waitFor(() => expect(w.text()).toContain('PR-REJ'));
     const btns = w.findAll('button').filter((b) => b.text() === '传发票');
-    expect(btns).toHaveLength(1);
+    expect(btns).toHaveLength(2); // 10-01 #163：待审批也开放
+    const targets: string[] = [];
+    for (const b of btns) { await b.trigger('click'); targets.push((w.vm as any).prInvoiceTarget?.pr_no); }
+    expect(targets.sort()).toEqual(['PR-OK', 'PR-WAIT']); // 草稿、已驳回的行没有
     await btns[0].trigger('click');
     const vm = w.vm as any;
     vm.prInvoiceForm.invoice_no = ' 26332000009 ';

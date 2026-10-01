@@ -144,11 +144,13 @@
         </el-row>
       </section-block>
 
-      <!-- 图片信息 -->
-      <section-block title="▣ 图片信息" badge="2 字段 · 截图/拖拽">
+      <!-- 图片与资料。PDF 资料：2026-09-30 #161/#162 Helen「报价里能不能插 PDF 资料，现在只能截图」，
+           老板 10-01 拍板只作为附件存档——不进打印/导出、转订单不带 -->
+      <section-block title="▣ 图片与资料" badge="3 字段 · 截图/拖拽/PDF">
         <el-row :gutter="16">
           <el-col :span="8"><el-form-item label="图片1"><file-upload v-model="form.image1" :disabled="contentDisabled" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="图片2"><file-upload v-model="form.image2" :disabled="contentDisabled" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="PDF 资料"><file-upload v-model="form.attachments" multiple :limit="10" list-type="text" accept="image/*,.pdf,.xlsx,.xls" :disabled="contentDisabled" tip="只存档，不进打印和导出" /></el-form-item></el-col>
         </el-row>
       </section-block>
 
@@ -369,7 +371,7 @@ const form = reactive<any>({
   // 新建默认值（设计稿字典默认：英国 / T/T 30天 / FOB 上海；汇率/利润率按用户反馈默认 6.5 / 10%；编辑载入会覆盖）
   currency: 'USD', exchangeRate: 6.5, tradeCountry: '英国', settlementMethod: 'T/T 30天', priceTerms: 'FOB 上海',
   salesperson: authStore.realName || '', profitRate: 10, quoteQty: '', totalRemark: '', status: '',
-  image1: '', image2: '',
+  image1: '', image2: '', attachments: '',
   items: [emptyItem()], fees: DEFAULT_FEES.map((n) => emptyFee(n)),
 });
 // 本地草稿：输入自动暂存，保存报错/误关页面可恢复；保存成功清除
@@ -746,6 +748,7 @@ async function load() {
     tradeCountry: d.trade_country ?? '', settlementMethod: d.settlement_method ?? '', priceTerms: d.price_terms ?? '',
     salesperson: d.salesperson ?? '', profitRate: d.profit_rate ?? 0, quoteQty: d.quote_qty ?? '',
     totalRemark: d.total_remark ?? '', status: d.status, image1: d.image1 ?? '', image2: d.image2 ?? '',
+    attachments: d.attachments ?? '',
     items: d.items?.length ? d.items.map((i: any) => ({
       part: i.part, itemName: i.item_name, width: i.width, color: i.color, supplier: i.supplier,
       unit: i.unit, quoteUsage: i.quote_usage, rmbPrice: i.rmb_price, lossRate: i.loss_rate, remark: i.remark,
@@ -786,6 +789,7 @@ function buildDto() {
     // 报价数量清空要发 null 才清得掉（B111）：发 undefined 后端当「不改」，重开数字还在。quotation.quote_qty 可空
     salesperson: txt(form.salesperson), profitRate: num(form.profitRate) ?? 0, quoteQty: num(form.quoteQty) ?? null,
     totalRemark: txt(form.totalRemark), image1: txt(form.image1), image2: txt(form.image2),
+    attachments: txt(form.attachments), // #161/#162：删光发空串才清得掉
     items: form.items.filter((i: any) => i.itemName).map((i: any, idx: number) => ({
       part: i.part, itemName: i.itemName, width: i.width, color: i.color, supplier: i.supplier, unit: i.unit,
       quoteUsage: num(i.quoteUsage), rmbPrice: num(i.rmbPrice), lossRate: num(i.lossRate) ?? 3, remark: i.remark, sortOrder: idx,

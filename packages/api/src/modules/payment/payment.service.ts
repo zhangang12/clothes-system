@@ -704,8 +704,11 @@ export class PaymentService {
   async attachInvoice(id: number, dto: AttachPrInvoiceDto): Promise<PaymentRequest> {
     const pr = await this.prRepo.findOne({ where: { id, deleted: 0 } });
     if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
-    if (![PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)) {
-      throw new BadRequestException('付款申请批准后才能补传发票；草稿请点「编辑」填写');
+    // 10-01 #163 qiao「货款是批准以后才能上传发票吗」→ 老板拍板待审批也开放：发票只是凭证，不动金额与状态，
+    // 审批人还能先看到票。草稿走「编辑」（表单里本来就有发票两栏）；已驳回的要改要先退回草稿，这里仍不收。
+    const allowed = [PaymentApprovalStatus.PENDING, PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID];
+    if (!allowed.includes(pr.approval_status)) {
+      throw new BadRequestException('待审批、已批准、已付款的付款申请可以补传发票；草稿请点「编辑」填写');
     }
     const patch: Partial<PaymentRequest> = {};
     if (dto.invoice_no !== undefined) patch.invoice_no = String(dto.invoice_no).trim() || (null as any);

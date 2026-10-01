@@ -506,8 +506,9 @@ describe('PaymentService', () => {
   // #155（2026-09-24 YSM）：批准后补传发票，只改发票两列
   describe('#155 补传发票', () => {
     beforeEach(() => { (mockPrRepo as any).update = jest.fn().mockResolvedValue({ affected: 1 }); mockPrRepo.save.mockClear(); });
-    it('已批准/已付款：只更新发票号与附件，不整行 save（免得盖掉同时进行的付款登记）', async () => {
-      for (const st of [PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID]) {
+    it('待审批/已批准/已付款：只更新发票号与附件，不整行 save（免得盖掉同时进行的付款登记）', async () => {
+      // 待审批：10-01 #163 qiao 老板拍板开放
+      for (const st of [PaymentApprovalStatus.PENDING, PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID]) {
         mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: st }));
         const out = await service.attachInvoice(1, { invoice_no: ' 26332000001 ', invoice_url: '/uploads/a.pdf' });
         expect((mockPrRepo as any).update).toHaveBeenLastCalledWith({ id: 1 }, { invoice_no: '26332000001', invoice_url: '/uploads/a.pdf' });
@@ -515,8 +516,8 @@ describe('PaymentService', () => {
       }
       expect(mockPrRepo.save).not.toHaveBeenCalled();
     });
-    it('草稿/待审批/已驳回 → 400；只传一个字段就只改一个；空串=清除', async () => {
-      for (const st of [PaymentApprovalStatus.DRAFT, PaymentApprovalStatus.PENDING, PaymentApprovalStatus.REJECTED]) {
+    it('草稿/已驳回 → 400；只传一个字段就只改一个；空串=清除', async () => {
+      for (const st of [PaymentApprovalStatus.DRAFT, PaymentApprovalStatus.REJECTED]) {
         mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: st }));
         await expect(service.attachInvoice(1, { invoice_no: 'X' })).rejects.toThrow(BadRequestException);
       }

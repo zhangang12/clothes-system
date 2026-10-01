@@ -61,7 +61,7 @@ export class FileService implements OnModuleInit {
           cb(null, `${uuidv4()}${ext}`);
         },
       }),
-      limits: { fileSize: UPLOAD_MAX_BYTES }, // 20MB，与前端上传前检查同一个数（@i9/types）
+      limits: { fileSize: UPLOAD_MAX_BYTES }, // 100MB（10-01 起），与前端上传前检查同一个数（@i9/types）
       fileFilter: (_req, file, cb) => {
         const allowed = [
           'image/jpeg', 'image/png', 'image/webp',

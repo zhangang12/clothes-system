@@ -73,6 +73,11 @@ export class Quotation {
   @Column({ length: 255, nullable: true })
   image2: string;
 
+  // 附件资料（2026-09-30 #161/#162 Helen：「报价里能不能插 PDF 资料，现在只能截图」）。
+  // 老板 10-01 拍板：只作为附件存档——不进打印、不进导出、转订单不带；复制报价时跟图片一样带上。
+  @Column({ type: 'text', nullable: true })
+  attachments: string;
+
   // 报价合计
   @Column({ type: 'decimal', precision: 16, scale: 2, nullable: true })
   rmb_total: number;

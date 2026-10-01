@@ -295,9 +295,10 @@
                 link type="primary" size="small"
                 @click="openMarkPaid(row)"
               >{{ row.slip_url ? '换水单' : '传水单' }}</el-button>
-              <!-- #155（2026-09-24 YSM：「付款后来发票了，咋不能传系统呢」）：批准后补传发票，只改发票号与附件 -->
+              <!-- #155（2026-09-24 YSM：「付款后来发票了，咋不能传系统呢」）：批准后补传发票，只改发票号与附件。
+                   10-01 #163 qiao：待审批也开放（老板拍板）；草稿走「编辑」，表单里本来就有发票两栏 -->
               <el-button
-                v-if="['APPROVED', 'PAID'].includes(row.approval_status) && canUploadSlip"
+                v-if="['PENDING', 'APPROVED', 'PAID'].includes(row.approval_status) && canUploadSlip"
                 link type="primary" size="small"
                 @click="openPRInvoice(row)"
               >{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>

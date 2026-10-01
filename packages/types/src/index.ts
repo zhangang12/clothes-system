@@ -861,9 +861,10 @@ export function findSplitDupConflicts(rows: SplitDupRow[]): SplitDupConflict[] {
 
 // ===== 上传文件大小上限（2026-09-30 #164 Helen：「订单管理里不能上传PDF附件」）=====
 // 真因是 PDF 超过上限被拒（生产 9-30 订单 134 连续 4 次 413），页面只弹「网络错误 / 上传失败」，看不出是文件太大。
-// 后端 multer、后台与门户的上传前检查共用这一个数；nginx client_max_body_size 放到 25M 是给表单包头留余量，
-// 要调上限得三处一起改（这里、infra/nginx.conf、服务器 /etc/nginx/conf.d/i9.conf）。
-export const UPLOAD_MAX_MB = 20;
+// 后端 multer、后台与门户的上传前检查共用这一个数；nginx client_max_body_size 比它大 10M 给表单包头留余量，
+// 要调上限得三处一起改（这里、infra/nginx.conf、服务器 /etc/nginx/conf.d/i9.conf——发版脚本不覆盖 nginx 配置）。
+// 10-01 老板拍板从 20MB 提到 100MB（Helen 的客户 PDF 超过 25MB）；前端上传超时同步放到 10 分钟。
+export const UPLOAD_MAX_MB = 100;
 export const UPLOAD_MAX_BYTES = UPLOAD_MAX_MB * 1024 * 1024;
 /** 超限提示：说清哪个文件、多大、上限多少、怎么办（上传前就拦，不发请求） */
 export function uploadOversizeMsg(name: string | undefined, size: number): string {

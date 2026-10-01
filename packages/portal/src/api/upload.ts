@@ -10,8 +10,8 @@ export interface UploadResult {
   mimeType: string;
 }
 
-/** 上传单独给 120 秒超时：与后台同口径（B089）。全局 15 秒对 20MB 的发票 PDF 走慢上行必失败，服务端却可能已落盘 */
-export const UPLOAD_TIMEOUT_MS = 120_000;
+/** 上传单独给 10 分钟超时：与后台同口径（B089；10-01 上限提到 100MB）。全局 15 秒对大 PDF 走慢上行必失败，服务端却可能已落盘 */
+export const UPLOAD_TIMEOUT_MS = 600_000;
 
 export const uploadApi = {
   // 复用后端 /api/v1/uploads 端点（供应商 JWT 通过 JwtAuthGuard）

@@ -49,6 +49,8 @@ export class CreateQuoteDto {
   @ApiPropertyOptional() @IsOptional() @Type(() => Number) @IsInt() @Min(0) quoteQty?: number;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(255) image1?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(255) image2?: string;
+  // #161/#162 附件资料（逗号分隔多份 URL，只存档）；空串 = 清空
+  @ApiPropertyOptional({ description: '附件资料 URL，逗号分隔多份（只存档）' }) @IsOptional() @IsString() @MaxLength(3000) attachments?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() totalRemark?: string;
 
   @ApiPropertyOptional({ type: [CreateQuoteItemDto] })

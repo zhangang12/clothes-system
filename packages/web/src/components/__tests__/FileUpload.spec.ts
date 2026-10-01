@@ -141,7 +141,7 @@ describe('FileUpload 附件列表重建与粘贴（B140 / B141）', () => {
 
 /**
  * #164（2026-09-30 Helen：「订单管理里不能上传PDF附件」）。
- * ① 真因是 PDF 超过 20MB 被拒，页面只说「上传失败」；② 订单附件是 picture-card，传上去的 Excel/PDF 画成一张破图。
+ * ① 真因是 PDF 超过当时 20MB 的上限被拒（10-01 提到 100MB），页面只说「上传失败」；② 订单附件是 picture-card，传上去的 Excel/PDF 画成一张破图。
  */
 const XLSX = '/api/v1/uploads/file?p=misc%2F2026%2F09%2F042ac095.xlsx';
 const PNG = '/api/v1/uploads/file?p=misc%2F2026%2F09%2Fc.png';
@@ -175,17 +175,17 @@ describe('FileUpload 非图片缩略图与大小上限（#164）', () => {
     expect(w.emitted('update:modelValue')?.at(-1)).toEqual([PNG]);
   });
 
-  it('超过 20MB：不发请求，提示里写清文件名、大小和上限', async () => {
+  it('超过上限（100MB）：不发请求，提示里写清文件名、大小和上限', async () => {
     mountFU({ modelValue: '', multiple: true, listType: 'picture-card', accept: '*' });
     await flushPromises();
-    pasteFile(bigFile('大货纸板.pdf', 31.6));
+    pasteFile(bigFile('大货纸板.pdf', 131.6));
     await flushPromises();
     expect(mockPost).not.toHaveBeenCalled();
     expect(mockToast).toHaveBeenCalledTimes(1);
     const msg = mockToast.mock.calls[0][0];
     expect(msg).toContain('大货纸板.pdf');
-    expect(msg).toContain('31.6 MB');
-    expect(msg).toContain('20 MB');
+    expect(msg).toContain('131.6 MB');
+    expect(msg).toContain('100 MB');
   });
 
   it('服务器回 413：提示「文件超过上限」，不是「上传失败」', async () => {
@@ -200,6 +200,6 @@ describe('FileUpload 非图片缩略图与大小上限（#164）', () => {
 
   it('上传框下方写明单个文件上限', async () => {
     const w = await mountUpload({ modelValue: '', listType: 'picture-card' });
-    expect(w.find('.fu-hint').text()).toContain('20 MB');
+    expect(w.find('.fu-hint').text()).toContain('100 MB');
   });
 });

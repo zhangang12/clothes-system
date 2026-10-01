@@ -18,7 +18,7 @@ export class UploadController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: '上传文件（图片/PDF/Excel，≤20MB），返回可直接引用的 URL' })
+  @ApiOperation({ summary: '上传文件（图片/PDF/Excel，≤100MB），返回可直接引用的 URL' })
   @UseInterceptors(FileInterceptor('file'))
   upload(@UploadedFile() file: Express.Multer.File, @Req() req: any) {
     if (!file) throw new BadRequestException('未接收到文件');

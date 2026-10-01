@@ -505,6 +505,38 @@ describe('报价机密行级安全 (H4/H6)', () => {
     });
   });
 
+  // 2026-09-30 #161/#162 Helen：「报价里能不能插 PDF 资料，现在只能截图」；10-01 老板拍板只作为附件存档
+  describe('#161/#162 报价附件资料', () => {
+    const PDF = '/api/v1/uploads/file?p=misc%2F2026%2F10%2Fspec.pdf';
+    it('新建时存下附件', async () => {
+      mockCustomerService.visibleCustomerIds.mockResolvedValue(null);
+      mockCustomerRepo.findOne.mockResolvedValue({ id: 1, name: '中间商', customer_no: 'CN001' });
+      await service.create({ middlemanId: 1, attachments: PDF, items: [] } as any, 1);
+      const saved = mockTxManager.save.mock.calls.filter((c) => c[0] === Quotation).at(-1)![1];
+      expect(saved.attachments).toBe(PDF);
+    });
+    it('编辑时改附件、传空串清空；不传不动', async () => {
+      mockCustomerService.visibleCustomerIds.mockResolvedValue(null);
+      const quote: any = { id: 8, customer_id: 1, attachments: PDF, status: QuoteStatus.DRAFT, deleted: 0 };
+      mockQuoteRepo.findOne.mockResolvedValue(quote);
+      await service.update(8, { styleNo: 'X' } as any, { id: 1, role: 'ADMIN' });
+      expect(quote.attachments).toBe(PDF);
+      await service.update(8, { attachments: `${PDF},/api/v1/uploads/file?p=b.pdf` } as any, { id: 1, role: 'ADMIN' });
+      expect(quote.attachments).toBe(`${PDF},/api/v1/uploads/file?p=b.pdf`);
+      await service.update(8, { attachments: '' } as any, { id: 1, role: 'ADMIN' });
+      expect(quote.attachments).toBe('');
+    });
+    it('复制报价时跟图片一样带上附件', async () => {
+      mockCustomerService.visibleCustomerIds.mockResolvedValue(null);
+      mockQuoteRepo.findOne.mockResolvedValue({ id: 61, customer_id: 1, exchange_rate: 7, profit_rate: 0, image1: 'a.png', attachments: PDF, status: QuoteStatus.QUOTED, deleted: 0 });
+      mockItemRepo.find.mockResolvedValue([]);
+      mockFeeRepo.find.mockResolvedValue([]);
+      await service.copy(61, 1, false, { id: 1, role: 'ADMIN' });
+      const saved = mockTxManager.save.mock.calls.filter((c) => c[0] === Quotation).at(-1)![1];
+      expect(saved).toMatchObject({ image1: 'a.png', attachments: PDF });
+    });
+  });
+
   describe('「已偏离样衣」标记（#144 EVA：从样衣直接生成的报价也报偏离）', () => {
     // 生产实况：样衣 109 里「5号尼龙反装闭口cm葫芦头」有两行（2 条 / 1 条），报价照搬也是两行。
     // 旧实现 name→单条 Map 只留最后一条，第一行 2 被拿去和 1 比，于是数量一致却标偏离。
