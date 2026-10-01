@@ -299,6 +299,23 @@ describe('PaymentListView', () => {
     await vi.waitFor(() => expect(mockPRApprove).toHaveBeenCalledWith(1));
   });
 
+  // 10-01：全额冲抵预付款、实付 0 的申请批准即已付——提示里说清楚，免得财务回头找「付款」按钮
+  it('批准后后端回「已付款」（实付为 0）：提示说明已直接转已付款；普通批准仍只说「审批通过」', async () => {
+    mockPRList.mockResolvedValue({ data: [makePR({ approval_status: 'PENDING' })], total: 1 });
+    const wrapper = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
+    const approveBtn = () => wrapper.findAll('button').find((b) => b.text() === '批准')!;
+
+    mockPRApprove.mockResolvedValueOnce({ code: 0, data: { id: 1, approval_status: 'PAID' } });
+    await approveBtn().trigger('click');
+    await vi.waitFor(() => expect(ElMessageMock.success).toHaveBeenCalledWith(expect.stringContaining('已直接转为「已付款」')));
+
+    ElMessageMock.success.mockClear();
+    mockPRApprove.mockResolvedValueOnce({ code: 0, data: { id: 1, approval_status: 'APPROVED' } });
+    await approveBtn().trigger('click');
+    await vi.waitFor(() => expect(ElMessageMock.success).toHaveBeenCalledWith('审批通过'));
+  });
+
   it('#159 业务在待审批的申请上仍然看不到「批准」「驳回」', async () => {
     mockPRList.mockResolvedValue({ data: [makePR({ approval_status: 'PENDING' })], total: 1 });
     const wrapper = mountView(UserRole.BUSINESS);

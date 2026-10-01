@@ -520,13 +520,26 @@ export class PaymentService {
         throw new BadRequestException('只有待审批状态才可审批');
       }
 
-      pr.approval_status = PaymentApprovalStatus.APPROVED;
+      // 10-01 老板拍板：全额冲抵预付款、实付为 0 的申请，批准即「已付」。
+      // 付款登记要求本次金额 > 0（addPaymentRecord），实付 0 的单原本会永远停在「已批准」，关联对账单也变不成「已付」，
+      // 结算单就一直不把这笔货款算进成本。#160 qiao 问「预付款怎么转货款」正是要走这条路。没有钱出去，不补付款流水。
+      const payable = pr.actual_pay != null ? +pr.actual_pay : +pr.amount - +(pr.prepay_offset ?? 0);
+      const nothingToPay = payable <= 0.005;
+      pr.approval_status = nothingToPay ? PaymentApprovalStatus.PAID : PaymentApprovalStatus.APPROVED;
       pr.approved_by = userId;
       pr.approved_at = new Date();
+      if (nothingToPay) {
+        pr.paid_by = userId;
+        pr.paid_total = 0;
+      }
       await manager.save(PaymentRequest, pr);
 
       if (+pr.prepay_offset > 0) {
         await this._deductPrepay(manager, pr.factory_id, +pr.prepay_offset);
+      }
+      // 与付清时同一条联动：对账单 CONFIRMED→PAID（状态漂移则整笔回滚，批准也不生效）、已确认结算单标待重算
+      if (nothingToPay && pr.reconcile_id) {
+        await this._syncReconcilePaid(manager, pr.reconcile_id);
       }
 
       return pr;

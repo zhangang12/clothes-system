@@ -914,8 +914,10 @@ async function doApprove(row: any) {
   if (busyKey.value) return;
   busyKey.value = `approve:${row.id}`;
   try {
-    await paymentRequestApi.approve(row.id);
-    ElMessage.success('审批通过');
+    const res: any = await paymentRequestApi.approve(row.id);
+    // 10-01：全额冲抵预付款、实付 0 的申请批准即已付，说一声，免得找不到「付款」按钮
+    const st = (res?.data ?? res)?.approval_status;
+    ElMessage.success(st === 'PAID' ? '审批通过；实付为 0（全额冲抵预付款），已直接转为「已付款」' : '审批通过');
     loadPR();
   } finally { busyKey.value = null; }
 }

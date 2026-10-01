@@ -421,6 +421,56 @@ describe('PaymentService', () => {
     expect(prepaymentSaveCalls[0][1]).toMatchObject({ balance: 200, used_amount: 300 });
   });
 
+  // 10-01 老板拍板：全额冲抵预付款、实付为 0 → 批准即已付（原来停在「已批准」，付款登记要求金额 > 0，永远付不清）
+  describe('实付为 0 的付款申请批准即已付', () => {
+    const mgr = (pr: any, prepays: any[] = []) => ({
+      findOne: jest.fn().mockResolvedValue(pr),
+      find: jest.fn().mockResolvedValue(prepays),
+      save: jest.fn().mockImplementation((_: any, v: any) => Promise.resolve(v)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      query: jest.fn().mockResolvedValue([]),
+    });
+
+    it('全额冲抵：直接已付，已付 0、记付款人，预付余额照扣，关联对账单一起转已付', async () => {
+      const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 1645.41, prepay_offset: 1645.41, actual_pay: 0, reconcile_id: 77 });
+      const m = mgr(pr, [makePrepayment({ balance: 2000, used_amount: 0 })]);
+      mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
+      const out = await service.approvePaymentRequest(1, 9);
+      expect(out.approval_status).toBe(PaymentApprovalStatus.PAID);
+      expect(out).toMatchObject({ approved_by: 9, paid_by: 9, paid_total: 0 });
+      expect(m.save.mock.calls.find((c: any[]) => c[0] === Prepayment)![1]).toMatchObject({ balance: 354.59, used_amount: 1645.41 });
+      expect(m.update).toHaveBeenCalledWith(Reconciliation,
+        expect.objectContaining({ id: 77, status: ReconciliationStatus.CONFIRMED }),
+        expect.objectContaining({ status: ReconciliationStatus.PAID }));
+    });
+
+    it('对账单状态已漂移（不是已确认）→ 整笔报错回滚，不会出现「申请已付、对账单没付」', async () => {
+      const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 500, prepay_offset: 500, actual_pay: 0, reconcile_id: 78 });
+      const m = mgr(pr, [makePrepayment({ balance: 500, used_amount: 0 })]);
+      m.update.mockResolvedValue({ affected: 0 });
+      mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
+      await expect(service.approvePaymentRequest(1, 9)).rejects.toThrow(BadRequestException);
+    });
+
+    it('老数据 actual_pay 为空：按 申请金额 − 冲抵 判断', async () => {
+      const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 300, prepay_offset: 300, actual_pay: null, reconcile_id: undefined });
+      const m = mgr(pr, [makePrepayment({ balance: 300, used_amount: 0 })]);
+      mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
+      expect((await service.approvePaymentRequest(1, 9)).approval_status).toBe(PaymentApprovalStatus.PAID);
+      expect(m.update).not.toHaveBeenCalled(); // 无对账单（非合同）不碰对账单
+    });
+
+    it('部分冲抵（还有钱要付）：照旧只到已批准，不碰对账单、不记付款人', async () => {
+      const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 8450, prepay_offset: 10, actual_pay: 8440, reconcile_id: 79 });
+      const m = mgr(pr, [makePrepayment({ balance: 10, used_amount: 0 })]);
+      mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
+      const out: any = await service.approvePaymentRequest(1, 9);
+      expect(out.approval_status).toBe(PaymentApprovalStatus.APPROVED);
+      expect(out.paid_by).toBeUndefined();
+      expect(m.update).not.toHaveBeenCalled();
+    });
+  });
+
   // UT-PAY-09: rejectPaymentRequest transitions PENDING → REJECTED
   it('UT-PAY-09 rejectPaymentRequest transitions PENDING→REJECTED with reason', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING });
