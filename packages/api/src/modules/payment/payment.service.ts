@@ -830,7 +830,11 @@ export class PaymentService {
     });
   }
 
-  async approvePaymentRequest(id: number, userId: number): Promise<PaymentRequest> {
+  /**
+   * @param prepayOffset #160（2026-10-07 老板拍板 A）：财务批准时定冲抵预付多少，覆盖建单时填的；
+   *   不传 = 沿用建单时的。门户自动建的申请建单时都是 0，只能在这一步冲。
+   */
+  async approvePaymentRequest(id: number, userId: number, prepayOffset?: number): Promise<PaymentRequest> {
     return this.dataSource.transaction(async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
         where: { id, deleted: 0 },
@@ -840,10 +844,20 @@ export class PaymentService {
       // #157：已批准/已付款的单上有批准后追加的行 → 只审这些行，已批准的部分不动
       if ([PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)
         && Number(pr.pending_line_count ?? 0) > 0) {
+        if (prepayOffset !== undefined) {
+          throw new BadRequestException('这张申请已批准过，追加的行批准时不改冲抵；要用预付抵扣，请在「付款」里点「用预付冲抵」');
+        }
         return this._approveAppendedLines(manager, pr, userId);
       }
       if (pr.approval_status !== PaymentApprovalStatus.PENDING) {
         throw new BadRequestException('只有待审批状态才可审批');
+      }
+      if (prepayOffset !== undefined) {
+        const offset = r4(Number(prepayOffset));
+        // 首次审批前一分钱都没扣过（冲抵在批准这一步才扣），所以可以整笔改；单头金额此时就是全部明细合计
+        await this._assertPrepayOffset(pr.factory_id, +pr.amount, offset, manager);
+        pr.prepay_offset = offset;
+        pr.actual_pay = r4(+pr.amount - offset);
       }
 
       // 10-01 老板拍板：全额冲抵预付款、实付为 0 的申请，批准即「已付」。
@@ -871,6 +885,46 @@ export class PaymentService {
       if (nothingToPay) await this._syncPaidReconciles(manager, pr);
 
       return pr;
+    });
+  }
+
+  /**
+   * #160 用预付冲抵（2026-10-07 老板拍板 A）：已批准、还没付清的申请，从该厂预付余额里抵掉一部分或全部未付。
+   * 批准时已经能定冲抵（approvePaymentRequest），这里管的是此前已经批准、当时没冲的单（上线时生产就有 3 张）。
+   * 冲抵累加到 prepay_offset、应付（actual_pay）同额减少；不记付款流水（没有钱出去）。
+   * 抵完已付 ≥ 应付即转「已付款」，与付款登记付清时同一条联动：对账单转已付、结算标重算。
+   */
+  async offsetWithPrepay(id: number, amount: number, userId: number) {
+    const amt = r4(Number(amount));
+    if (!(amt > 0)) throw new BadRequestException('冲抵金额须大于 0');
+    const w = (v: number) => Math.round(v * 10000); // 与 _assertPrepayOffset 同口径，按万分位整数比
+    return this.dataSource.transaction(async (manager) => {
+      const pr = await this._lockPr(manager, id);
+      if (pr.approval_status !== PaymentApprovalStatus.APPROVED) {
+        throw new BadRequestException(pr.approval_status === PaymentApprovalStatus.PAID
+          ? '这张申请已付清，不用再冲抵'
+          : '只有已批准、还没付清的申请才能用预付冲抵（待审批的请在批准时填冲抵）');
+      }
+      const payable = pr.actual_pay != null ? +pr.actual_pay : +pr.amount - +(pr.prepay_offset ?? 0);
+      const paidTotal = +(pr.paid_total ?? 0);
+      const unpaid = r4(payable - paidTotal);
+      if (w(amt) > w(unpaid)) {
+        throw new BadRequestException(`冲抵 ${amt.toFixed(2)} 超过未付余额 ${unpaid.toFixed(2)}`);
+      }
+      const available = await this.getAvailablePrepayBalance(pr.factory_id, manager);
+      if (w(amt) > w(available)) {
+        throw new BadRequestException(`冲抵 ${amt.toFixed(2)} 超过该厂可用预付余额 ${available.toFixed(2)}`);
+      }
+      await this._deductPrepay(manager, pr.factory_id, amt);
+      pr.prepay_offset = r4(+(pr.prepay_offset ?? 0) + amt);
+      pr.actual_pay = r4(payable - amt);
+      if (pr.actual_pay - paidTotal <= 0.01) {
+        pr.approval_status = PaymentApprovalStatus.PAID;
+        pr.paid_by = userId;
+        await this._syncPaidReconciles(manager, pr);
+      }
+      const saved = await manager.save(PaymentRequest, pr);
+      return { request: saved, offset: amt, balance: r4(+saved.actual_pay - paidTotal) };
     });
   }
 

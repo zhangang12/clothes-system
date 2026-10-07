@@ -25,8 +25,12 @@ export const paymentRequestApi = {
     http.patch(`/payments/requests/${id}`, dto),
   submit: (id: number) =>
     http.patch<unknown, any>(`/payments/requests/${id}/submit`),
-  approve: (id: number) =>
-    http.patch<unknown, any>(`/payments/requests/${id}/approve`),
+  // #160：dto.prepay_offset = 财务批准时定的冲抵（不传沿用建单时填的）
+  approve: (id: number, dto?: { prepay_offset?: number }) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/approve`, dto),
+  // #160：已批准未付清的申请用该厂预付余额冲抵（不记付款流水，抵完即已付）
+  offsetPrepay: (id: number, amount: number) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/prepay-offset`, { amount }),
   reject: (id: number, reason: string) =>
     http.patch<unknown, any>(`/payments/requests/${id}/reject`, { reason }),
   // 分批付款（设计稿 06 v1.1：多次付款累计已付/未付，余额=0 转已付清）

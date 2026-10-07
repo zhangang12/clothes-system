@@ -17,6 +17,7 @@ import { AttachPrepayStatementDto } from './dto/attach-prepay-statement.dto';
 import { AttachPrInvoiceDto } from './dto/attach-pr-invoice.dto';
 import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
 import { MarkPaidDto } from './dto/mark-paid.dto';
+import { ApprovePaymentRequestDto, PrepayOffsetDto } from './dto/prepay-offset.dto';
 import { QueryPaymentRequestDto } from './dto/query-payment-request.dto';
 import { QueryFactoryStatementDto } from './dto/query-factory-statement.dto';
 
@@ -120,8 +121,16 @@ export class PaymentController {
   @Patch('requests/:id/approve')
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
   @ApiOperation({ summary: '审批通过（PENDING→APPROVED）+ 冲抵预付款；已批准的单上有追加行时只审这些行' })
-  approvePaymentRequest(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
-    return this.service.approvePaymentRequest(id, req.user.id);
+  approvePaymentRequest(@Param('id', ParseIntPipe) id: number, @Body() dto: ApprovePaymentRequestDto, @Request() req: any) {
+    return this.service.approvePaymentRequest(id, req.user.id, dto?.prepay_offset);
+  }
+
+  // #160：已批准、未付清的申请用该厂预付余额冲抵（不记付款流水；抵完即已付）
+  @Patch('requests/:id/prepay-offset')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  @ApiOperation({ summary: '已批准未付清的付款申请用预付冲抵（#160）' })
+  offsetWithPrepay(@Param('id', ParseIntPipe) id: number, @Body() dto: PrepayOffsetDto, @Request() req: any) {
+    return this.service.offsetWithPrepay(id, dto.amount, req.user.id);
   }
 
   @Patch('requests/:id/reject')

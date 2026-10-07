@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <RuleHint>付款<b>支持分批</b>,多次付款自动累计已付/未付,余额=0 整单转已付清;<b>付款须上传银行水单(必填)</b>,业务/船务可先给已批准的申请「传水单」,财务确认付款时自动带入;无合同付款须填收款银行/账号/相关款号;预付款可在付款申请时冲抵。</RuleHint>
+    <RuleHint>付款<b>支持分批</b>,多次付款自动累计已付/未付,余额=0 整单转已付清;<b>付款须上传银行水单(必填)</b>,业务/船务可先给已批准的申请「传水单」,财务确认付款时自动带入;无合同付款须填收款银行/账号/相关款号;预付款可在建付款申请或批准时冲抵，已批准未付清的可在「付款」里用预付冲抵。</RuleHint>
     <div class="page-toolbar">
       <span class="toolbar-tip">按工厂一次拉齐该公司往来账：付款申请 + 实付记录 + 预付款 + 对账单</span>
       <el-button type="primary" plain :icon="Download" @click="openStatement">导出工厂账单</el-button>
@@ -556,6 +556,50 @@
     </el-dialog>
 
     <!-- 驳回弹窗 -->
+    <!-- #160（2026-10-07 老板拍板 A）：首次批准时定冲抵预付多少。工厂有预付余额（或建单时填了冲抵）才弹，没有就照旧点一下即批 -->
+    <el-dialog v-model="approveVisible" :title="`批准付款申请 ${approveTarget?.pr_no ?? ''}`" width="480px" append-to-body>
+      <el-descriptions :column="1" border size="small" style="margin-bottom:12px">
+        <el-descriptions-item label="工厂">{{ approveTarget?.factory_name || ('工厂#' + approveTarget?.factory_id) }}</el-descriptions-item>
+        <el-descriptions-item label="申请金额">{{ money(approveTarget?.amount) }}</el-descriptions-item>
+        <el-descriptions-item label="可用预付余额">{{ approveBalance.toFixed(2) }}</el-descriptions-item>
+      </el-descriptions>
+      <el-form label-width="96px">
+        <el-form-item label="冲抵预付">
+          <el-input-number v-model="approveOffset" :min="0" :max="approveMaxOffset" :precision="2" :controls="false" style="width:200px" />
+          <el-button link type="primary" style="margin-left:8px" @click="approveOffset = approveMaxOffset">一键冲抵</el-button>
+        </el-form-item>
+        <el-form-item label="批准后应付"><b>{{ approvePayable.toFixed(2) }}</b></el-form-item>
+      </el-form>
+      <el-alert v-if="approveOffsetTrimmed" type="warning" show-icon :closable="false" style="margin-bottom:8px"
+        :title="`建单时填的冲抵 ${money(approveTarget?.prepay_offset)} 超过现在可冲的金额，已改为 ${approveMaxOffset.toFixed(2)}`" />
+      <el-alert v-if="approvePayable <= 0.005" type="info" show-icon :closable="false"
+        title="实付为 0：批准后直接转为「已付款」，关联对账单一起转已付" />
+      <template #footer>
+        <el-button @click="approveVisible = false">取消</el-button>
+        <el-button type="primary" :loading="!!busyKey" @click="confirmApprove">确认批准</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- #160：已批准、未付清的申请用预付冲抵（不记付款流水，从这家工厂最早的一笔预付开始扣） -->
+    <el-dialog v-model="offsetVisible" :title="`用预付冲抵 ${payTarget?.pr_no ?? ''}`" width="440px" append-to-body>
+      <el-descriptions :column="1" border size="small" style="margin-bottom:12px">
+        <el-descriptions-item label="未付余额">{{ payTarget ? prBalance(payTarget).toFixed(2) : '—' }}</el-descriptions-item>
+        <el-descriptions-item label="可用预付余额">{{ payPrepayBalance.toFixed(2) }}</el-descriptions-item>
+      </el-descriptions>
+      <el-form label-width="96px">
+        <el-form-item label="冲抵金额" required>
+          <el-input-number v-model="offsetAmount" :min="0.01" :max="offsetMax" :precision="2" :controls="false" style="width:200px" />
+        </el-form-item>
+      </el-form>
+      <el-alert v-if="payTarget && +(offsetAmount ?? 0) >= prBalance(payTarget) - 0.005" type="info" show-icon :closable="false"
+        title="冲抵后付清：整单转「已付款」，关联对账单一起转已付" />
+      <div class="small-tip">冲抵不记付款流水，从这家工厂最早的一笔预付开始扣。</div>
+      <template #footer>
+        <el-button @click="offsetVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="doOffset">确认冲抵</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="rejectVisible" :title="rejectTitle" width="400px">
       <el-input v-model="rejectReason" type="textarea" :rows="3" placeholder="请填写驳回原因" />
       <template #footer>
@@ -581,6 +625,11 @@
           <el-table-column prop="remark" label="备注" min-width="90" />
         </el-table>
       </template>
+      <!-- #160（2026-10-07 老板拍板 A）：这家工厂还有预付余额时，财务可以直接用预付抵掉未付 -->
+      <div v-if="payMode && payPrepayBalance > 0.005 && payTarget && prBalance(payTarget) > 0.005" class="prepay-offset-hint">
+        该厂可用预付余额 <b>{{ payPrepayBalance.toFixed(2) }}</b>
+        <el-button link type="primary" @click="openOffset">用预付冲抵</el-button>
+      </div>
       <el-form v-if="payMode" label-width="96px">
         <el-form-item label="付款方式" required>
           <el-radio-group v-model="payForm.pay_method">
@@ -1100,18 +1149,63 @@ async function doSubmit(row: any) {
   } finally { busyKey.value = null; }
 }
 
+// #160（2026-10-07 老板拍板 A）：首次批准（待审批）前先看这家工厂的预付余额，
+// 有余额或建单时填了冲抵就弹窗让财务定冲抵多少；都没有就照旧点一下即批。追加行的审批不冲抵，直接批
+const approveVisible = ref(false);
+const approveTarget = ref<any>(null);
+const approveBalance = ref(0);
+const approveOffset = ref<number | undefined>(0);
+const approveOffsetTrimmed = ref(false);
+const approveMaxOffset = computed(() =>
+  +Math.max(0, Math.min(approveBalance.value, +(approveTarget.value?.amount ?? 0) || 0)).toFixed(2));
+const approvePayable = computed(() =>
+  +((+(approveTarget.value?.amount ?? 0) || 0) - (+(approveOffset.value ?? 0) || 0)).toFixed(2));
+
 async function doApprove(row: any) {
   if (busyKey.value) return;
+  if (row.approval_status === 'PENDING') {
+    busyKey.value = `approve:${row.id}`;
+    let bal = 0;
+    try {
+      const res: any = await prepaymentApi.getBalance(row.factory_id);
+      bal = +(res?.data ?? res ?? 0) || 0;
+    } catch { busyKey.value = null; return; } // 拦截器已提示；余额都拿不到就先别批
+    busyKey.value = null;
+    const preset = +(row.prepay_offset ?? 0) || 0;
+    if (bal > 0.005 || preset > 0.005) {
+      approveTarget.value = row;
+      approveBalance.value = bal;
+      const max = approveMaxOffset.value;
+      approveOffset.value = +Math.min(preset, max).toFixed(2);
+      approveOffsetTrimmed.value = preset > max + 0.005;
+      approveVisible.value = true;
+      return;
+    }
+  }
+  await runApprove(row);
+}
+async function confirmApprove() {
+  const off = +(+(approveOffset.value ?? 0) || 0).toFixed(2);
+  if (off > approveMaxOffset.value + 0.005) {
+    ElMessage.warning(`冲抵不能超过 ${approveMaxOffset.value.toFixed(2)}（可用预付余额与申请金额取小）`);
+    return;
+  }
+  if (await runApprove(approveTarget.value, { prepay_offset: off })) approveVisible.value = false;
+}
+async function runApprove(row: any, dto?: { prepay_offset: number }): Promise<boolean> {
+  if (busyKey.value) return false;
   busyKey.value = `approve:${row.id}`;
   try {
-    const res: any = await paymentRequestApi.approve(row.id);
+    const res: any = dto ? await paymentRequestApi.approve(row.id, dto) : await paymentRequestApi.approve(row.id);
     // 10-01：全额冲抵预付款、实付 0 的申请批准即已付，说一声，免得找不到「付款」按钮
     const d = res?.data ?? res;
     const st = d?.approval_status;
     if (d?.approved_line_count) ElMessage.success(`已批准追加的 ${d.approved_line_count} 行，计入应付`);
     else ElMessage.success(st === 'PAID' ? '审批通过；实付为 0（全额冲抵预付款），已直接转为「已付款」' : '审批通过');
     loadPR();
-  } finally { busyKey.value = null; }
+    return true;
+  } catch { return false; } // 失败原因拦截器已提示
+  finally { busyKey.value = null; }
 }
 
 const rejectVisible = ref(false);
@@ -1161,8 +1255,49 @@ const isOverdue = (row: any) => {
   return /^\d{4}-\d{2}-\d{2}$/.test(due) && due < todayStr();
 };
 const payMethodLabel = (m: string) => ({ BANK: '银行转账', ACCEPTANCE: '承兑汇票', OTHER: '其他' } as any)[m] ?? m;
+// #160：付款弹窗里显示该厂预付余额（只给能付款的财务/管理员、已批准的单）；请求序号防连点两张单时余额串号（同 B108）
+const payPrepayBalance = ref(0);
+let payBalanceSeq = 0;
+async function loadPayPrepayBalance(row: any) {
+  const mine = ++payBalanceSeq;
+  payPrepayBalance.value = 0;
+  if (!canEdit.value || row?.approval_status !== 'APPROVED' || !row?.factory_id) return;
+  try {
+    const res: any = await prepaymentApi.getBalance(row.factory_id);
+    if (mine === payBalanceSeq) payPrepayBalance.value = +(res?.data ?? res ?? 0) || 0;
+  } catch { if (mine === payBalanceSeq) payPrepayBalance.value = 0; }
+}
+const offsetVisible = ref(false);
+const offsetAmount = ref<number | undefined>(undefined);
+const offsetMax = computed(() =>
+  payTarget.value ? +Math.max(0, Math.min(payPrepayBalance.value, prBalance(payTarget.value))).toFixed(2) : 0);
+function openOffset() {
+  offsetAmount.value = offsetMax.value || undefined;
+  offsetVisible.value = true;
+}
+async function doOffset() {
+  const amt = +(+(offsetAmount.value ?? 0) || 0).toFixed(2);
+  if (!(amt > 0)) { ElMessage.warning('请填写冲抵金额'); return; }
+  if (amt > offsetMax.value + 0.005) {
+    ElMessage.warning(`冲抵不能超过 ${offsetMax.value.toFixed(2)}（未付余额与可用预付余额取小）`);
+    return;
+  }
+  saving.value = true;
+  try {
+    const res: any = await paymentRequestApi.offsetPrepay(payTarget.value.id, amt);
+    const d = res?.data ?? res;
+    ElMessage.success(d?.request?.approval_status === 'PAID'
+      ? `已用预付冲抵 ${amt.toFixed(2)}，整单转「已付款」`
+      : `已用预付冲抵 ${amt.toFixed(2)}，剩余未付 ${(+(d?.balance ?? 0)).toFixed(2)}`);
+    offsetVisible.value = false;
+    markPaidVisible.value = false;
+    loadPR();
+  } catch (e: any) { errToast(e?.response?.data?.msg ?? '冲抵失败'); }
+  finally { saving.value = false; }
+}
 async function openMarkPaid(row: any) {
   payTarget.value = row;
+  loadPayPrepayBalance(row);
   slipUrl.value = row.slip_url ?? ''; // 申请上已挂的水单（业务先传的）带入，财务确认付款不用再传一遍
 
   Object.assign(payForm, { pay_method: 'BANK', pay_date: todayStr(), amount: prBalance(row) > 0 ? prBalance(row) : undefined, remark: '' });
@@ -1598,6 +1733,10 @@ function clearReconcileFilter() {
 .table-toolbar { display: flex; justify-content: space-between; align-items: center; margin: 12px 0 8px; }
 .balance-info { font-size: 14px; color: #606266; }
 .balance-num { color: #409eff; font-size: 16px; }
+/* #160 预付冲抵 */
+.prepay-offset-hint { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; padding: 6px 10px; border-radius: 4px; background: var(--el-color-primary-light-9); font-size: 13px; }
+.prepay-offset-hint b { font-variant-numeric: tabular-nums; }
+.small-tip { margin-top: 8px; font-size: 12px; color: var(--el-text-color-secondary); }
 .text-danger { color: #f56c6c; }
 .pagination { margin-top: 16px; display: flex; justify-content: flex-end; }
 .slip-uploader { width: 100%; outline: none; }

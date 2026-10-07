@@ -41,6 +41,8 @@ const mockPRWithdrawLine = vi.fn().mockResolvedValue({});
 const mockPRAttachLineInvoice = vi.fn().mockResolvedValue({ data: {} });
 const mockPRClose = vi.fn().mockResolvedValue({ data: {} });
 const mockPRPayableRecs = vi.fn().mockResolvedValue({ data: [] });
+// 2026-10 #160 已批准未付清的用预付冲抵
+const mockPROffsetPrepay = vi.fn();
 
 vi.mock('@/api/payment', () => ({
   prepaymentApi: {
@@ -69,6 +71,7 @@ vi.mock('@/api/payment', () => ({
     attachLineInvoice: (...a: any[]) => mockPRAttachLineInvoice(...a),
     close: (...a: any[]) => mockPRClose(...a),
     payableReconciliations: (...a: any[]) => mockPRPayableRecs(...a),
+    offsetPrepay: (...a: any[]) => mockPROffsetPrepay(...a),
   },
 }));
 
@@ -1028,5 +1031,191 @@ describe('#135 预付挂多张合同 / 合同付款挑多张对账单', () => {
     await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
     await (w.vm as any).openEditPR(makePR({ id: 21, type: 'CONTRACT', reconcile_id: null, approval_status: 'DRAFT', factory_id: 5 }));
     expect((w.vm as any).prForm.recLines.map((l: any) => [l.reconcile_id, l.amount])).toEqual([[7, 1645.41], [9, 5300]]);
+  });
+});
+
+// ── 2026-10 #160 qiao「预付款发票上传后可以更改为货款吧」（老板 10-07 拍板 A：批准时冲抵）──────
+describe('#160 批准时冲抵预付 / 已批准的用预付冲抵', () => {
+  beforeEach(() => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPrepayGetBalance.mockReset().mockResolvedValue(0);
+    [mockPRApprove, mockPROffsetPrepay, mockPRGetRecords].forEach((m) => m.mockReset());
+    mockPRGetRecords.mockResolvedValue({ data: [] });
+    ElMessageMock.success.mockClear(); ElMessageMock.warning.mockClear();
+  });
+  const btn = (w: any, text: string) => w.findAll('button').filter((b: any) => b.text() === text);
+  const pending = (over: Record<string, unknown> = {}) => makePR({ approval_status: 'PENDING', amount: '3000.00', actual_pay: '3000.00', factory_name: '上海携新', ...over });
+
+  it('工厂没有预付余额、建单也没填冲抵：照旧点一下即批（不弹窗、不带冲抵）', async () => {
+    mockPRList.mockResolvedValue({ data: [pending()], total: 1 });
+    mockPRApprove.mockResolvedValue({ data: { approval_status: 'APPROVED' } });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await btn(w, '批准')[0].trigger('click');
+    await vi.waitFor(() => expect(mockPRApprove).toHaveBeenCalled());
+    expect(mockPrepayGetBalance).toHaveBeenCalledWith(10);
+    expect(mockPRApprove.mock.calls[0]).toEqual([1]);
+    expect((w.vm as any).approveVisible).toBe(false);
+  });
+
+  it('工厂有预付余额：弹窗显示余额，一键冲抵按「余额与申请金额取小」，全额冲抵提示批准即已付，确认时带上冲抵', async () => {
+    mockPRList.mockResolvedValue({ data: [pending()], total: 1 });
+    mockPrepayGetBalance.mockResolvedValue({ data: 19000 });
+    mockPRApprove.mockResolvedValue({ data: { approval_status: 'PAID' } });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await btn(w, '批准')[0].trigger('click');
+    await vi.waitFor(() => expect(w.text()).toContain('批准付款申请 PR-2024-001'));
+    expect(mockPRApprove).not.toHaveBeenCalled();
+    expect(w.text()).toContain('上海携新');
+    expect(w.text()).toContain('19000.00');
+    const vm = w.vm as any;
+    expect(vm.approveOffset).toBe(0);
+    expect(w.text()).not.toContain('实付为 0');
+    await btn(w, '一键冲抵')[0].trigger('click');
+    expect(vm.approveOffset).toBe(3000);
+    expect(w.text()).toContain('实付为 0');
+    await btn(w, '确认批准')[0].trigger('click');
+    await vi.waitFor(() => expect(mockPRApprove).toHaveBeenCalledWith(1, { prepay_offset: 3000 }));
+    await vi.waitFor(() => expect(vm.approveVisible).toBe(false));
+    expect(ElMessageMock.success).toHaveBeenCalledWith(expect.stringContaining('已直接转为「已付款」'));
+  });
+
+  it('建单时填的冲抵超过现在的余额：默认按可冲上限填并提示；填超了不发请求', async () => {
+    mockPRList.mockResolvedValue({ data: [pending({ prepay_offset: '600.00', actual_pay: '2400.00' })], total: 1 });
+    mockPrepayGetBalance.mockResolvedValue({ data: 500 });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await btn(w, '批准')[0].trigger('click');
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.approveVisible).toBe(true));
+    expect(vm.approveOffset).toBe(500);
+    expect(w.text()).toContain('超过现在可冲的金额，已改为 500.00');
+    vm.approveOffset = 500.01;
+    await vm.confirmApprove();
+    expect(mockPRApprove).not.toHaveBeenCalled();
+    expect(ElMessageMock.warning).toHaveBeenCalledWith(expect.stringContaining('不能超过 500.00'));
+  });
+
+  it('建单时填了冲抵、余额也够：默认沿用建单时的冲抵，不提示改过', async () => {
+    mockPRList.mockResolvedValue({ data: [pending({ prepay_offset: '600.00', actual_pay: '2400.00' })], total: 1 });
+    mockPrepayGetBalance.mockResolvedValue({ data: 5000 });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await btn(w, '批准')[0].trigger('click');
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.approveVisible).toBe(true));
+    expect(vm.approveOffset).toBe(600);
+    expect(vm.approvePayable).toBe(2400);
+    expect(w.text()).not.toContain('超过现在可冲的金额');
+  });
+
+  it('批准失败（如余额被别的单先用了）：弹窗留着，不刷成功', async () => {
+    mockPRList.mockResolvedValue({ data: [pending()], total: 1 });
+    mockPrepayGetBalance.mockResolvedValue({ data: 1000 });
+    mockPRApprove.mockRejectedValue({ response: { data: { msg: '预付款余额不足' } } });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await btn(w, '批准')[0].trigger('click');
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.approveVisible).toBe(true));
+    vm.approveOffset = 1000;
+    await vm.confirmApprove();
+    expect(mockPRApprove).toHaveBeenCalledWith(1, { prepay_offset: 1000 });
+    expect(vm.approveVisible).toBe(true);
+    expect(ElMessageMock.success).not.toHaveBeenCalled();
+  });
+
+  it('已批准的单审追加行：不查余额、不弹窗，直接批', async () => {
+    mockPRList.mockResolvedValue({ data: [makePR({ id: 9, type: 'NO_CONTRACT', approval_status: 'APPROVED', pending_line_count: 1 })], total: 1 });
+    mockPrepayGetBalance.mockResolvedValue({ data: 9999 });
+    mockPRApprove.mockResolvedValue({ data: { approval_status: 'APPROVED', approved_line_count: 1 } });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('1 行待审批'));
+    await btn(w, '批准')[0].trigger('click');
+    await vi.waitFor(() => expect(mockPRApprove).toHaveBeenCalled());
+    expect(mockPRApprove.mock.calls[0]).toEqual([9]);
+    expect(mockPrepayGetBalance).not.toHaveBeenCalled();
+  });
+
+  it('付款弹窗：已批准未付清、工厂有预付余额 → 显示余额与「用预付冲抵」；冲抵默认取小、提交后关窗刷新', async () => {
+    const row = makePR({ id: 4, approval_status: 'APPROVED', amount: '21000.00', actual_pay: '21000.00', paid_total: '0' });
+    mockPRList.mockResolvedValue({ data: [row], total: 1 });
+    mockPrepayGetBalance.mockResolvedValue({ data: 19000 });
+    mockPROffsetPrepay.mockResolvedValue({ data: { request: { approval_status: 'APPROVED' }, offset: 19000, balance: 2000 } });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    const vm = w.vm as any;
+    await vm.openMarkPaid(row);
+    await vi.waitFor(() => expect(w.text()).toContain('该厂可用预付余额 19000.00'));
+    await btn(w, '用预付冲抵')[0].trigger('click');
+    expect(vm.offsetAmount).toBe(19000);
+    expect(w.text()).not.toContain('冲抵后付清');
+    await btn(w, '确认冲抵')[0].trigger('click');
+    await vi.waitFor(() => expect(mockPROffsetPrepay).toHaveBeenCalledWith(4, 19000));
+    await vi.waitFor(() => expect(vm.markPaidVisible).toBe(false));
+    expect(vm.offsetVisible).toBe(false);
+    expect(ElMessageMock.success).toHaveBeenCalledWith('已用预付冲抵 19000.00，剩余未付 2000.00');
+  });
+
+  it('冲抵够付清：提示整单转已付款；填超（未付与余额取小）不发请求', async () => {
+    const row = makePR({ id: 4, approval_status: 'APPROVED', amount: '3000.00', actual_pay: '3000.00', paid_total: '1000' });
+    mockPRList.mockResolvedValue({ data: [row], total: 1 });
+    mockPrepayGetBalance.mockResolvedValue({ data: 5000 });
+    mockPROffsetPrepay.mockResolvedValue({ data: { request: { approval_status: 'PAID' }, offset: 2000, balance: 0 } });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    const vm = w.vm as any;
+    await vm.openMarkPaid(row);
+    await vi.waitFor(() => expect(vm.payPrepayBalance).toBe(5000));
+    vm.openOffset();
+    expect(vm.offsetAmount).toBe(2000);
+    await vi.waitFor(() => expect(w.text()).toContain('冲抵后付清'));
+    vm.offsetAmount = 2000.01;
+    await vm.doOffset();
+    expect(mockPROffsetPrepay).not.toHaveBeenCalled();
+    vm.offsetAmount = 2000;
+    await vm.doOffset();
+    expect(ElMessageMock.success).toHaveBeenCalledWith('已用预付冲抵 2000.00，整单转「已付款」');
+  });
+
+  it('没有预付余额 / 业务只传水单 / 已付清：都不显示「用预付冲抵」，业务和已付清的也不去查余额', async () => {
+    const approved = makePR({ id: 4, approval_status: 'APPROVED', amount: '100.00', actual_pay: '100.00', paid_total: '0' });
+    mockPRList.mockResolvedValue({ data: [approved], total: 1 });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    const vm = w.vm as any;
+    await vm.openMarkPaid(approved);
+    await vi.waitFor(() => expect(mockPrepayGetBalance).toHaveBeenCalledWith(10));
+    // 页头说明里也有「用预付冲抵」字样，所以看提示条与按钮本身
+    expect(w.find('.prepay-offset-hint').exists()).toBe(false);
+    expect(btn(w, '用预付冲抵')).toHaveLength(0);
+    mockPrepayGetBalance.mockClear().mockResolvedValue({ data: 500 });
+    await vm.openMarkPaid(makePR({ id: 5, approval_status: 'PAID', amount: '100.00', actual_pay: '100.00', paid_total: '100' }));
+    expect(mockPrepayGetBalance).not.toHaveBeenCalled();
+    expect(w.find('.prepay-offset-hint').exists()).toBe(false);
+
+    const biz = mountView(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(biz.text()).toContain('PR-2024-001'));
+    await (biz.vm as any).openMarkPaid(approved);
+    expect(mockPrepayGetBalance).not.toHaveBeenCalled();
+    expect(biz.find('.prepay-offset-hint').exists()).toBe(false);
+  });
+
+  it('连点两张单：先点那张的余额回来得慢，不会盖掉后点那张的余额', async () => {
+    const a = makePR({ id: 4, factory_id: 10, approval_status: 'APPROVED', actual_pay: '100.00', paid_total: '0' });
+    const b = makePR({ id: 5, factory_id: 11, approval_status: 'APPROVED', actual_pay: '100.00', paid_total: '0' });
+    mockPRList.mockResolvedValue({ data: [a], total: 1 });
+    let releaseA!: (v: any) => void;
+    mockPrepayGetBalance.mockImplementation((fid: number) => (fid === 10 ? new Promise((r) => { releaseA = r; }) : Promise.resolve({ data: 7 })));
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    const vm = w.vm as any;
+    vm.openMarkPaid(a);
+    await vm.openMarkPaid(b);
+    await vi.waitFor(() => expect(vm.payPrepayBalance).toBe(7));
+    releaseA({ data: 99999 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(vm.payPrepayBalance).toBe(7);
   });
 });
