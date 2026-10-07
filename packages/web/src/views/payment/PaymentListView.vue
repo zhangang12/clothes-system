@@ -570,8 +570,7 @@
         </el-form-item>
         <el-form-item label="批准后应付"><b>{{ approvePayable.toFixed(2) }}</b></el-form-item>
       </el-form>
-      <el-alert v-if="approveOffsetTrimmed" type="warning" show-icon :closable="false" style="margin-bottom:8px"
-        :title="`建单时填的冲抵 ${money(approveTarget?.prepay_offset)} 超过现在可冲的金额，已改为 ${approveMaxOffset.toFixed(2)}`" />
+      <el-alert v-if="approvePresetNote" type="info" show-icon :closable="false" style="margin-bottom:8px" :title="approvePresetNote" />
       <el-alert v-if="approvePayable <= 0.005" type="info" show-icon :closable="false"
         title="实付为 0：批准后直接转为「已付款」，关联对账单一起转已付" />
       <template #footer>
@@ -1150,12 +1149,15 @@ async function doSubmit(row: any) {
 }
 
 // #160（2026-10-07 老板拍板 A）：首次批准（待审批）前先看这家工厂的预付余额，
-// 有余额或建单时填了冲抵就弹窗让财务定冲抵多少；都没有就照旧点一下即批。追加行的审批不冲抵，直接批
+// 有余额或建单时填了冲抵就弹窗让财务定冲抵多少；都没有就照旧点一下即批。追加行的审批不冲抵，直接批。
+// 同日老板追加「默认冲满」：冲抵默认填可冲上限（余额与申请金额取小），财务不想冲或少冲再改；
+// 原来默认沿用建单值（几乎总是 0），生产 40 笔预付只冲过一次 10 元，就是因为没人去填
 const approveVisible = ref(false);
 const approveTarget = ref<any>(null);
 const approveBalance = ref(0);
 const approveOffset = ref<number | undefined>(0);
-const approveOffsetTrimmed = ref(false);
+// 建单时填过冲抵、又和默认的上限不同：说一声，免得建单人的本意被悄悄改掉
+const approvePresetNote = ref('');
 const approveMaxOffset = computed(() =>
   +Math.max(0, Math.min(approveBalance.value, +(approveTarget.value?.amount ?? 0) || 0)).toFixed(2));
 const approvePayable = computed(() =>
@@ -1176,8 +1178,12 @@ async function doApprove(row: any) {
       approveTarget.value = row;
       approveBalance.value = bal;
       const max = approveMaxOffset.value;
-      approveOffset.value = +Math.min(preset, max).toFixed(2);
-      approveOffsetTrimmed.value = preset > max + 0.005;
+      approveOffset.value = max;
+      approvePresetNote.value = preset > 0.005 && Math.abs(preset - max) > 0.005
+        ? (preset > max
+          ? `建单时填的冲抵 ${preset.toFixed(2)} 超过现在可冲的金额，已按可冲上限 ${max.toFixed(2)} 填`
+          : `建单时填的冲抵是 ${preset.toFixed(2)}，这里默认按可冲上限 ${max.toFixed(2)} 填；只按建单时的冲请改回 ${preset.toFixed(2)}`)
+        : '';
       approveVisible.value = true;
       return;
     }
