@@ -107,6 +107,7 @@ export class CreateOrderDto {
   @ApiPropertyOptional() @IsOptional() @IsString() att_board?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() att_packing?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() att_filling?: string;
+  @ApiPropertyOptional({ description: '客人 PO 原件（逗号分隔多份，#76）' }) @IsOptional() @IsString() att_po?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

@@ -11,6 +11,7 @@ import { CustomerService } from './customer.service';
 import { CreateCustomerDto, ImportCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto, GrantBatchDto } from './dto/update-customer.dto';
 import { QueryCustomerDto } from './dto/query-customer.dto';
+import { SavePoMappingDto } from './dto/po-mapping.dto';
 
 @ApiTags('客户管理')
 @ApiBearerAuth()
@@ -65,6 +66,20 @@ export class CustomerController {
   @ApiOperation({ summary: '撤销某用户对该客户的机密授权' })
   revokeGrant(@Param('id', ParseIntPipe) id: number, @Param('userId', ParseIntPipe) userId: number) {
     return this.service.revokeGrant(id, userId);
+  }
+
+  // #76：导入客人 PO 时读/记这家客户的列对应。看得见这家客户就能读；能建订单的（管理员/业务）能记
+  @Get(':id/po-mapping')
+  @ApiOperation({ summary: '客人 PO 列对应（#76；机密：未授权 404）' })
+  getPoMapping(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.getPoMapping(id, req.user);
+  }
+
+  @Put(':id/po-mapping')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @ApiOperation({ summary: '记住客人 PO 列对应（#76）' })
+  savePoMapping(@Param('id', ParseIntPipe) id: number, @Body() dto: SavePoMappingDto, @Request() req: any) {
+    return this.service.savePoMapping(id, dto, req.user);
   }
 
   @Get(':id')

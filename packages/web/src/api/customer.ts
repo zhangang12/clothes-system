@@ -29,4 +29,9 @@ export const customerApi = {
     http.delete(`/customers/${id}/grants/${userId}`),
   listUsers: () =>
     http.get<unknown, { data: any[] }>('/auth/users'),
+  // #76 客人 PO 的列对应：第一次导入时人工指定，按客户记住（存表头文字）
+  getPoMapping: (id: number) =>
+    http.get<unknown, { data: { po_mapping: any } }>(`/customers/${id}/po-mapping`),
+  savePoMapping: (id: number, mapping: { layout: 'long' | 'wide'; cols: Record<string, string>; sizeHeaders?: string[] }) =>
+    http.put<unknown, { data: { po_mapping: any } }>(`/customers/${id}/po-mapping`, mapping),
 };

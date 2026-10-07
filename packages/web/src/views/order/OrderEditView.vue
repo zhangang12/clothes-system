@@ -124,6 +124,8 @@
           <el-button size="small" :icon="Minus" :disabled="!selSizes.length" @click="delMatrixRows">删除行</el-button>
           <el-button size="small" @click="addPoCol">＋ 加 PO 列</el-button>
           <el-button size="small" type="primary" plain @click="excelDialog = true">📋 Excel 导入</el-button>
+          <!-- #76 qiao：直接读客人发来的 PO 原件（每家格式不同，第一次核对列对应后按客户记住） -->
+          <el-button size="small" type="primary" plain @click="poDialog = true">📥 导入客人 PO</el-button>
           <span class="hint">一个 PO = 一列（目的地/收货人作列头）；TOTAL QTY = 该款·色·码跨 PO 合计</span>
         </div>
         <div class="table-scroll">
@@ -166,14 +168,16 @@
         </div>
       </section-block>
 
-      <!-- 附件档案 5 类 -->
-      <section-block title="▣ 附件档案" badge="5 类 · 多文件">
+      <!-- 附件档案 6 类（#76 加「客人 PO 原件」） -->
+      <section-block title="▣ 附件档案" badge="6 类 · 多文件">
         <el-row :gutter="16">
           <el-col :span="8"><el-form-item label="彩稿"><file-upload v-model="form.att1" multiple :disabled="readonly" accept="image/*,application/pdf" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="大货尺寸表"><file-upload v-model="form.att2" multiple :disabled="readonly" accept="image/*,application/pdf,.xlsx,.xls" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="大货纸板"><file-upload v-model="form.att3" multiple :disabled="readonly" accept="image/*,application/pdf" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="包装资料"><file-upload v-model="form.att4" multiple :disabled="readonly" accept="image/*,application/pdf" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="填充量"><file-upload v-model="form.att5" multiple :disabled="readonly" accept="image/*,application/pdf,.xlsx,.xls" /></el-form-item></el-col>
+          <!-- PO 里有价格，按敏感附件存（看要签名）；「导入客人 PO」会自动把原件挂到这里 -->
+          <el-col :span="8"><el-form-item label="客人 PO 原件"><file-upload v-model="form.att6" multiple sensitive :disabled="readonly" accept=".xlsx,.xls,application/pdf,image/*" /></el-form-item></el-col>
         </el-row>
       </section-block>
 
@@ -316,6 +320,8 @@
     </el-form>
 
     <!-- Excel 导入尺码数量搭配（设计稿 03：4 步 · 含 PO 维度） -->
+    <PoImportDialog v-model="poDialog" :customer-id="poCustomerId" :order-style-no="form.styleNo" :default-po="form.customerPo"
+      :existing-rows="filledMatrixRows" @confirm="onPoImported" />
     <el-dialog v-model="excelDialog" title="Excel 导入尺码数量搭配" width="680px">
       <div class="excel-steps">
         <p>① 下载固定模板（列：款号/颜色/洗标号/尺码 + 各「PO号|目的地|收货人」列），用 Excel 打开按客户排期填好；旧版无洗标号的模板仍可导入；</p>
@@ -392,6 +398,7 @@ import { settlementApi } from '@/api/settlement';
 import { exportInvoiceApi } from '@/api/exportInvoice';
 import { factoryApi } from '@/api/factory';
 import FileUpload from '@/components/FileUpload.vue';
+import PoImportDialog from '@/components/PoImportDialog.vue';
 import { ORDER_STATUS_LABEL, QuoteStatus, QUOTE_STATUS_LABEL, matrixColorsOf, colorPiecesOf, perColorRowErrors, draftOrderFromQuotePayload } from '@i9/types';
 import { useAuthStore } from '@/stores/auth';
 import { downloadBlob } from '@/utils/docExcel';
@@ -482,6 +489,8 @@ const { options: quotes, loading: quoteSearching, search: searchQuotes } = useRe
  * 于是报「请先选择关联报价单」——可框里明明还显示着它。所以选中那一刻就把客户记下来。
  */
 const quoteCustomerId = ref<number | undefined>(undefined);
+// 已存订单自己的客户（详情接口带回）。表单的 customerId 从没被赋过值，导入客人 PO 要按客户记列对应，得单独记下
+const orderCustomerId = ref<number | undefined>(undefined);
 function rememberQuoteCustomer(q: any) {
   const cid = q?.customer_id;
   if (cid !== undefined && cid !== null && String(cid) !== '') quoteCustomerId.value = Number(cid);
@@ -523,7 +532,7 @@ const form = reactive<any>({
   deliveryDate: '', commissionRate: 0, factoryId: undefined, middlemanName: '', buyerName: '',
   // 本地日期（B097）：toISOString 是 UTC 日期，早 8 点前建的单制单日期会是昨天
   salesperson: '', makeDate: todayStr(), splitMode: 'NONE', status: '',
-  att1: '', att2: '', att3: '', att4: '', att5: '',
+  att1: '', att2: '', att3: '', att4: '', att5: '', att6: '',
   matrix: { pos: [emptyPo()], rows: [emptyMatrixRow(1)] }, materials: [emptyMat()],
 });
 // 本地草稿：输入自动暂存，保存报错/误关页面可恢复；保存成功清除
@@ -860,6 +869,7 @@ async function load() {
   if (!editId.value) return;
   const res: any = await orderApi.get(editId.value);
   const d = res.data ?? res;
+  orderCustomerId.value = d.customer_id != null && String(d.customer_id) !== '' ? Number(d.customer_id) : undefined;
   flags.sourceQuoteChanged = !!d.source_quote_changed;
   flags.usageEstimated = !!d.usage_estimated;
   quoteNo.value = d.quote_no ?? '';
@@ -892,6 +902,7 @@ async function load() {
     commissionRate: d.commission_rate ?? 0, factoryId: d.factory_id ?? undefined, middlemanName: d.middleman_name ?? '',
     buyerName: d.buyer_name ?? '', salesperson: d.salesperson ?? '', makeDate: d.make_date ?? '', splitMode: d.split_mode ?? 'NONE', status: d.status,
     att1: d.att_artwork ?? '', att2: d.att_sizechart ?? '', att3: d.att_board ?? '', att4: d.att_packing ?? '', att5: d.att_filling ?? '',
+    att6: d.att_po ?? '',
     matrix,
     materials: d.materials?.length ? d.materials.map((m: any) => ({
       // id 必须原样带回（保存时回传）：后端据此原地更新而非重建行，
@@ -943,7 +954,7 @@ function buildDto() {
     commission_rate: num(form.commissionRate) ?? 0, factory_id: form.factoryId ?? null, salesperson: txt(form.salesperson),
     split_mode: form.splitMode, qty_total: qtyTotal.value,
     att_artwork: txt(form.att1), att_sizechart: txt(form.att2), att_board: txt(form.att3),
-    att_packing: txt(form.att4), att_filling: txt(form.att5),
+    att_packing: txt(form.att4), att_filling: txt(form.att5), att_po: txt(form.att6),
     matrix_data: {
       pos: form.matrix.pos.map((p: any) => ({ po_no: p.po_no, destination: p.destination, consignee: p.consignee })),
       rows: form.matrix.rows
@@ -995,6 +1006,25 @@ async function save() {
 }
 // ===== Excel(CSV) 导入尺码数量搭配（设计稿 03：模板→上传→校验→确认入库） =====
 const excelDialog = ref(false);
+
+// ── #76 导入客人 PO（读原件 → 尺码数量搭配；列对应按客户记住；原件挂「客人 PO 原件」）──
+const poDialog = ref(false);
+/** 列对应按订单的客户记：已存订单用它自己的客户，新建页用所选报价带出的客户 */
+const poCustomerId = computed<number | null>(() => {
+  const q = quotes.value.find((x: any) => String(x.id) === String(form.quoteId));
+  const cid = orderCustomerId.value ?? q?.customer_id ?? quoteCustomerId.value;
+  return cid != null && String(cid) !== '' ? Number(cid) : null;
+});
+/** 现在尺码表里真有内容的行（空白占位行不算）：有内容时导入前要确认替换 */
+const filledMatrixRows = computed(() =>
+  (form.matrix?.rows ?? []).filter((r: any) => rowTotal(r) > 0 || String(r?.style_no ?? '').trim()).length);
+function onPoImported(v: { pos: any[]; rows: any[]; total: number; fileUrl: string; fileName: string }) {
+  form.matrix.pos = v.pos;
+  form.matrix.rows = v.rows;
+  if (v.fileUrl) form.att6 = [String(form.att6 ?? '').trim(), v.fileUrl].filter(Boolean).join(',');
+  fillPoFromMatrix({ silent: true });
+  ElMessage.success(`已导入：${v.rows.length} 行 × ${v.pos.length} 个 PO，共 ${v.total} 件；原件已挂到「客人 PO 原件」，保存订单后生效`);
+}
 const csvFileRef = ref<HTMLInputElement>();
 const excelPreview = ref<{ pos: any[]; rows: any[] } | null>(null);
 const excelErrors = ref<string[]>([]);

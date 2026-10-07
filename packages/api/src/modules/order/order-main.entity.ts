@@ -79,6 +79,9 @@ export class OrderMain {
   @Column({ type: 'text', nullable: true })
   att_filling: string;   // 填充量
 
+  @Column({ type: 'text', nullable: true })
+  att_po: string;        // 客人 PO 原件（#76：导入客人 PO 时自动挂上，也可手动传）
+
   @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
   total_amount: number;
 

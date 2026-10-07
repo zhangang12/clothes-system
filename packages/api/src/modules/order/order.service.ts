@@ -122,7 +122,7 @@ export class OrderService {
         commission_rate: commissionRate ?? 0, factory_id: dto.factory_id, salesperson: dto.salesperson,
         make_date: today, split_mode: dto.split_mode ?? 'NONE', remark: dto.remark,
         att_artwork: dto.att_artwork, att_sizechart: dto.att_sizechart, att_board: dto.att_board,
-        att_packing: dto.att_packing, att_filling: dto.att_filling,
+        att_packing: dto.att_packing, att_filling: dto.att_filling, att_po: dto.att_po,
         created_by: createdBy, status: OrderStatus.DRAFT,
       }));
 
@@ -245,7 +245,7 @@ export class OrderService {
       ['commission_rate', 'commission_rate'], ['factory_id', 'factory_id'], ['salesperson', 'salesperson'],
       ['split_mode', 'split_mode'], ['remark', 'remark'],
       ['att_artwork', 'att_artwork'], ['att_sizechart', 'att_sizechart'], ['att_board', 'att_board'],
-      ['att_packing', 'att_packing'], ['att_filling', 'att_filling'],
+      ['att_packing', 'att_packing'], ['att_filling', 'att_filling'], ['att_po', 'att_po'],
     ];
     for (const [k, col] of map) if (dto[k] !== undefined) (order as any)[col] = dto[k];
     if (dto.delivery_date !== undefined) order.delivery_date = dto.delivery_date as any;

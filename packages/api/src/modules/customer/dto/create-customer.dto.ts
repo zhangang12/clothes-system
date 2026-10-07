@@ -76,6 +76,12 @@ export class CreateCustomerDto {
   @ApiPropertyOptional() @IsOptional() @IsString() sideMark?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() innerBoxText?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() customerRemark?: string;
+  // #76：单据抬头资料（报关/清关用）
+  @ApiPropertyOptional({ description: '英文全称（单据抬头）' }) @IsOptional() @IsString() @MaxLength(200) legalName?: string;
+  @ApiPropertyOptional({ description: '英文正式地址（多行）' }) @IsOptional() @IsString() @MaxLength(2000) legalAddress?: string;
+  @ApiPropertyOptional({ description: '税号（CNPJ/RUT/CUIT 等原样填）' }) @IsOptional() @IsString() @MaxLength(100) taxId?: string;
+  @ApiPropertyOptional({ description: 'CONSIGNEE（多行）' }) @IsOptional() @IsString() @MaxLength(2000) consignee?: string;
+  @ApiPropertyOptional({ description: 'NOTIFY PARTY（多行）' }) @IsOptional() @IsString() @MaxLength(2000) notifyParty?: string;
   // 中间商默认佣金率%(建单带出,P3#36)
   @IsOptional() @IsNumber() commissionRate?: number;
   @ApiPropertyOptional({ example: 'USD' }) @IsOptional() @IsString() @MaxLength(5) currency?: string;

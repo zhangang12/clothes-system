@@ -181,3 +181,56 @@ describe('CustomerEditView 客户名称必填（2026-09-21 Helen：空名称发�
   });
 });
 
+
+// ── 2026-10 #76 qiao：报关/清关单据上的客户抬头（全称、多行英文地址、税号、CONSIGNEE、NOTIFY PARTY）──
+describe('#76 单据抬头字段', () => {
+  beforeEach(() => {
+    mockCustomerList.mockResolvedValue({ data: [] });
+    mockFactorySelect.mockResolvedValue({ data: [] });
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.params = {}; mockRoute.query = {}; mockRoute.meta = {}; });
+
+  const header = {
+    legal_name: 'SALPIMAR S.A.', legal_address: 'PLAZA CAGANCHA 1335 OF/404\nMONTEVIDEO URUGUAY\nCP 11.100',
+    tax_id: 'RUT NUMBER (TAX ID): 217134370012', consignee: '', notify_party: 'SAME AS CONSIGNEE',
+  };
+
+  it('详情回显五个字段（多行原样）；保存带上；清空发空串（发 undefined 后端当「不改」，与本页其它文本字段同口径）', async () => {
+    mockRoute.params = { id: '5' };
+    mockCustomerGet.mockResolvedValue({ data: makeCustomer(header) });
+    const w: any = mountView();
+    await vi.waitFor(() => expect(w.vm.form.legalName).toBe('SALPIMAR S.A.'));
+    expect(w.vm.form.legalAddress).toBe('PLAZA CAGANCHA 1335 OF/404\nMONTEVIDEO URUGUAY\nCP 11.100');
+    expect(w.vm.form.taxId).toBe('RUT NUMBER (TAX ID): 217134370012');
+    expect(w.vm.form.notifyParty).toBe('SAME AS CONSIGNEE');
+    const dto = w.vm.buildDto();
+    expect(dto).toMatchObject({ legalName: 'SALPIMAR S.A.', taxId: 'RUT NUMBER (TAX ID): 217134370012', notifyParty: 'SAME AS CONSIGNEE' });
+    expect(dto.legalAddress).toContain('\nMONTEVIDEO URUGUAY');
+    w.vm.form.notifyParty = '';
+    w.vm.form.taxId = null;
+    const cleared = w.vm.buildDto();
+    expect(cleared.notifyParty).toBe('');
+    expect(cleared.taxId).toBe('');
+  });
+
+  it('CONSIGNEE 空着时可一键照抄全称、地址、税号（逐行）；已经填了就不出按钮、不覆盖；查看页不出按钮', async () => {
+    mockRoute.params = { id: '5' };
+    mockCustomerGet.mockResolvedValue({ data: makeCustomer(header) });
+    const w: any = mountView();
+    await vi.waitFor(() => expect(w.vm.form.legalName).toBe('SALPIMAR S.A.'));
+    const btn = () => w.findAll('button').find((b: any) => b.text() === '照抄全称、地址、税号');
+    expect(btn()).toBeTruthy();
+    await btn()!.trigger('click');
+    expect(w.vm.form.consignee).toBe('SALPIMAR S.A.\nPLAZA CAGANCHA 1335 OF/404\nMONTEVIDEO URUGUAY\nCP 11.100\nRUT NUMBER (TAX ID): 217134370012');
+    await w.vm.$nextTick();
+    expect(btn()).toBeUndefined();
+    w.vm.form.consignee = 'OTHER CO.';
+    w.vm.copyHeaderToConsignee();
+    expect(w.vm.form.consignee).toBe('OTHER CO.');
+
+    mockRoute.meta = { readonly: true };
+    const ro: any = mountView();
+    await vi.waitFor(() => expect(ro.vm.form.legalName).toBe('SALPIMAR S.A.'));
+    expect(ro.findAll('button').find((b: any) => b.text() === '照抄全称、地址、税号')).toBeUndefined();
+  });
+});

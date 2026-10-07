@@ -312,6 +312,12 @@ CREATE TABLE IF NOT EXISTS `customer` (
   `side_mark`       TEXT          DEFAULT NULL COMMENT '侧面唛头',
   `inner_box_text`  TEXT          DEFAULT NULL COMMENT '内盒文字',
   `customer_remark` TEXT          DEFAULT NULL COMMENT '客户备注',
+  `legal_name`      VARCHAR(200)  DEFAULT NULL COMMENT '英文全称（单据抬头，#76）',
+  `legal_address`   TEXT          DEFAULT NULL COMMENT '英文正式地址（多行，单据用，#76）',
+  `tax_id`          VARCHAR(100)  DEFAULT NULL COMMENT '税号（CNPJ/RUT/CUIT 等原样填，#76）',
+  `consignee`       TEXT          DEFAULT NULL COMMENT 'CONSIGNEE 收货人（多行，#76）',
+  `notify_party`    TEXT          DEFAULT NULL COMMENT 'NOTIFY PARTY 通知方（多行，#76）',
+  `po_mapping`      JSON          DEFAULT NULL COMMENT '客人 PO 列对应（导入时记住，#76）',
   `currency`        VARCHAR(5)    NOT NULL DEFAULT 'USD' COMMENT '主结算币种',
   `status`          TINYINT       NOT NULL DEFAULT 1,
   `commission_rate` DECIMAL(5,2) DEFAULT NULL COMMENT '中间商默认佣金率%(建单带出,P3#36)',
@@ -593,6 +599,7 @@ CREATE TABLE IF NOT EXISTS `order_main` (
   `att_board`      TEXT          DEFAULT NULL COMMENT '附件·大货纸板',
   `att_packing`    TEXT          DEFAULT NULL COMMENT '附件·包装资料',
   `att_filling`    TEXT          DEFAULT NULL COMMENT '附件·填充量',
+  `att_po`         TEXT          DEFAULT NULL COMMENT '附件·客人 PO 原件（#76）',
   `status`         ENUM('DRAFT','CONFIRMED','CONTRACTED','PRODUCING','DONE') NOT NULL DEFAULT 'DRAFT',
   `approval_status` ENUM('NONE','PENDING','APPROVED') NOT NULL DEFAULT 'NONE' COMMENT '金额阈值审批',
   `approved_by`    BIGINT        DEFAULT NULL,
@@ -1415,6 +1422,18 @@ CALL _i9_add_col('customer','inner_box_text',"TEXT          DEFAULT NULL COMMENT
 CALL _i9_sync_col('customer','inner_box_text',"TEXT","TEXT          DEFAULT NULL COMMENT '内盒文字'");
 CALL _i9_add_col('customer','customer_remark',"TEXT          DEFAULT NULL COMMENT '客户备注'");
 CALL _i9_sync_col('customer','customer_remark',"TEXT","TEXT          DEFAULT NULL COMMENT '客户备注'");
+CALL _i9_add_col('customer','legal_name',"VARCHAR(200)  DEFAULT NULL COMMENT '英文全称（单据抬头，#76）'");
+CALL _i9_sync_col('customer','legal_name',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL COMMENT '英文全称（单据抬头，#76）'");
+CALL _i9_add_col('customer','legal_address',"TEXT          DEFAULT NULL COMMENT '英文正式地址（多行，单据用，#76）'");
+CALL _i9_sync_col('customer','legal_address',"TEXT","TEXT          DEFAULT NULL COMMENT '英文正式地址（多行，单据用，#76）'");
+CALL _i9_add_col('customer','tax_id',"VARCHAR(100)  DEFAULT NULL COMMENT '税号（CNPJ/RUT/CUIT 等原样填，#76）'");
+CALL _i9_sync_col('customer','tax_id',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL COMMENT '税号（CNPJ/RUT/CUIT 等原样填，#76）'");
+CALL _i9_add_col('customer','consignee',"TEXT          DEFAULT NULL COMMENT 'CONSIGNEE 收货人（多行，#76）'");
+CALL _i9_sync_col('customer','consignee',"TEXT","TEXT          DEFAULT NULL COMMENT 'CONSIGNEE 收货人（多行，#76）'");
+CALL _i9_add_col('customer','notify_party',"TEXT          DEFAULT NULL COMMENT 'NOTIFY PARTY 通知方（多行，#76）'");
+CALL _i9_sync_col('customer','notify_party',"TEXT","TEXT          DEFAULT NULL COMMENT 'NOTIFY PARTY 通知方（多行，#76）'");
+CALL _i9_add_col('customer','po_mapping',"JSON          DEFAULT NULL COMMENT '客人 PO 列对应（导入时记住，#76）'");
+CALL _i9_sync_col('customer','po_mapping',"JSON","JSON          DEFAULT NULL COMMENT '客人 PO 列对应（导入时记住，#76）'");
 CALL _i9_add_col('customer','currency',"VARCHAR(5)    NOT NULL DEFAULT 'USD' COMMENT '主结算币种'");
 CALL _i9_sync_col('customer','currency',"VARCHAR(5)","VARCHAR(5)    NOT NULL DEFAULT 'USD' COMMENT '主结算币种'");
 CALL _i9_add_col('customer','status',"TINYINT       NOT NULL DEFAULT 1");
@@ -1839,6 +1858,8 @@ CALL _i9_add_col('order_main','att_packing',"TEXT          DEFAULT NULL COMMENT 
 CALL _i9_sync_col('order_main','att_packing',"TEXT","TEXT          DEFAULT NULL COMMENT '附件·包装资料'");
 CALL _i9_add_col('order_main','att_filling',"TEXT          DEFAULT NULL COMMENT '附件·填充量'");
 CALL _i9_sync_col('order_main','att_filling',"TEXT","TEXT          DEFAULT NULL COMMENT '附件·填充量'");
+CALL _i9_add_col('order_main','att_po',"TEXT          DEFAULT NULL COMMENT '附件·客人 PO 原件（#76）'");
+CALL _i9_sync_col('order_main','att_po',"TEXT","TEXT          DEFAULT NULL COMMENT '附件·客人 PO 原件（#76）'");
 CALL _i9_add_col('order_main','status',"ENUM('DRAFT','CONFIRMED','CONTRACTED','PRODUCING','DONE') NOT NULL DEFAULT 'DRAFT'");
 CALL _i9_sync_col('order_main','status',"ENUM('DRAFT','CONFIRMED','CONTRACTED','PRODUCING','DONE')","ENUM('DRAFT','CONFIRMED','CONTRACTED','PRODUCING','DONE') NOT NULL DEFAULT 'DRAFT'");
 CALL _i9_add_col('order_main','approval_status',"ENUM('NONE','PENDING','APPROVED') NOT NULL DEFAULT 'NONE' COMMENT '金额阈值审批'");

@@ -105,6 +105,9 @@
       </el-table>
     </el-card>
 
+    <!-- #76 客户 × 款号统计 -->
+    <CustomerStyleStats />
+
     <!-- 订单维度统计(P3#34/ORD D8) -->
     <el-card v-loading="loading.orders">
       <template #header>
@@ -135,6 +138,7 @@ import { ref, reactive, computed, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Download } from '@element-plus/icons-vue';
 import { statsApi } from '@/api/stats';
+import CustomerStyleStats from '@/components/CustomerStyleStats.vue';
 import { configApi } from '@/api/config';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';

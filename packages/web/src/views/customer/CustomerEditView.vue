@@ -116,6 +116,23 @@
           <el-col :span="12"><el-form-item label="默认佣金率%"><el-input-number v-model="form.commissionRate" :min="0" :max="100" :precision="2" :controls="false" placeholder="建单自动带出(P3#36)" style="width:100%" /></el-form-item></el-col>
         </el-row>
       </section-block>
+
+      <!-- #76 qiao：报关、清关单据上的客户抬头。她的客户名单里是「全称 + 多行英文地址 + 税号」，
+           税号各国叫法不同（巴西 CNPJ、乌拉圭 RUT、阿根廷 CUIT），连前缀原样填 -->
+      <section-block title="单据抬头（报关 / 清关用）" badge="5 字段">
+        <el-row :gutter="16">
+          <el-col :span="12"><el-form-item label="英文全称"><el-input v-model="form.legalName" maxlength="200" placeholder="如 FASHION BUSINESS COMERCIO DE ROUPAS LTDA" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="税号"><el-input v-model="form.taxId" maxlength="100" placeholder="连前缀原样填，如 CNPJ 17.574.231/0029-02" /></el-form-item></el-col>
+          <el-col :span="24"><el-form-item label="英文正式地址"><el-input v-model="form.legalAddress" type="textarea" :rows="3" maxlength="2000" placeholder="可多行，按单据上要显示的样子换行" /></el-form-item></el-col>
+          <el-col :span="12">
+            <el-form-item label="收货人">
+              <el-input v-model="form.consignee" type="textarea" :rows="4" maxlength="2000" placeholder="CONSIGNEE，可多行" />
+              <el-button v-if="canCopyHeaderToConsignee && !readonly" link type="primary" size="small" @click="copyHeaderToConsignee">照抄全称、地址、税号</el-button>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12"><el-form-item label="通知方"><el-input v-model="form.notifyParty" type="textarea" :rows="4" maxlength="2000" placeholder="NOTIFY PARTY，可多行" /></el-form-item></el-col>
+        </el-row>
+      </section-block>
     </el-form>
   </div>
 </template>
@@ -187,6 +204,7 @@ const form = reactive<any>({
   // 本地日期（B097）：toISOString 是 UTC 日期，早 8 点前建的客户开发时间会是昨天
   developDate: todayStr(), currency: 'USD', spare1: '', spare2: '', spare3: '',
   deliveryAddress: '', frontMark: '', sideMark: '', innerBoxText: '', customerRemark: '', commissionRate: undefined as number | undefined,
+  legalName: '', legalAddress: '', taxId: '', consignee: '', notifyParty: '',
   contacts: [emptyContact()], banks: [emptyBank()], expresses: [emptyExpress()],
 });
 
@@ -228,6 +246,14 @@ async function loadRefs() {
   forwarders.value = (((fs as any).data ?? fs) as any[]).map((f) => f.name);
 }
 
+// #76：收货人（CONSIGNEE）多数就是买家自己——空着时一键把全称、地址、税号照抄过去；已经填了就不覆盖
+const canCopyHeaderToConsignee = computed(() =>
+  !String(form.consignee ?? '').trim() && !!(String(form.legalName ?? '').trim() || String(form.legalAddress ?? '').trim()));
+function copyHeaderToConsignee() {
+  if (!canCopyHeaderToConsignee.value) return;
+  form.consignee = [form.legalName, form.legalAddress, form.taxId].map((v) => String(v ?? '').trim()).filter(Boolean).join('\n');
+}
+
 // 详情回显;asCopy=复制为新建时编号留空(保存后系统生成新编号)
 function applyDetail(d: any, asCopy = false) {
   Object.assign(form, {
@@ -240,6 +266,8 @@ function applyDetail(d: any, asCopy = false) {
     spare1: d.spare1 ?? '', spare2: d.spare2 ?? '', spare3: d.spare3 ?? '',
     deliveryAddress: d.delivery_address ?? '', frontMark: d.front_mark ?? '', sideMark: d.side_mark ?? '',
     innerBoxText: d.inner_box_text ?? '', customerRemark: d.customer_remark ?? '', commissionRate: d.commission_rate != null ? +d.commission_rate : undefined,
+    legalName: d.legal_name ?? '', legalAddress: d.legal_address ?? '', taxId: d.tax_id ?? '',
+    consignee: d.consignee ?? '', notifyParty: d.notify_party ?? '',
     contacts: d.contacts?.length ? d.contacts : [emptyContact()],
     // 子表回显:接口返回 snake_case(entity 列),表单/DTO 用 camelCase。
     // 多词字段(account_name/bank_name/pay_method…)必须映射,否则回显为空且保存时被 clean() 过滤掉→清空子表。
@@ -297,6 +325,8 @@ function buildDto() {
     customerRemark: txt(form.customerRemark),
     // 同 B100：清空「默认佣金率」要真能清掉，否则重开还在、还会继续自动带进报价
     commissionRate: form.commissionRate ?? null,
+    legalName: txt(form.legalName), legalAddress: txt(form.legalAddress), taxId: txt(form.taxId),
+    consignee: txt(form.consignee), notifyParty: txt(form.notifyParty),
     contacts: clean(form.contacts, ['name', 'mobile', 'phone']),
     banks: clean(form.banks, ['bankName', 'bankAccount', 'accountName']),
     expresses: clean(form.expresses, ['company', 'account']),

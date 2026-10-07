@@ -373,3 +373,55 @@ describe('OrderEditView · 2026-09-20 审查', () => {
     expect(w.vm.sysPurchase(w.vm.form.materials[0])).toBe(34.329);       // 2 位的话会变成 34.33
   });
 });
+
+// ── 2026-10 #76 qiao「上传 PO-客人源文件」：导入客人 PO → 尺码数量搭配；原件挂「客人 PO 原件」──
+import PoImportDialog from '@/components/PoImportDialog.vue';
+describe('#76 导入客人 PO（订单页）', () => {
+  const detail = (over: Record<string, unknown> = {}) => ({
+    id: 1, order_no: 'O-1', status: 'DRAFT', style_no: 'ST-1', customer_po: 'PO-1, PO-2', quote_id: 9, customer_id: '42',
+    att_po: '/api/v1/uploads/file?p=private%2Fold.xlsx',
+    matrix: { matrix_data: { pos: [{ po_no: 'PO-1' }], rows: [{ style_no: 'ST-1', color: '黑', size: 'S', qtys: [60] }, { style_no: '', color: '', size: '', qtys: [0] }] } },
+    materials: [], ...over,
+  });
+  // 报价补拉不带客户：确认对话框拿的是订单自己的客户（前面的用例会把报价 mock 成带 customer_id 的，这里复位）
+  beforeEach(() => { mockRoute.params = { id: '1' }; mockRoute.meta = {}; mockQuoteGet.mockResolvedValue({ data: {} }); });
+  afterEach(() => { vi.clearAllMocks(); });
+
+  async function mounted(d: any) {
+    mockGet.mockResolvedValue({ data: d });
+    const w: any = mountView();
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-1'));
+    return w;
+  }
+
+  it('按钮打开对话框；客户按订单自己的客户（详情里是字符串 id）、本单款号、客户 PO、尺码表里有内容的行数传进去', async () => {
+    const w = await mounted(detail());
+    await w.findAll('button').find((b: any) => b.text().includes('导入客人 PO'))!.trigger('click');
+    const dlg = w.findComponent(PoImportDialog);
+    expect(dlg.props()).toMatchObject({ modelValue: true, customerId: 42, orderStyleNo: 'ST-1', defaultPo: 'PO-1, PO-2', existingRows: 1 });
+    expect(w.vm.form.att6).toBe('/api/v1/uploads/file?p=private%2Fold.xlsx');
+  });
+
+  it('导入完成：尺码表整体替换、原件追加到「客人 PO 原件」、客户 PO 按新 PO 列带入；保存时 att_po 一起发', async () => {
+    const w = await mounted(detail());
+    w.findComponent(PoImportDialog).vm.$emit('confirm', {
+      pos: [{ po_no: '4500123', destination: 'BRAZIL', consignee: '' }, { po_no: '4500124', destination: '', consignee: '' }],
+      rows: [{ style_no: 'ST-1', color: 'PRETO', article: '', size: 'P', qtys: [10, 5] }],
+      total: 15, fileUrl: '/api/v1/uploads/file?p=private%2Fnew.xlsx', fileName: 'PO.xlsx',
+    });
+    await w.vm.$nextTick();
+    expect(w.vm.form.matrix.rows).toEqual([{ style_no: 'ST-1', color: 'PRETO', article: '', size: 'P', qtys: [10, 5] }]);
+    expect(w.vm.form.matrix.pos.map((p: any) => p.po_no)).toEqual(['4500123', '4500124']);
+    expect(w.vm.form.att6).toBe('/api/v1/uploads/file?p=private%2Fold.xlsx,/api/v1/uploads/file?p=private%2Fnew.xlsx');
+    expect(w.vm.form.customerPo).toBe('4500123, 4500124');
+    expect(w.vm.buildDto().att_po).toBe(w.vm.form.att6);
+  });
+
+  it('附件档案里有「客人 PO 原件」，按敏感附件传；没挂过时保存发空串（可清空）', async () => {
+    const w = await mounted(detail({ att_po: null }));
+    expect(w.text()).toContain('客人 PO 原件');
+    const up = w.findAllComponents({ name: 'FileUpload' }).find((c: any) => c.props('modelValue') === w.vm.form.att6 && c.props('sensitive'));
+    expect(up).toBeTruthy();
+    expect(w.vm.buildDto().att_po).toBe('');
+  });
+});

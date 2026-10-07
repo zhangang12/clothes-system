@@ -97,6 +97,27 @@ export class Customer {
   @Column({ type: 'text', nullable: true })
   remark: string;
 
+  // ===== #76 qiao：报关/清关单据要用的抬头资料（她的客户名单里有巴西 CNPJ、乌拉圭 RUT、阿根廷 CUIT）=====
+  @Column({ length: 200, nullable: true })
+  legal_name: string; // 英文全称（单据抬头；name 常是简称，如 BDS）
+
+  @Column({ type: 'text', nullable: true })
+  legal_address: string; // 英文正式地址（多行）
+
+  @Column({ length: 100, nullable: true })
+  tax_id: string; // 税号，带前缀原样填（CNPJ 17.574.231/0029-02）
+
+  @Column({ type: 'text', nullable: true })
+  consignee: string; // CONSIGNEE（多行）
+
+  @Column({ type: 'text', nullable: true })
+  notify_party: string; // NOTIFY PARTY（多行）
+
+  // #76：客人 PO 的列对应（每家 PO 格式不同，第一次导入时人工指定，之后同一客户自动认出）。
+  // 存表头文字而不是列号：客人改版挪了列也照样认得出。结构见 customer.service.savePoMapping
+  @Column({ type: 'json', nullable: true })
+  po_mapping: Record<string, unknown> | null;
+
   @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true })
   commission_rate: number; // 中间商默认佣金率%（建单带出，P3#36/ORD B8）
 

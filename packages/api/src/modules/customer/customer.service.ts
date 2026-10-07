@@ -16,6 +16,7 @@ import { NumberingService, NUM_PREFIX } from '../../common/services/numbering.se
 import { todayLocal, dateColToStr } from '../../common/utils/local-date';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { QueryCustomerDto } from './dto/query-customer.dto';
+import { SavePoMappingDto, PO_FIELDS } from './dto/po-mapping.dto';
 
 /**
  * 在 middlemanIds 里任一中间商名下的最终买家 id。
@@ -161,6 +162,8 @@ export class CustomerService {
     s('spare2', 'spare2'); s('spare3', 'spare3'); s('deliveryAddress', 'delivery_address');
     s('frontMark', 'front_mark'); s('sideMark', 'side_mark'); s('innerBoxText', 'inner_box_text');
     s('customerRemark', 'customer_remark'); s('commissionRate', 'commission_rate'); s('currency', 'currency');
+    s('legalName', 'legal_name'); s('legalAddress', 'legal_address'); s('taxId', 'tax_id');
+    s('consignee', 'consignee'); s('notifyParty', 'notify_party');
     return e;
   }
 
@@ -304,6 +307,44 @@ export class CustomerService {
       where, skip: (page - 1) * size, take: size, order: { id: 'DESC' },
     });
     return { items, total, page, size };
+  }
+
+  // ===== #76 客人 PO 列对应 =====
+  async getPoMapping(id: number, user?: { id: number; role?: string }) {
+    await this.assertVisible(id, user);
+    const entity = await this.repo.findOne({ where: { id, deleted: 0 }, select: ['id', 'po_mapping'] });
+    if (!entity) throw new NotFoundException(`客户 #${id} 不存在`);
+    return { po_mapping: entity.po_mapping ?? null };
+  }
+
+  /**
+   * 记住这家客户 PO 的列对应。只是导入时的便利设置，不改客户资料，所以看得见这家客户就能记（不要求修改授权）。
+   * 存表头文字：只收认识的字段、去空白；long 必须有款号/尺码/数量，wide 必须有款号和至少一个尺码列头。
+   */
+  async savePoMapping(id: number, dto: SavePoMappingDto, user?: { id: number; role?: string }) {
+    await this.assertVisible(id, user);
+    const entity = await this.repo.findOne({ where: { id, deleted: 0 }, select: ['id'] });
+    if (!entity) throw new NotFoundException(`客户 #${id} 不存在`);
+    const cols: Record<string, string> = {};
+    for (const [k, v] of Object.entries(dto.cols ?? {})) {
+      if (!(PO_FIELDS as readonly string[]).includes(k)) throw new BadRequestException(`不认识的列：${k}`);
+      const t = String(v ?? '').trim();
+      if (t.length > 100) throw new BadRequestException(`表头「${t.slice(0, 20)}…」太长`);
+      if (t) cols[k] = t;
+    }
+    const sizeHeaders = dto.layout === 'wide'
+      ? [...new Set((dto.sizeHeaders ?? []).map((s) => String(s ?? '').trim()).filter(Boolean))]
+      : undefined;
+    const need = dto.layout === 'long' ? ['style', 'size', 'qty'] : ['style'];
+    const miss = need.filter((k) => !cols[k]);
+    if (miss.length) throw new BadRequestException(`列对应不完整：缺 ${miss.join('、')}`);
+    if (dto.layout === 'wide' && !sizeHeaders!.length) throw new BadRequestException('尺码横排时至少要指定一个尺码列');
+    const po_mapping = {
+      layout: dto.layout, cols, ...(sizeHeaders ? { sizeHeaders } : {}),
+      saved_at: new Date().toISOString(), saved_by: user?.id ?? null,
+    };
+    await this.repo.update(id, { po_mapping } as any);
+    return { po_mapping };
   }
 
   async findOne(id: number, user?: { id: number; role?: string }) {

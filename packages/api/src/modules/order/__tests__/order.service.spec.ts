@@ -228,6 +228,30 @@ describe('OrderService', () => {
     expect(savedMain.approval_status).toBe(ApprovalStatus.NONE);
   });
 
+  // #76：客人 PO 原件（导入客人 PO 时挂上）随订单保存；清空发空串能清掉
+  it('UT-ORD-76 update 写入/清空 att_po（客人 PO 原件）；不传就不动', async () => {
+    const run = async (dto: any, existing: any = {}) => {
+      mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DRAFT, att_po: 'old', ...existing }));
+      const manager = {
+        create: jest.fn().mockImplementation((_, v) => v),
+        save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })),
+        delete: jest.fn(),
+        findOne: jest.fn().mockResolvedValue(null),
+      };
+      mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
+      await service.update(1, dto);
+      return manager.save.mock.calls.find((c) => c[0] === OrderMain)?.[1];
+    };
+    expect((await run({ att_po: '/api/v1/uploads/file?p=private%2Fpo.xlsx' })).att_po).toBe('/api/v1/uploads/file?p=private%2Fpo.xlsx');
+    expect((await run({ att_po: '' })).att_po).toBe('');
+    expect((await run({ remark: 'x' })).att_po).toBe('old');
+    // 新建页导入客人 PO 后直接保存：建单就带上
+    const manager = { create: jest.fn().mockImplementation((_, v) => v), save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })) };
+    mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
+    await service.create({ customer_id: 3, style_name: 'T', qty_total: 1, unit_price: 1, att_po: 'p.xlsx' } as any, 1);
+    expect(manager.save.mock.calls[0][1].att_po).toBe('p.xlsx');
+  });
+
   // UT-ORD-14: M9——已完成(终态)订单禁止改矩阵
   it('UT-ORD-14 updateMatrix rejects DONE orders (M9)', async () => {
     mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DONE }));

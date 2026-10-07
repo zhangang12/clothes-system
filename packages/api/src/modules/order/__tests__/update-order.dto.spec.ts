@@ -22,6 +22,7 @@ describe('B006 订单更新类接口的 body 校验', () => {
     commission_rate: 0, factory_id: undefined, salesperson: null,     // txt() 没填是 null
     split_mode: 'NONE', qty_total: 1405,
     att_artwork: null, att_sizechart: null, att_board: null, att_packing: null, att_filling: null,
+    att_po: '/api/v1/uploads/file?p=private%2Fpo.xlsx', // #76 客人 PO 原件
     matrix_data: {
       pos: [{ po_no: '6800164753', destination: '', consignee: '' }],
       rows: [{ style_no: 'I27.230.03929', color: '黑色19-4008', article: '15617939', size: 'P', qtys: [1405] }],
