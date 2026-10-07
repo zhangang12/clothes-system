@@ -35,8 +35,9 @@
           <el-table-column label="工厂" min-width="120" show-overflow-tooltip>
             <template #default="{ row }">{{ row.factory_name || ('工厂#' + row.factory_id) }}</template>
           </el-table-column>
-          <el-table-column label="关联合同" width="150" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.contract_no || (row.contract_id ? '合同#' + row.contract_id : '—') }}</template>
+          <!-- #135：一笔预付可挂多张合同，全部列出（老数据只有一张的照旧） -->
+          <el-table-column label="关联合同" width="170" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.contract_nos?.length ? row.contract_nos.join('、') : (row.contract_no || (row.contract_id ? '合同#' + row.contract_id : '—')) }}</template>
           </el-table-column>
           <el-table-column prop="amount" label="预付金额" width="120" align="right">
             <template #default="{ row }">{{ (+row.amount).toFixed(2) }}</template>
@@ -364,13 +365,15 @@
     </el-dialog>
 
     <!-- 创建预付款弹窗 -->
-    <el-dialog v-model="createPrepayVisible" title="创建预付款" width="480px" destroy-on-close @closed="resetPrepayForm">
+    <el-dialog v-model="createPrepayVisible" title="创建预付款" width="760px" destroy-on-close @closed="resetPrepayForm">
       <el-form ref="prepayFormRef" :model="prepayForm" :rules="prepayRules" label-width="90px">
         <el-form-item label="工厂" prop="factory_id">
           <factory-select v-model="prepayForm.factory_id" />
         </el-form-item>
-        <el-form-item label="按款号选合同">
-          <contract-picker v-model="prepayForm.contract_id" @pick="onPrepayPickContract" />
+        <!-- #135 daisy「申请预付款需要同时能搜不同订单号」：一笔预付挂多张合同，订单号/PO/款号一次输多个 -->
+        <el-form-item label="涉及合同">
+          <contract-multi-picker v-model="prepayForm.contract_ids" :factory-id="prepayForm.factory_id" @pick="onPrepayPickContracts" />
+          <el-button v-if="prepayPickedTotal > 0" link type="primary" size="small" @click="prepayForm.amount = prepayPickedTotal">按合同合计 ¥{{ prepayPickedTotal.toFixed(2) }} 填入预付金额</el-button>
         </el-form-item>
         <el-form-item label="预付金额" prop="amount">
           <el-input-number v-model="prepayForm.amount" :min="0.01" :precision="2" style="width:100%" />
@@ -467,14 +470,37 @@
         <el-form-item label="发票附件">
           <file-upload v-model="prForm.invoice_url" :limit="3" multiple accept="image/*,.pdf" tip="发票照片或 PDF" />
         </el-form-item>
-        <el-form-item label="对账单ID">
+        <!-- #135 daisy：同一家供应商的多张对账单合成一张付款申请（每张一行，金额 = 各行合计） -->
+        <el-form-item v-if="prForm.type === 'CONTRACT'" label="对账单">
+          <div class="pr-lines">
+            <el-table v-if="prForm.recLines.length" :data="prForm.recLines" size="small" border>
+              <el-table-column type="index" label="#" width="40" align="center" />
+              <el-table-column prop="reconcile_no" label="对账单号" min-width="130" />
+              <el-table-column prop="contract_no" label="合同号" min-width="120" show-overflow-tooltip />
+              <el-table-column prop="style_no" label="款号" min-width="100" show-overflow-tooltip />
+              <el-table-column label="对账金额" width="100" align="right"><template #default="{ row }">{{ money(row.total_amount) }}</template></el-table-column>
+              <el-table-column label="本次申请" width="130">
+                <template #default="{ row }"><el-input-number v-model="row.amount" :min="0.01" :max="row.remaining ?? undefined" :precision="2" :controls="false" style="width:100%" /></template>
+              </el-table-column>
+              <el-table-column width="56" align="center">
+                <template #default="{ $index }"><el-button link type="danger" size="small" @click="prForm.recLines.splice($index, 1)">删除</el-button></template>
+              </el-table-column>
+            </el-table>
+            <div class="pr-lines-foot">
+              <el-button size="small" :disabled="!prForm.factory_id" @click="openRecPicker">＋ 挑对账单（同一家可多张）</el-button>
+              <span v-if="prForm.recLines.length">合计 <b>{{ prRecTotal.toFixed(2) }}</b></span>
+              <span v-else-if="!prForm.factory_id" class="muted">先选工厂</span>
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item v-if="!prForm.recLines.length" label="对账单ID">
           <el-input-number v-model="prForm.reconcile_id" :min="1" style="width:100%" />
         </el-form-item>
-        <el-form-item v-if="prForm.type !== 'NO_CONTRACT'" label="申请金额" prop="amount">
+        <el-form-item v-if="prForm.type !== 'NO_CONTRACT' && !prForm.recLines.length" label="申请金额" prop="amount">
           <el-input-number v-model="prForm.amount" :min="0.01" :precision="2" style="width:100%" />
         </el-form-item>
         <!-- #157 qiao：非合同付款按行填费用（老系统那张单的「费用明细」），申请金额 = 各行合计 -->
-        <el-form-item v-else label="费用明细" required>
+        <el-form-item v-else-if="prForm.type === 'NO_CONTRACT'" label="费用明细" required>
           <div class="pr-lines">
             <el-table :data="prForm.lines" size="small" border>
               <el-table-column type="index" label="#" width="40" align="center" />
@@ -710,6 +736,25 @@
       </template>
     </el-dialog>
 
+    <!-- #135 挑对账单：这家工厂已确认、还没申请满的 -->
+    <el-dialog v-model="recPickerVisible" title="挑对账单" width="760px" append-to-body>
+      <el-table v-loading="recPickerLoading" :data="recPickerRows" size="small" border max-height="360" empty-text="这家工厂没有可申请付款的对账单（须已确认、还没申请满）">
+        <el-table-column width="44" align="center">
+          <template #default="{ row }"><el-checkbox v-model="row._picked" :disabled="row._already" /></template>
+        </el-table-column>
+        <el-table-column prop="reconcile_no" label="对账单号" min-width="130" />
+        <el-table-column prop="contract_no" label="合同号" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="style_no" label="款号" min-width="100" show-overflow-tooltip />
+        <el-table-column label="对账金额" width="100" align="right"><template #default="{ row }">{{ money(row.total_amount) }}</template></el-table-column>
+        <el-table-column label="已申请" width="96" align="right"><template #default="{ row }">{{ money(row.requested) }}</template></el-table-column>
+        <el-table-column label="可申请" width="96" align="right"><template #default="{ row }"><b>{{ money(row.remaining) }}</b></template></el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="recPickerVisible = false">取消</el-button>
+        <el-button type="primary" @click="confirmRecPicker">加入（{{ recPickerRows.filter((r) => r._picked && !r._already).length }} 张）</el-button>
+      </template>
+    </el-dialog>
+
     <!-- #157 批准后追加一行 -->
     <el-dialog v-model="appendVisible" :title="`追加一行 ${appendTarget?.pr_no ?? ''}`" width="520px" append-to-body>
       <el-form label-width="84px">
@@ -775,6 +820,7 @@ import type { FormInstance, FormRules } from 'element-plus';
 import { prepaymentApi, paymentRequestApi } from '@/api/payment';
 import FactorySelect from '@/components/FactorySelect.vue';
 import ContractPicker from '@/components/ContractPicker.vue';
+import ContractMultiPicker from '@/components/ContractMultiPicker.vue';
 import { uploadApi, uploadErrMsg } from '@/api/upload';
 import { signedUrl } from '@/utils/secureFile';
 import { fileNameOf, kindOf } from '@/utils/filePreview';
@@ -874,7 +920,7 @@ const createPrepayVisible = ref(false);
 const prepayFormRef = ref<FormInstance>();
 const prepayForm = reactive({
   factory_id: undefined as number | undefined,
-  contract_id: undefined as number | undefined,
+  contract_ids: [] as number[],   // #135 一笔预付挂多张合同
   amount: undefined as number | undefined,
   pay_date: '',
   style_no: '',
@@ -887,11 +933,16 @@ const prepayRules: FormRules = {
   amount: [{ required: true, message: '请输入预付金额', trigger: 'blur' }],
   pay_date: [{ required: true, message: '请选择付款日期', trigger: 'change' }],
 };
-// 「按款号选合同」选中后带出工厂(有合同路径);无合同路径直接用上方工厂选择器
-function onPrepayPickContract(c: any) { if (c?.factory_id) prepayForm.factory_id = Number(c.factory_id); }
+// #135 勾了合同：没选工厂的带出工厂；记下合同合计，方便一键填预付金额
+const prepayPickedTotal = ref(0);
+function onPrepayPickContracts(rows: any[]) {
+  if (rows.length && !prepayForm.factory_id && rows[0].factory_id) prepayForm.factory_id = Number(rows[0].factory_id);
+  prepayPickedTotal.value = rows.reduce((s: number, c: any) => s + Math.round((Number(c.total_amount) || 0) * 100), 0) / 100;
+}
 function openCreatePrepay() { createPrepayVisible.value = true; }
 function resetPrepayForm() {
-  Object.assign(prepayForm, { factory_id: undefined, contract_id: undefined, amount: undefined, pay_date: '', style_no: '', remark: '', slip_url: '', statement_url: '' });
+  Object.assign(prepayForm, { factory_id: undefined, contract_ids: [], amount: undefined, pay_date: '', style_no: '', remark: '', slip_url: '', statement_url: '' });
+  prepayPickedTotal.value = 0;
 }
 // #134：给已登记的预付款挂/换水单
 const prepaySlipVisible = ref(false);
@@ -1320,7 +1371,37 @@ const prForm = reactive({
   bank_name: '', bank_account: '', related_style_no: '',
   invoice_no: '', invoice_url: '',   // #92：非合同付款自行登记/上传发票
   lines: [] as any[],                // #157：非合同付款按行填费用
+  recLines: [] as any[],             // #135：合同付款挑的多张对账单（每张一行）
 });
+const prRecTotal = computed(() => prForm.recLines.reduce((s: number, l: any) => s + Math.round((Number(l.amount) || 0) * 100), 0) / 100);
+// #135 挑对账单
+const recPickerVisible = ref(false);
+const recPickerLoading = ref(false);
+const recPickerRows = ref<any[]>([]);
+async function openRecPicker() {
+  if (!prForm.factory_id) { ElMessage.warning('请先选工厂'); return; }
+  recPickerVisible.value = true;
+  recPickerLoading.value = true;
+  recPickerRows.value = [];
+  try {
+    const res: any = await paymentRequestApi.payableReconciliations(prForm.factory_id);
+    const have = new Set(prForm.recLines.map((l: any) => Number(l.reconcile_id)));
+    recPickerRows.value = ((res?.data ?? res) ?? []).map((r: any) => ({
+      ...r, id: Number(r.id), _already: have.has(Number(r.id)), _picked: have.has(Number(r.id)),
+    }));
+  } finally { recPickerLoading.value = false; }
+}
+function confirmRecPicker() {
+  for (const r of recPickerRows.value.filter((x) => x._picked && !x._already)) {
+    prForm.recLines.push({
+      reconcile_id: r.id, reconcile_no: r.reconcile_no, contract_no: r.contract_no, style_no: r.style_no,
+      total_amount: r.total_amount, remaining: Number(r.remaining), amount: Number(r.remaining),
+    });
+  }
+  recPickerVisible.value = false;
+}
+// 换工厂：已挑的对账单不是这家的了，清掉（后端也会拦，这里别让人白填）
+watch(() => prForm.factory_id, (n, o) => { if (o && n !== o && !editingPRId.value) prForm.recLines = []; });
 const emptyPrLine = () => ({ expense_name: '', period: '', style_no: '', amount: undefined as number | undefined, invoice_no: '', invoice_url: '', remark: '' });
 function addPrLine() { prForm.lines.push(emptyPrLine()); }
 // 合计按分累加，免得 0.1+0.2 尾差
@@ -1357,6 +1438,17 @@ async function openEditPR(row: any) {
   });
   // #157：非合同付款按行编辑。发票附件也带上——保存时整批替换行，不带就把已传的附件冲掉了
   prForm.lines = [];
+  prForm.recLines = [];
+  // #135：合并付款的草稿（单头不挂对账单）按挑的对账单编辑
+  if (row.type === 'CONTRACT' && !row.reconcile_id) {
+    try {
+      const d = ((await paymentRequestApi.getDetail(row.id)) as any).data;
+      prForm.recLines = (d?.lines ?? []).filter((l: any) => l.reconcile_id).map((l: any) => ({
+        reconcile_id: Number(l.reconcile_id), reconcile_no: l.reconcile_no, contract_no: l.contract_no, style_no: l.style_no,
+        total_amount: null, remaining: null, amount: +l.amount,
+      }));
+    } catch { /* 取不到就按单金额编辑 */ }
+  }
   if (row.type === 'NO_CONTRACT') {
     try {
       const d = ((await paymentRequestApi.getDetail(row.id)) as any).data;
@@ -1373,7 +1465,7 @@ async function openEditPR(row: any) {
 }
 function resetPRForm() {
   editingPRId.value = null; // 不清会让下次「新建」变成改上一条
-  Object.assign(prForm, { type: 'CONTRACT', factory_id: undefined, reconcile_id: undefined, amount: undefined, prepay_offset: 0, description: '', bank_name: '', bank_account: '', related_style_no: '', invoice_no: '', invoice_url: '', lines: [] });
+  Object.assign(prForm, { type: 'CONTRACT', factory_id: undefined, reconcile_id: undefined, amount: undefined, prepay_offset: 0, description: '', bank_name: '', bank_account: '', related_style_no: '', invoice_no: '', invoice_url: '', lines: [], recLines: [] });
   prPrepayBalance.value = 0;
 }
 // 选择工厂后自动提示是否存在可用预付款余额（付款申请设计稿：存在预付时提示冲抵）
@@ -1393,7 +1485,7 @@ watch(() => prForm.factory_id, async (fid) => {
 // 一键把可用预付款余额（不超过申请金额）填入冲抵栏
 function applyPrepayOffset() {
   const bal = prPrepayBalance.value;
-  const amt = (prForm.type === 'NO_CONTRACT' ? prLinesTotal.value : prForm.amount) ?? bal;
+  const amt = (prForm.type === 'NO_CONTRACT' ? prLinesTotal.value : (prForm.recLines.length ? prRecTotal.value : prForm.amount)) ?? bal;
   prForm.prepay_offset = +Math.min(bal, amt).toFixed(2);
 }
 async function doCreatePR() {
@@ -1403,6 +1495,11 @@ async function doCreatePR() {
     if (!prForm.lines.length) { ElMessage.warning('请至少填一行费用'); return; }
     if (bad >= 0) { ElMessage.warning(`第 ${bad + 1} 行：请填写费用名称和金额`); return; }
     prForm.amount = prLinesTotal.value;
+  }
+  if (prForm.type === 'CONTRACT' && prForm.recLines.length) {
+    const bad = prForm.recLines.findIndex((l: any) => !(Number(l.amount) > 0));
+    if (bad >= 0) { ElMessage.warning(`第 ${bad + 1} 张对账单：请填写本次申请金额`); return; }
+    prForm.amount = prRecTotal.value;
   }
   await prFormRef.value?.validate();
   saving.value = true;
@@ -1416,6 +1513,11 @@ async function doCreatePR() {
       }));
     } else {
       delete dto.lines;
+    }
+    delete dto.recLines;
+    if (prForm.type === 'CONTRACT' && prForm.recLines.length) {
+      dto.reconcile_lines = prForm.recLines.map((l: any) => ({ reconcile_id: Number(l.reconcile_id), amount: Number(l.amount) }));
+      delete dto.reconcile_id;
     }
     // 新建：空的收款信息不发（保持后端建单时的空值口径）；
     // 改草稿：清空要发 ''（后端 dto.x ?? pr.x，delete 掉等于「不改」，清空永远存不进去，B109）

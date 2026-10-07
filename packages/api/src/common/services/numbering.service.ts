@@ -18,6 +18,7 @@ export const NUM_PREFIX = {
   RECONCILIATION: 'DZ',
   SHIPMENT: 'FH',   // 发货单 FH-款号-序号（设计稿 补充确认 A2）
   SETTLEMENT: 'JS',
+  INVOICE_GROUP: 'KP', // 合并开票组号 KP-YYYYMMDD-序号（2026-10 #135：一张发票开多张合同的对账单）
 } as const;
 
 /**

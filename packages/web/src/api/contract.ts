@@ -16,6 +16,9 @@ export const contractApi = {
   // 按款号列出合同（对账/付款「搜款号→选合同」，带出工厂）
   byStyle: (styleNo: string) =>
     http.get<unknown, { data: any[] }>('/contracts/by-style', { params: { style_no: styleNo } }),
+  // #135 一次搜多个号（订单号/客户PO/款号/合同号，空格或逗号隔开），可限定工厂
+  search: (q: string, factoryId?: number) =>
+    http.get<unknown, { data: any[] }>('/contracts/search', { params: { q, ...(factoryId ? { factory_id: factoryId } : {}) } }),
   // 按订单材料供应商拆单批量生成材料合同（设计稿 合同 A1 主流程入口）
   // #128 分批下：materialIds 传了就只为这些行生成；不传 = 为尚未下过合同的材料行生成（已下过的后端跳过并在 skipped 报回）
   generateFromOrder: (orderId: number, materialIds?: number[]) =>

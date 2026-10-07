@@ -8,6 +8,7 @@ import { PaymentRequest } from '../payment-request.entity';
 import { PaymentRecord } from '../payment-record.entity';
 import { Reconciliation, ReconciliationStatus } from '../../reconciliation/reconciliation.entity';
 import { PaymentRequestLine, PrLineStatus } from '../payment-request-line.entity';
+import { PrepaymentContract } from '../prepayment-contract.entity';
 import { NumberingService, REDIS_CLIENT } from '../../../common/services/numbering.service';
 import { PaymentApprovalStatus, ReconcileType, UserRole } from '@i9/types';
 
@@ -110,8 +111,10 @@ describe('PaymentService', () => {
   // UT-PAY-01: createPrepayment sets balance=amount and used_amount=0
   it('UT-PAY-01 createPrepayment initializes balance=amount, used_amount=0', async () => {
     const dto = { factory_id: 5, amount: 2000, pay_date: '2024-01-01' };
+    // 2026-10 #135 起登记预付在事务内走（要连同涉及的合同一起落）
+    mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
     await service.createPrepayment(dto as any, 1);
-    expect(mockPrepayRepo.create).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mockManager.create).toHaveBeenCalledWith(Prepayment, expect.objectContaining({
       amount: 2000, balance: 2000, used_amount: 0,
     }));
   });
@@ -1074,12 +1077,52 @@ describe('PaymentService', () => {
 
   // UT-PAY-PRE-SLIP-01～03（#134 qiao：预付款水单没地方上传）
   it('UT-PAY-PRE-SLIP-01 createPrepayment 带上水单；空串落 null 不存空串', async () => {
-    mockPrepayRepo.save.mockImplementationOnce(async (v: any) => v);
+    mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
     const withSlip: any = await service.createPrepayment({ factory_id: 5, amount: 100, pay_date: '2026-09-11', slip_url: ' /uploads/pre.jpg ' } as any, 1);
     expect(withSlip.slip_url).toBe('/uploads/pre.jpg');
-    mockPrepayRepo.save.mockImplementationOnce(async (v: any) => v);
     const noSlip: any = await service.createPrepayment({ factory_id: 5, amount: 100, pay_date: '2026-09-11', slip_url: '' } as any, 1);
     expect(noSlip.slip_url).toBeNull();
+  });
+
+  // 2026-10 二期 #135 daisy「申请预付款需要同时能搜不同订单号…几十款一起付」：一笔预付挂多张合同
+  describe('#135 一笔预付挂多张合同', () => {
+    beforeEach(() => { mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: v.id ?? 31 })); });
+    it('挂几张就记几条对应关系；contract_id 取第一张（老页面照旧可读）；重复的只记一次', async () => {
+      mockDataSource.query.mockResolvedValueOnce([
+        { id: 184, factory_id: 5, contract_no: 'HT-20260907-028' }, { id: 189, factory_id: 5, contract_no: 'HT-20260907-033' },
+      ]);
+      await service.createPrepayment({ factory_id: 5, amount: 16881.41, pay_date: '2026-10-07', contract_ids: [189, 184, 189] } as any, 1);
+      expect(mockManager.create).toHaveBeenCalledWith(Prepayment, expect.objectContaining({ contract_id: 189, amount: 16881.41 }));
+      const links = mockManager.save.mock.calls.find((c: any[]) => c[0] === PrepaymentContract)![1];
+      expect(links.map((l: any) => l.contract_id)).toEqual([189, 184]);
+      expect(links.every((l: any) => l.prepayment_id === 31)).toBe(true);
+    });
+    it('合同不是这家工厂的 / 不存在 → 拒绝，一条都不写', async () => {
+      mockDataSource.query.mockResolvedValueOnce([{ id: 184, factory_id: 9, contract_no: 'HT-OTHER' }]);
+      await expect(service.createPrepayment({ factory_id: 5, amount: 1, pay_date: '2026-10-07', contract_ids: [184] } as any, 1))
+        .rejects.toThrow('HT-OTHER 不是这家工厂的');
+      mockDataSource.query.mockResolvedValueOnce([]);
+      await expect(service.createPrepayment({ factory_id: 5, amount: 1, pay_date: '2026-10-07', contract_ids: [77] } as any, 1))
+        .rejects.toThrow('合同 #77 不存在');
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+    it('只传 contract_id 的老页面：照旧挂一张，也记一条对应关系；都不传就不挂', async () => {
+      mockDataSource.query.mockResolvedValueOnce([{ id: 184, factory_id: 5, contract_no: 'HT-1' }]);
+      await service.createPrepayment({ factory_id: 5, amount: 1, pay_date: '2026-10-07', contract_id: 184 } as any, 1);
+      expect(mockManager.save.mock.calls.find((c: any[]) => c[0] === PrepaymentContract)![1]).toHaveLength(1);
+      mockManager.save.mockClear();
+      await service.createPrepayment({ factory_id: 5, amount: 1, pay_date: '2026-10-07' } as any, 1);
+      expect(mockManager.save.mock.calls.find((c: any[]) => c[0] === PrepaymentContract)).toBeUndefined();
+    });
+    it('列表带出每笔预付挂的全部合同号', async () => {
+      mockPrepayRepo.findAndCount.mockResolvedValueOnce([[{ id: 31, factory_id: 5, contract_id: 189 }, { id: 32, factory_id: 5 }], 2]);
+      mockDataSource.query.mockImplementation(async (sql: string) => (sql.includes('FROM prepayment_contract')
+        ? [{ pid: 31, cid: 189, contract_no: 'HT-033' }, { pid: 31, cid: 184, contract_no: 'HT-028' }] : []));
+      const out: any = await service.findPrepayments();
+      expect(out.items[0]).toMatchObject({ contract_ids: [189, 184], contract_nos: ['HT-033', 'HT-028'] });
+      expect(out.items[1]).toMatchObject({ contract_ids: [], contract_nos: [] });
+      mockDataSource.query.mockResolvedValue([]);
+    });
   });
 
   it('UT-PAY-PRE-SLIP-02 attachPrepaySlip 只写 slip_url，金额/余额/日期不动', async () => {
@@ -1099,10 +1142,9 @@ describe('PaymentService', () => {
 
   // UT-PAY-PRE-STMT-01～03（#145 daisy：预付款要能传供应商对账单，图片/Excel 都有）
   it('UT-PAY-PRE-STMT-01 createPrepayment 带上对账单附件（多份逗号分隔）；空串落 null', async () => {
-    mockPrepayRepo.save.mockImplementationOnce(async (v: any) => v);
+    mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
     const withDoc: any = await service.createPrepayment({ factory_id: 5, amount: 100, pay_date: '2026-09-20', statement_url: ' /uploads/a.xlsx,/uploads/b.jpg ' } as any, 1);
     expect(withDoc.statement_url).toBe('/uploads/a.xlsx,/uploads/b.jpg');
-    mockPrepayRepo.save.mockImplementationOnce(async (v: any) => v);
     const none: any = await service.createPrepayment({ factory_id: 5, amount: 100, pay_date: '2026-09-20', statement_url: '' } as any, 1);
     expect(none.statement_url).toBeNull();
   });

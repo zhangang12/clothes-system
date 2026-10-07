@@ -19,6 +19,11 @@ export const portalContractApi = {
     express_company: string; express_no: string; attach_url?: string; ship_address?: string; remark?: string;
     entries: Array<{ contract_id: number; qty?: number }>;
   }) => http.post<unknown, { data: any }>('/portal/contracts/merge-ship', dto),
+  // #135 合并开票：可开票的合同（已对账、一张待开票对账单）；一张发票开多张合同，合成一张付款申请
+  invoiceable: () =>
+    http.get<unknown, { data: any[] }>('/portal/contracts/invoiceable'),
+  mergeInvoice: (dto: { contract_ids: number[]; invoice_no: string; invoice_amount: number; invoice_url?: string; remark?: string }) =>
+    http.post<unknown, { data: any }>('/portal/contracts/merge-invoice', dto),
   // 发货完成（门户C3）：宣布后开票即闭环「已完成」
   shipDone: (id: number) =>
     http.patch<unknown, { data: any }>(`/portal/contracts/${id}/ship-done`),

@@ -2082,4 +2082,34 @@ describe('ContractService', () => {
       ]);
     });
   });
+
+  // 2026-10 二期 #135 daisy「申请预付款需要同时能搜不同订单号」：一次输多个号找合同
+  describe('#135 一次搜多个号找合同', () => {
+    const qbOf = () => {
+      const qb: any = {};
+      ['leftJoin', 'select', 'distinct', 'where', 'andWhere', 'orderBy', 'limit'].forEach((m) => { qb[m] = jest.fn(() => qb); });
+      qb.getRawMany = jest.fn().mockResolvedValue([{ id: 1 }]);
+      return qb;
+    };
+    it('空格/逗号/顿号分开的每个号都去匹配合同号、款号、材料行款号、订单号、客户 PO；限定工厂；作废的不列', async () => {
+      const qb = qbOf();
+      (mockRepo as any).createQueryBuilder = jest.fn(() => qb);
+      const out = await service.searchContractsMulti(' O-20260901-001, 6800189357、FUA_FW27_SAI_0006  O-20260901-001 ', 5);
+      expect(out).toEqual([{ id: 1 }]);
+      const cond = qb.andWhere.mock.calls.find((c: any[]) => String(c[0]).includes(' OR '));
+      expect(Object.values(cond[1])).toEqual(expect.arrayContaining(['O-20260901-001', '6800189357', 'FUA_FW27_SAI_0006', '%6800189357%']));
+      expect(Object.keys(cond[1]).filter((k) => k.startsWith('k'))).toHaveLength(3); // 重复的只算一次
+      expect(cond[0]).toEqual(expect.stringContaining('o.customer_po LIKE'));
+      expect(cond[0]).toEqual(expect.stringContaining('o.order_no ='));
+      expect(qb.andWhere).toHaveBeenCalledWith('c.factory_id = :fid', { fid: 5 });
+      expect(qb.andWhere).toHaveBeenCalledWith("c.status <> 'CANCELLED'");
+    });
+    it('什么都没输 → 不查库，直接空', async () => {
+      const qb = qbOf();
+      (mockRepo as any).createQueryBuilder = jest.fn(() => qb);
+      expect(await service.searchContractsMulti('  ,， ')).toEqual([]);
+      expect((mockRepo as any).createQueryBuilder).not.toHaveBeenCalled();
+    });
+  });
 });
+

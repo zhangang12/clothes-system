@@ -856,6 +856,39 @@ export class ContractService {
       .getRawMany();
   }
 
+  /**
+   * 一次搜多个号找合同（2026-10 #135 daisy「申请预付款需要同时能搜不同订单号」）。
+   * 关键字用空格/逗号/顿号分开，任一命中即可：合同号、款号（合同或材料行）、订单号、客户 PO 号。
+   * 给了工厂就只看这家的（预付款挂合同须同一家）；作废的合同不列。
+   */
+  async searchContractsMulti(q: string, factoryId?: number) {
+    const kws = [...new Set(String(q ?? '').split(/[\s,，、;；]+/).map((x) => x.trim()).filter(Boolean))].slice(0, 30);
+    if (!kws.length) return [];
+    const qb = this.repo.createQueryBuilder('c')
+      .leftJoin(Factory, 'f', 'f.id = c.factory_id')
+      .leftJoin(ContractMaterial, 'm', 'm.contract_id = c.id')
+      .leftJoin(OrderMain, 'o', 'o.id = c.order_id')
+      .select([
+        'c.id AS id', 'c.contract_no AS contract_no', 'c.type AS type', 'c.status AS status',
+        'c.factory_id AS factory_id', 'f.name AS factory_name',
+        'c.total_amount AS total_amount', 'c.style_nos AS style_nos',
+        'o.order_no AS order_no', 'o.customer_po AS customer_po',
+      ])
+      .distinct(true)
+      .where('c.deleted = 0')
+      .andWhere("c.status <> 'CANCELLED'");
+    if (factoryId) qb.andWhere('c.factory_id = :fid', { fid: factoryId });
+    const ors: string[] = [];
+    const params: Record<string, string> = {};
+    kws.forEach((k, i) => {
+      params[`k${i}`] = k;
+      params[`l${i}`] = `%${k}%`;
+      ors.push(`c.contract_no = :k${i}`, `c.style_nos LIKE :l${i}`, `m.style_no = :k${i}`, `o.order_no = :k${i}`, `o.customer_po LIKE :l${i}`);
+    });
+    qb.andWhere(`(${ors.join(' OR ')})`, params);
+    return qb.orderBy('c.id', 'DESC').limit(200).getRawMany();
+  }
+
   async findAll(query: QueryContractDto) {
     const { page = 1, size = 20, keyword, type, portal_status, factory_id, order_id } = query;
     const base: FindOptionsWhere<Contract> = {

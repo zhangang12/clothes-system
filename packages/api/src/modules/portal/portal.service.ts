@@ -12,12 +12,13 @@ import { OrderSizeMatrix } from '../order/order-size-matrix.entity';
 import { Reconciliation, ReconciliationStatus } from '../reconciliation/reconciliation.entity';
 import { ReconciliationShipment } from '../reconciliation/reconciliation-shipment.entity';
 import { PaymentRequest } from '../payment/payment-request.entity';
-import { PaymentRequestLine, PrLineStatus, singleLineOf } from '../payment/payment-request-line.entity';
+import { PaymentRequestLine, PrLineStatus, PrLineType, singleLineOf } from '../payment/payment-request-line.entity';
 import { Factory } from '../factory/factory.entity';
 import { CompanyProfile } from '../company/company-profile.entity';
 import { ContractPortalStatus, ContractType, ReconcileType, PaymentApprovalStatus } from '@i9/types';
 import { NumberingService, NUM_PREFIX } from '../../common/services/numbering.service';
 import { UploadInvoiceDto } from './dto/upload-invoice.dto';
+import { MergeInvoiceDto } from './dto/merge-invoice.dto';
 import { toLocalDateStr } from '../../common/utils/local-date';
 
 // 金额统一四位小数：逐批先取整再求和，对账单表头 = 明细合计（B134 同口径）
@@ -597,11 +598,8 @@ export class PortalService {
           `发票金额 ¥${dto.invoice_amount} 与对账金额 ¥${(+rec.total_amount).toFixed(2)} 不一致,无法提交`,
         );
       }
-      // 发票号全局查重（防重复报销;DB uk_invoice_no 兜底并发）
-      const dup = await manager.findOne(Reconciliation, { where: { invoice_no: dto.invoice_no, deleted: 0 } });
-      if (dup && +dup.id !== +rec.id) {
-        throw new BadRequestException(`发票号 ${dto.invoice_no} 已被对账单 ${dup.reconcile_no} 使用（防重复付）`);
-      }
+      // 发票号全局查重（防重复报销）。2026-10 起发票号不再是数据库唯一键（合并开票同组共用），查重加锁做
+      await this._assertInvoiceNoFree(manager, dto.invoice_no!, [+rec.id]);
 
       // 发票落到对账单（不再只写日志）
       rec.invoice_no = dto.invoice_no!;
@@ -619,9 +617,15 @@ export class PortalService {
       //  ③ 工厂一致——对账单归属工厂须与合同一致，否则拦下，不自动往错的工厂付钱。
       const existing = await manager.find(PaymentRequest, { where: { reconcile_id: rec.id, deleted: 0 } });
       const active = existing.filter((p) => p.approval_status !== PaymentApprovalStatus.REJECTED);
+      // 2026-10 #135：合并付款申请（单头不挂对账单、明细行挂）也算已申请
+      const mergedRows: any[] = await manager.query(
+        `SELECT COUNT(*) n FROM payment_request_line l JOIN payment_request pr ON pr.id = l.pr_id
+          WHERE l.reconcile_id = ? AND l.deleted = 0 AND l.line_status <> 'REJECTED'
+            AND pr.deleted = 0 AND pr.approval_status <> 'REJECTED' AND pr.reconcile_id IS NULL`, [rec.id]);
+      const mergedActive = Number(mergedRows?.[0]?.n ?? 0);
       const requested = r4(active.reduce((s, p) => s + +p.amount, 0));
       const payable = +rec.total_amount;
-      const canCreate = active.length === 0 && requested + payable <= payable + 0.01;
+      const canCreate = active.length === 0 && mergedActive === 0 && requested + payable <= payable + 0.01;
       if (canCreate) {
         if (rec.factory_id != null && Number(rec.factory_id) !== Number(contract.factory_id)) {
           throw new BadRequestException(
@@ -664,6 +668,166 @@ export class PortalService {
         operator_type: PortalOperatorType.SUPPLIER,
         remark: parts.join(' · '),
       }));
+    });
+  }
+
+  // ===== 合并开票（2026-10 #135 daisy「开票是否可以统一开一张呢」）=====
+
+  /**
+   * 发票号查重（防重复付款）。2026-10 起 reconciliation.invoice_no 不再是唯一键（合并开票同组共用一个号），
+   * 这里用 FOR UPDATE 锁住该号的索引区间：两个请求同时登记同一个号，后到的会等先到的提交后再判，不会双双通过。
+   * selfRecIds：本次要写这个号的对账单（它们自己不算重复）。付款申请明细行上登记过这个号的也算重复。
+   */
+  private async _assertInvoiceNoFree(manager: EntityManager, invoiceNo: string, selfRecIds: number[]): Promise<void> {
+    const no = String(invoiceNo ?? '').trim();
+    if (!no) return;
+    const rows: any[] = await manager.query(
+      'SELECT id, reconcile_no FROM reconciliation WHERE invoice_no = ? AND deleted = 0 FOR UPDATE', [no]);
+    const other = (rows ?? []).find((r) => !selfRecIds.includes(Number(r.id)));
+    if (other) throw new BadRequestException(`发票号 ${no} 已被对账单 ${other.reconcile_no} 使用（防重复付）`);
+    const line: any[] = await manager.query(
+      'SELECT p.pr_no FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
+      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND (l.reconcile_id IS NULL OR l.reconcile_id NOT IN (?)) LIMIT 1',
+      [no, selfRecIds.length ? selfRecIds : [0]]);
+    if (line?.length) throw new BadRequestException(`发票号 ${no} 已登记在付款申请 ${line[0].pr_no}（防重复付）`);
+  }
+
+  /** 可合并开票的合同：已对账（待开票）、且恰有一张已确认未开票的对账单；带出对账单号与金额 */
+  async listInvoiceable(factoryId: number) {
+    const rows: any[] = await this.dataSource.query(
+      `SELECT c.id contract_id, c.contract_no, c.style_nos, r.id reconcile_id, r.reconcile_no, r.total_amount
+         FROM contract c
+         JOIN reconciliation r ON r.contract_id = c.id AND r.deleted = 0
+          AND r.status IN ('CONFIRMED', 'PAID') AND (r.invoice_no IS NULL OR r.invoice_no = '')
+        WHERE c.factory_id = ? AND c.deleted = 0 AND c.portal_status = 'RECONCILED'
+        ORDER BY c.id DESC`, [factoryId]);
+    const byContract = new Map<number, any[]>();
+    for (const r of rows ?? []) {
+      const k = Number(r.contract_id);
+      if (!byContract.has(k)) byContract.set(k, []);
+      byContract.get(k)!.push(r);
+    }
+    // 一张合同挂了多张待开票对账单的，与单张开票同口径：不让选，提示联系业务
+    return [...byContract.values()].map((rs) => ({
+      contract_id: Number(rs[0].contract_id),
+      contract_no: rs[0].contract_no,
+      style_nos: rs[0].style_nos,
+      reconcile_id: rs.length === 1 ? Number(rs[0].reconcile_id) : null,
+      reconcile_no: rs.length === 1 ? rs[0].reconcile_no : null,
+      amount: rs.length === 1 ? r4(+rs[0].total_amount) : null,
+      selectable: rs.length === 1,
+      reason: rs.length === 1 ? null : '有多张待开票对账单，请联系业务处理',
+    }));
+  }
+
+  /**
+   * 合并开票：勾选的每张合同各有一张待开票对账单，发票金额须等于它们的合计（±¥0.01）。
+   * 发票号、附件记到每张对账单上（各自发票金额=各自对账金额，同一合并开票组号）；
+   * 还没申请付款的对账单合成一张付款申请（每张对账单一行，直接待审批）；已有在途/已批申请的不重复申请。
+   * 整组一个事务：任何一张不满足就整组不生效。
+   */
+  async mergeInvoice(supplierAccount: string, factoryId: number, dto: MergeInvoiceDto) {
+    const no = String(dto.invoice_no ?? '').trim();
+    if (!no) throw new BadRequestException('请填写发票号');
+    const ids = [...new Set((dto.contract_ids ?? []).map(Number).filter((x) => x > 0))].sort((a, b) => a - b);
+    if (ids.length < 2) throw new BadRequestException('合并开票请至少勾选 2 张合同');
+    const groupNo = await this.numbering.next(NUM_PREFIX.INVOICE_GROUP);
+
+    return this.dataSource.transaction(async (manager) => {
+      const picked: Array<{ contract: Contract; rec: Reconciliation }> = [];
+      for (const id of ids) {
+        const contract = await this.lockContract(manager, id, factoryId);
+        if (contract.portal_status !== ContractPortalStatus.RECONCILED) {
+          throw new BadRequestException(`合同 ${contract.contract_no} 还没对账完成，不能开票`);
+        }
+        const recons = await manager.find(Reconciliation, {
+          where: { contract_id: id, deleted: 0 }, lock: { mode: 'pessimistic_write' },
+        });
+        const pending = recons.filter((r) => (r.status === ReconciliationStatus.CONFIRMED || r.status === ReconciliationStatus.PAID) && !r.invoice_no);
+        if (pending.length !== 1) {
+          throw new BadRequestException(pending.length
+            ? `合同 ${contract.contract_no} 有多张待开票对账单，请联系业务处理`
+            : `合同 ${contract.contract_no} 没有待开票的对账单`);
+        }
+        if (pending[0].factory_id != null && Number(pending[0].factory_id) !== Number(contract.factory_id)) {
+          throw new BadRequestException(`对账单 ${pending[0].reconcile_no} 归属工厂与合同不一致，请联系业务处理`);
+        }
+        picked.push({ contract, rec: pending[0] });
+      }
+      const total = r4(picked.reduce((sm, p) => sm + +p.rec.total_amount, 0));
+      if (Math.abs(Number(dto.invoice_amount) - total) > 0.01) {
+        throw new BadRequestException(`发票金额 ¥${dto.invoice_amount} 与所选合同对账金额合计 ¥${total.toFixed(2)} 不一致，无法提交`);
+      }
+      await this._assertInvoiceNoFree(manager, no, picked.map((p) => +p.rec.id));
+
+      for (const { rec } of picked) {
+        rec.invoice_no = no;
+        rec.invoice_amount = +rec.total_amount;
+        rec.invoice_diff = 0;
+        rec.invoice_url = dto.invoice_url ?? null as any;
+        rec.has_invoice = 1;
+        rec.invoice_group = groupNo;
+        await manager.save(Reconciliation, rec);
+      }
+
+      // 付款申请：已有非驳回申请（单张挂的或合并申请明细行挂的）的对账单不再申请，与单张开票 B015 同口径
+      const fresh: Array<{ contract: Contract; rec: Reconciliation }> = [];
+      for (const p of picked) {
+        const [{ n }] = await manager.query(
+          `SELECT (SELECT COUNT(*) FROM payment_request WHERE reconcile_id = ? AND deleted = 0 AND approval_status <> 'REJECTED')
+                + (SELECT COUNT(*) FROM payment_request_line l JOIN payment_request pr ON pr.id = l.pr_id
+                    WHERE l.reconcile_id = ? AND l.deleted = 0 AND l.line_status <> 'REJECTED'
+                      AND pr.deleted = 0 AND pr.approval_status <> 'REJECTED' AND pr.reconcile_id IS NULL) AS n`,
+          [p.rec.id, p.rec.id]);
+        if (!Number(n)) fresh.push(p);
+      }
+      let prNo: string | null = null;
+      if (fresh.length) {
+        prNo = await this.numbering.next(NUM_PREFIX.PAYMENT);
+        const sum = r4(fresh.reduce((sm, p) => sm + +p.rec.total_amount, 0));
+        // 账期取最早到期的那张合同
+        const first = [...fresh].sort((a, b) => String(a.contract.due_date ?? '9999').localeCompare(String(b.contract.due_date ?? '9999')))[0];
+        const single = fresh.length === 1;
+        const pr = await manager.save(PaymentRequest, manager.create(PaymentRequest, {
+          pr_no: prNo,
+          type: ReconcileType.CONTRACT,
+          reconcile_id: single ? fresh[0].rec.id : null,
+          factory_id: factoryId,
+          amount: sum,
+          prepay_offset: 0,
+          actual_pay: sum,
+          account_period_days: first.contract.account_period_days ?? null,
+          due_date: first.contract.due_date ?? null,
+          approval_status: PaymentApprovalStatus.PENDING,
+          description: `门户合并开票自动生成(发票 ${no}，${picked.length} 张合同，组 ${groupNo})`,
+          related_style_no: [...new Set(fresh.map((p) => p.rec.style_no).filter(Boolean))].join('、').slice(0, 200) || null,
+          created_by: fresh[0].rec.created_by ?? null,
+          pending_line_count: fresh.length,
+        } as any));
+        if (single) {
+          await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, singleLineOf(pr as any, PrLineStatus.PENDING)));
+        } else {
+          await manager.save(PaymentRequestLine, fresh.map((p, i) => manager.create(PaymentRequestLine, {
+            pr_id: (pr as any).id, line_no: i + 1, line_type: PrLineType.RECONCILE, reconcile_id: p.rec.id,
+            style_no: p.rec.style_no ?? null, amount: +p.rec.total_amount, line_status: PrLineStatus.PENDING,
+            created_by: p.rec.created_by ?? fresh[0].rec.created_by,
+          })));
+        }
+      }
+
+      for (const { contract, rec } of picked) {
+        // 开票后闭环（与单张开票同口径）：供应商已宣布发货完成→「已完成」；否则回「发货中」
+        contract.portal_status = contract.ship_done_at ? ContractPortalStatus.COMPLETED : ContractPortalStatus.SHIPPING;
+        await manager.save(Contract, contract);
+        const parts = [`合并开票 ${groupNo}`, `发票号:${no}`, `本合同金额:${(+rec.total_amount).toFixed(2)}`, `发票总额:${dto.invoice_amount}`];
+        if (dto.invoice_url) parts.push(`附件:${dto.invoice_url}`);
+        if (dto.remark) parts.push(dto.remark);
+        await manager.save(ContractPortalLog, manager.create(ContractPortalLog, {
+          contract_id: contract.id, action: 'INVOICE', operator: supplierAccount,
+          operator_type: PortalOperatorType.SUPPLIER, remark: parts.join(' · '),
+        }));
+      }
+      return { invoice_group: groupNo, count: picked.length, pr_no: prNo, payable_count: fresh.length };
     });
   }
 }

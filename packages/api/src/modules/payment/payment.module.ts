@@ -6,10 +6,11 @@ import { Prepayment } from './prepayment.entity';
 import { PaymentRequest } from './payment-request.entity';
 import { PaymentRecord } from './payment-record.entity';
 import { PaymentRequestLine } from './payment-request-line.entity';
+import { PrepaymentContract } from './prepayment-contract.entity';
 import { Reconciliation } from '../reconciliation/reconciliation.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Prepayment, PaymentRequest, PaymentRecord, PaymentRequestLine, Reconciliation])],
+  imports: [TypeOrmModule.forFeature([Prepayment, PrepaymentContract, PaymentRequest, PaymentRecord, PaymentRequestLine, Reconciliation])],
   controllers: [PaymentController],
   providers: [PaymentService],
   exports: [PaymentService],

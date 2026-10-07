@@ -74,6 +74,15 @@ export class ContractController {
     return maskContract(await this.service.contractsByStyle(styleNo ?? ''), req.user.role);
   }
 
+  // #135 预付款挑多张合同：一次输多个订单号/PO 号/款号/合同号。与 by-style 同一档角色与脱敏
+  @Get('search')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE, UserRole.SUPERVISOR)
+  @ApiOperation({ summary: '一次搜多个号找合同（订单号/客户PO号/款号/合同号，空格或逗号分隔；可限定工厂）' })
+  async searchMulti(@Query('q') q: string, @Query('factory_id') factoryId: string | undefined, @Request() req: any) {
+    const fid = Number(factoryId) > 0 ? Number(factoryId) : undefined;
+    return maskContract(await this.service.searchContractsMulti(q ?? '', fid), req.user.role);
+  }
+
   @Get()
   @MenuAccess('contracts')
   @ApiOperation({ summary: '合同列表（分页；版师/打样脱敏供应商成本）' })

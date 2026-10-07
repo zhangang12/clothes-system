@@ -47,6 +47,9 @@ export const paymentRequestApi = {
     http.patch<unknown, any>(`/payments/requests/${id}/slip`, { slip_url: slipUrl }),
   remove: (id: number) =>
     http.delete(`/payments/requests/${id}`),
+  // #135 合并付款：某工厂已确认、还没申请满的对账单（含已申请与剩余）
+  payableReconciliations: (factoryId: number) =>
+    http.get<unknown, any>('/payments/payable-reconciliations', { params: { factory_id: factoryId } }),
   // ===== #157 明细行 =====
   // 批准后追加一行（非合同付款；追加的行单独审批）
   appendLine: (id: number, dto: Record<string, unknown>) =>

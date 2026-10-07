@@ -2,7 +2,7 @@ import { IsEnum, IsNumber, IsOptional, IsString, IsInt, IsDateString, Min, MaxLe
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { ReconcileType } from '@i9/types';
-import { PrLineDto } from './pr-line.dto';
+import { PrLineDto, ReconcileLineDto } from './pr-line.dto';
 
 export class CreatePaymentRequestDto {
   @IsEnum(ReconcileType)
@@ -86,4 +86,13 @@ export class CreatePaymentRequestDto {
   @ValidateNested({ each: true })
   @Type(() => PrLineDto)
   lines?: PrLineDto[];
+
+  // #135 合并付款（仅合同付款）：同一家供应商挑多张已确认对账单，每张一行；只挑一张等同于原来的 reconcile_id
+  @ApiPropertyOptional({ type: [ReconcileLineDto], description: '挑的对账单（仅合同付款）' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ReconcileLineDto)
+  reconcile_lines?: ReconcileLineDto[];
 }

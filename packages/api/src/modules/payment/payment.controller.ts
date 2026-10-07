@@ -84,6 +84,14 @@ export class PaymentController {
     return this.service.createPaymentRequest(dto, req.user.id);
   }
 
+  // #135 合并付款：挑对账单（某工厂已确认、还没申请满的）。与建单同一档角色
+  @Get('payable-reconciliations')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '某工厂可申请付款的对账单（已确认、未申请满；含已申请与剩余金额）' })
+  findPayableReconciliations(@Query('factory_id', ParseIntPipe) factoryId: number) {
+    return this.service.findPayableReconciliations(factoryId);
+  }
+
   @Get('requests')
   @MenuAccess('payments')
   @ApiOperation({ summary: '付款申请列表（工厂+申请日期组合检索；reconcile_id 可按对账单反查）' })

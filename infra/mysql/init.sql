@@ -705,6 +705,7 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `invoice_amount`   DECIMAL(15,4)  DEFAULT NULL COMMENT '发票金额',
   `invoice_diff`     DECIMAL(15,4)  DEFAULT NULL COMMENT '发票与对账差额',
   `invoice_url`      VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径',
+  `invoice_group`    VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)',
   `has_invoice`      TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票',
   `status`           ENUM('DRAFT','PENDING','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT',
   `confirmed_at`     DATETIME       DEFAULT NULL,
@@ -717,7 +718,10 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `deleted`          TINYINT        NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_reconcile_no` (`reconcile_no`),
-  UNIQUE KEY `uk_invoice_no` (`invoice_no`),
+  -- 发票号原为唯一键；2026-10 #135 合并开票（一张发票对多张合同）后改普通索引，
+  -- 查重改在程序里加锁做：同一发票号只能属于一个合并开票组（或一张对账单）
+  KEY `idx_invoice_no` (`invoice_no`),
+  KEY `idx_invoice_group` (`invoice_group`),
   KEY `idx_contract` (`contract_id`),
   KEY `idx_factory` (`factory_id`),
   KEY `idx_style_no` (`style_no`),
@@ -786,6 +790,19 @@ CREATE TABLE IF NOT EXISTS `prepayment` (
   PRIMARY KEY (`id`),
   KEY `idx_factory` (`factory_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款';
+
+-- 预付款涉及的合同（2026-10 二期，#135 daisy「申请预付款需要同时能搜不同订单号…几十款一起付」）。
+-- 一笔预付可以挂多张合同；只记「这笔钱涉及哪些合同」，不按合同分金额（老板 10-07 按方案推荐项）：
+-- 冲抵本来就按供应商余额走。prepayment.contract_id 保留为第一张，老页面与导出照旧可读。
+CREATE TABLE IF NOT EXISTS `prepayment_contract` (
+  `id`             BIGINT   NOT NULL AUTO_INCREMENT,
+  `prepayment_id`  BIGINT   NOT NULL,
+  `contract_id`    BIGINT   NOT NULL,
+  `created_at`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_prepay_contract` (`prepayment_id`,`contract_id`),
+  KEY `idx_contract` (`contract_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款涉及的合同';
 
 -- ============================================================
 -- 付款申请

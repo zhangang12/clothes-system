@@ -7,6 +7,7 @@ import { Prepayment } from './prepayment.entity';
 import { PaymentRequest } from './payment-request.entity';
 import { PaymentRecord } from './payment-record.entity';
 import { PaymentRequestLine, PrLineStatus, PrLineType, singleLineOf } from './payment-request-line.entity';
+import { PrepaymentContract } from './prepayment-contract.entity';
 import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
 import { Reconciliation, ReconciliationStatus } from '../reconciliation/reconciliation.entity';
 import { NumberingService, NUM_PREFIX } from '../../common/services/numbering.service';
@@ -49,20 +50,41 @@ export class PaymentService {
   // Prepayment
   // ——————————————————————————————————————————
   async createPrepayment(dto: CreatePrepaymentDto, createdBy: number): Promise<Prepayment> {
-    const prepayment = this.prepayRepo.create({
-      factory_id: dto.factory_id,
-      contract_id: dto.contract_id ?? null,
-      amount: dto.amount,
-      used_amount: 0,
-      balance: dto.amount,
-      pay_date: dto.pay_date as any,
-      style_no: dto.style_no ?? null,
-      slip_url: dto.slip_url?.trim() || null, // #134：'' 也落 null，别存空串
-      statement_url: dto.statement_url?.trim() || null, // #145 对账单附件（可多份）
-      remark: dto.remark ?? null,
-      created_by: createdBy,
+    // #135：一笔预付挂多张合同。传了 contract_ids 就以它为准；只传 contract_id 的老页面照旧
+    const contractIds = [...new Set((dto.contract_ids?.length ? dto.contract_ids : (dto.contract_id ? [dto.contract_id] : []))
+      .map(Number).filter((x) => x > 0))];
+    if (contractIds.length) {
+      // 合同须都属于这家工厂：挂错厂的合同，按合同查预付时会把别家的钱算进来
+      const rows: any[] = await this.dataSource.query(
+        'SELECT id, factory_id, contract_no FROM contract WHERE id IN (?) AND deleted = 0', [contractIds]);
+      const found = new Map(rows.map((r) => [+r.id, r]));
+      const missing = contractIds.filter((id) => !found.has(id));
+      if (missing.length) throw new BadRequestException(`合同 #${missing.join('、#')} 不存在`);
+      const others = rows.filter((r) => Number(r.factory_id) !== Number(dto.factory_id));
+      if (others.length) {
+        throw new BadRequestException(`合同 ${others.map((r) => r.contract_no).join('、')} 不是这家工厂的，不能挂在这笔预付上`);
+      }
+    }
+    return this.dataSource.transaction(async (manager) => {
+      const saved = await manager.save(Prepayment, manager.create(Prepayment, {
+        factory_id: dto.factory_id,
+        contract_id: contractIds[0] ?? null,
+        amount: dto.amount,
+        used_amount: 0,
+        balance: dto.amount,
+        pay_date: dto.pay_date as any,
+        style_no: dto.style_no ?? null,
+        slip_url: dto.slip_url?.trim() || null, // #134：'' 也落 null，别存空串
+        statement_url: dto.statement_url?.trim() || null, // #145 对账单附件（可多份）
+        remark: dto.remark ?? null,
+        created_by: createdBy,
+      }));
+      if (contractIds.length) {
+        await manager.save(PrepaymentContract, contractIds.map((cid) =>
+          manager.create(PrepaymentContract, { prepayment_id: saved.id, contract_id: cid })));
+      }
+      return saved;
     });
-    return this.prepayRepo.save(prepayment);
   }
 
   /** 给已登记的预付款挂/换银行水单（2026-09-11 #134 qiao）。只写 slip_url，金额/余额/日期一律不动 */
@@ -128,6 +150,20 @@ export class PaymentService {
       order: { id: 'DESC' },
     });
     await this.enrichNames(items as any[]);
+    // #135 一笔预付挂的全部合同（contract_no 仍是第一张，老列与导出照旧）
+    const pids = items.map((x) => +x.id);
+    if (pids.length) {
+      const links: any[] = await this.dataSource.query(
+        'SELECT pc.prepayment_id pid, c.id cid, c.contract_no FROM prepayment_contract pc JOIN contract c ON c.id = pc.contract_id'
+        + ' WHERE pc.prepayment_id IN (?) ORDER BY pc.id', [pids]);
+      const by = new Map<number, any[]>();
+      for (const l of links) { const k = +l.pid; if (!by.has(k)) by.set(k, []); by.get(k)!.push(l); }
+      (items as any[]).forEach((x) => {
+        const ls = by.get(+x.id) ?? [];
+        x.contract_ids = ls.map((l) => +l.cid);
+        x.contract_nos = ls.map((l) => l.contract_no);
+      });
+    }
     return { items, total, page, size };
   }
 
@@ -195,10 +231,17 @@ export class PaymentService {
     const existing = await manager.find(PaymentRequest, {
       where: { reconcile_id: args.reconcileId, deleted: 0 },
     });
-    const requested = existing
+    const headerRequested = existing
       .filter((p) => p.approval_status !== PaymentApprovalStatus.REJECTED)
       .filter((p) => args.excludePrId == null || Number(p.id) !== Number(args.excludePrId))
       .reduce((s, p) => s + +p.amount, 0);
+    // #135 合并付款：一张申请挂多张对账单时单头 reconcile_id 为空、对账单记在明细行上，这部分也算已申请
+    const merged: any[] = await manager.query(
+      'SELECT COALESCE(SUM(l.amount), 0) s FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
+      + ' WHERE l.reconcile_id = ? AND l.deleted = 0 AND l.line_status <> \'REJECTED\' AND p.deleted = 0'
+      + ' AND p.approval_status <> \'REJECTED\' AND p.reconcile_id IS NULL AND p.id <> ?',
+      [args.reconcileId, args.excludePrId ?? 0]);
+    const requested = r4(headerRequested + Number(merged?.[0]?.s ?? 0));
     if (requested + args.amount > +rec.total_amount + 0.01) {
       throw new BadRequestException(
         `累计付款申请 ${(requested + args.amount).toFixed(2)} 超过对账应付 ${(+rec.total_amount).toFixed(2)}（已申请 ${requested.toFixed(2)}，本次 ${args.amount}）`,
@@ -213,7 +256,12 @@ export class PaymentService {
   async createPaymentRequest(dto: CreatePaymentRequestDto, createdBy: number): Promise<PaymentRequest> {
     // #157：按行填费用时，单头金额以各行合计为准（前端传的 amount 只作展示）
     const lines = this._normLines(dto.type, dto.lines);
-    const amount = lines ? sum4(lines) : Number(dto.amount);
+    // #135：一张申请挂多张对账单（同一家供应商），金额 = 各行合计；只挑了一张就走原来的单张路子
+    const recLines = this._normRecLines(dto.type, dto.reconcile_lines);
+    if (lines && recLines) throw new BadRequestException('费用明细与对账单不能放在同一张申请里');
+    const singleRecId = recLines?.length === 1 ? recLines[0].reconcile_id : (dto.reconcile_id ?? null);
+    const multiRec = recLines && recLines.length > 1 ? recLines : null;
+    const amount = lines ? sum4(lines) : recLines ? sum4(recLines) : Number(dto.amount);
     const prepayOffset = dto.prepay_offset ?? 0;
     await this._assertPrepayOffset(dto.factory_id, amount, prepayOffset);
 
@@ -229,10 +277,25 @@ export class PaymentService {
       // 从对账单带出的款号：结算单按款号归集所有相关付款要靠它（2026-08-08 King 反馈）。
       // 此前只有手填的 dto.related_style_no，合同类付款一律为空，结算那边自然一条也带不出来。
       let recStyleNo: string | null = null;
-      if (dto.reconcile_id) {
+      const multiRecs: Reconciliation[] = [];
+      if (multiRec) {
+        // 逐张过三道闸（按 id 升序加锁，防并发死锁）；账期取第一张合同的，到期日取最早的那张
+        for (const l of [...multiRec].sort((a, b) => a.reconcile_id - b.reconcile_id)) {
+          multiRecs.push(await this._assertReconcileGates(manager, {
+            reconcileId: l.reconcile_id, factoryId: dto.factory_id, amount: l.amount,
+          }));
+        }
+        const cids = [...new Set(multiRecs.map((r) => Number(r.contract_id)).filter(Boolean))];
+        if (cids.length) {
+          const rows: any[] = await manager.query(
+            'SELECT account_period_days, due_date FROM contract WHERE id IN (?) AND deleted = 0 ORDER BY due_date IS NULL, due_date', [cids]);
+          contractRow = rows?.[0] ?? null;
+        }
+        recStyleNo = [...new Set(multiRecs.map((r) => r.style_no).filter(Boolean))].join('、').slice(0, 200) || null;
+      } else if (singleRecId) {
         // 三道闸（状态/工厂一致/累计≤应付）与改草稿共用一份，见 _assertReconcileGates
         const rec = await this._assertReconcileGates(manager, {
-          reconcileId: dto.reconcile_id, factoryId: dto.factory_id, amount,
+          reconcileId: singleRecId, factoryId: dto.factory_id, amount,
         });
         recStyleNo = rec.style_no ?? null;
         // 账期/到期日从合同带入（设计稿 06：账期取合同结算条款；到期日=出货日+账期，可人工改）
@@ -247,7 +310,7 @@ export class PaymentService {
       const pr = manager.create(PaymentRequest, {
         pr_no,
         type: dto.type,
-        reconcile_id: dto.reconcile_id ?? null,
+        reconcile_id: multiRec ? null : singleRecId,
         factory_id: dto.factory_id,
         amount,
         prepay_offset: prepayOffset,
@@ -267,11 +330,69 @@ export class PaymentService {
       // 明细行：按行填的逐行落；只给了一个金额的（合同付款 / 老页面）由单头生成唯一一行
       if (lines) {
         await this._insertLines(manager, saved, lines, createdBy);
+      } else if (multiRec) {
+        await this._insertRecLines(manager, saved, multiRec, multiRecs, createdBy);
       } else {
         await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, singleLineOf(saved, PrLineStatus.DRAFT)));
       }
       return saved;
     });
+  }
+
+  // ===== #135 合并付款助手 =====
+  /** 校验对账单行：只给合同付款用；同一张对账单不能挑两次；金额 > 0 */
+  private _normRecLines(type: string | undefined, rl: Array<{ reconcile_id: number; amount: number }> | undefined) {
+    if (rl === undefined || rl === null) return null;
+    if (type !== ReconcileType.CONTRACT) throw new BadRequestException('挑对账单只用于合同付款');
+    if (!rl.length) throw new BadRequestException('至少挑一张对账单');
+    const seen = new Set<number>();
+    return rl.map((l, i) => {
+      const rid = Number(l.reconcile_id);
+      if (!(rid > 0)) throw new BadRequestException(`第 ${i + 1} 张对账单编号不对`);
+      if (seen.has(rid)) throw new BadRequestException(`对账单 #${rid} 挑了两次`);
+      seen.add(rid);
+      const amount = Number(l.amount);
+      if (!(amount > 0)) throw new BadRequestException(`第 ${i + 1} 张对账单：本次申请金额须大于 0`);
+      return { reconcile_id: rid, amount: r4(amount) };
+    });
+  }
+
+  /** 合并付款的对账单行：每张对账单一行，按挑选顺序编行号 */
+  private async _insertRecLines(
+    manager: EntityManager, pr: PaymentRequest, rl: Array<{ reconcile_id: number; amount: number }>,
+    recs: Reconciliation[], createdBy: number,
+  ): Promise<void> {
+    const byId = new Map(recs.map((r) => [Number(r.id), r]));
+    await manager.save(PaymentRequestLine, rl.map((l, i) => manager.create(PaymentRequestLine, {
+      pr_id: pr.id, line_no: i + 1, line_type: PrLineType.RECONCILE, reconcile_id: l.reconcile_id,
+      style_no: byId.get(l.reconcile_id)?.style_no ?? null, amount: l.amount,
+      line_status: PrLineStatus.DRAFT, created_by: createdBy,
+    })));
+  }
+
+  /**
+   * 挑对账单用：某工厂已确认、还没申请满的对账单（已申请 = 单头挂的 + 合并申请明细行挂的，不含驳回）。
+   * #135 daisy：主标几十款，一家供应商一张付款申请就行。
+   */
+  async findPayableReconciliations(factoryId: number) {
+    if (!(Number(factoryId) > 0)) throw new BadRequestException('请先选工厂');
+    const rows: any[] = await this.dataSource.query(
+      `SELECT r.id, r.reconcile_no, r.style_no, r.total_amount, r.invoice_no, r.created_at, c.contract_no,
+              COALESCE((SELECT SUM(p.amount) FROM payment_request p
+                         WHERE p.reconcile_id = r.id AND p.deleted = 0 AND p.approval_status <> 'REJECTED'), 0)
+            + COALESCE((SELECT SUM(l.amount) FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id
+                         WHERE l.reconcile_id = r.id AND l.deleted = 0 AND l.line_status <> 'REJECTED'
+                           AND p.deleted = 0 AND p.approval_status <> 'REJECTED' AND p.reconcile_id IS NULL), 0) AS requested
+         FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id
+        WHERE r.factory_id = ? AND r.status = 'CONFIRMED' AND r.deleted = 0
+        ORDER BY r.id DESC LIMIT 300`, [factoryId]);
+    return rows
+      .map((r) => {
+        const total = Number(r.total_amount) || 0;
+        const requested = Number(r.requested) || 0;
+        return { ...r, total_amount: total, requested: r4(requested), remaining: r4(total - requested) };
+      })
+      .filter((r) => r.remaining > 0.005);
   }
 
   // ===== #157 明细行助手 =====
@@ -467,9 +588,7 @@ export class PaymentService {
         pr.paid_by = userId;
         pr.slip_uploaded_at = new Date();
         if (dto.slip_url) pr.slip_url = dto.slip_url;
-        if (pr.reconcile_id) {
-          await this._syncReconcilePaid(manager, pr.reconcile_id);
-        }
+        await this._syncPaidReconciles(manager, pr);
       }
       const saved = await manager.save(PaymentRequest, pr);
       return { record, request: saved, paid_total: +saved.paid_total, balance: +(payable - +saved.paid_total).toFixed(4) };
@@ -492,8 +611,14 @@ export class PaymentService {
     const where: any = { deleted: 0 };
     if (factoryId) where.factory_id = factoryId;
     if (approvalStatus) where.approval_status = approvalStatus;
-    // 对账→付款申请反查（关联单据 chip）
-    if (reconcileId) where.reconcile_id = reconcileId;
+    // 对账→付款申请反查（关联单据 chip）。#135 合并申请（单头不挂、明细行挂）也要查得到
+    let mergedIds: number[] = [];
+    if (reconcileId) {
+      where.reconcile_id = reconcileId;
+      const rows: any[] = await this.dataSource.query(
+        'SELECT DISTINCT pr_id FROM payment_request_line WHERE reconcile_id = ? AND deleted = 0', [reconcileId]);
+      mergedIds = (rows ?? []).map((r) => Number(r.pr_id)).filter(Boolean);
+    }
     // 供应商(工厂)+申请日期组合检索（付款申请设计稿 检索区）
     if (startDate && endDate) {
       where.created_at = Between(`${startDate} 00:00:00`, `${endDate} 23:59:59`);
@@ -513,9 +638,16 @@ export class PaymentService {
 
     size = Math.min(Math.max(Number(size) || 20, 1), 100); page = Math.max(Number(page) || 1, 1); // 分页钳制
     // #157：「待审批」也要列出批准后追加了行、行还没审的单（单头仍是已批准/已付款）
-    const whereArg = approvalStatus === PaymentApprovalStatus.PENDING
+    let variants: any[] = approvalStatus === PaymentApprovalStatus.PENDING
       ? [where, { ...where, approval_status: In([PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID]), pending_line_count: MoreThan(0) }]
-      : where;
+      : [where];
+    if (mergedIds.length) {
+      variants = variants.flatMap((v) => {
+        const { reconcile_id: _r, ...rest } = v;
+        return [v, { ...rest, id: In(mergedIds) }];
+      });
+    }
+    const whereArg = variants.length === 1 ? variants[0] : variants;
     const [items, total] = await this.prRepo.findAndCount({
       where: whereArg,
       skip: (page - 1) * size,
@@ -599,10 +731,27 @@ export class PaymentService {
       );
       rows.forEach((x: any) => recMeta.set(+x.id, x));
     }
+    // #135 合并申请：单头不挂对账单，对账单号/合同号从明细行汇总
+    const mergedPrIds = requests.filter((r) => !r.reconcile_id).map((r) => +r.id);
+    const mergedMeta = new Map<number, { recs: string[]; contracts: string[] }>();
+    if (mergedPrIds.length) {
+      const rows: any[] = await this.dataSource.query(
+        'SELECT l.pr_id, r.reconcile_no, c.contract_no FROM payment_request_line l JOIN reconciliation r ON r.id = l.reconcile_id'
+        + ' LEFT JOIN contract c ON c.id = r.contract_id WHERE l.pr_id IN (?) AND l.deleted = 0 AND l.reconcile_id IS NOT NULL ORDER BY l.line_no',
+        [mergedPrIds]);
+      for (const x of rows ?? []) {
+        const k = +x.pr_id;
+        if (!mergedMeta.has(k)) mergedMeta.set(k, { recs: [], contracts: [] });
+        const m = mergedMeta.get(k)!;
+        if (x.reconcile_no) m.recs.push(x.reconcile_no);
+        if (x.contract_no) m.contracts.push(x.contract_no);
+      }
+    }
     requests.forEach((r) => {
       const meta = r.reconcile_id ? recMeta.get(+r.reconcile_id) : null;
-      r.reconcile_no = meta?.reconcile_no ?? null;
-      r.contract_no = meta?.contract_no ?? null;
+      const mm = r.reconcile_id ? null : mergedMeta.get(+r.id);
+      r.reconcile_no = meta?.reconcile_no ?? (mm?.recs.length ? mm.recs.join('、') : null);
+      r.contract_no = meta?.contract_no ?? (mm?.contracts.length ? mm.contracts.join('、') : null);
       r.style_no = r.related_style_no || meta?.style_no || null;
       r.records = byPr.get(+r.id) ?? [];
       // B008：markPaid 现在会同步补一条实付记录；但在此之前「确认付款」只写 paid_total 不留流水，
@@ -719,9 +868,7 @@ export class PaymentService {
         await this._deductPrepay(manager, pr.factory_id, +pr.prepay_offset);
       }
       // 与付清时同一条联动：对账单 CONFIRMED→PAID（状态漂移则整笔回滚，批准也不生效）、已确认结算单标待重算
-      if (nothingToPay && pr.reconcile_id) {
-        await this._syncReconcilePaid(manager, pr.reconcile_id);
-      }
+      if (nothingToPay) await this._syncPaidReconciles(manager, pr);
 
       return pr;
     });
@@ -836,9 +983,7 @@ export class PaymentService {
       }
 
       // 付款完成后联动关联对账单进入已付款状态（系统开发手册·状态流转规则）
-      if (pr.reconcile_id) {
-        await this._syncReconcilePaid(manager, pr.reconcile_id);
-      }
+      await this._syncPaidReconciles(manager, pr);
       return saved;
     });
   }
@@ -886,11 +1031,16 @@ export class PaymentService {
       const offset = dto.prepay_offset === undefined ? Number(pr.prepay_offset ?? 0) : Number(dto.prepay_offset ?? 0);
       // #157：传了 lines 就整批替换明细、金额取各行合计；没传则按单金额改（只有一行的才允许）
       const lines = this._normLines(pr.type, dto.lines);
-      const existingLines = await manager.find(PaymentRequestLine, { where: { pr_id: id, deleted: 0 } });
-      if (!lines && existingLines.length > 1 && dto.amount !== undefined && Math.abs(Number(dto.amount) - +pr.amount) > 0.005) {
-        throw new BadRequestException('这张申请按行填了费用，请在明细里改金额');
+      // #135 合并付款的草稿：传 reconcile_lines 就整批替换挑的对账单（只给单头没挂对账单的合并申请用）
+      const recLines = this._normRecLines(pr.type, dto.reconcile_lines);
+      if (recLines && pr.reconcile_id) {
+        throw new BadRequestException('这张申请挂的是单张对账单，直接改金额即可');
       }
-      const amount = lines ? sum4(lines) : Number(dto.amount ?? pr.amount);
+      const existingLines = await manager.find(PaymentRequestLine, { where: { pr_id: id, deleted: 0 } });
+      if (!lines && !recLines && existingLines.length > 1 && dto.amount !== undefined && Math.abs(Number(dto.amount) - +pr.amount) > 0.005) {
+        throw new BadRequestException('这张申请有多行明细，请在明细里改金额');
+      }
+      const amount = lines ? sum4(lines) : recLines ? sum4(recLines) : Number(dto.amount ?? pr.amount);
       if (!(amount > 0)) throw new BadRequestException('申请金额须大于 0');
       // 冲抵预付：不能为负、不超申请额、不超该工厂可用余额——与创建时同一道闸门，改单同样要过
       await this._assertPrepayOffset(factoryId, amount, offset, manager);
@@ -899,6 +1049,16 @@ export class PaymentService {
         await this._assertReconcileGates(manager, {
           reconcileId: +pr.reconcile_id, factoryId, amount, excludePrId: +pr.id,
         });
+      }
+      // 合并申请：挑的对账单逐张过闸（不含本单）；没改挑选、只改了工厂的也要逐张复核工厂一致
+      const recsForLines: Reconciliation[] = [];
+      const recheck = recLines ?? (Number(factoryId) !== Number(pr.factory_id)
+        ? existingLines.filter((l) => l.reconcile_id).map((l) => ({ reconcile_id: Number(l.reconcile_id), amount: +l.amount }))
+        : []);
+      for (const l of [...recheck].sort((a, b) => a.reconcile_id - b.reconcile_id)) {
+        recsForLines.push(await this._assertReconcileGates(manager, {
+          reconcileId: l.reconcile_id, factoryId, amount: l.amount, excludePrId: +pr.id,
+        }));
       }
 
       Object.assign(pr, {
@@ -916,9 +1076,10 @@ export class PaymentService {
         due_date: (dto.due_date ?? pr.due_date) as any,
       });
       const saved = await manager.save(PaymentRequest, pr);
-      if (lines) {
+      if (lines || recLines) {
         if (existingLines.length) await manager.update(PaymentRequestLine, { id: In(existingLines.map((l) => l.id)) }, { deleted: 1 });
-        await this._insertLines(manager, saved, lines, Number(user.id));
+        if (lines) await this._insertLines(manager, saved, lines, Number(user.id));
+        else await this._insertRecLines(manager, saved, recLines!, recsForLines, Number(user.id));
       } else if (existingLines.length === 1) {
         await manager.update(PaymentRequestLine, { id: existingLines[0].id }, { amount });
       } else if (!existingLines.length) {
@@ -1020,6 +1181,18 @@ export class PaymentService {
     }));
     pr.closed_by_name = nm(pr.closed_by);
     return pr;
+  }
+
+  /**
+   * 付清联动：单头挂一张对账单的照旧；#135 合并付款（单头 reconcile_id 为空）把各明细行的对账单逐张转已付。
+   * 按 id 升序处理，任何一张状态不对就整笔报错回滚（与单张同一口径）。
+   */
+  private async _syncPaidReconciles(manager: any, pr: PaymentRequest): Promise<void> {
+    if (pr.reconcile_id) { await this._syncReconcilePaid(manager, +pr.reconcile_id); return; }
+    const lines: PaymentRequestLine[] = await manager.find(PaymentRequestLine,
+      { where: { pr_id: pr.id, deleted: 0, line_status: PrLineStatus.APPROVED } });
+    const ids = [...new Set(lines.map((l) => Number(l.reconcile_id)).filter(Boolean))].sort((a, b) => a - b);
+    for (const rid of ids) await this._syncReconcilePaid(manager, rid);
   }
 
   // 付清联动(H8):对账单须由 CONFIRMED 翻 PAID 且恰好命中一行;

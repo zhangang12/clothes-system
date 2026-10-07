@@ -51,3 +51,17 @@ export class AttachLineInvoiceDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(100) invoice_no?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(500) invoice_url?: string;
 }
+
+/** #135 合并付款：挑一张对账单、本次申请多少（默认填剩余未申请额） */
+export class ReconcileLineDto {
+  @ApiProperty({ description: '对账单 id' })
+  @Type(() => Number)
+  @IsNumber()
+  reconcile_id: number;
+
+  @ApiProperty({ description: '本次申请金额' })
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0.01)
+  amount: number;
+}

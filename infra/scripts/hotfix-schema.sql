@@ -146,6 +146,15 @@ SET @sql := IF(@has_uk > 0,
   'SELECT 1');
 PREPARE _s FROM @sql; EXECUTE _s; DEALLOCATE PREPARE _s;
 
+-- ── 合并开票(2026-10 #135):reconciliation 发票号唯一键 → 普通索引(同一张发票可开多张合同的对账单,同组共用) ──
+-- 查重改到程序里加锁做(portal.service _assertInvoiceNoFree);AUTO 段会补 idx_invoice_no / invoice_group 列与索引
+SET @has_uk := (SELECT COUNT(*) FROM information_schema.statistics
+                 WHERE table_schema = DATABASE() AND table_name = 'reconciliation' AND index_name = 'uk_invoice_no');
+SET @sql := IF(@has_uk > 0,
+  'ALTER TABLE `reconciliation` DROP INDEX `uk_invoice_no`',
+  'SELECT 1');
+PREPARE _s FROM @sql; EXECUTE _s; DEALLOCATE PREPARE _s;
+
 -- ── 订单↔合同「材料行级」关联(用户反馈 2026-08-03:订单里标出哪些材料已生成合同)────
 -- 列本身 AUTO 段也会补,但索引与存量回填必须在列存在之后跑,故在此显式先补列(幂等,与 AUTO 不冲突)。
 CALL _i9_add_col('contract_material','order_material_id',"BIGINT DEFAULT NULL COMMENT '来源订单材料行ID(订单编辑页标记「已生成合同」用;手工建的合同为NULL)'");
@@ -803,6 +812,7 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `invoice_amount`   DECIMAL(15,4)  DEFAULT NULL COMMENT '发票金额',
   `invoice_diff`     DECIMAL(15,4)  DEFAULT NULL COMMENT '发票与对账差额',
   `invoice_url`      VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径',
+  `invoice_group`    VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)',
   `has_invoice`      TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票',
   `status`           ENUM('DRAFT','PENDING','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT',
   `confirmed_at`     DATETIME       DEFAULT NULL,
@@ -815,7 +825,10 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `deleted`          TINYINT        NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_reconcile_no` (`reconcile_no`),
-  UNIQUE KEY `uk_invoice_no` (`invoice_no`),
+  -- 发票号原为唯一键；2026-10 #135 合并开票（一张发票对多张合同）后改普通索引，
+  -- 查重改在程序里加锁做：同一发票号只能属于一个合并开票组（或一张对账单）
+  KEY `idx_invoice_no` (`invoice_no`),
+  KEY `idx_invoice_group` (`invoice_group`),
   KEY `idx_contract` (`contract_id`),
   KEY `idx_factory` (`factory_id`),
   KEY `idx_style_no` (`style_no`),
@@ -881,6 +894,16 @@ CREATE TABLE IF NOT EXISTS `prepayment` (
   PRIMARY KEY (`id`),
   KEY `idx_factory` (`factory_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款';
+
+CREATE TABLE IF NOT EXISTS `prepayment_contract` (
+  `id`             BIGINT   NOT NULL AUTO_INCREMENT,
+  `prepayment_id`  BIGINT   NOT NULL,
+  `contract_id`    BIGINT   NOT NULL,
+  `created_at`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_prepay_contract` (`prepayment_id`,`contract_id`),
+  KEY `idx_contract` (`contract_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款涉及的合同';
 
 CREATE TABLE IF NOT EXISTS `payment_request` (
   `id`                BIGINT         NOT NULL AUTO_INCREMENT,
@@ -2148,6 +2171,8 @@ CALL _i9_add_col('reconciliation','invoice_diff',"DECIMAL(15,4)  DEFAULT NULL CO
 CALL _i9_sync_col('reconciliation','invoice_diff',"DECIMAL(15,4)","DECIMAL(15,4)  DEFAULT NULL COMMENT '发票与对账差额'");
 CALL _i9_add_col('reconciliation','invoice_url',"VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径'");
 CALL _i9_sync_col('reconciliation','invoice_url',"VARCHAR(500)","VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径'");
+CALL _i9_add_col('reconciliation','invoice_group',"VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)'");
+CALL _i9_sync_col('reconciliation','invoice_group',"VARCHAR(30)","VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)'");
 CALL _i9_add_col('reconciliation','has_invoice',"TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票'");
 CALL _i9_sync_col('reconciliation','has_invoice',"TINYINT","TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票'");
 CALL _i9_add_col('reconciliation','status',"ENUM('DRAFT','PENDING','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT'");
@@ -2244,6 +2269,14 @@ CALL _i9_add_col('prepayment','created_at',"DATETIME      NOT NULL DEFAULT CURRE
 CALL _i9_sync_col('prepayment','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_add_col('prepayment','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_sync_col('prepayment','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- prepayment_contract
+CALL _i9_add_col('prepayment_contract','prepayment_id',"BIGINT   NOT NULL");
+CALL _i9_sync_col('prepayment_contract','prepayment_id',"BIGINT","BIGINT   NOT NULL");
+CALL _i9_add_col('prepayment_contract','contract_id',"BIGINT   NOT NULL");
+CALL _i9_sync_col('prepayment_contract','contract_id',"BIGINT","BIGINT   NOT NULL");
+CALL _i9_add_col('prepayment_contract','created_at',"DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('prepayment_contract','created_at',"DATETIME","DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
 
 -- payment_request
 CALL _i9_add_col('payment_request','pr_no',"VARCHAR(30)    NOT NULL COMMENT 'PR-YYYYMMDD-001 或 PR-NC-YYYYMMDD-001'");
@@ -2786,7 +2819,8 @@ CALL _i9_add_index('contract_portal_log','idx_contract','`contract_id`');
 
 -- reconciliation
 CALL _i9_add_unique('reconciliation','uk_reconcile_no','`reconcile_no`');
-CALL _i9_add_unique('reconciliation','uk_invoice_no','`invoice_no`');
+CALL _i9_add_index('reconciliation','idx_invoice_no','`invoice_no`');
+CALL _i9_add_index('reconciliation','idx_invoice_group','`invoice_group`');
 CALL _i9_add_index('reconciliation','idx_contract','`contract_id`');
 CALL _i9_add_index('reconciliation','idx_factory','`factory_id`');
 CALL _i9_add_index('reconciliation','idx_style_no','`style_no`');
@@ -2805,6 +2839,10 @@ CALL _i9_add_index('reconciliation_labor_item','idx_sample','`sample_id`');
 
 -- prepayment
 CALL _i9_add_index('prepayment','idx_factory','`factory_id`');
+
+-- prepayment_contract
+CALL _i9_add_unique('prepayment_contract','uk_prepay_contract','`prepayment_id`,`contract_id`');
+CALL _i9_add_index('prepayment_contract','idx_contract','`contract_id`');
 
 -- payment_request
 CALL _i9_add_unique('payment_request','uk_pr_no','`pr_no`');
@@ -2999,8 +3037,9 @@ CALL _i9_modify_col('contract','contract_no',"VARCHAR(40) NOT NULL COMMENT 'HT-�
 -- ═══════════════ 索引 ═══════════════
 CALL _i9_add_index('reconciliation','idx_patternmaker','`patternmaker_id`');
 
--- 发票号唯一(防重复报销/重复付款);无发票为 NULL,可多张并存
-CALL _i9_add_unique('reconciliation','uk_invoice_no','`invoice_no`');
+-- 发票号原为唯一键(防重复报销/重复付款)。2026-10 #135 合并开票后改普通索引(见本文件前段的 DROP),
+-- 查重改到程序里加锁做;这里不能再补唯一键,否则每次发版又把它加回来、合并开票必撞 1062
+CALL _i9_add_index('reconciliation','idx_invoice_no','`invoice_no`');
 
 -- ═══════════════ 配置 / 种子（INSERT IGNORE 幂等）═══════════════
 INSERT IGNORE INTO `sys_config` (`cfg_key`,`cfg_value`,`remark`) VALUES
@@ -3144,6 +3183,10 @@ UPDATE payment_request pr
    SET pr.pending_line_count = (SELECT COUNT(*) FROM payment_request_line l
                                  WHERE l.pr_id = pr.id AND l.deleted = 0 AND l.line_status = 'PENDING')
  WHERE pr.approval_status = 'PENDING' AND pr.pending_line_count = 0;
+
+-- ── 预付款涉及合同回填(2026-10 二期 #135,幂等):已挂合同的预付补一条对应关系 ─────────────
+INSERT IGNORE INTO prepayment_contract (prepayment_id, contract_id, created_at)
+SELECT p.id, p.contract_id, p.created_at FROM prepayment p WHERE p.contract_id IS NOT NULL;
 
 -- ── 清理助手 ─────────────────────────────────────────────────────
 DROP PROCEDURE IF EXISTS _i9_add_col;

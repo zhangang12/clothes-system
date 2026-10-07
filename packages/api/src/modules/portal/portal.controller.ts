@@ -8,6 +8,7 @@ import { SupplierGuard } from '../../common/guards/supplier.guard';
 import { PortalService } from './portal.service';
 import { ConfirmShipDto } from './dto/confirm-ship.dto';
 import { MergeShipDto } from './dto/merge-ship.dto';
+import { MergeInvoiceDto } from './dto/merge-invoice.dto';
 import { CreateReconcileDto } from './dto/create-reconcile.dto';
 import { UploadInvoiceDto } from './dto/upload-invoice.dto';
 import { StampDto } from './dto/stamp.dto';
@@ -28,6 +29,19 @@ export class PortalController {
     @Query('portal_status') portalStatus?: string,
   ) {
     return this.service.getContracts(req.user.factory_id, page, size, portalStatus);
+  }
+
+  // #135 合并开票：可开票的合同（已对账、恰有一张待开票的对账单）。须在 ':id' 之前声明
+  @Get('invoiceable')
+  @ApiOperation({ summary: '可合并开票的合同（已对账、有一张待开票对账单）' })
+  listInvoiceable(@Request() req: any) {
+    return this.service.listInvoiceable(req.user.factory_id);
+  }
+
+  @Post('merge-invoice')
+  @ApiOperation({ summary: '合并开票：一张发票开多张合同的对账单，合成一张付款申请' })
+  mergeInvoice(@Request() req: any, @Body() dto: MergeInvoiceDto) {
+    return this.service.mergeInvoice(req.user.username, req.user.factory_id, dto);
   }
 
   @Get(':id')

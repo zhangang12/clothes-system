@@ -14,7 +14,45 @@
       <van-button size="small" type="primary" plain round icon="logistics" @click="openMergeShip">
         合并发货（跨合同）
       </van-button>
+      <!-- #135 一张发票开多张合同（已对账、待开票的） -->
+      <van-button size="small" type="primary" plain round icon="balance-list-o" @click="openMergeInvoice">
+        合并开票（一张发票）
+      </van-button>
     </div>
+
+    <van-dialog
+      v-model:show="showInvoiceDialog"
+      title="🧾 合并开票"
+      show-cancel-button
+      confirm-button-text="提交发票"
+      :confirm-button-disabled="invoiceSubmitting"
+      :before-close="handleMergeInvoiceClose"
+    >
+      <div class="merge-form">
+        <div class="rec-hint">勾选这张发票包含的合同（须已对账、待开票）。发票金额须等于所选合同对账金额合计。</div>
+        <div v-for="c in invoiceCandidates" :key="c.contract_id" class="merge-row">
+          <van-checkbox
+            :model-value="invoiceSelected.includes(c.contract_id)"
+            :disabled="!c.selectable"
+            shape="square" icon-size="16px"
+            @click="c.selectable && toggleInvoice(c.contract_id)"
+          >
+            <span class="merge-label">{{ c.contract_no }}<span v-if="c.style_nos" class="merge-sub"> {{ c.style_nos }}</span></span>
+            <span v-if="!c.selectable" class="merge-sub">（{{ c.reason }}）</span>
+          </van-checkbox>
+          <span v-if="c.amount != null" class="merge-amt">¥{{ Number(c.amount).toFixed(2) }}</span>
+        </div>
+        <van-empty v-if="!invoiceCandidates.length" description="暂无待开票的合同" image="search" />
+        <div class="merge-total">已选 {{ invoiceSelected.length }} 张，对账金额合计 <b>¥{{ invoiceTotal.toFixed(2) }}</b></div>
+        <van-field v-model="invoiceForm.invoice_no" label="发票号" placeholder="必填" required />
+        <van-field v-model="invoiceForm.invoice_amount" label="发票金额" type="number" placeholder="须等于合计" required />
+        <div class="invoice-upload">
+          <span class="upload-label">发票附件</span>
+          <van-uploader v-model="invoiceFiles" :after-read="onMergeInvoiceRead" :max-count="1" accept="image/*,.pdf" upload-text="发票照片/PDF" @delete="invoiceForm.invoice_url = ''" />
+        </div>
+        <van-field v-model="invoiceForm.remark" label="备注" placeholder="可选" />
+      </div>
+    </van-dialog>
 
     <van-dialog
       v-model:show="showMergeDialog"
@@ -79,10 +117,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, computed } from 'vue';
 import { showConfirmDialog, showSuccessToast } from 'vant';
 import { useRouter } from 'vue-router';
 import { portalContractApi } from '../api/contract';
+import { uploadApi } from '../api/upload';
+import { pickedTotal, mergeInvoiceError, type InvoiceableContract } from '../utils/mergeInvoice';
 
 const router = useRouter();
 
@@ -150,6 +190,70 @@ async function handleMergeClose(action: string) {
     mergeSubmitting.value = false;
   }
 }
+// ── #135 合并开票：一张发票开多张合同 ──
+const showInvoiceDialog = ref(false);
+const invoiceSubmitting = ref(false);
+const invoiceCandidates = ref<InvoiceableContract[]>([]);
+const invoiceSelected = ref<number[]>([]);
+const invoiceFiles = ref<any[]>([]);
+const invoiceForm = ref({ invoice_no: '', invoice_amount: '', invoice_url: '', remark: '' });
+const invoiceTotal = computed(() => pickedTotal(invoiceCandidates.value, invoiceSelected.value));
+async function openMergeInvoice() {
+  const res: any = await portalContractApi.invoiceable();
+  invoiceCandidates.value = ((res?.data ?? res) ?? []).map((c: any) => ({ ...c, contract_id: Number(c.contract_id) }));
+  invoiceSelected.value = [];
+  invoiceFiles.value = [];
+  invoiceForm.value = { invoice_no: '', invoice_amount: '', invoice_url: '', remark: '' };
+  showInvoiceDialog.value = true;
+}
+function toggleInvoice(id: number) {
+  const i = invoiceSelected.value.indexOf(id);
+  if (i >= 0) invoiceSelected.value.splice(i, 1);
+  else invoiceSelected.value.push(id);
+  // 金额默认跟着合计走，供应商核对发票上的数字即可
+  invoiceForm.value.invoice_amount = invoiceTotal.value ? invoiceTotal.value.toFixed(2) : '';
+}
+async function onMergeInvoiceRead(item: any) {
+  const f = Array.isArray(item) ? item[0] : item;
+  f.status = 'uploading'; f.message = '上传中...';
+  try {
+    // 发票含税号金额，与单张开票一样按敏感附件上传
+    const res = await uploadApi.upload(f.file, { sensitive: true });
+    invoiceForm.value.invoice_url = ((res as any).data ?? res).url;
+    f.status = 'done'; f.message = '';
+  } catch {
+    f.status = 'failed'; f.message = '上传失败'; invoiceForm.value.invoice_url = '';
+  }
+}
+async function handleMergeInvoiceClose(action: string) {
+  if (action === 'cancel') return true;
+  if (invoiceSubmitting.value) return false;
+  const err = mergeInvoiceError({
+    picked: invoiceSelected.value, invoiceNo: invoiceForm.value.invoice_no,
+    invoiceAmount: invoiceForm.value.invoice_amount, total: invoiceTotal.value,
+  });
+  if (err) { showConfirmDialog({ title: '提示', message: err, showCancelButton: false }); return false; }
+  invoiceSubmitting.value = true;
+  try {
+    const res: any = await portalContractApi.mergeInvoice({
+      contract_ids: invoiceSelected.value.map(Number),
+      invoice_no: invoiceForm.value.invoice_no.trim(),
+      invoice_amount: Number(invoiceForm.value.invoice_amount),
+      invoice_url: invoiceForm.value.invoice_url || undefined,
+      remark: invoiceForm.value.remark || undefined,
+    });
+    const d = res?.data ?? res;
+    showSuccessToast(`已提交发票（${d.count} 张合同）`);
+    onRefresh();
+    return true;
+  } catch (e: any) {
+    showConfirmDialog({ title: '提交失败', message: e?.response?.data?.msg ?? '请稍后重试', showCancelButton: false });
+    return false;
+  } finally {
+    invoiceSubmitting.value = false;
+  }
+}
+
 const page = ref(1);
 const PAGE_SIZE = 20;
 
@@ -179,6 +283,9 @@ async function onRefresh() {
   list.value = [];
   page.value = 1;
   finished.value = false;
+  // 先标「加载中」：清空列表后 van-list 会以为要加载下一页、同时触发 @load，跟这里的 loadMore 各拉一遍第一页，
+  // 列表就出现两遍（2026-10 合并开票/合并发货提交后刷新实测踩到）
+  loading.value = true;
   try {
     await loadMore();
   } catch {
@@ -254,7 +361,11 @@ function goDetail(id: number) {
   color: #969799;
 }
 .arrow-icon { color: #c8c9cc; }
-.merge-bar { padding: 8px 16px 0; display: flex; justify-content: flex-end; }
+.merge-bar { padding: 8px 16px 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.merge-amt { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.merge-total { padding: 8px 16px; font-size: 13px; }
+.invoice-upload { display: flex; align-items: flex-start; gap: 12px; padding: 10px 16px; }
+.upload-label { font-size: 14px; color: #646566; width: 6.2em; flex-shrink: 0; }
 .merge-form { max-height: 60vh; overflow-y: auto; padding-bottom: 8px; }
 .merge-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 16px; gap: 8px; }
 .merge-label { font-size: 13px; }

@@ -40,6 +40,7 @@ const mockPRAppendLine = vi.fn().mockResolvedValue({ data: {} });
 const mockPRWithdrawLine = vi.fn().mockResolvedValue({});
 const mockPRAttachLineInvoice = vi.fn().mockResolvedValue({ data: {} });
 const mockPRClose = vi.fn().mockResolvedValue({ data: {} });
+const mockPRPayableRecs = vi.fn().mockResolvedValue({ data: [] });
 
 vi.mock('@/api/payment', () => ({
   prepaymentApi: {
@@ -67,6 +68,7 @@ vi.mock('@/api/payment', () => ({
     withdrawLine: (...a: any[]) => mockPRWithdrawLine(...a),
     attachLineInvoice: (...a: any[]) => mockPRAttachLineInvoice(...a),
     close: (...a: any[]) => mockPRClose(...a),
+    payableReconciliations: (...a: any[]) => mockPRPayableRecs(...a),
   },
 }));
 
@@ -940,5 +942,91 @@ describe('#157 付款申请明细行', () => {
     expect((fin.vm as any).canCloseRequest(detail)).toBe(true);
     expect((fin.vm as any).canCloseRequest({ ...detail, pending_line_count: 1 })).toBe(false);
     expect((fin.vm as any).canCloseRequest({ ...detail, closed_at: '2026-10-07' })).toBe(false);
+  });
+});
+
+// ── 2026-10 二期 #135 daisy「不同订单号同一家供应商一张付款申请单就行…开票是否可以统一开一张」──────
+describe('#135 预付挂多张合同 / 合同付款挑多张对账单', () => {
+  beforeEach(() => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPrepayGetBalance.mockResolvedValue(0);
+    mockPRList.mockResolvedValue({ data: [], total: 0 });
+    mockPRGetDetail.mockReset();
+    [mockPRCreate, mockPRUpdate, mockPRPayableRecs].forEach((m) => m.mockClear());
+    ElMessageMock.warning.mockClear();
+  });
+
+  it('预付款：挂的合同以 contract_ids 提交；勾合同带出工厂、可按合同合计填预付金额；列表显示全部合同号', async () => {
+    mockPrepayList.mockResolvedValue({ data: [{ id: 31, factory_id: 5, contract_id: 189, contract_no: 'HT-033', contract_nos: ['HT-033', 'HT-028'], amount: '11581.41', balance: '11581.41' }], total: 1 });
+    mockPrepayCreate.mockResolvedValue({});
+    const w = mountView(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.text()).toContain('HT-033、HT-028'));
+    const vm = w.vm as any;
+    vm.openCreatePrepay();
+    vm.onPrepayPickContracts([{ id: 189, factory_id: 5, total_amount: '9936.00' }, { id: 184, factory_id: 5, total_amount: '1645.41' }]);
+    expect(vm.prepayForm.factory_id).toBe(5);
+    expect(vm.prepayPickedTotal).toBe(11581.41);
+    vm.prepayForm.contract_ids = [189, 184];
+    vm.prepayForm.amount = vm.prepayPickedTotal;
+    vm.prepayForm.pay_date = '2026-10-07';
+    await vm.doCreatePrepay();
+    expect(mockPrepayCreate).toHaveBeenCalledWith(expect.objectContaining({ factory_id: 5, contract_ids: [189, 184], amount: 11581.41 }));
+    expect(mockPrepayCreate.mock.calls[0][0].contract_id).toBeUndefined();
+  });
+
+  it('合同付款挑对账单：只列这家可申请的，加入后默认填可申请额；提交 reconcile_lines、金额=合计、不带单张 reconcile_id；换工厂清掉', async () => {
+    mockPRCreate.mockResolvedValue({});
+    mockPRPayableRecs.mockResolvedValue({ data: [
+      { id: '7', reconcile_no: 'DZ-7', contract_no: 'HT-028', total_amount: 1645.41, requested: 0, remaining: 1645.41 },
+      { id: '9', reconcile_no: 'DZ-9', contract_no: 'HT-033', total_amount: 9936, requested: 1000, remaining: 8936 },
+    ] });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(mockPRList).toHaveBeenCalled());
+    const vm = w.vm as any;
+    vm.openCreatePR();
+    await vm.openRecPicker();
+    expect(ElMessageMock.warning).toHaveBeenCalledWith('请先选工厂');
+    vm.prForm.factory_id = 5;
+    await w.vm.$nextTick();
+    await vm.openRecPicker();
+    expect(mockPRPayableRecs).toHaveBeenCalledWith(5);
+    vm.recPickerRows.forEach((r: any) => { r._picked = true; });
+    vm.confirmRecPicker();
+    expect(vm.prForm.recLines.map((l: any) => [l.reconcile_id, l.amount])).toEqual([[7, 1645.41], [9, 8936]]);
+    // 挑了对账单后：不显示「对账单ID / 申请金额」，也不能冒出非合同付款的「费用明细」（浏览器实测踩到过 v-else 挂错）
+    await w.vm.$nextTick();
+    const labels = w.findAll('.el-form-item__label').map((l: any) => l.text());
+    expect(labels).not.toContain('费用明细');
+    expect(labels).not.toContain('对账单ID');
+    expect(labels).not.toContain('申请金额');
+    vm.prForm.recLines[1].amount = 5300;
+    vm.prForm.reconcile_id = 77; // 老的手填框里残留的值不能跟着发出去
+    await vm.doCreatePR();
+    const dto = mockPRCreate.mock.calls[0][0];
+    expect(dto.reconcile_lines).toEqual([{ reconcile_id: 7, amount: 1645.41 }, { reconcile_id: 9, amount: 5300 }]);
+    expect(dto.amount).toBe(6945.41);
+    expect(dto.reconcile_id).toBeUndefined();
+    expect(dto.recLines).toBeUndefined();
+    // 已挑过的再打开选择框时标成已加入，不会重复加
+    await vm.openRecPicker();
+    expect(vm.recPickerRows.every((r: any) => r._already)).toBe(true);
+    vm.recPickerRows.forEach((r: any) => { r._picked = true; });
+    vm.confirmRecPicker();
+    expect(vm.prForm.recLines).toHaveLength(2);
+    vm.prForm.factory_id = 6;
+    await w.vm.$nextTick();
+    expect(vm.prForm.recLines).toHaveLength(0);
+  });
+
+  it('改合并付款的草稿：从详情带出挑的对账单与金额', async () => {
+    mockPRList.mockResolvedValue({ data: [makePR({ id: 21, type: 'CONTRACT', reconcile_id: null, approval_status: 'DRAFT', factory_id: 5 })], total: 1 });
+    mockPRGetDetail.mockResolvedValue({ data: { id: 21, lines: [
+      { reconcile_id: '7', reconcile_no: 'DZ-7', contract_no: 'HT-028', amount: '1645.4100' },
+      { reconcile_id: '9', reconcile_no: 'DZ-9', contract_no: 'HT-033', amount: '5300.0000' },
+    ] } });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await (w.vm as any).openEditPR(makePR({ id: 21, type: 'CONTRACT', reconcile_id: null, approval_status: 'DRAFT', factory_id: 5 }));
+    expect((w.vm as any).prForm.recLines.map((l: any) => [l.reconcile_id, l.amount])).toEqual([[7, 1645.41], [9, 5300]]);
   });
 });
