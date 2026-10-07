@@ -1243,9 +1243,14 @@ export async function buildLoadingPlanWorkbook(aggs: StyleAgg[], head: LpHeader)
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-async function download(wb: any, filename: string): Promise<void> {
+/** 工作簿 → xlsx Blob（#76 D 存档要先拿到文件本身再上传；下载也走它，口径一致） */
+export async function workbookBlob(wb: any): Promise<Blob> {
   const buf = await wb.xlsx.writeBuffer();
-  downloadBlob(new Blob([buf], { type: XLSX_MIME }), filename);
+  return new Blob([buf], { type: XLSX_MIME });
+}
+
+async function download(wb: any, filename: string): Promise<void> {
+  downloadBlob(await workbookBlob(wb), filename);
 }
 
 /** 文件名里不能有的字符一律换成 -（Windows 下带 : 的文件名直接存不下来） */

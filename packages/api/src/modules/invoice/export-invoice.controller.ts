@@ -32,8 +32,17 @@ export class ExportInvoiceController {
     @Query('size', new DefaultValuePipe(20), ParseIntPipe) size: number,
     @Query('keyword') keyword?: string,
     @Query('order_id') orderId?: string,
+    @Query('customer_id') customerId?: string,
   ) {
-    return this.service.findAll(page, size, keyword, orderId ? Number(orderId) : undefined);
+    return this.service.findAll(page, size, keyword, orderId ? Number(orderId) : undefined, customerId ? Number(customerId) : undefined);
+  }
+
+  // #76 E 按客户应收（已开票 / 已收汇 / 未收汇）。要在 :id 之前声明
+  @Get('receivables')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  @ApiOperation({ summary: '按客户应收汇总：每家（同币种）已开票、已收汇、未收汇（#76）' })
+  receivables() {
+    return this.service.receivables();
   }
 
   @Get(':id')

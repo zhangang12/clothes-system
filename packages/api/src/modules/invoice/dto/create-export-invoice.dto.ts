@@ -49,6 +49,12 @@ export class CreateExportInvoiceDto {
   @MaxLength(100) // 对齐 customer_name 列宽
   customer_name?: string;
 
+  // #76 E：可选客户；不选时按款项行订单的客户带出
+  @Transform(({ value }) => (value === '' || value == null ? undefined : Number(value)))
+  @IsOptional()
+  @IsNumber()
+  customer_id?: number;
+
   @IsOptional()
   @IsString()
   @MaxLength(255)

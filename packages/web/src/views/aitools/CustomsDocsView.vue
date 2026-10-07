@@ -18,16 +18,27 @@
     <el-card>
       <template #header>
         <div class="card-header">
-          <span>① 上传 PO 源文件</span>
+          <span>① 选订单，或上传 PO 源文件</span>
           <el-button link type="primary" @click="$router.push('/ai-tools')">← 回 AI 工具集</el-button>
         </div>
       </template>
+      <!-- #76 D：从订单取——订单上挂了客人 PO 原件就读原件，没挂就用订单的尺码数量表；抬头按客户资料带出 -->
+      <div class="from-order">
+        <el-select v-model="orderIds" multiple filterable remote reserve-keyword clearable collapse-tags collapse-tags-tooltip
+          :remote-method="searchOrders" :loading="ordersLoading" placeholder="选订单（输入订单号 / 款号搜索），可多选" style="width:420px">
+          <el-option v-for="o in orderOptions" :key="o.id" :label="`${o.order_no} · ${o.style_no || '无款号'}`" :value="Number(o.id)" />
+        </el-select>
+        <el-button type="primary" :loading="loadingOrders" :disabled="!orderIds.length" @click="loadFromOrders">从订单读取</el-button>
+        <span class="hint">订单上挂了「客人 PO 原件」就读原件；没挂就用订单的尺码数量表，材质、HS、条码需要在后面补</span>
+      </div>
+      <el-alert v-if="orderNote" type="info" :closable="false" show-icon style="margin-bottom:12px" :title="orderNote" />
+      <el-divider>或上传 PO 源文件</el-divider>
       <el-upload drag :auto-upload="false" :show-file-list="false" accept=".xlsx" :on-change="onPick">
         <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
         <div class="el-upload__text">把工厂的<b>采购合同 PO</b>拖到这里，或 <em>点击选择</em></div>
         <template #tip>
           <div class="el-upload__tip">
-            只认 .xlsx。文件只在浏览器里解析，不上传服务器、不落库。一次出齐<b>箱单 / 发票 / 装柜计划</b>三份。
+            只认 .xlsx。上传的 PO 只在浏览器里解析，不存服务器。一次出齐<b>箱单 / 发票 / 装柜计划</b>三份；点「生成并存档」才会把三份单据存下来。
           </div>
         </template>
       </el-upload>
@@ -49,7 +60,7 @@
           <template #default="{ row }">{{ row.poNos.join('、') || '（无定单号列）' }}</template>
         </el-table-column>
         <el-table-column label="表头行" width="86" align="center">
-          <template #default="{ row }">第 {{ row.headerRow + 1 }} 行</template>
+          <template #default="{ row }">{{ row.fromOrder ? '—' : `第 ${row.headerRow + 1} 行` }}</template>
         </el-table-column>
         <el-table-column label="读到明细" width="94" align="right">
           <template #default="{ row }">{{ row.lines.length }} 行</template>
@@ -71,7 +82,8 @@
         </el-table-column>
         <el-table-column label="列识别" width="120" align="center">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openSheet(row)">
+            <span v-if="row.fromOrder" class="mute">订单尺码表</span>
+            <el-button v-else link type="primary" @click="openSheet(row)">
               {{ mappedCount(row) }}/{{ COL_ORDER.length }} 列 · 核对
             </el-button>
           </template>
@@ -360,7 +372,10 @@
       <template #header>
         <div class="card-header">
           <span>⑥ 生成结果</span>
-          <el-button type="primary" :icon="Download" :loading="exporting" @click="exportAll">一键导出三份</el-button>
+          <div>
+            <el-button :icon="Upload" :loading="archiving" :disabled="exporting" @click="archiveAll">生成并存档</el-button>
+            <el-button type="primary" :icon="Download" :loading="exporting" :disabled="archiving" @click="exportAll">一键导出三份</el-button>
+          </div>
         </div>
       </template>
 
@@ -611,12 +626,45 @@
           layout="total, prev, pager, next, jumper" small style="margin-top:10px; justify-content:flex-end" />
       </template>
     </el-drawer>
+
+    <!-- #76 D：每次「生成并存档」的三份单据，能回看、能重新下载 -->
+    <el-card>
+      <template #header>
+        <div class="card-header">
+          <span>已存档的清关单据</span>
+          <el-tag v-if="archiveOrderId" closable @close="clearArchiveFilter">只看订单 {{ archiveOrderNo || `#${archiveOrderId}` }}</el-tag>
+        </div>
+      </template>
+      <el-table :data="archive" v-loading="archiveLoading" size="small" border empty-text="还没有存档">
+        <el-table-column label="存档时间" width="140"><template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template></el-table-column>
+        <el-table-column prop="title" label="标题" min-width="140" show-overflow-tooltip />
+        <el-table-column label="订单" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ (row.orders ?? []).map((o: any) => o.order_no).join('、') || '（上传的 PO）' }}</template>
+        </el-table-column>
+        <el-table-column prop="po_nos" label="PO 号" min-width="150" show-overflow-tooltip />
+        <el-table-column label="件数" width="90" align="right"><template #default="{ row }">{{ (+row.total_qty).toLocaleString() }}</template></el-table-column>
+        <el-table-column prop="created_by_name" label="存档人" width="90" />
+        <el-table-column label="文件" width="230">
+          <template #default="{ row }">
+            <el-button v-if="row.packing_url" link type="primary" size="small" @click="openFile(row.packing_url)">箱单</el-button>
+            <el-button v-if="row.invoice_url" link type="primary" size="small" @click="openFile(row.invoice_url)">发票</el-button>
+            <el-button v-if="row.loading_url" link type="primary" size="small" @click="openFile(row.loading_url)">装柜计划</el-button>
+            <el-popconfirm v-if="canDeleteDoc(row)" title="删除这份存档？" @confirm="removeDoc(row.id)">
+              <template #reference><el-button link type="danger" size="small">删除</el-button></template>
+            </el-popconfirm>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-pagination v-if="archiveTotal > ARCHIVE_SIZE" v-model:current-page="archivePage" :page-size="ARCHIVE_SIZE" :total="archiveTotal"
+        layout="total, prev, pager, next" small style="margin-top:10px; justify-content:flex-end" @current-change="loadArchive" />
+    </el-card>
   </div>
 </template>
 
 <script setup lang="ts">
-// 【AI工具集·场景1】清关单据生成 —— 上传 PO → 一次出齐 箱单 / 发票 / 装柜计划。
-// 纯前端：文件在浏览器里解析、结果在浏览器里生成，不经后端、不落库。
+// 【AI工具集·场景1】清关单据生成 —— 上传 PO（或选订单）→ 一次出齐 箱单 / 发票 / 装柜计划。
+// 解析与生成都在浏览器里；上传的 PO 不存服务器。#76 第四期 D 起：可以直接选订单（读订单上挂的客人 PO 原件，
+// 没挂就用订单的尺码数量表），抬头按客户资料带出；点「生成并存档」把三份单据存下来，能回看。
 //
 // 【这一版的重点是「过程可见」】用户的话：「要用户看的清楚过程才行，不然数据哪里搞错了都不知道」。
 // 本工具最容易出错、且**出错还不报错**的地方是「列靠表头关键词猜」——猜歪一列，整列数据全错。
@@ -626,7 +674,8 @@
 //   ④ 参数区拿源文件里的真实一行当场演算，参数一改数就变；
 //   ⑥ 对账页签放在最前：PO/箱单/装柜三个口径逐款比，对不上标红——总数一致不代表每个款号都一致；
 //      箱单每行可展开看「源 50 件 ÷ 每箱 6 ＝ 8 整箱余 2，本行是哪一段」。
-import { computed, markRaw, reactive, ref, watch } from 'vue';
+import { computed, markRaw, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowRight, Download, Upload, UploadFilled } from '@element-plus/icons-vue';
 import {
@@ -638,7 +687,20 @@ import {
   COL_LABELS, COL_ORDER, COL_USED_BY, REQUIRED_COLS,
   type SheetScan, type PoLine, type PackParams, type PlHeader, type InvHeader, type LpHeader,
   type HsClass, type ColKey, type StyleSpec, type StyleSpecMap,
+  buildPackingListWorkbook, buildInvoiceWorkbook, buildLoadingPlanWorkbook, workbookBlob,
 } from '../../utils/customsDocs';
+import { downloadBlob } from '../../utils/docExcel';
+import { orderStyles, orderToScan, filterScanToStyles, latestXlsxUrl, headerPrefill, type OrderScan } from '../../utils/orderPoSource';
+import { orderApi } from '@/api/order';
+import { customerApi } from '@/api/customer';
+import { customsDocApi } from '@/api/customsDoc';
+import { uploadApi, uploadErrMsg } from '@/api/upload';
+import { errToast } from '@/api';
+import { signedUrl, openFile } from '@/utils/secureFile';
+import { useRemoteOptions, listParams } from '@/utils/remoteOptions';
+import { fmtDateTime } from '@/utils/format';
+import { useAuthStore } from '@/stores/auth';
+import { isAdminRole } from '@i9/types';
 
 const PAGE = 100;
 const RAW = 30;
@@ -693,17 +755,199 @@ async function onPick(file: any) {
     // 交给 ref() 会被深度代理成几万个 reactive 数组，页面直接卡死不动、还不报错。
     // 这些对象我们只整体替换、不做细粒度响应式更新（改列映射后显式重赋值 scans/picked 触发重算）。
     const list = (await scanPoWorkbook(buf)).map((s) => markRaw(s));
-    scans.value = list;
-    const def = list.some((s) => s.isPerPo) ? list.filter((s) => s.isPerPo) : list;
-    picked.value = def;
-    // el-table 的勾选状态要在下一帧回填，否则表格刚渲染、toggleRowSelection 落空
-    setTimeout(() => def.forEach((r) => sheetTable.value?.toggleRowSelection(r, true)), 0);
-    if (!common.invoiceNo) common.invoiceNo = def[0]?.poNos[0] ?? '';
-    ElMessage.success(`解析到 ${list.length} 张明细表，默认勾选 ${def.length} 张`);
+    applyScans(list);
+    // 换成上传的文件了：之前从订单带来的来源清掉，存档时不再挂那些订单
+    source.orders = [];
+    source.customerId = null;
+    orderNote.value = '';
   } catch (e: any) {
     parseErr.value = e?.message || '解析失败';
   }
 }
+
+/** 装上一批工作表：默认只勾「一表一单」的（有的话），勾选状态下一帧回填 */
+function applyScans(list: SheetScan[]) {
+  scans.value = list;
+  const def = list.some((s) => s.isPerPo) ? list.filter((s) => s.isPerPo) : list;
+  picked.value = def;
+  // el-table 的勾选状态要在下一帧回填，否则表格刚渲染、toggleRowSelection 落空
+  setTimeout(() => def.forEach((r) => sheetTable.value?.toggleRowSelection(r, true)), 0);
+  if (!common.invoiceNo) common.invoiceNo = def[0]?.poNos[0] ?? '';
+  ElMessage.success(`读到 ${list.length} 张明细表，默认勾选 ${def.length} 张`);
+}
+
+// ---- #76 D 从订单取 ----
+const route = useRoute();
+const authStore = useAuthStore();
+const orderIds = ref<number[]>([]);
+const loadingOrders = ref(false);
+const orderNote = ref('');
+/** 这一版单据来自哪些订单、哪家客户（存档时挂上）；改成上传文件就清空 */
+const source = reactive<{ orders: { id: number; order_no: string }[]; customerId: number | null }>({ orders: [], customerId: null });
+const { options: orderOptions, loading: ordersLoading, search: searchOrders } = useRemoteOptions<any>({
+  fetch: async (kw) => ((await orderApi.list(listParams(kw, 50))) as any).data ?? [],
+});
+
+async function loadFromOrders() {
+  if (!orderIds.value.length || loadingOrders.value) return;
+  loadingOrders.value = true;
+  parseErr.value = '';
+  orderNote.value = '';
+  try {
+    const details: any[] = [];
+    for (const id of orderIds.value) {
+      const res: any = await orderApi.get(id);
+      details.push(res?.data ?? res);
+    }
+    const styles = new Set(details.flatMap((d) => orderStyles(d)));
+    const list: OrderScan[] = [];
+    const notes: string[] = [];
+    const seen = new Set<string>();
+    for (const d of details) {
+      const url = latestXlsxUrl(d.att_po);
+      if (url && seen.has(url)) continue; // 同一份原件挂在几张订单上：只读一次，不然件数翻倍
+      if (url) {
+        seen.add(url);
+        try {
+          const buf = await (await fetch(await signedUrl(url))).arrayBuffer();
+          const got = (await scanPoWorkbook(buf))
+            .map((sc) => {
+              const x = filterScanToStyles(sc as OrderScan, styles);
+              x.orderNo = d.order_no;
+              if (details.length > 1) x.name = `${d.order_no}｜${x.name}`;
+              return x;
+            })
+            .filter((x) => x.lines.length);
+          if (got.length) { list.push(...got); continue; }
+          notes.push(`订单 ${d.order_no} 的 PO 原件里没有本单的款，改用尺码表`);
+        } catch (e: any) {
+          notes.push(`订单 ${d.order_no} 的 PO 原件读不出来（${e?.message || '格式不对'}），改用尺码表`);
+        }
+      }
+      const sc = orderToScan(d);
+      if (sc.lines.length) {
+        list.push(sc);
+        if (!url) notes.push(`订单 ${d.order_no} 没挂 PO 原件，用的是尺码表：材质、HS、条码需要在后面补`);
+      } else {
+        notes.push(`订单 ${d.order_no} 的尺码数量表是空的，读不出明细`);
+      }
+    }
+    if (!list.length) { parseErr.value = notes.join('；') || '所选订单读不出明细'; return; }
+    applyScans(list.map((x) => markRaw(x)));
+    source.orders = details.map((d) => ({ id: Number(d.id), order_no: d.order_no }));
+    const cids = [...new Set(details.map((d) => Number(d.customer_id)).filter((x) => x > 0))];
+    source.customerId = cids.length === 1 ? cids[0] : null;
+    if (cids.length > 1) notes.push('所选订单不是同一家客户，抬头按第一张订单的客户带出，请核对');
+    const { filled, hidden } = await prefillHeader(details[0]);
+    if (filled.length) notes.push(`抬头已按客户资料带出：${filled.join('；')}，可在下面改`);
+    // 机密客户没授权就读不到资料（与客户详情同口径）：说清楚，不默默留着上一家的抬头
+    if (hidden) notes.push('客户资料未授权查看，抬头没有带出，请在下面手填，或请管理员开通该客户的查看授权');
+    orderNote.value = notes.join('；');
+  } catch (e: any) {
+    parseErr.value = e?.response?.data?.msg ?? e?.message ?? '读取订单失败';
+  } finally {
+    loadingOrders.value = false;
+  }
+}
+
+/** 抬头按客户资料带出：开票给订单的客户，收货人优先取最终买家的；看不到的客户（机密未授权）就不带 */
+async function prefillHeader(d: any): Promise<{ filled: string[]; hidden: boolean }> {
+  let hidden = false;
+  const get = async (id: any) => {
+    if (!id) return null;
+    try { return ((await customerApi.get(Number(id), { silent: true })) as any)?.data ?? null; } catch { hidden = true; return null; }
+  };
+  const [c, b] = await Promise.all([get(d?.customer_id), get(d?.buyer_id)]);
+  const p = headerPrefill(c, b);
+  const filled: string[] = [];
+  if (p.issuedToPl) plHead.issuedTo = p.issuedToPl;
+  if (p.issuedToInv) { invHead.issuedTo = p.issuedToInv; filled.push(`开票给 ${p.issuedToInv}`); }
+  if (p.issuedToShort) { plHead.issuedToShort = p.issuedToShort; invHead.issuedToShort = p.issuedToShort; }
+  if (p.buyerCompany) invHead.buyerCompany = p.buyerCompany;
+  if (p.consignee) { common.consignee = p.consignee; filled.push(`收货人 ${p.consignee}`); }
+  return { filled, hidden };
+}
+
+// ---- #76 D 生成并存档 / 存档列表 ----
+const archiving = ref(false);
+const ARCHIVE_SIZE = 10;
+const archive = ref<any[]>([]);
+const archiveTotal = ref(0);
+const archivePage = ref(1);
+const archiveLoading = ref(false);
+const archiveOrderId = ref<number | null>(route?.query?.order_id ? Number(route.query.order_id) || null : null);
+const archiveOrderNo = ref('');
+
+async function archiveAll() {
+  if (!cartonRows.value.length || archiving.value) return;
+  archiving.value = true;
+  try {
+    const r = resolved();
+    const files = [
+      { key: 'packing_url', name: safeName(`PL-${r.tag}.xlsx`), wb: await buildPackingListWorkbook(cartonRows.value, r.pl) },
+      { key: 'invoice_url', name: safeName(`INV-${r.tag}.xlsx`), wb: await buildInvoiceWorkbook(poLines.value, r.inv) },
+      { key: 'loading_url', name: safeName(`LOADING PLAN-${r.tag}.xlsx`), wb: await buildLoadingPlanWorkbook(styleAggs.value, r.lp) },
+    ];
+    const urls: Record<string, string> = {};
+    for (const f of files) {
+      const blob = await workbookBlob(f.wb);
+      downloadBlob(blob, f.name);
+      // 单据里有单价、收货人，按敏感附件存（看要签名）
+      const res: any = await uploadApi.upload(new File([blob], f.name, { type: blob.type }), { sensitive: true });
+      urls[f.key] = (res?.data ?? res)?.url ?? '';
+    }
+    const pos = [...new Set(poLines.value.map((l) => l.poNo).filter(Boolean))];
+    const { specByStyle: _specs, ...packParams } = pack as any;
+    await customsDocApi.create({
+      ...urls,
+      title: r.tag.slice(0, 100),
+      order_ids: source.orders.map((o) => o.id),
+      customer_id: source.customerId ?? undefined,
+      total_qty: totals.value.pieces,
+      po_nos: pos.join(',').slice(0, 500),
+      snapshot: {
+        common: { ...common }, plHead: { ...plHead }, invHead: { ...invHead },
+        lpHead: JSON.parse(JSON.stringify(lpHead)), pack: packParams, bankText: bankText.value,
+        sheets: picked.value.map((x) => x.name),
+      },
+    });
+    ElMessage.success('三份已导出并存档');
+    archivePage.value = 1;
+    loadArchive();
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? uploadErrMsg(e, '存档失败'));
+  } finally {
+    archiving.value = false;
+  }
+}
+
+async function loadArchive() {
+  archiveLoading.value = true;
+  try {
+    const res: any = await customsDocApi.list({ page: archivePage.value, size: ARCHIVE_SIZE, order_id: archiveOrderId.value ?? undefined });
+    archive.value = res?.data ?? [];
+    archiveTotal.value = res?.total ?? 0;
+  } catch { archive.value = []; archiveTotal.value = 0; }
+  finally { archiveLoading.value = false; }
+}
+function clearArchiveFilter() { archiveOrderId.value = null; archivePage.value = 1; loadArchive(); }
+/** 删存档：存档人自己或管理员（后端同口径）；别人不显示按钮 */
+const canDeleteDoc = (row: any) => isAdminRole(authStore.role as any) || (authStore.userId != null && Number(row.created_by) === authStore.userId);
+async function removeDoc(id: number) {
+  try { await customsDocApi.remove(id); ElMessage.success('已删除'); loadArchive(); }
+  catch (e: any) { errToast(e?.response?.data?.msg ?? '删除失败'); }
+}
+
+onMounted(async () => {
+  loadArchive();
+  // 从订单页「清关单据」点过来（?order_id=）：存档只看这张订单，并把它预先选上
+  if (archiveOrderId.value) {
+    try {
+      const d: any = ((await orderApi.get(archiveOrderId.value)) as any)?.data;
+      if (d?.id) { orderOptions.value = [d]; orderIds.value = [Number(d.id)]; archiveOrderNo.value = d.order_no ?? ''; }
+    } catch { /* 订单看不到就只按 id 筛存档 */ }
+  }
+});
 
 function onSheetSel(rows: SheetScan[]) { picked.value = rows; }
 
@@ -732,6 +976,9 @@ function reparse() {
   s.cols = cols;
   s.lines = lines;
   s.skipped = skipped;
+  // 从订单读的 PO 原件：改了列映射重算后，仍只留所选订单的款号（#76 D）
+  const f = (s as OrderScan).styleFilter;
+  if (f?.size) filterScanToStyles(s as OrderScan, f);
   s.poNos = [...new Set(lines.map((l) => l.poNo).filter(Boolean))];
   s.totalQty = lines.reduce((n, l) => n + l.qty, 0);
   s.isPerPo = s.poNos.length === 1 && s.poNos[0] === s.name.trim();
@@ -1058,6 +1305,9 @@ async function exportAll() {
 <style scoped>
 .page-container > .el-card { margin-bottom: 16px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* #76 D 从订单取 */
+.from-order { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.from-order .hint { font-size: 12px; color: var(--el-text-color-secondary); }
 .hint { font-size: 12px; font-weight: 400; color: var(--gray-5); }
 .mute { color: var(--gray-3); }
 .danger { color: var(--vermilion); font-weight: 600; }

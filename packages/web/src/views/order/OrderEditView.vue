@@ -6,6 +6,9 @@
         <span class="title">订单 · {{ modeLabel }}</span>
         <el-tag v-if="form.orderNo" size="small" type="primary">{{ form.orderNo }}</el-tag>
         <el-tag v-if="statusLabel" size="small" :type="form.status === 'DONE' ? 'success' : 'warning'">{{ statusLabel }}</el-tag>
+        <el-tooltip v-if="settledAt" :content="`出口发票已收齐、结算单已确认（${settledAt}）`" placement="bottom">
+          <el-tag size="small" type="success" effect="dark" style="margin-left:4px">已结清</el-tag>
+        </el-tooltip>
       </div>
       <div class="ops">
         <el-button v-if="!readonly" type="primary" :icon="Check" :loading="saving" @click="save">保存</el-button>
@@ -376,7 +379,7 @@
 <script setup lang="ts">
 import { dateOrNull, txt } from '@/utils/clearable';
 import { INT_UNITS, splitLinesOf } from '@/utils/splitLines';
-import { todayStr } from '@/utils/format';
+import { todayStr, fmtDateTime } from '@/utils/format';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, h } from 'vue';
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router';
@@ -399,6 +402,7 @@ import { exportInvoiceApi } from '@/api/exportInvoice';
 import { factoryApi } from '@/api/factory';
 import FileUpload from '@/components/FileUpload.vue';
 import PoImportDialog from '@/components/PoImportDialog.vue';
+import { customsDocApi } from '@/api/customsDoc';
 import { ORDER_STATUS_LABEL, QuoteStatus, QUOTE_STATUS_LABEL, matrixColorsOf, colorPiecesOf, perColorRowErrors, draftOrderFromQuotePayload } from '@i9/types';
 import { useAuthStore } from '@/stores/auth';
 import { downloadBlob } from '@/utils/docExcel';
@@ -491,6 +495,8 @@ const { options: quotes, loading: quoteSearching, search: searchQuotes } = useRe
 const quoteCustomerId = ref<number | undefined>(undefined);
 // 已存订单自己的客户（详情接口带回）。表单的 customerId 从没被赋过值，导入客人 PO 要按客户记列对应，得单独记下
 const orderCustomerId = ref<number | undefined>(undefined);
+// #76 F 已结清时间（详情接口带回；出口发票收齐 + 结算单全部确认时后端自动打上）
+const settledAt = ref('');
 function rememberQuoteCustomer(q: any) {
   const cid = q?.customer_id;
   if (cid !== undefined && cid !== null && String(cid) !== '') quoteCustomerId.value = Number(cid);
@@ -798,6 +804,7 @@ const quoteNo = ref('');
 const relContracts = ref<any[]>([]);
 const relSettlements = ref<any[]>([]);
 const relInvoices = ref<any[]>([]);
+const relCustomsDocs = ref<any[]>([]); // #76 D 这张订单的清关单据存档
 const docLinksLoading = ref(false);
 
 const docLinks = computed(() => {
@@ -832,6 +839,14 @@ const docLinks = computed(() => {
       to: { name: 'ExportInvoiceView', params: { id: i.id } },
     });
   }
+  // #76 D：存过的清关单据（一张 chip 汇总，点进清关工具只看这张订单的存档）
+  if (relCustomsDocs.value.length) {
+    out.push({
+      key: 'cd', type: 'info',
+      text: `清关单据 ${relCustomsDocs.value.length} 份`,
+      to: { path: '/ai-tools/customs-docs', query: { order_id: String(editId.value) } },
+    });
+  }
   return out;
 });
 
@@ -848,10 +863,11 @@ async function loadDocLinks() {
     // 调用直接 403，axios 拦截器会当场冒一条红字——按「没权限就隐藏，别让后端报错」的口径先判菜单，
     // 少一组关联单据 chip 即可（canMenu 与后端 resolveMenuKeys 同一份口径，见 stores/auth.ts）
     const skip = Promise.resolve({ data: [] });
-    const [cs, ss, is] = await Promise.allSettled([
+    const [cs, ss, is, cd] = await Promise.allSettled([
       authStore.canMenu('contracts') ? contractApi.list({ order_id: id, page: 1, size: 100 }) : skip,
       authStore.canMenu('settlements') ? settlementApi.list({ order_id: id, page: 1, size: 100 }) : skip,
       exportInvoiceApi.list({ order_id: id, page: 1, size: 100 }),
+      authStore.canMenu('ai-tools') ? customsDocApi.list({ order_id: id, page: 1, size: 100 }) : skip, // 存档接口跟 AI 工具集菜单
     ]);
     // 后端若尚未支持 ?order_id= 会返回全量,故再按 order_id 兜一道(字段缺失的行放行)
     const mine = (r: any) => r?.order_id == null || +r.order_id === id;
@@ -860,6 +876,7 @@ async function loadDocLinks() {
     // 发票的 order_id 挂在款项行上(一票多款),主表无此列,故按 items 判定
     relInvoices.value = rows(is).filter((v: any) =>
       !Array.isArray(v?.items) || v.items.some((it: any) => +it.order_id === id));
+    relCustomsDocs.value = rows(cd);
   } finally {
     docLinksLoading.value = false;
   }
@@ -870,6 +887,7 @@ async function load() {
   const res: any = await orderApi.get(editId.value);
   const d = res.data ?? res;
   orderCustomerId.value = d.customer_id != null && String(d.customer_id) !== '' ? Number(d.customer_id) : undefined;
+  settledAt.value = d.settled_at ? fmtDateTime(d.settled_at) : ''; // UTC ISO → 本地时间
   flags.sourceQuoteChanged = !!d.source_quote_changed;
   flags.usageEstimated = !!d.usage_estimated;
   quoteNo.value = d.quote_no ?? '';

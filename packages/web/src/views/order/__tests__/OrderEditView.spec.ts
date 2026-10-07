@@ -6,6 +6,8 @@ import { h, defineComponent, Fragment, Comment } from 'vue';
 import type { VNode } from 'vue';
 import OrderEditView from '../OrderEditView.vue';
 import { commonStubs } from '@/test-utils/el-stubs';
+import { useAuthStore } from '@/stores/auth';
+import { UserRole } from '@i9/types';
 
 // ── Mock vue-router（写法同 SettlementListView.spec）────────────────────────
 const mockPush = vi.fn();
@@ -40,6 +42,8 @@ vi.mock('@/api/factory', () => ({ factoryApi: { select: (...a: any[]) => mockFac
 vi.mock('@/api/contract', () => ({ contractApi: { list: vi.fn().mockResolvedValue({ data: [] }) } }));
 vi.mock('@/api/settlement', () => ({ settlementApi: { list: vi.fn().mockResolvedValue({ data: [] }) } }));
 vi.mock('@/api/exportInvoice', () => ({ exportInvoiceApi: { list: vi.fn().mockResolvedValue({ data: [] }) } }));
+const mockCustomsDocList = vi.fn().mockResolvedValue({ data: [] });
+vi.mock('@/api/customsDoc', () => ({ customsDocApi: { list: (...a: any[]) => mockCustomsDocList(...a) } }));
 vi.mock('@/utils/orderPrint', () => ({ printOrder: vi.fn() }));
 
 // ── 带表尾合计的 ElTable stub ────────────────────────────────────────────────
@@ -423,5 +427,60 @@ describe('#76 导入客人 PO（订单页）', () => {
     const up = w.findAllComponents({ name: 'FileUpload' }).find((c: any) => c.props('modelValue') === w.vm.form.att6 && c.props('sensitive'));
     expect(up).toBeTruthy();
     expect(w.vm.buildDto().att_po).toBe('');
+  });
+});
+
+describe('#76 F 订单页的「已结清」', () => {
+  beforeEach(() => { mockRoute.params = { id: '1' }; mockRoute.meta = {}; mockQuoteGet.mockResolvedValue({ data: {} }); });
+  afterEach(() => { vi.clearAllMocks(); });
+  const base = { id: 1, order_no: 'O-1', status: 'CONTRACTED', style_no: 'ST-1', matrix: { matrix_data: { pos: [], rows: [] } }, materials: [] };
+
+  it('打了 settled_at：表头多一个「已结清」，时间按本地显示；没打的没有', async () => {
+    mockGet.mockResolvedValue({ data: { ...base, settled_at: '2026-10-07T16:30:00.000Z' } });
+    const w: any = mountView();
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-1'));
+    const d = new Date('2026-10-07T16:30:00.000Z');
+    const p = (n: number) => String(n).padStart(2, '0');
+    expect(w.vm.settledAt).toBe(`${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`);
+    expect(w.findAll('.el-tag').some((t: any) => t.text() === '已结清')).toBe(true);
+
+    mockGet.mockResolvedValue({ data: { ...base, settled_at: null } });
+    const w2: any = mountView();
+    await vi.waitFor(() => expect(w2.vm.form.orderNo).toBe('O-1'));
+    expect(w2.vm.settledAt).toBe('');
+    expect(w2.findAll('.el-tag').some((t: any) => t.text() === '已结清')).toBe(false);
+  });
+});
+
+describe('#76 D 订单页的「清关单据」', () => {
+  beforeEach(() => { mockRoute.params = { id: '1' }; mockRoute.meta = {}; mockQuoteGet.mockResolvedValue({ data: {} }); });
+  afterEach(() => { vi.clearAllMocks(); });
+  const base = { id: 1, order_no: 'O-1', status: 'CONTRACTED', style_no: 'ST-1', matrix: { matrix_data: { pos: [], rows: [] } }, materials: [] };
+
+  it('有 AI 工具集菜单：按订单查存档，有就出一个「清关单据 N 份」链到清关工具（只看这张订单）', async () => {
+    mockGet.mockResolvedValue({ data: base });
+    mockCustomsDocList.mockResolvedValue({ data: [{ id: 5 }, { id: 6 }] });
+    const w: any = mountView();
+    useAuthStore().setAuth({ access_token: 't', role: UserRole.ADMIN, real_name: '管理员' }); // 管理员默认有全部菜单
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-1'));
+    await vi.waitFor(() => expect(mockCustomsDocList).toHaveBeenCalledWith({ order_id: 1, page: 1, size: 100 }));
+    await vi.waitFor(() => expect(w.vm.docLinks.some((l: any) => l.key === 'cd')).toBe(true));
+    const link = w.vm.docLinks.find((l: any) => l.key === 'cd');
+    expect(link.text).toBe('清关单据 2 份');
+    expect(link.to).toEqual({ path: '/ai-tools/customs-docs', query: { order_id: '1' } });
+  });
+});
+
+// 没有 AI 工具集菜单（如财务默认菜单）：不发存档请求，免得 403 冒红字
+describe('#76 D 订单页的「清关单据」· 无菜单', () => {
+  beforeEach(() => { mockRoute.params = { id: '1' }; mockRoute.meta = {}; mockQuoteGet.mockResolvedValue({ data: {} }); });
+  afterEach(() => { vi.clearAllMocks(); });
+  it('财务（默认菜单没有 AI 工具集）不查存档', async () => {
+    mockGet.mockResolvedValue({ data: { id: 1, order_no: 'O-1', status: 'DRAFT', matrix: { matrix_data: { pos: [], rows: [] } }, materials: [] } });
+    const w: any = mountView();
+    useAuthStore().setAuth({ access_token: 't', role: UserRole.FINANCE, real_name: '财务' });
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-1'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mockCustomsDocList).not.toHaveBeenCalled();
   });
 });

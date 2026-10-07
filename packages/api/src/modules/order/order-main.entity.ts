@@ -82,6 +82,10 @@ export class OrderMain {
   @Column({ type: 'text', nullable: true })
   att_po: string;        // 客人 PO 原件（#76：导入客人 PO 时自动挂上，也可手动传）
 
+  // #76 F 已结清：出口发票张张收齐 + 结算单全部确认时打上（见 order-settled.ts），不满足时清空。不改 status 的含义
+  @Column({ type: 'datetime', nullable: true })
+  settled_at: Date | null;
+
   @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
   total_amount: number;
 

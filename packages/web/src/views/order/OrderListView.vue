@@ -60,6 +60,8 @@
           <template #default="{ row }">
             <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
             <el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag>
+            <!-- #76 F：出口发票收齐 + 结算单全部确认 → 已结清（与「已完成」是两回事） -->
+            <el-tag v-if="row.settled_at" type="success" effect="dark" size="small" style="margin-left:4px">已结清</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="salesperson" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>

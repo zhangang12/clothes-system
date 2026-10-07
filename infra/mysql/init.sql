@@ -487,6 +487,7 @@ CREATE TABLE IF NOT EXISTS `order_main` (
   `att_packing`    TEXT          DEFAULT NULL COMMENT '附件·包装资料',
   `att_filling`    TEXT          DEFAULT NULL COMMENT '附件·填充量',
   `att_po`         TEXT          DEFAULT NULL COMMENT '附件·客人 PO 原件（#76）',
+  `settled_at`     DATETIME      DEFAULT NULL COMMENT '已结清时间（#76：出口发票张张收齐且结算单全部确认；不改 status 含义）',
   `status`         ENUM('DRAFT','CONFIRMED','CONTRACTED','PRODUCING','DONE') NOT NULL DEFAULT 'DRAFT',
   `approval_status` ENUM('NONE','PENDING','APPROVED') NOT NULL DEFAULT 'NONE' COMMENT '金额阈值审批',
   `approved_by`    BIGINT        DEFAULT NULL,
@@ -997,13 +998,15 @@ CREATE TABLE IF NOT EXISTS `export_invoice` (
   `currency`       VARCHAR(5)    NOT NULL DEFAULT 'USD',
   `total_amount`   DECIMAL(15,4) NOT NULL DEFAULT 0 COMMENT '发票总额(=Σ款项行,拼柜一票多款)',
   `customer_name`  VARCHAR(100)  DEFAULT NULL COMMENT '抬头客户',
+  `customer_id`    BIGINT        DEFAULT NULL COMMENT '客户（#76 按客户应收；不选时按款项行订单的客户带出）',
   `remark`         VARCHAR(255)  DEFAULT NULL,
   `created_by`     BIGINT        DEFAULT NULL,
   `deleted`        TINYINT       NOT NULL DEFAULT 0,
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_invoice_no` (`invoice_no`)
+  UNIQUE KEY `uk_invoice_no` (`invoice_no`),
+  KEY `idx_customer` (`customer_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票(收入侧留痕,结算Q12)';
 
 CREATE TABLE IF NOT EXISTS `export_invoice_item` (
@@ -1072,6 +1075,33 @@ INSERT IGNORE INTO `sys_config` (`cfg_key`,`cfg_value`,`remark`) VALUES
 -- ============================================================
 -- 本司主体（我方公司，多主体+默认，供PDF抬头/合同甲方/结算收款取数）
 -- ============================================================
+-- #76 第四期 D：清关单据存档（箱单 / 发票 / 装柜计划三份文件 + 生成时的抬头参数快照）
+CREATE TABLE IF NOT EXISTS `customs_doc` (
+  `id`           BIGINT        NOT NULL AUTO_INCREMENT,
+  `title`        VARCHAR(100)  NOT NULL COMMENT '标题（一般是发票号）',
+  `customer_id`  BIGINT        DEFAULT NULL COMMENT '客户（从订单取时带出）',
+  `packing_url`  VARCHAR(500)  DEFAULT NULL COMMENT '箱单文件',
+  `invoice_url`  VARCHAR(500)  DEFAULT NULL COMMENT '发票文件',
+  `loading_url`  VARCHAR(500)  DEFAULT NULL COMMENT '装柜计划文件',
+  `total_qty`    INT           NOT NULL DEFAULT 0 COMMENT '件数合计',
+  `po_nos`       VARCHAR(500)  DEFAULT NULL COMMENT '涉及的 PO 号（逗号分隔）',
+  `snapshot`     JSON          DEFAULT NULL COMMENT '生成时的抬头/装箱参数快照',
+  `created_by`   BIGINT        DEFAULT NULL,
+  `deleted`      TINYINT       NOT NULL DEFAULT 0,
+  `created_at`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_customer` (`customer_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='清关单据存档(#76)';
+
+CREATE TABLE IF NOT EXISTS `customs_doc_order` (
+  `id`           BIGINT        NOT NULL AUTO_INCREMENT,
+  `doc_id`       BIGINT        NOT NULL,
+  `order_id`     BIGINT        NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_doc_order` (`doc_id`,`order_id`),
+  KEY `idx_order` (`order_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='清关单据涉及的订单(#76)';
+
 CREATE TABLE IF NOT EXISTS `company_profile` (
   `id`           BIGINT       NOT NULL AUTO_INCREMENT,
   `name`         VARCHAR(100) NOT NULL COMMENT '公司全称(PDF抬头/合同甲方/开票抬头)',

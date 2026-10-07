@@ -21,6 +21,7 @@ import { AddCostDto } from './dto/add-cost.dto';
 import { AddReceiptDto } from './dto/add-receipt.dto';
 import { UpdateSettlementDto } from './dto/update-settlement.dto';
 import { QuerySettlementDto } from './dto/query-settlement.dto';
+import { recomputeOrderSettled } from '../order/order-settled';
 
 const r4 = (n: number) => +Number(n).toFixed(4);
 const r2 = (n: number) => +Number(n).toFixed(2);
@@ -442,6 +443,7 @@ export class SettlementService {
         ].filter((d) => d.new != null), createdBy);
       }
 
+      await recomputeOrderSettled(manager, [settlement.order_id]); // #76 F：多了一张草稿结算单 → 不再算结清
       return settlement;
     });
   }
@@ -786,7 +788,9 @@ export class SettlementService {
       settlement.status = SettlementStatus.DRAFT;
       settlement.confirmed_at = null as any;
       settlement.needs_recalc = 0;
-      return manager.save(Settlement, settlement);
+      const saved = await manager.save(Settlement, settlement);
+      await recomputeOrderSettled(manager, [settlement.order_id]); // #76 F：红冲重开 → 订单回到未结清
+      return saved;
     });
   }
 
@@ -898,7 +902,9 @@ export class SettlementService {
       }
       settlement.status = SettlementStatus.CONFIRMED;
       settlement.confirmed_at = new Date();
-      return manager.save(Settlement, settlement);
+      const saved = await manager.save(Settlement, settlement);
+      await recomputeOrderSettled(manager, [settlement.order_id]); // #76 F：结算确认 + 收汇收齐 → 订单已结清
+      return saved;
     });
   }
 
@@ -910,5 +916,6 @@ export class SettlementService {
     }
     settlement.deleted = 1;
     await this.repo.save(settlement);
+    await recomputeOrderSettled(this.dataSource, [settlement.order_id]); // #76 F：删掉的草稿不再挡结清
   }
 }

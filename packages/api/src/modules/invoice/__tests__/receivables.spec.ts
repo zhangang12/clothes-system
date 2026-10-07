@@ -1,0 +1,147 @@
+/**
+ * #76 E 出口发票挂客户 + 按客户应收；F 收汇增删 / 建票 / 删票后重算订单「已结清」。
+ */
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
+import { ExportInvoiceService } from '../export-invoice.service';
+import { ExportInvoice } from '../export-invoice.entity';
+import { ExportInvoiceItem } from '../export-invoice-item.entity';
+import { InvoiceReceipt } from '../invoice-receipt.entity';
+
+const repo = { findOne: jest.fn(), find: jest.fn(), findAndCount: jest.fn(), save: jest.fn(), count: jest.fn() };
+const itemRepo = { find: jest.fn() };
+const receiptRepo = { find: jest.fn(), count: jest.fn() };
+let dsQuery: jest.Mock;
+let manager: any;
+
+async function build() {
+  const mod = await Test.createTestingModule({
+    providers: [
+      ExportInvoiceService,
+      { provide: getRepositoryToken(ExportInvoice), useValue: repo },
+      { provide: getRepositoryToken(ExportInvoiceItem), useValue: itemRepo },
+      { provide: getRepositoryToken(InvoiceReceipt), useValue: receiptRepo },
+      { provide: DataSource, useValue: { query: (...a: any[]) => dsQuery(...a), transaction: (cb: any) => cb(manager) } },
+    ],
+  }).compile();
+  return mod.get(ExportInvoiceService);
+}
+const settledSql = (calls: any[][]) => calls.filter((c) => /UPDATE order_main SET settled_at/.test(c[0]) || /FROM settlement WHERE deleted = 0/.test(c[0]));
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  repo.findOne.mockResolvedValue(null);
+  manager = {
+    create: jest.fn((_e: any, v: any) => v),
+    save: jest.fn(async (_e: any, v: any) => (Array.isArray(v) ? v : { id: 11, ...v })),
+    findOne: jest.fn(), find: jest.fn().mockResolvedValue([]), delete: jest.fn(),
+    query: jest.fn().mockResolvedValue([]),
+  };
+});
+
+describe('#76 E 出口发票的客户', () => {
+  const items = [{ order_id: 7, style_no: 'A1', amount: 600 }, { order_id: 8, style_no: 'B2', amount: 400 }];
+
+  it('没选客户：款项行订单都属于同一家 → 带出客户，抬头空着用英文全称补', async () => {
+    dsQuery = jest.fn(async (sql: string) => {
+      if (sql.includes('SELECT DISTINCT customer_id FROM order_main')) return [{ customer_id: '21' }];
+      if (sql.includes('FROM customer WHERE id')) return [{ id: '21', name: 'BDS', legal_name: 'BDS TRADE LIMITED' }];
+      return [];
+    });
+    const svc = await build();
+    await svc.create({ invoice_no: 'INV-1', items } as any, 1);
+    const saved = manager.save.mock.calls[0][1];
+    expect(saved).toMatchObject({ customer_id: 21, customer_name: 'BDS TRADE LIMITED', total_amount: 1000 });
+    expect(dsQuery.mock.calls[0][1]).toEqual([7, 8]);
+  });
+
+  it('款项行订单跨了两家：不猜，客户留空、抬头照填的', async () => {
+    dsQuery = jest.fn(async (sql: string) => {
+      if (sql.includes('DISTINCT customer_id')) return [{ customer_id: 21 }, { customer_id: 22 }];
+      if (sql.includes('FROM customer WHERE id')) return [{ id: 21, name: 'BDS', legal_name: 'BDS TRADE LIMITED' }]; // 真去查了就会挂上 21
+      return [];
+    });
+    const svc = await build();
+    await svc.create({ invoice_no: 'INV-2', customer_name: '  MIXED  ', items } as any, 1);
+    expect(manager.save.mock.calls[0][1]).toMatchObject({ customer_id: null, customer_name: 'MIXED' });
+  });
+
+  it('选了客户：用选的（不看订单）；抬头填了就不覆盖；选的客户不存在 400、不建票', async () => {
+    dsQuery = jest.fn(async (sql: string) => (sql.includes('FROM customer WHERE id') ? [{ id: 30, name: 'TARCO', legal_name: null }] : [{ customer_id: 21 }]));
+    const svc = await build();
+    await svc.create({ invoice_no: 'INV-3', customer_id: 30, customer_name: 'TARCO S.A.', items } as any, 1);
+    expect(manager.save.mock.calls[0][1]).toMatchObject({ customer_id: 30, customer_name: 'TARCO S.A.' });
+    expect(dsQuery.mock.calls.some((c) => /DISTINCT customer_id/.test(c[0]))).toBe(false);
+    manager.save.mockClear();
+    dsQuery = jest.fn(async () => []);
+    await expect(svc.create({ invoice_no: 'INV-4', customer_id: 99, items } as any, 1)).rejects.toThrow(/客户 #99 不存在/);
+    expect(manager.save).not.toHaveBeenCalled();
+  });
+
+  it('建票后重算这几张订单的「已结清」（多开一张未收汇的发票就不再结清）', async () => {
+    dsQuery = jest.fn(async () => []);
+    const svc = await build();
+    await svc.create({ invoice_no: 'INV-5', items } as any, 1);
+    const st = manager.query.mock.calls.find((c: any[]) => /FROM settlement WHERE deleted = 0/.test(c[0]));
+    expect(st[1]).toEqual([7, 8]);
+  });
+
+  it('列表按客户筛', async () => {
+    dsQuery = jest.fn();
+    repo.findAndCount.mockResolvedValue([[], 0]);
+    const svc = await build();
+    await svc.findAll(1, 20, undefined, undefined, 21);
+    expect(repo.findAndCount.mock.calls[0][0].where).toMatchObject({ deleted: 0, customer_id: 21 });
+  });
+});
+
+describe('#76 E 按客户应收', () => {
+  it('同客户同币种相加；没客户按抬头文字、都没有归「未填客户」；币种分开；未收齐张数与最早开票日；按未收汇倒序', async () => {
+    dsQuery = jest.fn(async () => [
+      { id: 1, invoice_date: '2026-09-01', currency: 'USD', total_amount: '1000.0000', customer_id: '21', customer_name: 'BDS TRADE LIMITED', cust_name: 'BDS', received: '1000.0000' },
+      // 真库里 mysql2 把 DATE 列给成 Date 对象（本地零点）——本地 API 实测踩到过「Sat Sep 05」
+      { id: 2, invoice_date: new Date(2026, 7, 15), currency: 'USD', total_amount: '2000', customer_id: 21, customer_name: 'X', cust_name: 'BDS', received: '500' },
+      { id: 3, invoice_date: '2026-09-20', currency: 'USD', total_amount: '300', customer_id: 21, customer_name: null, cust_name: 'BDS', received: '0' },
+      { id: 4, invoice_date: null, currency: 'EUR', total_amount: '100', customer_id: 21, customer_name: null, cust_name: 'BDS', received: '0' },
+      { id: 5, invoice_date: '2026-07-01', currency: 'USD', total_amount: '50', customer_id: null, customer_name: 'SALPIMAR S.A.', cust_name: null, received: '0' },
+      { id: 6, invoice_date: '2026-07-02', currency: 'USD', total_amount: '70', customer_id: null, customer_name: '  ', cust_name: null, received: '70' },
+      { id: 7, invoice_date: '2026-06-01', currency: 'USD', total_amount: '30', customer_id: null, customer_name: null, cust_name: null, received: '29.995' }, // 差半分算收齐
+    ]);
+    const svc = await build();
+    const rows = await svc.receivables();
+    expect(rows.map((r: any) => [r.customer, r.currency, r.invoice_count, r.invoiced, r.received, r.outstanding, r.open_count, r.oldest_open_date])).toEqual([
+      ['BDS', 'USD', 3, 3300, 1500, 1800, 2, '2026-08-15'],
+      ['BDS', 'EUR', 1, 100, 0, 100, 1, null],
+      ['SALPIMAR S.A.', 'USD', 1, 50, 0, 50, 1, '2026-07-01'],
+      ['未填客户', 'USD', 2, 100, 99.995, 0.005, 0, null],
+    ]);
+    expect(rows[0].customer_id).toBe(21);
+    expect(rows[2].customer_id).toBeNull();
+    expect(dsQuery.mock.calls[0][0]).toMatch(/WHERE e\.deleted = 0/);
+  });
+});
+
+describe('#76 F 收汇增删、删票后重算已结清', () => {
+  it('登记收汇：查这张发票的订单并重算；删收汇同样', async () => {
+    dsQuery = jest.fn(async () => []);
+    manager.findOne.mockResolvedValue({ id: 1, total_amount: 1000, deleted: 0 });
+    manager.query.mockImplementation(async (sql: string) => (sql.includes('SELECT DISTINCT order_id') ? [{ order_id: 7 }] : []));
+    const svc = await build();
+    await svc.addReceipt(1, { amount: 1000, receipt_date: '2026-10-01' } as any);
+    expect(settledSql(manager.query.mock.calls).length).toBeGreaterThan(0);
+    manager.query.mockClear();
+    manager.findOne.mockResolvedValue({ id: 5, invoice_id: 1, amount: 1000 });
+    await svc.removeReceipt(1, 5);
+    expect(settledSql(manager.query.mock.calls).some((c) => /settled_at = NULL/.test(c[0]) || /FROM settlement/.test(c[0]))).toBe(true);
+  });
+
+  it('删发票（没收汇的）后重算', async () => {
+    repo.findOne.mockResolvedValue({ id: 3, invoice_no: 'INV-3', deleted: 0 });
+    receiptRepo.count.mockResolvedValue(0);
+    dsQuery = jest.fn(async (sql: string) => (sql.includes('SELECT DISTINCT order_id') ? [{ order_id: 9 }] : []));
+    const svc = await build();
+    await svc.remove(3);
+    expect(dsQuery.mock.calls.some((c) => /FROM settlement WHERE deleted = 0/.test(c[0]) && c[1][0] === 9)).toBe(true);
+  });
+});

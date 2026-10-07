@@ -17,6 +17,7 @@ import { SettlementModule } from './modules/settlement/settlement.module';
 import { ExportInvoiceModule } from './modules/invoice/export-invoice.module';
 import { ChangeLogModule } from './common/changelog/change-log.module';
 import { StatsModule } from './modules/stats/stats.module';
+import { CustomsDocModule } from './modules/customs-doc/customs-doc.module';
 import { CompanyModule } from './modules/company/company.module';
 import { DictModule } from './modules/dict/dict.module';
 import { FeedbackModule } from './modules/feedback/feedback.module';
@@ -68,6 +69,7 @@ import { UploadModule } from './modules/upload/upload.module';
     SettlementModule,
     ExportInvoiceModule,
     StatsModule,
+    CustomsDocModule,
     CompanyModule,
     UploadModule,
     DictModule,

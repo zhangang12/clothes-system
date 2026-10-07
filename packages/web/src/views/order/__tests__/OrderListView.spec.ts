@@ -137,3 +137,18 @@ describe('OrderListView · 2026-09-20 审查', () => {
     expect(title).toContain('拦截 1 条');
   });
 });
+
+// ── 2026-10 #76 F 订单「已结清」──
+describe('#76 F 订单列表的「已结清」', () => {
+  it('后端打上 settled_at 的订单在状态列多一个「已结清」，没打的没有', async () => {
+    const w: any = await mountView();
+    mockList.mockResolvedValue({ data: [
+      { id: 1, order_no: 'O-1', status: 'CONTRACTED', settled_at: '2026-10-08T02:00:00.000Z' },
+      { id: 2, order_no: 'O-2', status: 'DONE', settled_at: null },
+    ], total: 2 });
+    await w.vm.load();
+    await w.vm.$nextTick();
+    const tags = w.findAll('.el-tag').map((t: any) => t.text());
+    expect(tags.filter((t: string) => t === '已结清')).toHaveLength(1);
+  });
+});

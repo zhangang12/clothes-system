@@ -600,6 +600,7 @@ CREATE TABLE IF NOT EXISTS `order_main` (
   `att_packing`    TEXT          DEFAULT NULL COMMENT '附件·包装资料',
   `att_filling`    TEXT          DEFAULT NULL COMMENT '附件·填充量',
   `att_po`         TEXT          DEFAULT NULL COMMENT '附件·客人 PO 原件（#76）',
+  `settled_at`     DATETIME      DEFAULT NULL COMMENT '已结清时间（#76：出口发票张张收齐且结算单全部确认；不改 status 含义）',
   `status`         ENUM('DRAFT','CONFIRMED','CONTRACTED','PRODUCING','DONE') NOT NULL DEFAULT 'DRAFT',
   `approval_status` ENUM('NONE','PENDING','APPROVED') NOT NULL DEFAULT 'NONE' COMMENT '金额阈值审批',
   `approved_by`    BIGINT        DEFAULT NULL,
@@ -1089,13 +1090,15 @@ CREATE TABLE IF NOT EXISTS `export_invoice` (
   `currency`       VARCHAR(5)    NOT NULL DEFAULT 'USD',
   `total_amount`   DECIMAL(15,4) NOT NULL DEFAULT 0 COMMENT '发票总额(=Σ款项行,拼柜一票多款)',
   `customer_name`  VARCHAR(100)  DEFAULT NULL COMMENT '抬头客户',
+  `customer_id`    BIGINT        DEFAULT NULL COMMENT '客户（#76 按客户应收；不选时按款项行订单的客户带出）',
   `remark`         VARCHAR(255)  DEFAULT NULL,
   `created_by`     BIGINT        DEFAULT NULL,
   `deleted`        TINYINT       NOT NULL DEFAULT 0,
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_invoice_no` (`invoice_no`)
+  UNIQUE KEY `uk_invoice_no` (`invoice_no`),
+  KEY `idx_customer` (`customer_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票(收入侧留痕,结算Q12)';
 
 CREATE TABLE IF NOT EXISTS `export_invoice_item` (
@@ -1145,6 +1148,32 @@ CREATE TABLE IF NOT EXISTS `sys_config` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_cfg_key` (`cfg_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统配置';
+
+CREATE TABLE IF NOT EXISTS `customs_doc` (
+  `id`           BIGINT        NOT NULL AUTO_INCREMENT,
+  `title`        VARCHAR(100)  NOT NULL COMMENT '标题（一般是发票号）',
+  `customer_id`  BIGINT        DEFAULT NULL COMMENT '客户（从订单取时带出）',
+  `packing_url`  VARCHAR(500)  DEFAULT NULL COMMENT '箱单文件',
+  `invoice_url`  VARCHAR(500)  DEFAULT NULL COMMENT '发票文件',
+  `loading_url`  VARCHAR(500)  DEFAULT NULL COMMENT '装柜计划文件',
+  `total_qty`    INT           NOT NULL DEFAULT 0 COMMENT '件数合计',
+  `po_nos`       VARCHAR(500)  DEFAULT NULL COMMENT '涉及的 PO 号（逗号分隔）',
+  `snapshot`     JSON          DEFAULT NULL COMMENT '生成时的抬头/装箱参数快照',
+  `created_by`   BIGINT        DEFAULT NULL,
+  `deleted`      TINYINT       NOT NULL DEFAULT 0,
+  `created_at`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_customer` (`customer_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='清关单据存档(#76)';
+
+CREATE TABLE IF NOT EXISTS `customs_doc_order` (
+  `id`           BIGINT        NOT NULL AUTO_INCREMENT,
+  `doc_id`       BIGINT        NOT NULL,
+  `order_id`     BIGINT        NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_doc_order` (`doc_id`,`order_id`),
+  KEY `idx_order` (`order_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='清关单据涉及的订单(#76)';
 
 CREATE TABLE IF NOT EXISTS `company_profile` (
   `id`           BIGINT       NOT NULL AUTO_INCREMENT,
@@ -1860,6 +1889,8 @@ CALL _i9_add_col('order_main','att_filling',"TEXT          DEFAULT NULL COMMENT 
 CALL _i9_sync_col('order_main','att_filling',"TEXT","TEXT          DEFAULT NULL COMMENT '附件·填充量'");
 CALL _i9_add_col('order_main','att_po',"TEXT          DEFAULT NULL COMMENT '附件·客人 PO 原件（#76）'");
 CALL _i9_sync_col('order_main','att_po',"TEXT","TEXT          DEFAULT NULL COMMENT '附件·客人 PO 原件（#76）'");
+CALL _i9_add_col('order_main','settled_at',"DATETIME      DEFAULT NULL COMMENT '已结清时间（#76：出口发票张张收齐且结算单全部确认；不改 status 含义）'");
+CALL _i9_sync_col('order_main','settled_at',"DATETIME","DATETIME      DEFAULT NULL COMMENT '已结清时间（#76：出口发票张张收齐且结算单全部确认；不改 status 含义）'");
 CALL _i9_add_col('order_main','status',"ENUM('DRAFT','CONFIRMED','CONTRACTED','PRODUCING','DONE') NOT NULL DEFAULT 'DRAFT'");
 CALL _i9_sync_col('order_main','status',"ENUM('DRAFT','CONFIRMED','CONTRACTED','PRODUCING','DONE')","ENUM('DRAFT','CONFIRMED','CONTRACTED','PRODUCING','DONE') NOT NULL DEFAULT 'DRAFT'");
 CALL _i9_add_col('order_main','approval_status',"ENUM('NONE','PENDING','APPROVED') NOT NULL DEFAULT 'NONE' COMMENT '金额阈值审批'");
@@ -2576,6 +2607,8 @@ CALL _i9_add_col('export_invoice','total_amount',"DECIMAL(15,4) NOT NULL DEFAULT
 CALL _i9_sync_col('export_invoice','total_amount',"DECIMAL(15,4)","DECIMAL(15,4) NOT NULL DEFAULT 0 COMMENT '发票总额(=Σ款项行,拼柜一票多款)'");
 CALL _i9_add_col('export_invoice','customer_name',"VARCHAR(100)  DEFAULT NULL COMMENT '抬头客户'");
 CALL _i9_sync_col('export_invoice','customer_name',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL COMMENT '抬头客户'");
+CALL _i9_add_col('export_invoice','customer_id',"BIGINT        DEFAULT NULL COMMENT '客户（#76 按客户应收；不选时按款项行订单的客户带出）'");
+CALL _i9_sync_col('export_invoice','customer_id',"BIGINT","BIGINT        DEFAULT NULL COMMENT '客户（#76 按客户应收；不选时按款项行订单的客户带出）'");
 CALL _i9_add_col('export_invoice','remark',"VARCHAR(255)  DEFAULT NULL");
 CALL _i9_sync_col('export_invoice','remark',"VARCHAR(255)","VARCHAR(255)  DEFAULT NULL");
 CALL _i9_add_col('export_invoice','created_by',"BIGINT        DEFAULT NULL");
@@ -2640,6 +2673,36 @@ CALL _i9_add_col('sys_config','updated_by',"BIGINT       DEFAULT NULL");
 CALL _i9_sync_col('sys_config','updated_by',"BIGINT","BIGINT       DEFAULT NULL");
 CALL _i9_add_col('sys_config','updated_at',"DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_sync_col('sys_config','updated_at',"DATETIME","DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- customs_doc
+CALL _i9_add_col('customs_doc','title',"VARCHAR(100)  NOT NULL COMMENT '标题（一般是发票号）'");
+CALL _i9_sync_col('customs_doc','title',"VARCHAR(100)","VARCHAR(100)  NOT NULL COMMENT '标题（一般是发票号）'");
+CALL _i9_add_col('customs_doc','customer_id',"BIGINT        DEFAULT NULL COMMENT '客户（从订单取时带出）'");
+CALL _i9_sync_col('customs_doc','customer_id',"BIGINT","BIGINT        DEFAULT NULL COMMENT '客户（从订单取时带出）'");
+CALL _i9_add_col('customs_doc','packing_url',"VARCHAR(500)  DEFAULT NULL COMMENT '箱单文件'");
+CALL _i9_sync_col('customs_doc','packing_url',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL COMMENT '箱单文件'");
+CALL _i9_add_col('customs_doc','invoice_url',"VARCHAR(500)  DEFAULT NULL COMMENT '发票文件'");
+CALL _i9_sync_col('customs_doc','invoice_url',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL COMMENT '发票文件'");
+CALL _i9_add_col('customs_doc','loading_url',"VARCHAR(500)  DEFAULT NULL COMMENT '装柜计划文件'");
+CALL _i9_sync_col('customs_doc','loading_url',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL COMMENT '装柜计划文件'");
+CALL _i9_add_col('customs_doc','total_qty',"INT           NOT NULL DEFAULT 0 COMMENT '件数合计'");
+CALL _i9_sync_col('customs_doc','total_qty',"INT","INT           NOT NULL DEFAULT 0 COMMENT '件数合计'");
+CALL _i9_add_col('customs_doc','po_nos',"VARCHAR(500)  DEFAULT NULL COMMENT '涉及的 PO 号（逗号分隔）'");
+CALL _i9_sync_col('customs_doc','po_nos',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL COMMENT '涉及的 PO 号（逗号分隔）'");
+CALL _i9_add_col('customs_doc','snapshot',"JSON          DEFAULT NULL COMMENT '生成时的抬头/装箱参数快照'");
+CALL _i9_sync_col('customs_doc','snapshot',"JSON","JSON          DEFAULT NULL COMMENT '生成时的抬头/装箱参数快照'");
+CALL _i9_add_col('customs_doc','created_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('customs_doc','created_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('customs_doc','deleted',"TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_sync_col('customs_doc','deleted',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_add_col('customs_doc','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('customs_doc','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- customs_doc_order
+CALL _i9_add_col('customs_doc_order','doc_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('customs_doc_order','doc_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('customs_doc_order','order_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('customs_doc_order','order_id',"BIGINT","BIGINT        NOT NULL");
 
 -- company_profile
 CALL _i9_add_col('company_profile','name',"VARCHAR(100) NOT NULL COMMENT '公司全称(PDF抬头/合同甲方/开票抬头)'");
@@ -2892,6 +2955,7 @@ CALL _i9_add_index('settlement_receipt','idx_settlement','`settlement_id`');
 
 -- export_invoice
 CALL _i9_add_unique('export_invoice','uk_invoice_no','`invoice_no`');
+CALL _i9_add_index('export_invoice','idx_customer','`customer_id`');
 
 -- export_invoice_item
 CALL _i9_add_index('export_invoice_item','idx_invoice','`invoice_id`');
@@ -2905,6 +2969,13 @@ CALL _i9_add_index('change_log','idx_biz','`biz_type`,`biz_id`');
 
 -- sys_config
 CALL _i9_add_unique('sys_config','uk_cfg_key','`cfg_key`');
+
+-- customs_doc
+CALL _i9_add_index('customs_doc','idx_customer','`customer_id`');
+
+-- customs_doc_order
+CALL _i9_add_unique('customs_doc_order','uk_doc_order','`doc_id`,`order_id`');
+CALL _i9_add_index('customs_doc_order','idx_order','`order_id`');
 
 -- company_profile
 CALL _i9_add_index('company_profile','idx_default','`is_default`,`deleted`');
@@ -3208,6 +3279,27 @@ UPDATE payment_request pr
 -- ── 预付款涉及合同回填(2026-10 二期 #135,幂等):已挂合同的预付补一条对应关系 ─────────────
 INSERT IGNORE INTO prepayment_contract (prepayment_id, contract_id, created_at)
 SELECT p.id, p.contract_id, p.created_at FROM prepayment p WHERE p.contract_id IS NOT NULL;
+
+-- ── 出口发票客户回填(2026-10 #76 第四期 E,幂等):没填客户的发票，款项行订单只属于一家客户时带出 ─────────────
+UPDATE export_invoice e
+  JOIN (SELECT i.invoice_id, MIN(o.customer_id) AS cid, COUNT(DISTINCT o.customer_id) AS n
+          FROM export_invoice_item i JOIN order_main o ON o.id = i.order_id
+         GROUP BY i.invoice_id) x ON x.invoice_id = e.id
+   SET e.customer_id = x.cid
+ WHERE e.customer_id IS NULL AND x.n = 1;
+
+-- ── 订单已结清回填(2026-10 #76 第四期 F,幂等):与 order-settled.ts 同口径——
+--    挂在订单上的出口发票(未删)张张收齐、结算单(未删)全部已确认,两样都至少一张;只补没打过的
+UPDATE order_main o
+   SET o.settled_at = NOW()
+ WHERE o.settled_at IS NULL AND o.deleted = 0
+   AND EXISTS (SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id = i.invoice_id AND e.deleted = 0
+                WHERE i.order_id = o.id)
+   AND NOT EXISTS (SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id = i.invoice_id AND e.deleted = 0
+                    WHERE i.order_id = o.id
+                      AND COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) < e.total_amount - 0.01)
+   AND EXISTS (SELECT 1 FROM settlement s WHERE s.order_id = o.id AND s.deleted = 0)
+   AND NOT EXISTS (SELECT 1 FROM settlement s WHERE s.order_id = o.id AND s.deleted = 0 AND s.status <> 'CONFIRMED');
 
 -- ── 清理助手 ─────────────────────────────────────────────────────
 DROP PROCEDURE IF EXISTS _i9_add_col;

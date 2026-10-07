@@ -3,16 +3,57 @@
     <RuleHint>拼柜<b>一票多款</b>:每款一行、金额为该款发票金额;逐笔收汇<b>按各款发票金额占比分摊</b>;在结算单点「同步发票收汇」即按订单份额拉取收汇。</RuleHint>
     <el-card class="search-card">
       <el-form inline>
-        <el-form-item label="关键词">
-          <el-input v-model="keyword" placeholder="发票号 / 客户" clearable style="width:200px" @clear="search" @keyup.enter="search" />
+        <!-- #76 E：财务/管理员多一个「按客户应收」 -->
+        <el-form-item v-if="canSeeReceivables">
+          <el-radio-group v-model="view" @change="onViewChange">
+            <el-radio-button value="list">发票</el-radio-button>
+            <el-radio-button value="receivables">按客户应收</el-radio-button>
+          </el-radio-group>
         </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :icon="Search" @click="search">搜索</el-button>
-        </el-form-item>
+        <template v-if="view === 'list'">
+          <el-form-item label="关键词">
+            <el-input v-model="keyword" placeholder="发票号 / 客户" clearable style="width:200px" @clear="search" @keyup.enter="search" />
+          </el-form-item>
+          <el-form-item v-if="customerFilter">
+            <el-tag closable @close="clearCustomerFilter">客户：{{ customerFilter.name }}</el-tag>
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" :icon="Search" @click="search">搜索</el-button>
+          </el-form-item>
+        </template>
       </el-form>
     </el-card>
 
-    <el-card>
+    <!-- #76 E qiao「收款后上传水单，可统计出已收汇金额和未收汇金额」：每家客户已开票、已收汇、未收汇 -->
+    <el-card v-if="view === 'receivables'" v-loading="recLoading">
+      <template #header>
+        <div class="card-header"><span>按客户应收（同币种相加，不同币种分开）</span></div>
+      </template>
+      <el-table :data="receivables" border stripe empty-text="还没有出口发票">
+        <el-table-column prop="customer" label="客户" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="currency" label="币种" width="70" />
+        <el-table-column prop="invoice_count" label="发票张数" width="90" align="right" />
+        <el-table-column label="已开票" width="130" align="right"><template #default="{ row }">{{ money(row.invoiced) }}</template></el-table-column>
+        <el-table-column label="已收汇" width="130" align="right"><template #default="{ row }">{{ money(row.received) }}</template></el-table-column>
+        <el-table-column label="未收汇" width="130" align="right">
+          <template #default="{ row }"><span :class="{ 'rec-open': row.outstanding > 0.01 }">{{ money(row.outstanding) }}</span></template>
+        </el-table-column>
+        <el-table-column label="未收齐的发票" width="170">
+          <template #default="{ row }">
+            <template v-if="row.open_count">{{ row.open_count }} 张<span v-if="row.oldest_open_date" class="rec-sub">，最早 {{ row.oldest_open_date }}</span></template>
+            <span v-else class="rec-sub">都已收齐</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90" fixed="right">
+          <template #default="{ row }"><el-button link type="primary" size="small" @click="showCustomerInvoices(row)">看发票</el-button></template>
+        </el-table-column>
+      </el-table>
+      <div v-if="recTotals.length" class="rec-total">
+        合计：<span v-for="t in recTotals" :key="t.currency" class="rec-total-item">{{ t.currency }} 已开票 {{ money(t.invoiced) }} · 已收汇 {{ money(t.received) }} · 未收汇 {{ money(t.outstanding) }}</span>
+      </div>
+    </el-card>
+
+    <el-card v-show="view === 'list'">
       <template #header>
         <div class="card-header">
           <span>出口发票（收入侧留痕 · 拼柜一票多款按金额占比分摊收汇）</span>
@@ -76,11 +117,20 @@
         </el-row>
         <el-row :gutter="16">
           <el-col :span="12">
-            <el-form-item label="抬头客户">
-              <el-input v-model="form.customer_name" />
+            <!-- #76 E：挂上客户才进得了「按客户应收」；不选时按款项行订单的客户带出（订单都属于同一家时） -->
+            <el-form-item label="客户">
+              <el-select v-model="form.customer_id" filterable remote clearable :remote-method="searchCustomers" :loading="customersLoading"
+                placeholder="不选按订单的客户带出" style="width:100%" @change="onPickCustomer">
+                <el-option v-for="c in customers" :key="c.id" :label="c.name" :value="Number(c.id)" />
+              </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
+            <el-form-item label="抬头客户">
+              <el-input v-model="form.customer_name" placeholder="不填用客户的英文全称" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
             <el-form-item label="备注">
               <el-input v-model="form.remark" />
             </el-form-item>
@@ -206,6 +256,7 @@ import { Search, Plus } from '@element-plus/icons-vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import { exportInvoiceApi } from '@/api/exportInvoice';
 import { orderApi } from '@/api/order';
+import { customerApi } from '@/api/customer';
 import { useRemoteOptions, listParams } from '@/utils/remoteOptions';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
@@ -216,6 +267,8 @@ const authStore = useAuthStore();
 const preview = ref<any>(null);
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canEdit = computed(() => isAdmin.value || authStore.hasRole(UserRole.FINANCE) || authStore.hasRole(UserRole.BUSINESS));
+// 按客户应收接口只给管理员/财务（后端 @Roles 同口径），别人不显示入口
+const canSeeReceivables = computed(() => isAdmin.value || authStore.hasRole(UserRole.FINANCE));
 
 const loading = ref(false);
 const saving = ref(false);
@@ -229,7 +282,9 @@ const keyword = ref('');
 async function load() {
   loading.value = true;
   try {
-    const res: any = await exportInvoiceApi.list({ page: page.value, size: size.value, keyword: keyword.value || undefined });
+    const res: any = await exportInvoiceApi.list({
+      page: page.value, size: size.value, keyword: keyword.value || undefined, customer_id: customerFilter.value?.id,
+    });
     list.value = res?.data ?? [];
     total.value = res?.total ?? 0;
   } finally { loading.value = false; }
@@ -238,17 +293,59 @@ async function load() {
 // 点「搜索」时页码归 1（B107）：翻到第 3 页再搜，结果不足 3 页会得到一张空表
 function search() { page.value = 1; load(); }
 
+// ── #76 E 按客户应收 ──
+const view = ref<'list' | 'receivables'>('list');
+const receivables = ref<any[]>([]);
+const recLoading = ref(false);
+const customerFilter = ref<{ id: number; name: string } | null>(null);
+async function loadReceivables() {
+  recLoading.value = true;
+  try { receivables.value = ((await exportInvoiceApi.receivables()) as any)?.data ?? []; }
+  catch (e: any) { errToast(e?.response?.data?.msg ?? '应收汇总获取失败'); }
+  finally { recLoading.value = false; }
+}
+function onViewChange(v: any) { if (v === 'receivables') loadReceivables(); }
+const recTotals = computed(() => {
+  const by = new Map<string, { currency: string; invoiced: number; received: number; outstanding: number }>();
+  for (const r of receivables.value) {
+    const t = by.get(r.currency) ?? { currency: r.currency, invoiced: 0, received: 0, outstanding: 0 };
+    t.invoiced += +r.invoiced; t.received += +r.received; t.outstanding += +r.outstanding;
+    by.set(r.currency, t);
+  }
+  return [...by.values()];
+});
+/** 看某家客户的发票：有客户的按客户筛；没挂客户的按抬头文字搜（「未填客户」那组没法筛，只回到全部） */
+function showCustomerInvoices(row: any) {
+  view.value = 'list';
+  if (row.customer_id != null) { customerFilter.value = { id: Number(row.customer_id), name: row.customer }; keyword.value = ''; }
+  else { customerFilter.value = null; keyword.value = row.customer === '未填客户' ? '' : row.customer; }
+  search();
+}
+function clearCustomerFilter() { customerFilter.value = null; search(); }
+const money = (v: any) => (Number(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// 登记发票的客户下拉：远程搜索（客户接口一页最多 100 条）
+const { options: customers, loading: customersLoading, search: searchCustomers } = useRemoteOptions<any>({
+  fetch: async (kw) => ((await customerApi.list({ page: 1, size: 50, ...(kw ? { keyword: kw } : {}) } as any)) as any).data ?? [],
+});
+function onPickCustomer(id: any) {
+  const c = customers.value.find((x: any) => Number(x.id) === Number(id));
+  // 抬头空着时顺手用客户的英文全称（没有就用名称）补上；已经填了就不动
+  if (c && !String(form.customer_name ?? '').trim()) form.customer_name = c.legal_name || c.name || '';
+}
+
 // 关联订单下拉走后端搜索（B102）：进页面先摆最近一批，输入时按款号/订单号去后端搜
 const { options: orders, loading: ordersLoading, search: searchOrders } = useRemoteOptions<any>({
   fetch: async (kw) => ((await orderApi.list(listParams(kw))) as any).data ?? [],
 });
 const loadOrders = () => searchOrders('');
+const loadCustomers = () => searchCustomers('');
 function onPickOrder(it: any, id: number) {
   const o = orders.value.find((x: any) => x.id === id);
   if (o?.style_no && !it.style_no) it.style_no = o.style_no;
 }
 onMounted(async () => {
-  await Promise.all([load(), loadOrders()]);
+  await Promise.all([load(), loadOrders(), loadCustomers()]);
   // 别的单据跳过来(/export-invoices/:id/view):自动打开该单详情
   const rid = Number(route.params.id);
   if (rid) {
@@ -260,13 +357,13 @@ onMounted(async () => {
 // 创建
 const createVisible = ref(false);
 const form = reactive({
-  invoice_no: '', invoice_date: '', customer_name: '', remark: '',
+  invoice_no: '', invoice_date: '', customer_name: '', customer_id: undefined as number | undefined, remark: '',
   items: [{ order_id: undefined as number | undefined, style_no: '', amount: undefined as number | undefined }],
 });
 const itemsTotal = computed(() => form.items.reduce((s, it) => s + (Number(it.amount) || 0), 0));
 function openCreate() { createVisible.value = true; }
 function resetForm() {
-  Object.assign(form, { invoice_no: '', invoice_date: '', customer_name: '', remark: '', items: [{ order_id: undefined, style_no: '', amount: undefined }] });
+  Object.assign(form, { invoice_no: '', invoice_date: '', customer_name: '', customer_id: undefined, remark: '', items: [{ order_id: undefined, style_no: '', amount: undefined }] });
 }
 async function doCreate() {
   if (!form.invoice_no.trim()) { ElMessage.warning('请填写发票号'); return; }
@@ -339,6 +436,11 @@ async function doRemoveReceipt(rid: number) {
 .page-container { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .search-card :deep(.el-card__body) { padding: 16px 16px 0; }
 .card-header { display: flex; justify-content: space-between; align-items: center; }
+/* #76 E 按客户应收 */
+.rec-open { color: var(--el-color-danger); font-weight: 600; }
+.rec-sub { color: var(--el-text-color-secondary); font-size: 12px; }
+.rec-total { margin-top: 8px; font-size: 13px; }
+.rec-total-item { margin-right: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .pagination { margin-top: 16px; display: flex; justify-content: flex-end; }
 .item-row { margin-bottom: 8px; }
 .detail-toolbar { margin-bottom: 8px; }

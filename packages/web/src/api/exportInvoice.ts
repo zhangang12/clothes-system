@@ -14,4 +14,7 @@ export const exportInvoiceApi = {
     http.delete(`/export-invoices/${id}/receipts/${receiptId}`),
   remove: (id: number) =>
     http.delete(`/export-invoices/${id}`),
+  // #76 E 按客户应收：每家（同币种）已开票、已收汇、未收汇
+  receivables: () =>
+    http.get<unknown, any>('/export-invoices/receivables'),
 };

@@ -198,6 +198,8 @@ describe('SettlementService', () => {
       breakeven_rate_extax: 4, // 20/5
       profit_ready: 1,
     });
+    // #76 F：新建一张草稿结算单 → 重算这张订单的「已结清」（草稿在，就不算结清）
+    expect(manager.query.mock.calls.some((c: any[]) => /FROM settlement WHERE deleted = 0 AND order_id IN/.test(c[0]) && c[1]?.[0] === 10)).toBe(true);
   });
 
   // UT-SLT-02: 无收汇/汇率 → 必填闸门(结算稿C/E)：不出误导性负毛利，profit_ready=0
@@ -384,7 +386,26 @@ describe('SettlementService', () => {
     expect(mockRepo.save).toHaveBeenCalledWith(expect.objectContaining({ deleted: 1 }));
   });
 
-  // UT-SLT-09: findOne throws NotFoundException for missing record
+  // #76 F：结算单确认 / 红冲重开 / 删草稿 都要重算这张订单的「已结清」
+  it('UT-SLT-76 confirm / reopen / remove 后重算订单已结清（按结算单的 order_id）', async () => {
+    const isSettledCall = (c: any[]) => /FROM settlement WHERE deleted = 0 AND order_id IN/.test(c[0]) && c[1]?.[0] === 10;
+    const confirmMgr = makeManager(makeSettlement({ status: SettlementStatus.DRAFT, profit_ready: 1 }));
+    mockDataSource.transaction.mockImplementationOnce((cb) => cb(confirmMgr));
+    await service.confirm(1);
+    expect(confirmMgr.query.mock.calls.some(isSettledCall)).toBe(true);
+
+    const reopenMgr = makeManager(makeSettlement({ status: SettlementStatus.CONFIRMED, confirmed_at: new Date() }));
+    mockDataSource.transaction.mockImplementationOnce((cb) => cb(reopenMgr));
+    await service.reopen(1, 1);
+    expect(reopenMgr.query.mock.calls.some(isSettledCall)).toBe(true);
+
+    mockRepo.findOne.mockResolvedValue(makeSettlement({ status: SettlementStatus.DRAFT }));
+    mockDataSource.query.mockClear();
+    await service.remove(1);
+    expect(mockDataSource.query.mock.calls.some(isSettledCall)).toBe(true);
+  });
+
+  // UT-SLT-09: findOne throws NotFoundException for missing record  // UT-SLT-09: findOne throws NotFoundException for missing record
   it('UT-SLT-09 findOne throws NotFoundException for missing record', async () => {
     mockRepo.findOne.mockResolvedValue(null);
     await expect(service.findOne(99)).rejects.toThrow(NotFoundException);

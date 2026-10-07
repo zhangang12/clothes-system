@@ -6,8 +6,9 @@ import { ExportInvoiceItem } from './export-invoice-item.entity';
 import { InvoiceReceipt } from './invoice-receipt.entity';
 import { CreateExportInvoiceDto } from './dto/create-export-invoice.dto';
 import { AddReceiptDto } from './dto/add-receipt.dto';
-import { toLocalDateStr } from '../../common/utils/local-date';
+import { toLocalDateStr, dateColToStr } from '../../common/utils/local-date';
 import { releasedInvoiceNo, isDupInvoiceNoError } from '../reconciliation/invoice-no.util';
+import { recomputeOrderSettled, ordersOfInvoice } from '../order/order-settled';
 
 const r4 = (n: number) => +Number(n).toFixed(4);
 
@@ -38,6 +39,7 @@ export class ExportInvoiceService {
     const dup = await this.repo.findOne({ where: { invoice_no: dto.invoice_no, deleted: 0 } });
     if (dup) throw new ConflictException(`发票号 ${dto.invoice_no} 已存在`);
     const total = r4(dto.items.reduce((s, it) => s + r4(+it.amount), 0));
+    const { customerId, customerName } = await this.resolveCustomer(dto);
     return this.dataSource.transaction(async (manager) => {
       let inv: ExportInvoice;
       try {
@@ -46,7 +48,8 @@ export class ExportInvoiceService {
           invoice_date: dto.invoice_date || null, // '' 须归 NULL：'' 写 DATE 列 500（举一反三 B2）
           currency: dto.currency ?? 'USD',
           total_amount: total,
-          customer_name: dto.customer_name ?? null,
+          customer_name: customerName,
+          customer_id: customerId,
           remark: dto.remark ?? null,
           created_by: createdBy,
           deleted: 0,
@@ -62,13 +65,42 @@ export class ExportInvoiceService {
         style_no: it.style_no ?? null,
         amount: r4(+it.amount),
       } as any)));
+      // #76 F：订单又开了一张还没收汇的发票 → 不再算「已结清」
+      await recomputeOrderSettled(manager, dto.items.map((it) => it.order_id));
       return inv;
     });
   }
 
-  async findAll(page = 1, size = 20, keyword?: string, orderId?: number) {
+  /**
+   * #76 E 发票的客户：选了就用（校验存在；抬头没填时用英文全称/名称补上）；没选就看款项行的订单——
+   * 都属于同一家客户才带出，跨了几家就留空（按抬头文字归组），不替人猜。
+   */
+  private async resolveCustomer(dto: CreateExportInvoiceDto): Promise<{ customerId: number | null; customerName: string | null }> {
+    const typed = String(dto.customer_name ?? '').trim();
+    let customerId: number | null = null;
+    if (dto.customer_id) {
+      customerId = Number(dto.customer_id);
+    } else {
+      const orderIds = [...new Set(dto.items.map((it) => Number(it.order_id)).filter((x) => x > 0))];
+      if (orderIds.length) {
+        const rows: any[] = (await this.dataSource.query(
+          `SELECT DISTINCT customer_id FROM order_main WHERE deleted = 0 AND id IN (${orderIds.map(() => '?').join(',')})`, orderIds)) ?? [];
+        if (rows.length === 1 && rows[0].customer_id != null) customerId = Number(rows[0].customer_id);
+      }
+    }
+    if (customerId == null) return { customerId: null, customerName: typed || null };
+    const c: any[] = (await this.dataSource.query('SELECT id, name, legal_name FROM customer WHERE id = ? AND deleted = 0', [customerId])) ?? [];
+    if (!c.length) {
+      if (dto.customer_id) throw new BadRequestException(`客户 #${customerId} 不存在`);
+      return { customerId: null, customerName: typed || null }; // 订单上的客户已被删：不挂，按抬头文字归组
+    }
+    return { customerId, customerName: (typed || String(c[0].legal_name || c[0].name || '').trim()).slice(0, 100) || null };
+  }
+
+  async findAll(page = 1, size = 20, keyword?: string, orderId?: number, customerId?: number) {
     size = Math.min(Math.max(+size || 20, 1), 100); page = Math.max(+page || 1, 1);
     const base = { deleted: 0 } as any;
+    if (customerId !== undefined) base.customer_id = customerId; // #76 E：从「按客户应收」点进来看这家的发票
     // 订单→出口发票反查（关联单据 chip）：order_id 挂在款项行(export_invoice_item)上而非发票主表
     // （一票多款），故先取命中该订单的发票 id 再过滤；无命中直接空页，避免 In([]) 全表扫。
     if (orderId !== undefined) {
@@ -152,6 +184,7 @@ export class ExportInvoiceService {
         slip_url: dto.slip_url ?? null,
         remark: dto.remark ?? null,
       } as any));
+      await recomputeOrderSettled(manager, await ordersOfInvoice(manager, id)); // #76 F：收齐了可能就结清了
       await this.markSettlementsRecalc(manager, id);
       return saved;
     });
@@ -162,6 +195,7 @@ export class ExportInvoiceService {
       const row = await manager.findOne(InvoiceReceipt, { where: { id: receiptId, invoice_id: id } });
       if (!row) throw new NotFoundException(`收汇记录 #${receiptId} 不存在`);
       await manager.delete(InvoiceReceipt, { id: receiptId });
+      await recomputeOrderSettled(manager, await ordersOfInvoice(manager, id)); // #76 F：删了收汇就不再结清
       await this.markSettlementsRecalc(manager, id); // B049：删收汇同样要给已确认结算单打「待重算」
     });
   }
@@ -176,6 +210,46 @@ export class ExportInvoiceService {
     // 否则同号重新登记查重看不到、落库撞唯一键 500；查重仍按 deleted:0 口径
     inv.invoice_no = releasedInvoiceNo(inv.invoice_no, +inv.id, 50);
     await this.repo.save(inv);
+    // #76 F：删掉的发票不再参与结清判断（只能删没收汇的，删后剩下的发票可能已收齐）
+    await recomputeOrderSettled(this.dataSource, await ordersOfInvoice(this.dataSource, id));
+  }
+
+  /**
+   * #76 E 按客户应收：每家（同币种）已开票、已收汇、未收汇，没收齐的发票几张、最早一张的开票日期。
+   * 有客户的按客户归组；没客户的按抬头文字归组（都没有的归「未填客户」）。币种不同分开，不相加。
+   */
+  async receivables() {
+    const rows: any[] = (await this.dataSource.query(
+      `SELECT e.id, e.invoice_date, e.currency, e.total_amount, e.customer_id, e.customer_name, c.name AS cust_name,
+              COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received
+         FROM export_invoice e
+         LEFT JOIN customer c ON c.id = e.customer_id
+        WHERE e.deleted = 0`)) ?? [];
+    const by = new Map<string, any>();
+    for (const r of rows) {
+      const cid = r.customer_id != null ? Number(r.customer_id) : null;
+      const label = cid != null ? String(r.cust_name ?? r.customer_name ?? `客户#${cid}`) : (String(r.customer_name ?? '').trim() || '未填客户');
+      const currency = String(r.currency ?? 'USD');
+      const key = `${cid != null ? `id:${cid}` : `name:${label}`}\u0001${currency}`;
+      let g = by.get(key);
+      if (!g) {
+        g = { customer_id: cid, customer: label, currency, invoice_count: 0, invoiced: 0, received: 0, outstanding: 0, open_count: 0, oldest_open_date: null as string | null };
+        by.set(key, g);
+      }
+      const total = r4(+r.total_amount);
+      const got = r4(+r.received);
+      g.invoice_count++;
+      g.invoiced = r4(g.invoiced + total);
+      g.received = r4(g.received + got);
+      if (got < total - 0.01) {
+        g.open_count++;
+        const d = dateColToStr(r.invoice_date); // mysql2 把 DATE 列给成 Date 对象，不能直接 String().slice
+        if (d && (!g.oldest_open_date || d < g.oldest_open_date)) g.oldest_open_date = d;
+      }
+    }
+    return [...by.values()]
+      .map((g) => ({ ...g, outstanding: r4(g.invoiced - g.received) }))
+      .sort((a, b) => b.outstanding - a.outstanding || a.customer.localeCompare(b.customer));
   }
 
   // 某订单在各发票中的收汇份额(Q3:按该款发票金额占比分摊逐笔收汇)——供结算拉取

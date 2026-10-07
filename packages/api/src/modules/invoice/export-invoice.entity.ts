@@ -21,6 +21,10 @@ export class ExportInvoice {
   @Column({ length: 100, nullable: true })
   customer_name: string;
 
+  // #76 E 按客户应收：不选时按款项行订单的客户带出（只属于一家时）；仍为空的按 customer_name 文字归组
+  @Column({ type: 'bigint', nullable: true })
+  customer_id: number | null;
+
   @Column({ length: 255, nullable: true })
   remark: string;
 
