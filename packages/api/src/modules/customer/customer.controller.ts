@@ -68,6 +68,14 @@ export class CustomerController {
     return this.service.revokeGrant(id, userId);
   }
 
+  // #76 船务出清关单据要用客户的单据抬头（老板 10-08 拍板）：只给抬头这几个字段，不受机密授权限制
+  @Get(':id/doc-header')
+  @Roles(UserRole.ADMIN, UserRole.SHIPPING)
+  @ApiOperation({ summary: '客户单据抬头（英文全称/地址/税号/收货人/通知方；船务可看，#76）' })
+  docHeader(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.docHeader(id, req.user);
+  }
+
   // #76：导入客人 PO 时读/记这家客户的列对应。看得见这家客户就能读；能建订单的（管理员/业务）能记
   @Get(':id/po-mapping')
   @ApiOperation({ summary: '客人 PO 列对应（#76；机密：未授权 404）' })

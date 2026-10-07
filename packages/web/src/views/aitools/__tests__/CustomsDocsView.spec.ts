@@ -16,7 +16,8 @@ vi.mock('vue-router', () => ({ useRoute: () => mockRoute, useRouter: () => ({ pu
 const mockOrderGet = vi.fn();
 vi.mock('@/api/order', () => ({ orderApi: { get: (...a: any[]) => mockOrderGet(...a), list: vi.fn().mockResolvedValue({ data: [] }) } }));
 const mockCustomerGet = vi.fn();
-vi.mock('@/api/customer', () => ({ customerApi: { get: (...a: any[]) => mockCustomerGet(...a) } }));
+const mockDocHeader = vi.fn();
+vi.mock('@/api/customer', () => ({ customerApi: { get: (...a: any[]) => mockCustomerGet(...a), docHeader: (...a: any[]) => mockDocHeader(...a) } }));
 const mockDocList = vi.fn();
 const mockDocCreate = vi.fn();
 const mockDocRemove = vi.fn();
@@ -67,6 +68,7 @@ beforeEach(async () => {
   mockDocList.mockResolvedValue({ data: [], total: 0 });
   mockDocCreate.mockResolvedValue({ data: { id: 5 } });
   mockCustomerGet.mockImplementation(async (id: number) => ({ data: CUSTOMERS[id] }));
+  mockDocHeader.mockImplementation(async (id: number) => ({ data: CUSTOMERS[id] }));
   mockUpload.mockImplementation(async (f: File) => ({ data: { url: `/api/v1/uploads/file?p=private%2F${encodeURIComponent(f.name)}` } }));
   const buf = await poBuffer();
   fetchMock = vi.fn(async () => ({ arrayBuffer: async () => buf }));
@@ -88,8 +90,10 @@ describe('#76 D 从订单读取', () => {
       ['A1', 'S', 120, '6201', '1234567890123'], ['A1', 'M', 240, '6201', '1234567890124'],
     ]);
     expect(scans[0].skipped.find((k: any) => k.reason === '不是所选订单的款号')).toMatchObject({ count: 1, samples: ['款号 B2'] });
-    expect(mockCustomerGet).toHaveBeenCalledWith(21, { silent: true });
-    expect(mockCustomerGet).toHaveBeenCalledWith(22, { silent: true });
+    // 船务走「单据抬头」接口（老板 10-08：船务可以看，不受机密授权限制），不走客户详情
+    expect(mockDocHeader).toHaveBeenCalledWith(21, { silent: true });
+    expect(mockDocHeader).toHaveBeenCalledWith(22, { silent: true });
+    expect(mockCustomerGet).not.toHaveBeenCalled();
     const st = w.vm.$.setupState;
     expect(st.invHead.issuedTo).toBe('BDS TRADE LIMITED');
     expect(st.plHead.issuedTo).toBe('BDS TRADE LIMITED  QUARRY BAY, HONG KONG');
@@ -121,7 +125,7 @@ describe('#76 D 从订单读取', () => {
   it('原件读不出来：改用尺码表并说一声；客户看不到（机密）就不带抬头', async () => {
     mockOrderGet.mockResolvedValue({ data: order() });
     fetchMock.mockResolvedValueOnce({ arrayBuffer: async () => new ArrayBuffer(8) });
-    mockCustomerGet.mockRejectedValue(new Error('404'));
+    mockDocHeader.mockRejectedValue(new Error('404'));
     const w: any = mountAs(UserRole.SHIPPING);
     await flushPromises();
     const before = w.vm.$.setupState.invHead.issuedTo;
@@ -174,6 +178,20 @@ describe('#76 D 从订单读取 · 续', () => {
     expect(w.vm.$.setupState.source.orders).toEqual([]);
     expect(w.vm.$.setupState.source.customerId).toBeNull();
     expect(w.vm.$.setupState.orderNote).toBe('');
+  });
+});
+
+describe('#76 D 抬头接口按角色', () => {
+  it('业务：照旧走客户详情（按机密授权），不走单据抬头接口', async () => {
+    mockOrderGet.mockResolvedValue({ data: order() });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await flushPromises();
+    w.vm.$.setupState.orderIds = [32];
+    await w.vm.loadFromOrders();
+    await flushPromises();
+    expect(mockCustomerGet).toHaveBeenCalledWith(21, { silent: true });
+    expect(mockDocHeader).not.toHaveBeenCalled();
+    expect(w.vm.$.setupState.invHead.issuedTo).toBe('BDS TRADE LIMITED');
   });
 });
 

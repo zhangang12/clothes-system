@@ -309,6 +309,27 @@ export class CustomerService {
     return { items, total, page, size };
   }
 
+  /**
+   * #76 客户单据抬头（老板 10-08：船务可以看）：清关单据上本来就要印这些，船务出单要用。
+   * 只回抬头这几个字段，不受机密授权限制；但非管理员只认挂在订单上的客户（订单的客户或最终买家），
+   * 防止拿 id 逐个探客户库——查不到与「不存在」同一句话。
+   */
+  async docHeader(id: number, user?: { id: number; role?: string }) {
+    const c = await this.repo.findOne({
+      where: { id, deleted: 0 },
+      select: ['id', 'name', 'legal_name', 'legal_address', 'tax_id', 'consignee', 'notify_party'],
+    });
+    if (!c) throw new NotFoundException(`客户 #${id} 不存在`);
+    if (!isAdminRole(user?.role)) {
+      const onOrder = await this.orderRepo.count({ where: [{ customer_id: id, deleted: 0 }, { buyer_id: id, deleted: 0 }] as any });
+      if (!onOrder) throw new NotFoundException(`客户 #${id} 不存在`);
+    }
+    return {
+      id: c.id, name: c.name, legal_name: c.legal_name ?? null, legal_address: c.legal_address ?? null,
+      tax_id: c.tax_id ?? null, consignee: c.consignee ?? null, notify_party: c.notify_party ?? null,
+    };
+  }
+
   // ===== #76 客人 PO 列对应 =====
   async getPoMapping(id: number, user?: { id: number; role?: string }) {
     await this.assertVisible(id, user);

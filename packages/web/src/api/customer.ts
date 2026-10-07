@@ -29,6 +29,9 @@ export const customerApi = {
     http.delete(`/customers/${id}/grants/${userId}`),
   listUsers: () =>
     http.get<unknown, { data: any[] }>('/auth/users'),
+  // #76 客户单据抬头（船务可看，不受机密授权限制；只回抬头几个字段）
+  docHeader: (id: number, config?: Record<string, unknown>) =>
+    http.get<unknown, { data: any }>(`/customers/${id}/doc-header`, config as any),
   // #76 客人 PO 的列对应：第一次导入时人工指定，按客户记住（存表头文字）
   getPoMapping: (id: number) =>
     http.get<unknown, { data: { po_mapping: any } }>(`/customers/${id}/po-mapping`),

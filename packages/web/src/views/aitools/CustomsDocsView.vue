@@ -700,7 +700,7 @@ import { signedUrl, openFile } from '@/utils/secureFile';
 import { useRemoteOptions, listParams } from '@/utils/remoteOptions';
 import { fmtDateTime } from '@/utils/format';
 import { useAuthStore } from '@/stores/auth';
-import { isAdminRole } from '@i9/types';
+import { isAdminRole, UserRole } from '@i9/types';
 
 const PAGE = 100;
 const RAW = 30;
@@ -850,12 +850,20 @@ async function loadFromOrders() {
   }
 }
 
-/** 抬头按客户资料带出：开票给订单的客户，收货人优先取最终买家的；看不到的客户（机密未授权）就不带 */
+/**
+ * 抬头按客户资料带出：开票给订单的客户，收货人优先取最终买家的。
+ * 船务（和管理员）走「单据抬头」接口——老板 10-08 拍板船务可以看，不受机密授权限制；
+ * 其他角色照旧走客户详情，机密客户没授权就带不出并提示。
+ */
 async function prefillHeader(d: any): Promise<{ filled: string[]; hidden: boolean }> {
   let hidden = false;
+  const viaHeader = authStore.hasRole(UserRole.SHIPPING, UserRole.ADMIN);
   const get = async (id: any) => {
     if (!id) return null;
-    try { return ((await customerApi.get(Number(id), { silent: true })) as any)?.data ?? null; } catch { hidden = true; return null; }
+    try {
+      const res: any = viaHeader ? await customerApi.docHeader(Number(id), { silent: true }) : await customerApi.get(Number(id), { silent: true });
+      return res?.data ?? null;
+    } catch { hidden = true; return null; }
   };
   const [c, b] = await Promise.all([get(d?.customer_id), get(d?.buyer_id)]);
   const p = headerPrefill(c, b);

@@ -148,3 +148,56 @@ describe('#76 DTO', () => {
     expect(flat(await check(UpdateCustomerDto, { consignee: 'x'.repeat(2001) })).join()).toMatch(/consignee/);
   });
 });
+
+describe('#76 客户单据抬头（船务可看，老板 10-08）', () => {
+  const orderRepo = { count: jest.fn() };
+  async function buildWithOrders() {
+    const mod = await Test.createTestingModule({
+      providers: [
+        CustomerService, NumberingService,
+        { provide: getRepositoryToken(Customer), useValue: repo },
+        { provide: getRepositoryToken(CustomerGrant), useValue: grantRepo },
+        { provide: getRepositoryToken(CustomerContact), useValue: sub() },
+        { provide: getRepositoryToken(CustomerBank), useValue: sub() },
+        { provide: getRepositoryToken(CustomerExpress), useValue: sub() },
+        { provide: getRepositoryToken(OrderMain), useValue: orderRepo },
+        { provide: getRepositoryToken(Quotation), useValue: {} },
+        { provide: getRepositoryToken(SampleGarment), useValue: {} },
+        { provide: DataSource, useValue: {} },
+        { provide: REDIS_CLIENT, useValue: {} },
+      ],
+    }).compile();
+    return mod.get(CustomerService);
+  }
+  const ship = { id: 7, role: 'SHIPPING' };
+  beforeEach(() => {
+    jest.resetAllMocks();
+    repo.findOne.mockResolvedValue({ id: 21, name: 'BDS', legal_name: 'BDS TRADE LIMITED', legal_address: 'HK', tax_id: 'CR 1', consignee: 'C', notify_party: null, contact_name: '不该给', remark: '不该给' });
+    grantRepo.find.mockResolvedValue([]); // 船务没有这家客户的机密授权
+  });
+
+  it('船务：不看授权，挂在订单上的客户就给；只给抬头字段', async () => {
+    orderRepo.count.mockResolvedValue(1);
+    const svc = await buildWithOrders();
+    const h = await svc.docHeader(21, ship);
+    expect(h).toEqual({ id: 21, name: 'BDS', legal_name: 'BDS TRADE LIMITED', legal_address: 'HK', tax_id: 'CR 1', consignee: 'C', notify_party: null });
+    expect(repo.findOne.mock.calls[0][0].select).toEqual(['id', 'name', 'legal_name', 'legal_address', 'tax_id', 'consignee', 'notify_party']);
+    expect(orderRepo.count.mock.calls[0][0].where).toEqual([{ customer_id: 21, deleted: 0 }, { buyer_id: 21, deleted: 0 }]);
+    expect(grantRepo.find).not.toHaveBeenCalled();
+  });
+
+  it('船务：没挂在任何订单上的客户 404（防拿 id 探客户库）；管理员不受这条限制；客户删了 404', async () => {
+    orderRepo.count.mockResolvedValue(0);
+    const svc = await buildWithOrders();
+    await expect(svc.docHeader(21, ship)).rejects.toThrow(/客户 #21 不存在/);
+    await expect(svc.docHeader(21, { id: 1, role: 'SUPERVISOR' })).resolves.toMatchObject({ legal_name: 'BDS TRADE LIMITED' });
+    repo.findOne.mockResolvedValue(null);
+    await expect(svc.docHeader(21, { id: 1, role: 'ADMIN' })).rejects.toThrow(/不存在/);
+  });
+
+  it('接口只给管理员和船务（业务等照旧走客户详情、按授权）', () => {
+    const { CustomerController } = require('../customer.controller');
+    const roles = Reflect.getMetadata('roles', CustomerController.prototype.docHeader);
+    expect(roles).toEqual(['ADMIN', 'SHIPPING']);
+  });
+});
