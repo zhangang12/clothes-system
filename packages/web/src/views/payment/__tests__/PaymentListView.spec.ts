@@ -35,6 +35,11 @@ const mockPRGetRecords = vi.fn().mockResolvedValue({ data: [] });
 const mockPRRemove = vi.fn();
 const mockPRGetDetail = vi.fn();
 const mockPRAttachInvoice = vi.fn().mockResolvedValue({ data: {} });
+// 2026-10 #157 明细行
+const mockPRAppendLine = vi.fn().mockResolvedValue({ data: {} });
+const mockPRWithdrawLine = vi.fn().mockResolvedValue({});
+const mockPRAttachLineInvoice = vi.fn().mockResolvedValue({ data: {} });
+const mockPRClose = vi.fn().mockResolvedValue({ data: {} });
 
 vi.mock('@/api/payment', () => ({
   prepaymentApi: {
@@ -58,6 +63,10 @@ vi.mock('@/api/payment', () => ({
     remove: (...a: any[]) => mockPRRemove(...a),
     getDetail: (...a: any[]) => mockPRGetDetail(...a),
     attachInvoice: (...a: any[]) => mockPRAttachInvoice(...a),
+    appendLine: (...a: any[]) => mockPRAppendLine(...a),
+    withdrawLine: (...a: any[]) => mockPRWithdrawLine(...a),
+    attachLineInvoice: (...a: any[]) => mockPRAttachLineInvoice(...a),
+    close: (...a: any[]) => mockPRClose(...a),
   },
 }));
 
@@ -599,11 +608,13 @@ describe('PaymentListView', () => {
       })],
       total: 1,
     });
+    // 2026-10 #157：非合同付款按行编辑，打开时从详情取明细行
+    mockPRGetDetail.mockResolvedValue({ data: { id: 12, lines: [{ expense_name: '进仓费', amount: '3000.0000', invoice_url: '/u/inv.pdf' }] } });
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
 
     await wrapper.findAll('button').find((b) => b.text() === '编辑')!.trigger('click');
-    await wrapper.vm.$nextTick();
+    await vi.waitFor(() => expect((wrapper.vm as any).prForm.lines).toHaveLength(1));
 
     const vm = wrapper.vm as any;
     expect(vm.prForm.bank_account).toBe('6222001'); // 先确认带出来了
@@ -618,6 +629,8 @@ describe('PaymentListView', () => {
     expect(dto.bank_name).toBe('');
     expect(dto.bank_account).toBe('');
     expect(dto.related_style_no).toBe('');
+    // #157：整批替换明细时，行上已传的发票附件要原样带回，不能被冲掉
+    expect(dto.lines).toEqual([expect.objectContaining({ expense_name: '进仓费', amount: 3000, invoice_url: '/u/inv.pdf' })]);
   });
 
   it('B109 新建时空的收款信息仍然不发（保持建单口径）', async () => {
@@ -670,21 +683,22 @@ describe('PaymentListView', () => {
     expect(wrapper.text()).not.toContain('第1份');
   });
 
-  it('B155 分批付款记录拉不到就不出 Excel（财务不能拿到一份缺记录的文件）', async () => {
+  // 2026-10 #157：导出改取详情（一次带回付款记录和明细行）
+  it('B155 详情（含付款记录）拉不到就不出 Excel（财务不能拿到一份缺记录的文件）', async () => {
     // 用默认文案那条路径：'网络错误' 会撞上 errToast 的 800ms 去重（本文件里未 mock 的真请求也在喊这句）
-    mockPRGetRecords.mockRejectedValueOnce(new Error('records down'));
+    mockPRGetDetail.mockRejectedValueOnce(new Error('detail down'));
     mockPRList.mockResolvedValue({ data: [makePR({ id: 9 })], total: 1 });
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
 
     await wrapper.findAll('button').find((b) => b.text() === '导出Excel')!.trigger('click');
     await vi.waitFor(() => expect(ElMessageMock.error)
-      .toHaveBeenCalledWith(expect.stringContaining('分批付款记录获取失败')));
+      .toHaveBeenCalledWith(expect.stringContaining('详情获取失败')));
     expect(mockExportPR).not.toHaveBeenCalled();
   });
 
-  it('B155 记录拉得到时照常导出', async () => {
-    mockPRGetRecords.mockResolvedValueOnce({ data: [{ id: 1, amount: 100 }] });
+  it('B155 详情拉得到时照常导出，付款记录与明细行都带上', async () => {
+    mockPRGetDetail.mockResolvedValueOnce({ data: { id: 9, records: [{ id: 1, amount: 100 }], lines: [{ line_no: 1, amount: 100 }] } });
     mockPRList.mockResolvedValue({ data: [makePR({ id: 9 })], total: 1 });
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
@@ -692,6 +706,7 @@ describe('PaymentListView', () => {
     await wrapper.findAll('button').find((b) => b.text() === '导出Excel')!.trigger('click');
     await vi.waitFor(() => expect(mockExportPR).toHaveBeenCalled());
     expect(mockExportPR.mock.calls[0][0].records).toHaveLength(1);
+    expect(mockExportPR.mock.calls[0][0].lines).toHaveLength(1);
   });
 
   it('B110 「提交」连点两次只发一次请求', async () => {
@@ -795,5 +810,135 @@ describe('PaymentListView', () => {
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
     expect(wrapper.text()).toContain('逾期');
+  });
+});
+
+// ── 2026-10 一期 #157 qiao「付款管理里边可以一张表格里边反复添加付款申请吗」──────────────
+describe('#157 付款申请明细行', () => {
+  beforeEach(() => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPrepayGetBalance.mockResolvedValue(0);
+    mockPRGetDetail.mockReset();
+    [mockPRAppendLine, mockPRWithdrawLine, mockPRAttachLineInvoice, mockPRClose, mockPRCreate, mockPRApprove, mockPRReject].forEach((m) => m.mockClear());
+    ElMessageMock.success.mockClear(); ElMessageMock.warning.mockClear();
+  });
+  const btn = (w: any, text: string) => w.findAll('button').filter((b: any) => b.text() === text);
+
+  it('新建非合同付款：按行填费用，提交的金额 = 各行合计、行原样带上；有行没填名称就拦下并说第几行', async () => {
+    mockPRCreate.mockResolvedValue({});
+    mockPRList.mockResolvedValue({ data: [], total: 0 });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(mockPRList).toHaveBeenCalled());
+    const vm = w.vm as any;
+    vm.openCreatePR();
+    vm.prForm.type = 'NO_CONTRACT';
+    vm.prForm.factory_id = 5;
+    await w.vm.$nextTick();
+    expect(vm.prForm.lines).toHaveLength(1); // 切到非合同付款自动给一行
+    Object.assign(vm.prForm.lines[0], { expense_name: '国际快递费', period: '2026-07', amount: 17043.45 });
+    vm.addPrLine();
+    Object.assign(vm.prForm.lines[1], { expense_name: '', amount: 25702.88 });
+    await vm.doCreatePR();
+    expect(ElMessageMock.warning).toHaveBeenCalledWith('第 2 行：请填写费用名称和金额');
+    expect(mockPRCreate).not.toHaveBeenCalled();
+    vm.prForm.lines[1].expense_name = '国际快递费';
+    vm.prForm.lines[1].period = '2026-08';
+    vm.prForm.lines[1].invoice_no = ' 2632200000074 ';
+    await vm.doCreatePR();
+    const dto = mockPRCreate.mock.calls[0][0];
+    expect(dto.amount).toBe(42746.33);
+    expect(dto.lines).toEqual([
+      expect.objectContaining({ expense_name: '国际快递费', period: '2026-07', amount: 17043.45 }),
+      expect.objectContaining({ expense_name: '国际快递费', period: '2026-08', amount: 25702.88, invoice_no: '2632200000074' }),
+    ]);
+  });
+
+  it('合同付款不发 lines', async () => {
+    mockPRCreate.mockResolvedValue({});
+    mockPRList.mockResolvedValue({ data: [], total: 0 });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(mockPRList).toHaveBeenCalled());
+    const vm = w.vm as any;
+    vm.openCreatePR();
+    Object.assign(vm.prForm, { type: 'CONTRACT', factory_id: 5, amount: 100 });
+    await vm.doCreatePR();
+    expect(mockPRCreate.mock.calls[0][0].lines).toBeUndefined();
+  });
+
+  it('「追加一行」：非合同付款、批准后、未结束；财务都能加，业务只在自己建的单上；合同付款与已结束的没有', async () => {
+    const rows = [
+      makePR({ id: 1, pr_no: 'NC-MINE', type: 'NO_CONTRACT', approval_status: 'PAID', created_by: '42' }),
+      makePR({ id: 2, pr_no: 'NC-OTHER', type: 'NO_CONTRACT', approval_status: 'APPROVED', created_by: '7' }),
+      makePR({ id: 3, pr_no: 'C-1', type: 'CONTRACT', approval_status: 'APPROVED', created_by: '42' }),
+      makePR({ id: 4, pr_no: 'NC-CLOSED', type: 'NO_CONTRACT', approval_status: 'PAID', created_by: '42', closed_at: '2026-10-07 10:00:00' }),
+      makePR({ id: 5, pr_no: 'NC-PEND', type: 'NO_CONTRACT', approval_status: 'PENDING', created_by: '42' }),
+    ];
+    mockPRList.mockResolvedValue({ data: rows, total: rows.length });
+    const biz = mountViewAs(UserRole.BUSINESS, 42);
+    await vi.waitFor(() => expect(biz.text()).toContain('NC-PEND'));
+    const bvm = biz.vm as any;
+    expect(rows.filter((r) => bvm.canAppendLine(r)).map((r) => r.pr_no)).toEqual(['NC-MINE']);
+    expect(btn(biz, '追加一行')).toHaveLength(1);
+    expect(biz.text()).toContain('已结束');
+    const fin = mountViewAs(UserRole.FINANCE, 3);
+    await vi.waitFor(() => expect(fin.text()).toContain('NC-PEND'));
+    expect(rows.filter((r) => (fin.vm as any).canAppendLine(r)).map((r) => r.pr_no)).toEqual(['NC-MINE', 'NC-OTHER']);
+  });
+
+  it('追加一行：提交费用、月份、金额、发票；没填名称或金额不发', async () => {
+    mockPRList.mockResolvedValue({ data: [makePR({ id: 8, type: 'NO_CONTRACT', approval_status: 'PAID', created_by: '42' })], total: 1 });
+    const w = mountViewAs(UserRole.BUSINESS, 42);
+    await vi.waitFor(() => expect(btn(w, '追加一行')).toHaveLength(1));
+    await btn(w, '追加一行')[0].trigger('click');
+    const vm = w.vm as any;
+    await vm.doAppendLine();
+    expect(ElMessageMock.warning).toHaveBeenCalledWith('请填写费用名称');
+    Object.assign(vm.appendForm, { expense_name: ' 国际快递费 ', period: '2026-08', amount: 25702.88, invoice_no: '2632200000074' });
+    await vm.doAppendLine();
+    expect(mockPRAppendLine).toHaveBeenCalledWith(8, expect.objectContaining({
+      expense_name: '国际快递费', period: '2026-08', amount: 25702.88, invoice_no: '2632200000074',
+    }));
+    expect(ElMessageMock.success).toHaveBeenCalledWith(expect.stringContaining('等审批'));
+  });
+
+  it('已批准的单上有追加行：列表标「N 行待审批」，财务看得到批准/驳回；驳回框标题说清只驳追加的行；批准提示行数', async () => {
+    mockPRList.mockResolvedValue({ data: [makePR({ id: 9, type: 'NO_CONTRACT', approval_status: 'APPROVED', pending_line_count: 2 })], total: 1 });
+    mockPRApprove.mockResolvedValueOnce({ code: 0, data: { id: 9, approval_status: 'APPROVED', approved_line_count: 2 } });
+    const w = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(w.text()).toContain('2 行待审批'));
+    expect(btn(w, '驳回')).toHaveLength(1);
+    await btn(w, '驳回')[0].trigger('click');
+    expect((w.vm as any).rejectTitle).toBe('驳回追加的 2 行');
+    await btn(w, '批准')[0].trigger('click');
+    await vi.waitFor(() => expect(ElMessageMock.success).toHaveBeenCalledWith('已批准追加的 2 行，计入应付'));
+  });
+
+  it('详情：列出明细行；追加的待审批行可撤回（本人），已批准的不行；已付清无待审批行时财务能「结束本单」', async () => {
+    const detail = {
+      id: 11, pr_no: 'PR-NC-1', type: 'NO_CONTRACT', approval_status: 'PAID', created_by: '42', pending_line_count: 0,
+      lines: [
+        { id: 1, line_no: 1, line_type: 'EXPENSE', expense_name: '国际快递费', period: '2026-06', amount: '33459.0300', line_status: 'APPROVED', added_after_approval: 0, created_by: '42' },
+        { id: 2, line_no: 2, line_type: 'EXPENSE', expense_name: '国际快递费', period: '2026-07', amount: '17043.4500', line_status: 'PENDING', added_after_approval: 1, created_by: '42' },
+        { id: 3, line_no: 3, line_type: 'EXPENSE', expense_name: '国际快递费', period: '2026-08', amount: '25702.8800', line_status: 'PENDING', added_after_approval: 1, created_by: '7' },
+      ],
+    };
+    mockPRList.mockResolvedValue({ data: [makePR({ id: 11, type: 'NO_CONTRACT', approval_status: 'PAID' })], total: 1 });
+    mockPRGetDetail.mockResolvedValue({ data: detail });
+    const w = mountViewAs(UserRole.BUSINESS, 42);
+    await vi.waitFor(() => expect(btn(w, '详情')).toHaveLength(1));
+    await btn(w, '详情')[0].trigger('click');
+    await vi.waitFor(() => expect(w.text()).toContain('明细（3 行）'));
+    const vm = w.vm as any;
+    // 已批准的不能撤；自己追加的能撤；别人追加的（业务）不能撤
+    expect(detail.lines.map((l) => vm.canWithdrawLine(l))).toEqual([false, true, false]);
+    expect((mountViewAs(UserRole.FINANCE, 3).vm as any).canWithdrawLine(detail.lines[2])).toBe(true);
+    await vm.doWithdrawLine(detail.lines[1]);
+    expect(mockPRWithdrawLine).toHaveBeenCalledWith(11, 2);
+    // 业务不能结束本单；财务在已付清、无待审批行时可以
+    expect(vm.canCloseRequest(detail)).toBe(false);
+    const fin = mountViewAs(UserRole.FINANCE, 3);
+    expect((fin.vm as any).canCloseRequest(detail)).toBe(true);
+    expect((fin.vm as any).canCloseRequest({ ...detail, pending_line_count: 1 })).toBe(false);
+    expect((fin.vm as any).canCloseRequest({ ...detail, closed_at: '2026-10-07' })).toBe(false);
   });
 });

@@ -817,6 +817,9 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   `approved_at`       DATETIME       DEFAULT NULL,
   `reject_reason`     TEXT           DEFAULT NULL,
   `description`       TEXT           DEFAULT NULL COMMENT '无合同费用说明',
+  `pending_line_count` INT          NOT NULL DEFAULT 0 COMMENT '待审批明细行数(首次提交=全部行;批准后追加的行另计;>0 进待审批台,2026-10 #157)',
+  `closed_at`         DATETIME       DEFAULT NULL COMMENT '结束本单时间(结束后不能再追加明细行,#157)',
+  `closed_by`         BIGINT         DEFAULT NULL COMMENT '结束本单操作人',
   `created_by`        BIGINT         NOT NULL,
   `created_at`        DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`        DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -841,6 +844,36 @@ CREATE TABLE IF NOT EXISTS `payment_record` (
   PRIMARY KEY (`id`),
   KEY `idx_pr` (`pr_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='分批付款记录(v1.1:多次付款累计已付/未付,余额0转已付清)';
+
+-- 付款申请明细行（2026-10 一期，#157 qiao「一张付款申请里反复添加」/ #135 合并付款的底座）。
+-- 单头 payment_request.amount = 未驳回、未删除的行合计；首次提交/审批整单走，批准后追加的行（added_after_approval=1）单独审批。
+-- 存量申请上线时每张补一行（hotfix-schema 末段回填），页面看起来与原来一样。
+CREATE TABLE IF NOT EXISTS `payment_request_line` (
+  `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
+  `pr_id`                BIGINT        NOT NULL COMMENT '所属付款申请',
+  `line_no`              INT           NOT NULL DEFAULT 1 COMMENT '行号(显示顺序)',
+  `line_type`            VARCHAR(20)   NOT NULL DEFAULT 'EXPENSE' COMMENT 'EXPENSE 费用行 / RECONCILE 对账单行 / CONTRACT 合同货款(未挂对账单)',
+  `reconcile_id`         BIGINT        DEFAULT NULL COMMENT '对账单行关联的对账单',
+  `expense_name`         VARCHAR(200)  DEFAULT NULL COMMENT '费用名称(如 国际快递费)',
+  `period`               VARCHAR(20)   DEFAULT NULL COMMENT '费用所属月份(如 2026-07)',
+  `style_no`             VARCHAR(200)  DEFAULT NULL COMMENT '相关款号',
+  `amount`               DECIMAL(15,4) NOT NULL COMMENT '本行金额',
+  `invoice_no`           VARCHAR(100)  DEFAULT NULL COMMENT '本行发票号(一行一票;同一张票可挂本单多行,不能挂到别的申请)',
+  `invoice_url`          VARCHAR(500)  DEFAULT NULL COMMENT '本行发票附件,多份逗号分隔',
+  `remark`               VARCHAR(255)  DEFAULT NULL,
+  `line_status`          ENUM('DRAFT','PENDING','APPROVED','REJECTED') NOT NULL DEFAULT 'DRAFT' COMMENT '行审批状态',
+  `reject_reason`        VARCHAR(500)  DEFAULT NULL,
+  `added_after_approval` TINYINT       NOT NULL DEFAULT 0 COMMENT '1=批准后追加的行(单独审批)',
+  `created_by`           BIGINT        NOT NULL,
+  `approved_by`          BIGINT        DEFAULT NULL,
+  `approved_at`          DATETIME      DEFAULT NULL,
+  `deleted`              TINYINT       NOT NULL DEFAULT 0,
+  `created_at`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_pr` (`pr_id`,`deleted`),
+  KEY `idx_invoice_no` (`invoice_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='付款申请明细行';
 
 -- ============================================================
 -- 结算清单

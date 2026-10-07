@@ -15,6 +15,7 @@ import { UpdatePaymentRequestDto } from './dto/update-payment-request.dto';
 import { AddPaymentRecordDto } from './dto/add-payment-record.dto';
 import { AttachPrepayStatementDto } from './dto/attach-prepay-statement.dto';
 import { AttachPrInvoiceDto } from './dto/attach-pr-invoice.dto';
+import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
 import { MarkPaidDto } from './dto/mark-paid.dto';
 import { QueryPaymentRequestDto } from './dto/query-payment-request.dto';
 import { QueryFactoryStatementDto } from './dto/query-factory-statement.dto';
@@ -110,14 +111,14 @@ export class PaymentController {
 
   @Patch('requests/:id/approve')
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
-  @ApiOperation({ summary: '审批通过（PENDING→APPROVED）+ 冲抵预付款' })
+  @ApiOperation({ summary: '审批通过（PENDING→APPROVED）+ 冲抵预付款；已批准的单上有追加行时只审这些行' })
   approvePaymentRequest(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
     return this.service.approvePaymentRequest(id, req.user.id);
   }
 
   @Patch('requests/:id/reject')
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
-  @ApiOperation({ summary: '驳回付款申请（PENDING→REJECTED）' })
+  @ApiOperation({ summary: '驳回付款申请（PENDING→REJECTED）；已批准的单上有追加行时只驳回这些行' })
   rejectPaymentRequest(
     @Param('id', ParseIntPipe) id: number,
     @Request() req: any,
@@ -154,6 +155,37 @@ export class PaymentController {
   @ApiOperation({ summary: '给已批准/已付款的申请补传发票（只改发票号与附件）' })
   attachInvoice(@Param('id', ParseIntPipe) id: number, @Body() dto: AttachPrInvoiceDto) {
     return this.service.attachInvoice(id, dto);
+  }
+
+  // ===== #157 明细行（qiao：一张付款申请里每月加一行费用）=====
+  // 追加：建单人与财务/管理员（service 判归属）；业务能进这个口，跟「建单」同一档
+  @Post('requests/:id/lines')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '批准后追加一行费用（非合同付款；追加的行单独审批）' })
+  appendLine(@Param('id', ParseIntPipe) id: number, @Body() dto: PrLineDto, @Request() req: any) {
+    return this.service.appendLine(id, dto, { id: req.user.id, role: req.user.role });
+  }
+
+  @Delete('requests/:id/lines/:lineId')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '撤回批准后追加、还没审批的行（追加人本人或财务/管理员）' })
+  withdrawLine(@Param('id', ParseIntPipe) id: number, @Param('lineId', ParseIntPipe) lineId: number, @Request() req: any) {
+    return this.service.withdrawLine(id, lineId, { id: req.user.id, role: req.user.role });
+  }
+
+  // 行发票与单头补传发票同一范围（PAYMENT_SLIP_ROLES）
+  @Patch('requests/:id/lines/:lineId/invoice')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  @ApiOperation({ summary: '给某一行传/换发票（只改这一行的发票号与附件）' })
+  attachLineInvoice(@Param('id', ParseIntPipe) id: number, @Param('lineId', ParseIntPipe) lineId: number, @Body() dto: AttachLineInvoiceDto) {
+    return this.service.attachLineInvoice(id, lineId, dto);
+  }
+
+  @Patch('requests/:id/close')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  @ApiOperation({ summary: '结束本单（已付清、无待审批行；之后不能再追加）' })
+  closeRequest(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.closeRequest(id, req.user.id);
   }
 
   // #130：只挂水单不记账。范围（业务+船务+财务+管理员/主管）与前端按钮共用 PAYMENT_SLIP_ROLES；

@@ -47,6 +47,19 @@ export const paymentRequestApi = {
     http.patch<unknown, any>(`/payments/requests/${id}/slip`, { slip_url: slipUrl }),
   remove: (id: number) =>
     http.delete(`/payments/requests/${id}`),
+  // ===== #157 明细行 =====
+  // 批准后追加一行（非合同付款；追加的行单独审批）
+  appendLine: (id: number, dto: Record<string, unknown>) =>
+    http.post<unknown, any>(`/payments/requests/${id}/lines`, dto),
+  // 撤回批准后追加、还没审批的行
+  withdrawLine: (id: number, lineId: number) =>
+    http.delete(`/payments/requests/${id}/lines/${lineId}`),
+  // 给某一行传/换发票
+  attachLineInvoice: (id: number, lineId: number, dto: { invoice_no?: string; invoice_url?: string }) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/lines/${lineId}/invoice`, dto),
+  // 结束本单（已付清、无待审批行；之后不能再追加）
+  close: (id: number) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/close`),
   // 工厂往来账单：一次取齐付款申请/实付记录/预付款/对账单+汇总（导出用，避免前端 N+1）
   factoryStatement: (params: { factory_id: number; start_date?: string; end_date?: string }) =>
     http.get<unknown, any>('/payments/factory-statement', { params }),

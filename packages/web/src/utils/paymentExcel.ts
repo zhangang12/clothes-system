@@ -69,6 +69,26 @@ export function exportPaymentRequestExcel(detail: any): void {
 
   const blocks: Block[] = [{ kind: 'kv', title: `付款申请 · ${no}`, pairs }];
 
+  // #157 明细行：非合同付款按行填的费用（含批准后追加的行）；合同付款只有一行时不重复列
+  const lines: any[] = detail.lines ?? [];
+  if (lines.length && (detail.type === 'NO_CONTRACT' || lines.length > 1)) {
+    const lineName = (l: any) => (l.line_type === 'RECONCILE'
+      ? `对账单 ${l.reconcile_no || uid(l.reconcile_id)}${l.contract_no ? ` · ${l.contract_no}` : ''}`
+      : (l.expense_name || (l.line_type === 'CONTRACT' ? '合同货款' : '')));
+    const lineStatus = (s: string) => ({ DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回' } as Record<string, string>)[s] ?? s;
+    const counted = lines.filter((l) => l.line_status !== 'REJECTED');
+    blocks.push({
+      kind: 'table',
+      title: '费用明细',
+      head: ['#', '费用 / 对账单', '月份', '款号', '金额', '发票号', '状态', '备注'],
+      rows: lines.map((l) => [
+        l.line_no, `${lineName(l)}${Number(l.added_after_approval) ? '（追加）' : ''}`, l.period, l.style_no, n2(l.amount),
+        l.invoice_no, lineStatus(l.line_status) + (l.reject_reason ? `：${l.reject_reason}` : ''), l.remark,
+      ]),
+      foot: ['合计（不含已驳回）', '', '', '', n2(sum(counted, (l) => l.amount)), '', '', ''],
+    });
+  }
+
   if (records.length) {
     blocks.push({
       kind: 'table',

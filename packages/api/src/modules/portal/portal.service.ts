@@ -12,6 +12,7 @@ import { OrderSizeMatrix } from '../order/order-size-matrix.entity';
 import { Reconciliation, ReconciliationStatus } from '../reconciliation/reconciliation.entity';
 import { ReconciliationShipment } from '../reconciliation/reconciliation-shipment.entity';
 import { PaymentRequest } from '../payment/payment-request.entity';
+import { PaymentRequestLine, PrLineStatus, singleLineOf } from '../payment/payment-request-line.entity';
 import { Factory } from '../factory/factory.entity';
 import { CompanyProfile } from '../company/company-profile.entity';
 import { ContractPortalStatus, ContractType, ReconcileType, PaymentApprovalStatus } from '@i9/types';
@@ -628,7 +629,7 @@ export class PortalService {
           );
         }
         const pr_no = await this.numbering.next(NUM_PREFIX.PAYMENT);
-        await manager.save(PaymentRequest, manager.create(PaymentRequest, {
+        const autoPr = await manager.save(PaymentRequest, manager.create(PaymentRequest, {
           pr_no,
           type: ReconcileType.CONTRACT,
           reconcile_id: rec.id,
@@ -641,7 +642,10 @@ export class PortalService {
           approval_status: PaymentApprovalStatus.PENDING,
           description: `门户开票自动生成(发票 ${dto.invoice_no})`,
           created_by: rec.created_by ?? null,
+          pending_line_count: 1,
         }));
+        // 2026-10 #157 起每张付款申请都有明细行：门户自动建的是一张对账单一行，直接待审批
+        await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, singleLineOf(autoPr as any, PrLineStatus.PENDING)));
       }
 
       // 开票后闭环（门户C3/E2）：供应商已宣布发货完成→「已完成」；否则回「发货中」允许继续发后续批次再对账

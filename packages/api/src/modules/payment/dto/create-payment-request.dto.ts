@@ -1,7 +1,8 @@
-import { IsEnum, IsNumber, IsOptional, IsString, IsInt, IsDateString, Min, MaxLength } from 'class-validator';
+import { IsEnum, IsNumber, IsOptional, IsString, IsInt, IsDateString, Min, MaxLength, IsArray, ValidateNested, ArrayMaxSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { ReconcileType } from '@i9/types';
+import { PrLineDto } from './pr-line.dto';
 
 export class CreatePaymentRequestDto {
   @IsEnum(ReconcileType)
@@ -77,4 +78,12 @@ export class CreatePaymentRequestDto {
   @MaxLength(500)
   invoice_url?: string;
 
+  // #157 费用明细（仅无合同付款）：按行填时单头金额 = 各行合计（以服务端计算为准）
+  @ApiPropertyOptional({ type: [PrLineDto], description: '费用明细行（仅无合同付款）' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => PrLineDto)
+  lines?: PrLineDto[];
 }

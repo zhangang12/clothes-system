@@ -7,6 +7,7 @@ import { Prepayment } from '../prepayment.entity';
 import { PaymentRequest } from '../payment-request.entity';
 import { PaymentRecord } from '../payment-record.entity';
 import { Reconciliation, ReconciliationStatus } from '../../reconciliation/reconciliation.entity';
+import { PaymentRequestLine, PrLineStatus } from '../payment-request-line.entity';
 import { NumberingService, REDIS_CLIENT } from '../../../common/services/numbering.service';
 import { PaymentApprovalStatus, ReconcileType, UserRole } from '@i9/types';
 
@@ -61,6 +62,14 @@ const mockManager = {
   find: jest.fn().mockResolvedValue([]),
   create: jest.fn().mockImplementation((_e, v) => v),
   save: jest.fn().mockImplementation((v) => Promise.resolve(v)),
+  // 2026-10 #157 明细行：提交/审批/驳回会批量改行状态、数待审批行
+  update: jest.fn().mockResolvedValue({ affected: 1 }),
+  count: jest.fn().mockResolvedValue(1),
+  query: jest.fn().mockResolvedValue([]),
+};
+const mockLineRepo = {
+  find: jest.fn().mockResolvedValue([]),
+  update: jest.fn().mockResolvedValue({ affected: 1 }),
 };
 const mockDataSource = {
   query: jest.fn().mockResolvedValue([]),
@@ -76,6 +85,10 @@ describe('PaymentService', () => {
     mockManager.find.mockResolvedValue([]);
     mockManager.create.mockImplementation((_e, v) => v);
     mockManager.save.mockImplementation((v) => Promise.resolve(v));
+    mockManager.update.mockResolvedValue({ affected: 1 });
+    mockManager.count.mockResolvedValue(1);
+    mockManager.query.mockResolvedValue([]);
+    mockLineRepo.find.mockResolvedValue([]);
     mockDataSource.transaction.mockImplementation((cb) => cb(mockManager));
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -83,6 +96,7 @@ describe('PaymentService', () => {
         { provide: getRepositoryToken(Prepayment), useValue: mockPrepayRepo },
         { provide: getRepositoryToken(PaymentRequest), useValue: mockPrRepo },
         { provide: getRepositoryToken(PaymentRecord), useValue: mockRecordRepo },
+        { provide: getRepositoryToken(PaymentRequestLine), useValue: mockLineRepo },
         { provide: getRepositoryToken(Reconciliation), useValue: mockReconcileRepo },
         { provide: NumberingService, useValue: new NumberingService(mockRedis as any) },
         { provide: DataSource, useValue: mockDataSource },
@@ -188,7 +202,8 @@ describe('PaymentService', () => {
       await service.createPaymentRequest(
         { type: ReconcileType.CONTRACT, factory_id: 5, amount: 100, reconcile_id: 9 } as any, 1,
       );
-      const arg = mockManager.create.mock.calls.at(-1)![1] as any;
+      // 2026-10 起建单后还会建一条明细行，取建单头（PaymentRequest）那次
+      const arg = mockManager.create.mock.calls.filter((c: any[]) => c[0] === PaymentRequest).at(-1)![1] as any;
       expect(arg.related_style_no).toBe(long);
       expect(arg.related_style_no.length).toBeLessThanOrEqual(200);
     });
@@ -395,6 +410,7 @@ describe('PaymentService', () => {
       findOne: jest.fn().mockResolvedValue(pr),
       find: jest.fn().mockResolvedValue([]),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(v)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
 
@@ -410,6 +426,7 @@ describe('PaymentService', () => {
       findOne: jest.fn().mockResolvedValue(pr),
       find: jest.fn().mockResolvedValue([prepay]),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(v)),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
 
@@ -457,7 +474,7 @@ describe('PaymentService', () => {
       const m = mgr(pr, [makePrepayment({ balance: 300, used_amount: 0 })]);
       mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
       expect((await service.approvePaymentRequest(1, 9)).approval_status).toBe(PaymentApprovalStatus.PAID);
-      expect(m.update).not.toHaveBeenCalled(); // 无对账单（非合同）不碰对账单
+      expect(m.update).not.toHaveBeenCalledWith(Reconciliation, expect.anything(), expect.anything()); // 无对账单（非合同）不碰对账单
     });
 
     it('部分冲抵（还有钱要付）：照旧只到已批准，不碰对账单、不记付款人', async () => {
@@ -467,18 +484,24 @@ describe('PaymentService', () => {
       const out: any = await service.approvePaymentRequest(1, 9);
       expect(out.approval_status).toBe(PaymentApprovalStatus.APPROVED);
       expect(out.paid_by).toBeUndefined();
-      expect(m.update).not.toHaveBeenCalled();
+      expect(m.update).not.toHaveBeenCalledWith(Reconciliation, expect.anything(), expect.anything());
     });
   });
 
   // UT-PAY-09: rejectPaymentRequest transitions PENDING → REJECTED
   it('UT-PAY-09 rejectPaymentRequest transitions PENDING→REJECTED with reason', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING });
-    mockPrRepo.findOne.mockResolvedValue(pr);
-    mockPrRepo.save.mockResolvedValue({ ...pr, approval_status: PaymentApprovalStatus.REJECTED });
+    // 2026-10 #157：驳回改为事务内锁行（与审批同范式），明细行一起转已驳回
+    mockManager.findOne.mockResolvedValue(pr);
+    mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
 
     const result = await service.rejectPaymentRequest(1, 1, '发票有误');
     expect(result.approval_status).toBe(PaymentApprovalStatus.REJECTED);
+    expect(result.reject_reason).toBe('发票有误');
+    expect(mockManager.findOne).toHaveBeenCalledWith(PaymentRequest, expect.objectContaining({ lock: { mode: 'pessimistic_write' } }));
+    expect(mockManager.update).toHaveBeenCalledWith(PaymentRequestLine,
+      expect.objectContaining({ pr_id: 1, line_status: PrLineStatus.PENDING }),
+      expect.objectContaining({ line_status: PrLineStatus.REJECTED, reject_reason: '发票有误' }));
   });
 
   // UT-PAY-10: markPaid transitions APPROVED → PAID（L10 后走事务+悲观锁,mock 事务管理器）
@@ -584,6 +607,21 @@ describe('PaymentService', () => {
     const arg = mockPrRepo.findAndCount.mock.calls.at(-1)[0];
     expect(arg.where.factory_id).toBe(7);
     expect(arg.where.created_at).toBeDefined(); // Between(...) FindOperator
+  });
+
+  // #157：「待审批」筛选也要列出批准后追加了行、行还没审的单（单头仍是已批准/已付款）
+  it('#157 待审批筛选 = 单头待审批 或 已批准/已付款但有待审批的追加行；其它条件两边都带上', async () => {
+    mockPrRepo.findAndCount.mockResolvedValue([[], 0]);
+    await service.findPaymentRequests({ approval_status: PaymentApprovalStatus.PENDING, factory_id: 7 } as any);
+    const where = mockPrRepo.findAndCount.mock.calls.at(-1)[0].where;
+    expect(Array.isArray(where)).toBe(true);
+    expect(where[0]).toMatchObject({ approval_status: PaymentApprovalStatus.PENDING, factory_id: 7, deleted: 0 });
+    expect(where[1]).toMatchObject({ factory_id: 7, deleted: 0 });
+    expect(where[1].approval_status._value).toEqual([PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID]);
+    expect(where[1].pending_line_count._type).toBe('moreThan');
+    // 其它状态不受影响
+    await service.findPaymentRequests({ approval_status: PaymentApprovalStatus.APPROVED } as any);
+    expect(mockPrRepo.findAndCount.mock.calls.at(-1)[0].where.approval_status).toBe(PaymentApprovalStatus.APPROVED);
   });
 
   // UT-PAY-16: 对账→付款申请反查（关联单据 chip）
@@ -1136,6 +1174,7 @@ describe('付款申请列表补出申请人（#119）', () => {
         { provide: getRepositoryToken(Prepayment), useValue: mockPrepayRepo },
         { provide: getRepositoryToken(PaymentRequest), useValue: mockPrRepo },
         { provide: getRepositoryToken(PaymentRecord), useValue: mockRecordRepo },
+        { provide: getRepositoryToken(PaymentRequestLine), useValue: mockLineRepo },
         { provide: getRepositoryToken(Reconciliation), useValue: mockReconcileRepo },
         { provide: NumberingService, useValue: new NumberingService(mockRedis as any) },
         { provide: DataSource, useValue: mockDataSource },

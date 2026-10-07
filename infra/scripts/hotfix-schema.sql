@@ -909,6 +909,9 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   `approved_at`       DATETIME       DEFAULT NULL,
   `reject_reason`     TEXT           DEFAULT NULL,
   `description`       TEXT           DEFAULT NULL COMMENT '无合同费用说明',
+  `pending_line_count` INT          NOT NULL DEFAULT 0 COMMENT '待审批明细行数(首次提交=全部行;批准后追加的行另计;>0 进待审批台,2026-10 #157)',
+  `closed_at`         DATETIME       DEFAULT NULL COMMENT '结束本单时间(结束后不能再追加明细行,#157)',
+  `closed_by`         BIGINT         DEFAULT NULL COMMENT '结束本单操作人',
   `created_by`        BIGINT         NOT NULL,
   `created_at`        DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`        DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -933,6 +936,33 @@ CREATE TABLE IF NOT EXISTS `payment_record` (
   PRIMARY KEY (`id`),
   KEY `idx_pr` (`pr_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='分批付款记录(v1.1:多次付款累计已付/未付,余额0转已付清)';
+
+CREATE TABLE IF NOT EXISTS `payment_request_line` (
+  `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
+  `pr_id`                BIGINT        NOT NULL COMMENT '所属付款申请',
+  `line_no`              INT           NOT NULL DEFAULT 1 COMMENT '行号(显示顺序)',
+  `line_type`            VARCHAR(20)   NOT NULL DEFAULT 'EXPENSE' COMMENT 'EXPENSE 费用行 / RECONCILE 对账单行 / CONTRACT 合同货款(未挂对账单)',
+  `reconcile_id`         BIGINT        DEFAULT NULL COMMENT '对账单行关联的对账单',
+  `expense_name`         VARCHAR(200)  DEFAULT NULL COMMENT '费用名称(如 国际快递费)',
+  `period`               VARCHAR(20)   DEFAULT NULL COMMENT '费用所属月份(如 2026-07)',
+  `style_no`             VARCHAR(200)  DEFAULT NULL COMMENT '相关款号',
+  `amount`               DECIMAL(15,4) NOT NULL COMMENT '本行金额',
+  `invoice_no`           VARCHAR(100)  DEFAULT NULL COMMENT '本行发票号(一行一票;同一张票可挂本单多行,不能挂到别的申请)',
+  `invoice_url`          VARCHAR(500)  DEFAULT NULL COMMENT '本行发票附件,多份逗号分隔',
+  `remark`               VARCHAR(255)  DEFAULT NULL,
+  `line_status`          ENUM('DRAFT','PENDING','APPROVED','REJECTED') NOT NULL DEFAULT 'DRAFT' COMMENT '行审批状态',
+  `reject_reason`        VARCHAR(500)  DEFAULT NULL,
+  `added_after_approval` TINYINT       NOT NULL DEFAULT 0 COMMENT '1=批准后追加的行(单独审批)',
+  `created_by`           BIGINT        NOT NULL,
+  `approved_by`          BIGINT        DEFAULT NULL,
+  `approved_at`          DATETIME      DEFAULT NULL,
+  `deleted`              TINYINT       NOT NULL DEFAULT 0,
+  `created_at`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_pr` (`pr_id`,`deleted`),
+  KEY `idx_invoice_no` (`invoice_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='付款申请明细行';
 
 CREATE TABLE IF NOT EXISTS `settlement` (
   `id`                   BIGINT         NOT NULL AUTO_INCREMENT,
@@ -2266,6 +2296,12 @@ CALL _i9_add_col('payment_request','reject_reason',"TEXT           DEFAULT NULL"
 CALL _i9_sync_col('payment_request','reject_reason',"TEXT","TEXT           DEFAULT NULL");
 CALL _i9_add_col('payment_request','description',"TEXT           DEFAULT NULL COMMENT '无合同费用说明'");
 CALL _i9_sync_col('payment_request','description',"TEXT","TEXT           DEFAULT NULL COMMENT '无合同费用说明'");
+CALL _i9_add_col('payment_request','pending_line_count',"INT          NOT NULL DEFAULT 0 COMMENT '待审批明细行数(首次提交=全部行;批准后追加的行另计;>0 进待审批台,2026-10 #157)'");
+CALL _i9_sync_col('payment_request','pending_line_count',"INT","INT          NOT NULL DEFAULT 0 COMMENT '待审批明细行数(首次提交=全部行;批准后追加的行另计;>0 进待审批台,2026-10 #157)'");
+CALL _i9_add_col('payment_request','closed_at',"DATETIME       DEFAULT NULL COMMENT '结束本单时间(结束后不能再追加明细行,#157)'");
+CALL _i9_sync_col('payment_request','closed_at',"DATETIME","DATETIME       DEFAULT NULL COMMENT '结束本单时间(结束后不能再追加明细行,#157)'");
+CALL _i9_add_col('payment_request','closed_by',"BIGINT         DEFAULT NULL COMMENT '结束本单操作人'");
+CALL _i9_sync_col('payment_request','closed_by',"BIGINT","BIGINT         DEFAULT NULL COMMENT '结束本单操作人'");
 CALL _i9_add_col('payment_request','created_by',"BIGINT         NOT NULL");
 CALL _i9_sync_col('payment_request','created_by',"BIGINT","BIGINT         NOT NULL");
 CALL _i9_add_col('payment_request','created_at',"DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP");
@@ -2292,6 +2328,48 @@ CALL _i9_add_col('payment_record','created_by',"BIGINT        NOT NULL");
 CALL _i9_sync_col('payment_record','created_by',"BIGINT","BIGINT        NOT NULL");
 CALL _i9_add_col('payment_record','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_sync_col('payment_record','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- payment_request_line
+CALL _i9_add_col('payment_request_line','pr_id',"BIGINT        NOT NULL COMMENT '所属付款申请'");
+CALL _i9_sync_col('payment_request_line','pr_id',"BIGINT","BIGINT        NOT NULL COMMENT '所属付款申请'");
+CALL _i9_add_col('payment_request_line','line_no',"INT           NOT NULL DEFAULT 1 COMMENT '行号(显示顺序)'");
+CALL _i9_sync_col('payment_request_line','line_no',"INT","INT           NOT NULL DEFAULT 1 COMMENT '行号(显示顺序)'");
+CALL _i9_add_col('payment_request_line','line_type',"VARCHAR(20)   NOT NULL DEFAULT 'EXPENSE' COMMENT 'EXPENSE 费用行 / RECONCILE 对账单行 / CONTRACT 合同货款(未挂对账单)'");
+CALL _i9_sync_col('payment_request_line','line_type',"VARCHAR(20)","VARCHAR(20)   NOT NULL DEFAULT 'EXPENSE' COMMENT 'EXPENSE 费用行 / RECONCILE 对账单行 / CONTRACT 合同货款(未挂对账单)'");
+CALL _i9_add_col('payment_request_line','reconcile_id',"BIGINT        DEFAULT NULL COMMENT '对账单行关联的对账单'");
+CALL _i9_sync_col('payment_request_line','reconcile_id',"BIGINT","BIGINT        DEFAULT NULL COMMENT '对账单行关联的对账单'");
+CALL _i9_add_col('payment_request_line','expense_name',"VARCHAR(200)  DEFAULT NULL COMMENT '费用名称(如 国际快递费)'");
+CALL _i9_sync_col('payment_request_line','expense_name',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL COMMENT '费用名称(如 国际快递费)'");
+CALL _i9_add_col('payment_request_line','period',"VARCHAR(20)   DEFAULT NULL COMMENT '费用所属月份(如 2026-07)'");
+CALL _i9_sync_col('payment_request_line','period',"VARCHAR(20)","VARCHAR(20)   DEFAULT NULL COMMENT '费用所属月份(如 2026-07)'");
+CALL _i9_add_col('payment_request_line','style_no',"VARCHAR(200)  DEFAULT NULL COMMENT '相关款号'");
+CALL _i9_sync_col('payment_request_line','style_no',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL COMMENT '相关款号'");
+CALL _i9_add_col('payment_request_line','amount',"DECIMAL(15,4) NOT NULL COMMENT '本行金额'");
+CALL _i9_sync_col('payment_request_line','amount',"DECIMAL(15,4)","DECIMAL(15,4) NOT NULL COMMENT '本行金额'");
+CALL _i9_add_col('payment_request_line','invoice_no',"VARCHAR(100)  DEFAULT NULL COMMENT '本行发票号(一行一票;同一张票可挂本单多行,不能挂到别的申请)'");
+CALL _i9_sync_col('payment_request_line','invoice_no',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL COMMENT '本行发票号(一行一票;同一张票可挂本单多行,不能挂到别的申请)'");
+CALL _i9_add_col('payment_request_line','invoice_url',"VARCHAR(500)  DEFAULT NULL COMMENT '本行发票附件,多份逗号分隔'");
+CALL _i9_sync_col('payment_request_line','invoice_url',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL COMMENT '本行发票附件,多份逗号分隔'");
+CALL _i9_add_col('payment_request_line','remark',"VARCHAR(255)  DEFAULT NULL");
+CALL _i9_sync_col('payment_request_line','remark',"VARCHAR(255)","VARCHAR(255)  DEFAULT NULL");
+CALL _i9_add_col('payment_request_line','line_status',"ENUM('DRAFT','PENDING','APPROVED','REJECTED') NOT NULL DEFAULT 'DRAFT' COMMENT '行审批状态'");
+CALL _i9_sync_col('payment_request_line','line_status',"ENUM('DRAFT','PENDING','APPROVED','REJECTED')","ENUM('DRAFT','PENDING','APPROVED','REJECTED') NOT NULL DEFAULT 'DRAFT' COMMENT '行审批状态'");
+CALL _i9_add_col('payment_request_line','reject_reason',"VARCHAR(500)  DEFAULT NULL");
+CALL _i9_sync_col('payment_request_line','reject_reason',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL");
+CALL _i9_add_col('payment_request_line','added_after_approval',"TINYINT       NOT NULL DEFAULT 0 COMMENT '1=批准后追加的行(单独审批)'");
+CALL _i9_sync_col('payment_request_line','added_after_approval',"TINYINT","TINYINT       NOT NULL DEFAULT 0 COMMENT '1=批准后追加的行(单独审批)'");
+CALL _i9_add_col('payment_request_line','created_by',"BIGINT        NOT NULL");
+CALL _i9_sync_col('payment_request_line','created_by',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('payment_request_line','approved_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('payment_request_line','approved_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('payment_request_line','approved_at',"DATETIME      DEFAULT NULL");
+CALL _i9_sync_col('payment_request_line','approved_at',"DATETIME","DATETIME      DEFAULT NULL");
+CALL _i9_add_col('payment_request_line','deleted',"TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_sync_col('payment_request_line','deleted',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_add_col('payment_request_line','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('payment_request_line','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('payment_request_line','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('payment_request_line','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 
 -- settlement
 CALL _i9_add_col('settlement','settlement_no',"VARCHAR(30)    NOT NULL COMMENT '结算单号 JS-YYYYMMDD-001'");
@@ -2737,6 +2815,10 @@ CALL _i9_add_index('payment_request','idx_approval_status','`approval_status`,`d
 -- payment_record
 CALL _i9_add_index('payment_record','idx_pr','`pr_id`');
 
+-- payment_request_line
+CALL _i9_add_index('payment_request_line','idx_pr','`pr_id`,`deleted`');
+CALL _i9_add_index('payment_request_line','idx_invoice_no','`invoice_no`');
+
 -- settlement
 CALL _i9_add_unique('settlement','uk_settlement_no','`settlement_no`');
 CALL _i9_add_index('settlement','idx_order','`order_id`');
@@ -3040,6 +3122,28 @@ END$$
 DELIMITER ;
 CALL _i9_backfill_reconcile_hold();
 DROP PROCEDURE IF EXISTS _i9_backfill_reconcile_hold;
+
+-- ── 付款申请明细行回填(2026-10 一期 #157,幂等):存量每张申请补一行,行金额=单头金额 ─────────────
+-- 已有行的申请不动(NOT EXISTS);发票留在单头(整单发票),不复制到行上,免得同一张票出现两处。
+-- 行状态按单头映射:草稿/待审批/已驳回原样,已批准/已付款→行已批准。待审批单头的 pending_line_count 补成其待审批行数。
+INSERT INTO payment_request_line
+  (pr_id, line_no, line_type, reconcile_id, expense_name, style_no, amount, line_status,
+   created_by, approved_by, approved_at, deleted, created_at)
+SELECT pr.id, 1,
+       CASE WHEN pr.reconcile_id IS NOT NULL THEN 'RECONCILE'
+            WHEN pr.type = 'CONTRACT' THEN 'CONTRACT' ELSE 'EXPENSE' END,
+       pr.reconcile_id,
+       CASE WHEN pr.type = 'NO_CONTRACT' THEN LEFT(NULLIF(TRIM(pr.description), ''), 200) ELSE NULL END,
+       pr.related_style_no, pr.amount,
+       CASE pr.approval_status WHEN 'DRAFT' THEN 'DRAFT' WHEN 'PENDING' THEN 'PENDING'
+            WHEN 'REJECTED' THEN 'REJECTED' ELSE 'APPROVED' END,
+       pr.created_by, pr.approved_by, pr.approved_at, pr.deleted, pr.created_at
+  FROM payment_request pr
+ WHERE NOT EXISTS (SELECT 1 FROM payment_request_line l WHERE l.pr_id = pr.id);
+UPDATE payment_request pr
+   SET pr.pending_line_count = (SELECT COUNT(*) FROM payment_request_line l
+                                 WHERE l.pr_id = pr.id AND l.deleted = 0 AND l.line_status = 'PENDING')
+ WHERE pr.approval_status = 'PENDING' AND pr.pending_line_count = 0;
 
 -- ── 清理助手 ─────────────────────────────────────────────────────
 DROP PROCEDURE IF EXISTS _i9_add_col;

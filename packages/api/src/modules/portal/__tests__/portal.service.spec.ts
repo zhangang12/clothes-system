@@ -12,6 +12,7 @@ import { OrderMain } from '../../order/order-main.entity';
 import { Reconciliation } from '../../reconciliation/reconciliation.entity';
 import { ReconciliationShipment } from '../../reconciliation/reconciliation-shipment.entity';
 import { PaymentRequest } from '../../payment/payment-request.entity';
+import { PaymentRequestLine } from '../../payment/payment-request-line.entity';
 import { OrderMaterial } from '../../order/order-material.entity';
 import { OrderSizeMatrix } from '../../order/order-size-matrix.entity';
 import { Factory } from '../../factory/factory.entity';
@@ -459,6 +460,16 @@ describe('PortalService', () => {
       expect(contractRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ lock: LOCK }));
       expect(reconcileRepo.find).toHaveBeenCalledWith(expect.objectContaining({ lock: LOCK }));
       expect(prRepo.save).toHaveBeenCalledTimes(1); // 无既有申请 → 照常自动生成一张
+    });
+
+    // 2026-10 #157 起每张付款申请都有明细行：门户开票自动建的申请是「一张对账单一行」，直接待审批
+    it('#157 门户开票自动建的付款申请同时建一条对账单明细行（待审批），单头记 1 行待审批', async () => {
+      invoiceSetup();
+      await service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-001', invoice_amount: 5000 });
+      expect(prRepo.create).toHaveBeenCalledWith(expect.objectContaining({ pending_line_count: 1, approval_status: PaymentApprovalStatus.PENDING }));
+      const lineSave = mockManager.save.mock.calls.find((c: any[]) => c[0] === PaymentRequestLine);
+      expect(lineSave).toBeTruthy();
+      expect(lineSave[1]).toMatchObject({ line_type: 'RECONCILE', reconcile_id: 7, amount: 5000, line_status: 'PENDING' });
     });
 
     it('B015 同一对账单已有在途/已批付款申请 → 不再重复生成（幂等）', async () => {

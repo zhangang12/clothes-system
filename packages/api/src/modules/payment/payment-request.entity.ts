@@ -87,6 +87,16 @@ export class PaymentRequest {
   @Column({ type: 'text', nullable: true })
   description: string;
 
+  // ===== 明细行（2026-10 一期 #157）=====
+  @Column({ type: 'int', default: 0 })
+  pending_line_count: number; // 待审批行数：首次提交=全部行；批准后追加的行另计；>0 进待审批台
+
+  @Column({ type: 'datetime', nullable: true })
+  closed_at: Date | null; // 结束本单：之后不能再追加行
+
+  @Column({ type: 'bigint', nullable: true })
+  closed_by: number | null;
+
   @Column({ type: 'bigint' })
   created_by: number;
 

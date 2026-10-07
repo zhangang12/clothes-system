@@ -2,10 +2,12 @@ import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource, EntityManager, Between, MoreThanOrEqual, LessThanOrEqual, In } from 'typeorm';
+import { Repository, DataSource, EntityManager, Between, MoreThanOrEqual, LessThanOrEqual, MoreThan, In } from 'typeorm';
 import { Prepayment } from './prepayment.entity';
 import { PaymentRequest } from './payment-request.entity';
 import { PaymentRecord } from './payment-record.entity';
+import { PaymentRequestLine, PrLineStatus, PrLineType, singleLineOf } from './payment-request-line.entity';
+import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
 import { Reconciliation, ReconciliationStatus } from '../reconciliation/reconciliation.entity';
 import { NumberingService, NUM_PREFIX } from '../../common/services/numbering.service';
 import { todayLocal } from '../../common/utils/local-date';
@@ -18,6 +20,11 @@ import { QueryPaymentRequestDto } from './dto/query-payment-request.dto';
 import { AttachPrInvoiceDto } from './dto/attach-pr-invoice.dto';
 
 // 付款日期须是真实存在的 YYYY-MM-DD（B127）：'2026-13-45' 这类只判非空就写 DATE 列会 500，前置成 400
+// 金额按万分位整数累加再还原（与预付余额同一口径），免得 0.1+0.2 这类尾差进库
+const sum4 = (xs: Array<{ amount: unknown }>): number =>
+  xs.reduce((s, x) => s + Math.round(Number(x.amount) * 10000), 0) / 10000;
+const r4 = (x: number): number => Math.round(x * 10000) / 10000;
+
 const isRealYmd = (s: unknown): boolean => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s ?? ''));
   if (!m) return false;
@@ -32,6 +39,7 @@ export class PaymentService {
     @InjectRepository(Prepayment) private readonly prepayRepo: Repository<Prepayment>,
     @InjectRepository(PaymentRequest) private readonly prRepo: Repository<PaymentRequest>,
     @InjectRepository(PaymentRecord) private readonly recordRepo: Repository<PaymentRecord>,
+    @InjectRepository(PaymentRequestLine) private readonly lineRepo: Repository<PaymentRequestLine>,
     @InjectRepository(Reconciliation) private readonly reconcileRepo: Repository<Reconciliation>,
     private readonly numbering: NumberingService,
     private readonly dataSource: DataSource,
@@ -203,8 +211,11 @@ export class PaymentService {
   // Payment Request
   // ——————————————————————————————————————————
   async createPaymentRequest(dto: CreatePaymentRequestDto, createdBy: number): Promise<PaymentRequest> {
+    // #157：按行填费用时，单头金额以各行合计为准（前端传的 amount 只作展示）
+    const lines = this._normLines(dto.type, dto.lines);
+    const amount = lines ? sum4(lines) : Number(dto.amount);
     const prepayOffset = dto.prepay_offset ?? 0;
-    await this._assertPrepayOffset(dto.factory_id, dto.amount, prepayOffset);
+    await this._assertPrepayOffset(dto.factory_id, amount, prepayOffset);
 
     const prefix = dto.type === ReconcileType.NO_CONTRACT
       ? `${NUM_PREFIX.PAYMENT}-NC`
@@ -221,7 +232,7 @@ export class PaymentService {
       if (dto.reconcile_id) {
         // 三道闸（状态/工厂一致/累计≤应付）与改草稿共用一份，见 _assertReconcileGates
         const rec = await this._assertReconcileGates(manager, {
-          reconcileId: dto.reconcile_id, factoryId: dto.factory_id, amount: dto.amount,
+          reconcileId: dto.reconcile_id, factoryId: dto.factory_id, amount,
         });
         recStyleNo = rec.style_no ?? null;
         // 账期/到期日从合同带入（设计稿 06：账期取合同结算条款；到期日=出货日+账期，可人工改）
@@ -238,9 +249,9 @@ export class PaymentService {
         type: dto.type,
         reconcile_id: dto.reconcile_id ?? null,
         factory_id: dto.factory_id,
-        amount: dto.amount,
+        amount,
         prepay_offset: prepayOffset,
-        actual_pay: +(dto.amount - prepayOffset).toFixed(4),
+        actual_pay: +(amount - prepayOffset).toFixed(4),
         account_period_days: dto.account_period_days ?? contractRow?.account_period_days ?? null,
         due_date: (dto.due_date ?? contractRow?.due_date ?? null) as any,
         approval_status: PaymentApprovalStatus.DRAFT,
@@ -252,7 +263,159 @@ export class PaymentService {
         invoice_url: dto.invoice_url ?? null,
         related_style_no: dto.related_style_no ?? recStyleNo ?? null, // 手填优先，没填就用对账单的款号
       });
-      return manager.save(pr);
+      const saved = await manager.save(pr);
+      // 明细行：按行填的逐行落；只给了一个金额的（合同付款 / 老页面）由单头生成唯一一行
+      if (lines) {
+        await this._insertLines(manager, saved, lines, createdBy);
+      } else {
+        await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, singleLineOf(saved, PrLineStatus.DRAFT)));
+      }
+      return saved;
+    });
+  }
+
+  // ===== #157 明细行助手 =====
+  /** 校验并规整前端传来的费用行；没传返回 null（走单金额老路）。只有非合同付款能按行填 */
+  private _normLines(type: string | undefined, lines: PrLineDto[] | undefined): PrLineDto[] | null {
+    if (lines === undefined || lines === null) return null;
+    if (type !== ReconcileType.NO_CONTRACT) {
+      throw new BadRequestException('按行填写费用只用于非合同付款；合同付款请按对账单申请');
+    }
+    if (!lines.length) throw new BadRequestException('至少要有一行费用');
+    return lines.map((l, i) => {
+      const name = String(l.expense_name ?? '').trim();
+      if (!name) throw new BadRequestException(`第 ${i + 1} 行：请填写费用名称`);
+      const amount = Number(l.amount);
+      if (!(amount > 0)) throw new BadRequestException(`第 ${i + 1} 行：金额须大于 0`);
+      const t = (v: unknown) => String(v ?? '').trim() || undefined;
+      return {
+        expense_name: name, amount: r4(amount), period: t(l.period), style_no: t(l.style_no),
+        invoice_no: t(l.invoice_no), invoice_url: t(l.invoice_url), remark: t(l.remark),
+      };
+    });
+  }
+
+  /** 草稿建单/改单时整批落行（行号从 1 起）。行上带发票的先查重 */
+  private async _insertLines(manager: EntityManager, pr: PaymentRequest, lines: PrLineDto[], createdBy: number): Promise<void> {
+    for (const no of new Set(lines.map((l) => l.invoice_no).filter(Boolean))) {
+      await this._assertInvoiceFree(manager, +pr.id, no as string);
+    }
+    await manager.save(PaymentRequestLine, lines.map((l, i) => manager.create(PaymentRequestLine, {
+      pr_id: pr.id, line_no: i + 1, line_type: PrLineType.EXPENSE,
+      expense_name: l.expense_name, period: l.period ?? null, style_no: l.style_no ?? null, amount: l.amount,
+      invoice_no: l.invoice_no ?? null, invoice_url: l.invoice_url ?? null, remark: l.remark ?? null,
+      line_status: PrLineStatus.DRAFT, created_by: createdBy,
+    })));
+  }
+
+  /**
+   * 行发票查重（防重复付款）：同一张票可以挂在本单的多行上（一票多行），
+   * 但不能再出现在别的付款申请的行上，也不能是别的对账单已登记的票（本单关联的对账单除外）。
+   */
+  private async _assertInvoiceFree(manager: EntityManager, prId: number, invoiceNo: string): Promise<void> {
+    const no = String(invoiceNo ?? '').trim();
+    if (!no) return;
+    const other = await manager.query(
+      'SELECT p.pr_no FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
+      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND l.pr_id <> ? LIMIT 1', [no, prId]);
+    if (other?.length) throw new BadRequestException(`发票号 ${no} 已登记在付款申请 ${other[0].pr_no}（防重复付款）`);
+    const rec = await manager.query(
+      'SELECT reconcile_no FROM reconciliation WHERE invoice_no = ? AND deleted = 0 AND id NOT IN'
+      + ' (SELECT reconcile_id FROM payment_request_line WHERE pr_id = ? AND reconcile_id IS NOT NULL AND deleted = 0) LIMIT 1',
+      [no, prId]);
+    if (rec?.length) throw new BadRequestException(`发票号 ${no} 已登记在对账单 ${rec[0].reconcile_no}（防重复付款）`);
+  }
+
+  /** 锁住单头再操作行（追加/撤回/审批/驳回共用） */
+  private async _lockPr(manager: EntityManager, id: number): Promise<PaymentRequest> {
+    const pr = await manager.findOne(PaymentRequest, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+    if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
+    return pr;
+  }
+
+  /**
+   * #157 批准后追加一行（qiao：每月一笔国际快递费记在同一张单上）。
+   * 只给非合同付款、已批准/已付款、未结束的单；建单人和财务/管理员能加（老板 10-07 按方案推荐项开工）。
+   * 追加的行是「待审批」，单独审批；批准前不进应付，已批准的部分照常付款。
+   */
+  async appendLine(id: number, dto: PrLineDto, user: { id: number; role?: string }): Promise<PaymentRequestLine> {
+    const [line] = this._normLines(ReconcileType.NO_CONTRACT, [dto])!;
+    return this.dataSource.transaction(async (manager) => {
+      const pr = await this._lockPr(manager, id);
+      if (pr.type !== ReconcileType.NO_CONTRACT) {
+        throw new BadRequestException('追加费用行只用于非合同付款');
+      }
+      if (![PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)) {
+        throw new BadRequestException('批准后才能追加行；草稿请点「编辑」直接加行，待审批的请先审批');
+      }
+      if (pr.closed_at) throw new BadRequestException('这张申请已结束，不能再追加；请新建一张');
+      const privileged = isAdminRole(user.role) || user.role === UserRole.FINANCE;
+      if (!privileged && Number(pr.created_by) !== Number(user.id)) {
+        throw new ForbiddenException('只能在自己创建的付款申请上追加');
+      }
+      await this._assertInvoiceFree(manager, +pr.id, line.invoice_no as string);
+      const [{ mx }] = await manager.query(
+        'SELECT COALESCE(MAX(line_no), 0) mx FROM payment_request_line WHERE pr_id = ?', [pr.id]);
+      const saved = await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, {
+        pr_id: pr.id, line_no: Number(mx) + 1, line_type: PrLineType.EXPENSE,
+        expense_name: line.expense_name, period: line.period ?? null, style_no: line.style_no ?? null, amount: line.amount,
+        invoice_no: line.invoice_no ?? null, invoice_url: line.invoice_url ?? null, remark: line.remark ?? null,
+        line_status: PrLineStatus.PENDING, added_after_approval: 1, created_by: user.id,
+      }));
+      pr.amount = r4(+pr.amount + line.amount);
+      pr.pending_line_count = Number(pr.pending_line_count ?? 0) + 1;
+      await manager.save(PaymentRequest, pr);
+      return saved;
+    });
+  }
+
+  /** 撤回批准后追加、还没审批的行（加错了）。追加人本人或财务/管理员 */
+  async withdrawLine(id: number, lineId: number, user: { id: number; role?: string }): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const pr = await this._lockPr(manager, id);
+      const line = await manager.findOne(PaymentRequestLine, { where: { id: lineId, pr_id: id, deleted: 0 } });
+      if (!line) throw new NotFoundException(`明细行 #${lineId} 不存在`);
+      if (line.line_status !== PrLineStatus.PENDING || !line.added_after_approval) {
+        throw new BadRequestException('只有批准后追加、还没审批的行可以撤回');
+      }
+      const privileged = isAdminRole(user.role) || user.role === UserRole.FINANCE;
+      if (!privileged && Number(line.created_by) !== Number(user.id)) {
+        throw new ForbiddenException('只能撤回自己追加的行');
+      }
+      await manager.update(PaymentRequestLine, { id: line.id }, { deleted: 1 });
+      pr.amount = r4(+pr.amount - +line.amount);
+      pr.pending_line_count = Math.max(0, Number(pr.pending_line_count ?? 0) - 1);
+      await manager.save(PaymentRequest, pr);
+    });
+  }
+
+  /** 给某一行传/换发票：只动这一行的发票号与附件，不碰金额与状态（与 #155 单头补传同一口径） */
+  async attachLineInvoice(id: number, lineId: number, dto: AttachLineInvoiceDto): Promise<PaymentRequestLine> {
+    return this.dataSource.transaction(async (manager) => {
+      const pr = await this._lockPr(manager, id);
+      if (pr.approval_status === PaymentApprovalStatus.REJECTED) throw new BadRequestException('已驳回的申请不能传发票');
+      const line = await manager.findOne(PaymentRequestLine, { where: { id: lineId, pr_id: id, deleted: 0 } });
+      if (!line) throw new NotFoundException(`明细行 #${lineId} 不存在`);
+      if (line.line_status === PrLineStatus.REJECTED) throw new BadRequestException('已驳回的行不能传发票');
+      const patch: Partial<PaymentRequestLine> = {};
+      if (dto.invoice_no !== undefined) patch.invoice_no = String(dto.invoice_no).trim() || null;
+      if (dto.invoice_url !== undefined) patch.invoice_url = String(dto.invoice_url).trim() || null;
+      if (patch.invoice_no) await this._assertInvoiceFree(manager, +pr.id, patch.invoice_no);
+      if (Object.keys(patch).length) await manager.update(PaymentRequestLine, { id: line.id }, patch);
+      return { ...line, ...patch } as PaymentRequestLine;
+    });
+  }
+
+  /** 结束本单（财务）：已付清、没有待审批的行；之后不能再追加（长期挂着的按月费用单收尾用） */
+  async closeRequest(id: number, userId: number): Promise<PaymentRequest> {
+    return this.dataSource.transaction(async (manager) => {
+      const pr = await this._lockPr(manager, id);
+      if (pr.closed_at) throw new BadRequestException('这张申请已经结束了');
+      if (pr.approval_status !== PaymentApprovalStatus.PAID) throw new BadRequestException('付清后才能结束本单');
+      if (Number(pr.pending_line_count ?? 0) > 0) throw new BadRequestException('还有待审批的行，先审批或撤回后再结束');
+      pr.closed_at = new Date();
+      pr.closed_by = userId;
+      return manager.save(PaymentRequest, pr);
     });
   }
 
@@ -349,8 +512,12 @@ export class PaymentService {
     else if (paidEnd) where.slip_uploaded_at = LessThanOrEqual(`${paidEnd} 23:59:59`);
 
     size = Math.min(Math.max(Number(size) || 20, 1), 100); page = Math.max(Number(page) || 1, 1); // 分页钳制
+    // #157：「待审批」也要列出批准后追加了行、行还没审的单（单头仍是已批准/已付款）
+    const whereArg = approvalStatus === PaymentApprovalStatus.PENDING
+      ? [where, { ...where, approval_status: In([PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID]), pending_line_count: MoreThan(0) }]
+      : where;
     const [items, total] = await this.prRepo.findAndCount({
-      where,
+      where: whereArg,
       skip: (page - 1) * size,
       take: size,
       order: { id: 'DESC' },
@@ -505,6 +672,11 @@ export class PaymentService {
       pr.approval_status = PaymentApprovalStatus.PENDING;
       pr.submitted_by = userId;
       pr.submitted_at = new Date();
+      // #157：明细行随单头一起进审批
+      await manager.update(PaymentRequestLine,
+        { pr_id: id, deleted: 0, line_status: PrLineStatus.DRAFT }, { line_status: PrLineStatus.PENDING });
+      pr.pending_line_count = await manager.count(PaymentRequestLine,
+        { where: { pr_id: id, deleted: 0, line_status: PrLineStatus.PENDING } });
       return manager.save(PaymentRequest, pr);
     });
   }
@@ -516,6 +688,11 @@ export class PaymentService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
+      // #157：已批准/已付款的单上有批准后追加的行 → 只审这些行，已批准的部分不动
+      if ([PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)
+        && Number(pr.pending_line_count ?? 0) > 0) {
+        return this._approveAppendedLines(manager, pr, userId);
+      }
       if (pr.approval_status !== PaymentApprovalStatus.PENDING) {
         throw new BadRequestException('只有待审批状态才可审批');
       }
@@ -532,7 +709,11 @@ export class PaymentService {
         pr.paid_by = userId;
         pr.paid_total = 0;
       }
+      pr.pending_line_count = 0;
       await manager.save(PaymentRequest, pr);
+      await manager.update(PaymentRequestLine,
+        { pr_id: id, deleted: 0, line_status: PrLineStatus.PENDING },
+        { line_status: PrLineStatus.APPROVED, approved_by: userId, approved_at: new Date() });
 
       if (+pr.prepay_offset > 0) {
         await this._deductPrepay(manager, pr.factory_id, +pr.prepay_offset);
@@ -546,17 +727,56 @@ export class PaymentService {
     });
   }
 
-  async rejectPaymentRequest(id: number, userId: number, reason: string): Promise<PaymentRequest> {
-    const pr = await this.prRepo.findOne({ where: { id, deleted: 0 } });
-    if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
-    if (pr.approval_status !== PaymentApprovalStatus.PENDING) {
-      throw new BadRequestException('只有待审批状态才可驳回');
+  /**
+   * #157 审批批准后追加的行：这些行转已批准、应付加上它们；单头已付款的若因此有了余额，回到「已批准」等付款。
+   * 冲抵预付只在首次审批时扣（追加的行不再冲抵）。
+   */
+  private async _approveAppendedLines(manager: EntityManager, pr: PaymentRequest, userId: number): Promise<PaymentRequest> {
+    const lines = await manager.find(PaymentRequestLine, { where: { pr_id: pr.id, deleted: 0, line_status: PrLineStatus.PENDING } });
+    const add = sum4(lines);
+    if (lines.length) {
+      await manager.update(PaymentRequestLine, { id: In(lines.map((l) => l.id)) },
+        { line_status: PrLineStatus.APPROVED, approved_by: userId, approved_at: new Date() });
     }
-    pr.approval_status = PaymentApprovalStatus.REJECTED;
-    pr.approved_by = userId;
-    pr.approved_at = new Date();
-    pr.reject_reason = reason;
-    return this.prRepo.save(pr);
+    const payableBefore = pr.actual_pay != null ? +pr.actual_pay : +pr.amount - add - +(pr.prepay_offset ?? 0);
+    pr.actual_pay = r4(payableBefore + add);
+    pr.pending_line_count = 0;
+    pr.approval_status = +(pr.paid_total ?? 0) >= pr.actual_pay - 0.01 ? PaymentApprovalStatus.PAID : PaymentApprovalStatus.APPROVED;
+    const saved = await manager.save(PaymentRequest, pr);
+    (saved as any).approved_line_count = lines.length;
+    return saved;
+  }
+
+  async rejectPaymentRequest(id: number, userId: number, reason: string): Promise<PaymentRequest> {
+    return this.dataSource.transaction(async (manager) => {
+      const pr = await this._lockPr(manager, id);
+      // #157：已批准/已付款的单上只驳回批准后追加的行，单头金额扣掉它们，已批准的部分不动
+      if ([PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)
+        && Number(pr.pending_line_count ?? 0) > 0) {
+        const lines = await manager.find(PaymentRequestLine, { where: { pr_id: id, deleted: 0, line_status: PrLineStatus.PENDING } });
+        if (lines.length) {
+          await manager.update(PaymentRequestLine, { id: In(lines.map((l) => l.id)) },
+            { line_status: PrLineStatus.REJECTED, reject_reason: reason ?? null, approved_by: userId, approved_at: new Date() });
+        }
+        pr.amount = r4(+pr.amount - sum4(lines));
+        pr.pending_line_count = 0;
+        const saved = await manager.save(PaymentRequest, pr);
+        (saved as any).rejected_line_count = lines.length;
+        return saved;
+      }
+      if (pr.approval_status !== PaymentApprovalStatus.PENDING) {
+        throw new BadRequestException('只有待审批状态才可驳回');
+      }
+      pr.approval_status = PaymentApprovalStatus.REJECTED;
+      pr.approved_by = userId;
+      pr.approved_at = new Date();
+      pr.reject_reason = reason;
+      pr.pending_line_count = 0;
+      await manager.update(PaymentRequestLine,
+        { pr_id: id, deleted: 0, line_status: PrLineStatus.PENDING },
+        { line_status: PrLineStatus.REJECTED, reject_reason: reason ?? null });
+      return manager.save(PaymentRequest, pr);
+    });
   }
 
   // 一次性付清(L10):与 addPaymentRecord 同口径——事务内悲观锁读取申请,串行化并发付款,
@@ -664,7 +884,13 @@ export class PaymentService {
       const factoryId = Number(dto.factory_id ?? pr.factory_id);
       // undefined = 不改、null = 清空（B115 口径）：页面把「冲抵预付」清空发的是 null，原来 ?? 回落到旧值，清不掉
       const offset = dto.prepay_offset === undefined ? Number(pr.prepay_offset ?? 0) : Number(dto.prepay_offset ?? 0);
-      const amount = Number(dto.amount ?? pr.amount);
+      // #157：传了 lines 就整批替换明细、金额取各行合计；没传则按单金额改（只有一行的才允许）
+      const lines = this._normLines(pr.type, dto.lines);
+      const existingLines = await manager.find(PaymentRequestLine, { where: { pr_id: id, deleted: 0 } });
+      if (!lines && existingLines.length > 1 && dto.amount !== undefined && Math.abs(Number(dto.amount) - +pr.amount) > 0.005) {
+        throw new BadRequestException('这张申请按行填了费用，请在明细里改金额');
+      }
+      const amount = lines ? sum4(lines) : Number(dto.amount ?? pr.amount);
       if (!(amount > 0)) throw new BadRequestException('申请金额须大于 0');
       // 冲抵预付：不能为负、不超申请额、不超该工厂可用余额——与创建时同一道闸门，改单同样要过
       await this._assertPrepayOffset(factoryId, amount, offset, manager);
@@ -689,7 +915,16 @@ export class PaymentService {
         account_period_days: dto.account_period_days ?? pr.account_period_days,
         due_date: (dto.due_date ?? pr.due_date) as any,
       });
-      return manager.save(PaymentRequest, pr);
+      const saved = await manager.save(PaymentRequest, pr);
+      if (lines) {
+        if (existingLines.length) await manager.update(PaymentRequestLine, { id: In(existingLines.map((l) => l.id)) }, { deleted: 1 });
+        await this._insertLines(manager, saved, lines, Number(user.id));
+      } else if (existingLines.length === 1) {
+        await manager.update(PaymentRequestLine, { id: existingLines[0].id }, { amount });
+      } else if (!existingLines.length) {
+        await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, singleLineOf(saved, PrLineStatus.DRAFT)));
+      }
+      return saved;
     });
   }
 
@@ -707,6 +942,7 @@ export class PaymentService {
     }
     pr.deleted = 1;
     await this.prRepo.save(pr);
+    await this.lineRepo.update({ pr_id: id }, { deleted: 1 });
   }
 
   /**
@@ -759,6 +995,30 @@ export class PaymentService {
       pr.contract_no = rec?.contract_no ?? null;
     }
     pr.records = await this.recordRepo.find({ where: { pr_id: id }, order: { id: 'ASC' } });
+    // #157 明细行 + 追加人/审批人姓名
+    const lines: any[] = await this.lineRepo.find({ where: { pr_id: id, deleted: 0 }, order: { line_no: 'ASC', id: 'ASC' } });
+    const lineUids = [...new Set([...lines.flatMap((l) => [l.created_by, l.approved_by]), pr.closed_by].map(Number).filter(Boolean))]
+      .filter((u) => !nameOf.has(u));
+    if (lineUids.length) {
+      const rows = await this.dataSource.query(
+        'SELECT id, COALESCE(NULLIF(real_name, \'\'), username) nm FROM sys_user WHERE id IN (?)', [lineUids]);
+      for (const x of rows) nameOf.set(+x.id, x.nm);
+    }
+    const recIds = [...new Set(lines.map((l) => +l.reconcile_id).filter(Boolean))];
+    const recNo = new Map<number, any>();
+    if (recIds.length) {
+      const rows = await this.dataSource.query(
+        'SELECT r.id, r.reconcile_no, c.contract_no FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id WHERE r.id IN (?)', [recIds]);
+      for (const x of rows) recNo.set(+x.id, x);
+    }
+    pr.lines = lines.map((l) => ({
+      ...l,
+      created_by_name: nm(l.created_by),
+      approved_by_name: nm(l.approved_by),
+      reconcile_no: l.reconcile_id ? recNo.get(+l.reconcile_id)?.reconcile_no ?? null : null,
+      contract_no: l.reconcile_id ? recNo.get(+l.reconcile_id)?.contract_no ?? null : null,
+    }));
+    pr.closed_by_name = nm(pr.closed_by);
     return pr;
   }
 

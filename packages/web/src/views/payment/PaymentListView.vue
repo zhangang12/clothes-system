@@ -241,12 +241,15 @@
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
-          <el-table-column prop="approval_status" label="状态" width="90">
+          <el-table-column prop="approval_status" label="状态" width="104">
             <template #default="{ row }">
               <el-tag :type="prTagType(row.approval_status)" size="small">{{ prStatusLabel(row.approval_status) }}</el-tag>
+              <!-- #157：批准后追加了行、还没审批；结束本单后不能再追加 -->
+              <el-tag v-if="hasPendingLines(row)" type="warning" size="small" class="sub-tag">{{ row.pending_line_count }} 行待审批</el-tag>
+              <el-tag v-if="row.closed_at" type="info" size="small" class="sub-tag">已结束</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="360" fixed="right">
+          <el-table-column label="操作" width="400" fixed="right">
             <template #default="{ row }">
               <!-- #151（2026-09-24 YSM）：只读详情，所有看得到这一页的人都能点 -->
               <el-button link type="primary" size="small" @click="openPRDetail(row)">详情</el-button>
@@ -271,14 +274,15 @@
               </el-tooltip>
               <!-- #159（2026-09-29 老板拍板 A）：财务也能批准/驳回（后端 approve/reject 一直是 ADMIN/FINANCE），
                    原来按钮只给管理员/主管，27 张申请压在「待审批」，财务付了钱也登记不了、传不了水单 -->
+              <!-- #157：已批准/已付款的单上追加了行，同样在这里批准/驳回（只作用于追加的行） -->
               <el-button
-                v-if="row.approval_status === 'PENDING' && canEdit"
+                v-if="(row.approval_status === 'PENDING' || hasPendingLines(row)) && canEdit"
                 link type="success" size="small"
                 :loading="busyKey === `approve:${row.id}`" :disabled="!!busyKey"
                 @click="doApprove(row)"
               >批准</el-button>
               <el-button
-                v-if="row.approval_status === 'PENDING' && canEdit"
+                v-if="(row.approval_status === 'PENDING' || hasPendingLines(row)) && canEdit"
                 link type="warning" size="small"
                 @click="openReject(row)"
               >驳回</el-button>
@@ -302,6 +306,8 @@
                 link type="primary" size="small"
                 @click="openPRInvoice(row)"
               >{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
+              <!-- #157 qiao：一张单上每月加一行费用（非合同付款、批准后、未结束；建单人和财务能加） -->
+              <el-button v-if="canAppendLine(row)" link type="primary" size="small" @click="openAppendLine(row)">追加一行</el-button>
               <el-button
                 v-if="row.approval_status === 'PAID' || +(row.paid_total ?? 0) > 0"
                 link size="small"
@@ -426,7 +432,7 @@
     </el-dialog>
 
     <!-- 创建付款申请弹窗 -->
-    <el-dialog v-model="createPRVisible" :title="editingPRId ? '修改付款申请（草稿）' : '新建付款申请'" width="560px" destroy-on-close @closed="resetPRForm">
+    <el-dialog v-model="createPRVisible" :title="editingPRId ? '修改付款申请（草稿）' : '新建付款申请'" :width="prForm.type === 'NO_CONTRACT' ? '880px' : '560px'" destroy-on-close @closed="resetPRForm">
       <el-form ref="prFormRef" :model="prForm" :rules="prRules" label-width="100px">
         <el-form-item label="类型" prop="type">
           <el-select v-model="prForm.type" style="width:100%">
@@ -464,8 +470,40 @@
         <el-form-item label="对账单ID">
           <el-input-number v-model="prForm.reconcile_id" :min="1" style="width:100%" />
         </el-form-item>
-        <el-form-item label="申请金额" prop="amount">
+        <el-form-item v-if="prForm.type !== 'NO_CONTRACT'" label="申请金额" prop="amount">
           <el-input-number v-model="prForm.amount" :min="0.01" :precision="2" style="width:100%" />
+        </el-form-item>
+        <!-- #157 qiao：非合同付款按行填费用（老系统那张单的「费用明细」），申请金额 = 各行合计 -->
+        <el-form-item v-else label="费用明细" required>
+          <div class="pr-lines">
+            <el-table :data="prForm.lines" size="small" border>
+              <el-table-column type="index" label="#" width="40" align="center" />
+              <el-table-column label="费用名称" min-width="150">
+                <template #default="{ row }"><el-input v-model="row.expense_name" maxlength="200" placeholder="如 国际快递费" /></template>
+              </el-table-column>
+              <el-table-column label="月份" width="128">
+                <template #default="{ row }"><el-date-picker v-model="row.period" type="month" value-format="YYYY-MM" placeholder="选填" style="width:100%" /></template>
+              </el-table-column>
+              <el-table-column label="款号" width="110">
+                <template #default="{ row }"><el-input v-model="row.style_no" placeholder="选填" /></template>
+              </el-table-column>
+              <el-table-column label="金额" width="128">
+                <template #default="{ row }"><el-input-number v-model="row.amount" :min="0.01" :precision="2" :controls="false" style="width:100%" /></template>
+              </el-table-column>
+              <el-table-column label="发票号" width="130">
+                <template #default="{ row }"><el-input v-model="row.invoice_no" maxlength="100" placeholder="选填" /></template>
+              </el-table-column>
+              <el-table-column width="56" align="center">
+                <template #default="{ $index }">
+                  <el-button link type="danger" size="small" :disabled="prForm.lines.length <= 1" @click="prForm.lines.splice($index, 1)">删除</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+            <div class="pr-lines-foot">
+              <el-button size="small" @click="addPrLine">＋ 加一行</el-button>
+              <span>合计 <b>{{ prLinesTotal.toFixed(2) }}</b></span>
+            </div>
+          </div>
         </el-form-item>
         <el-form-item label="冲抵预付款">
           <el-input-number v-model="prForm.prepay_offset" :min="0" :precision="2" style="width:100%" />
@@ -492,7 +530,7 @@
     </el-dialog>
 
     <!-- 驳回弹窗 -->
-    <el-dialog v-model="rejectVisible" title="驳回原因" width="400px">
+    <el-dialog v-model="rejectVisible" :title="rejectTitle" width="400px">
       <el-input v-model="rejectReason" type="textarea" :rows="3" placeholder="请填写驳回原因" />
       <template #footer>
         <el-button @click="rejectVisible = false">取消</el-button>
@@ -578,7 +616,7 @@
   </div>
 
     <!-- #151 付款申请只读详情 -->
-    <el-dialog v-model="prDetailVisible" :title="`付款申请详情 ${prDetail?.pr_no ?? ''}`" width="780px">
+    <el-dialog v-model="prDetailVisible" :title="`付款申请详情 ${prDetail?.pr_no ?? ''}`" width="900px">
       <div v-loading="prDetailLoading">
         <el-descriptions v-if="prDetail" :column="2" border size="small">
           <el-descriptions-item label="申请编号">{{ prDetail.pr_no }}</el-descriptions-item>
@@ -610,7 +648,47 @@
           <el-descriptions-item label="付款">{{ prDetail.paid_by_name || '—' }}<template v-if="prDetail.slip_uploaded_at"> · {{ fmtDateTime(prDetail.slip_uploaded_at) }}</template></el-descriptions-item>
           <el-descriptions-item v-if="prDetail.reject_reason" label="驳回原因" :span="2">{{ prDetail.reject_reason }}</el-descriptions-item>
           <el-descriptions-item label="说明" :span="2">{{ prDetail.description || '—' }}</el-descriptions-item>
+          <el-descriptions-item v-if="prDetail.closed_at" label="已结束" :span="2">{{ prDetail.closed_by_name || '—' }} · {{ fmtDateTime(prDetail.closed_at) }}（不能再追加）</el-descriptions-item>
         </el-descriptions>
+        <!-- #157 明细行：非合同付款都显示（可逐行传发票、看追加与审批）；合同付款只有一行时不重复显示 -->
+        <template v-if="prDetail?.lines?.length && (prDetail.type === 'NO_CONTRACT' || prDetail.lines.length > 1)">
+          <div class="detail-sub">明细（{{ prDetail.lines.length }} 行）</div>
+          <el-table :data="prDetail.lines" size="small" border>
+            <el-table-column prop="line_no" label="#" width="44" align="center" />
+            <el-table-column label="费用 / 对账单" min-width="150">
+              <template #default="{ row }">
+                {{ lineTitle(row) }}
+                <el-tag v-if="+row.added_after_approval" type="warning" size="small" class="sub-tag">追加</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="period" label="月份" width="80" />
+            <el-table-column prop="style_no" label="款号" width="104" show-overflow-tooltip />
+            <el-table-column label="金额" width="104" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
+            <el-table-column label="发票" min-width="130">
+              <template #default="{ row }">
+                <span class="mono">{{ row.invoice_no || '' }}</span>
+                <el-link v-for="(u, i) in filesOf(row.invoice_url)" :key="u" type="primary" style="margin-left:6px"
+                  @click="preview?.open(u, `发票 ${row.invoice_no || ''}`.trim())">{{ filesOf(row.invoice_url).length > 1 ? `第${i + 1}份` : '查看' }}</el-link>
+                <span v-if="!row.invoice_no && !filesOf(row.invoice_url).length" class="muted">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="92">
+              <template #default="{ row }">
+                <el-tooltip :disabled="!row.reject_reason" :content="row.reject_reason || ''" placement="top">
+                  <el-tag size="small" :type="lineTagType(row.line_status)">{{ lineStatusLabel(row.line_status) }}</el-tag>
+                </el-tooltip>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="112">
+              <template #default="{ row }">
+                <el-button v-if="canLineInvoice(row)" link type="primary" size="small" @click="openLineInvoice(row)">{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
+                <el-popconfirm v-if="canWithdrawLine(row)" title="撤回这一行？" @confirm="doWithdrawLine(row)">
+                  <template #reference><el-button link type="danger" size="small">撤回</el-button></template>
+                </el-popconfirm>
+              </template>
+            </el-table-column>
+          </el-table>
+        </template>
         <template v-if="prDetail?.records?.length">
           <div class="detail-sub">付款记录</div>
           <el-table :data="prDetail.records" size="small" border>
@@ -623,7 +701,46 @@
           </el-table>
         </template>
       </div>
-      <template #footer><el-button @click="prDetailVisible = false">关闭</el-button></template>
+      <template #footer>
+        <el-button v-if="prDetail && canAppendLine(prDetail)" type="primary" plain @click="openAppendLine(prDetail)">追加一行</el-button>
+        <el-popconfirm v-if="prDetail && canCloseRequest(prDetail)" title="结束后不能再追加行，确认结束这张申请？" @confirm="doCloseRequest">
+          <template #reference><el-button>结束本单</el-button></template>
+        </el-popconfirm>
+        <el-button @click="prDetailVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- #157 批准后追加一行 -->
+    <el-dialog v-model="appendVisible" :title="`追加一行 ${appendTarget?.pr_no ?? ''}`" width="520px" append-to-body>
+      <el-form label-width="84px">
+        <el-form-item label="费用名称" required><el-input v-model="appendForm.expense_name" maxlength="200" placeholder="如 国际快递费" /></el-form-item>
+        <el-form-item label="所属月份"><el-date-picker v-model="appendForm.period" type="month" value-format="YYYY-MM" placeholder="选填" style="width:100%" /></el-form-item>
+        <el-form-item label="相关款号"><el-input v-model="appendForm.style_no" placeholder="选填" /></el-form-item>
+        <el-form-item label="金额" required><el-input-number v-model="appendForm.amount" :min="0.01" :precision="2" style="width:100%" /></el-form-item>
+        <el-form-item label="发票号"><el-input v-model="appendForm.invoice_no" maxlength="100" placeholder="选填" /></el-form-item>
+        <el-form-item label="发票附件"><file-upload v-model="appendForm.invoice_url" :limit="3" multiple accept="image/*,.pdf" list-type="text" /></el-form-item>
+        <el-form-item label="备注"><el-input v-model="appendForm.remark" maxlength="255" /></el-form-item>
+      </el-form>
+      <el-alert type="info" show-icon :closable="false" title="追加的行要单独审批，批准前不计入应付；已批准的部分照常付款" />
+      <template #footer>
+        <el-button @click="appendVisible = false">取消</el-button>
+        <el-button type="primary" :loading="appendSaving" @click="doAppendLine">追加</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- #157 给某一行传/换发票 -->
+    <el-dialog v-model="lineInvoiceVisible" :title="`传发票 · 第 ${lineInvoiceTarget?.line_no ?? ''} 行`" width="520px" append-to-body>
+      <el-form label-width="84px">
+        <el-form-item label="发票号"><el-input v-model="lineInvoiceForm.invoice_no" maxlength="100" placeholder="选填" /></el-form-item>
+        <el-form-item label="发票附件">
+          <file-upload v-model="lineInvoiceForm.invoice_url" :limit="3" multiple accept="image/*,.pdf" tip="发票照片或 PDF，最多 3 份" />
+        </el-form-item>
+      </el-form>
+      <el-alert type="info" show-icon :closable="false" title="只更新这一行的发票号和附件，不改金额与状态；同一张发票可以挂本单的多行" />
+      <template #footer>
+        <el-button @click="lineInvoiceVisible = false">取消</el-button>
+        <el-button type="primary" :loading="lineInvoiceSaving" :disabled="!lineInvoiceForm.invoice_no.trim() && !lineInvoiceForm.invoice_url" @click="doAttachLineInvoice">保存</el-button>
+      </template>
     </el-dialog>
 
     <!-- #155 批准后补传发票 -->
@@ -696,6 +813,27 @@ function prStatusLabel(s: string) {
 function prTagType(s: string): any {
   return { DRAFT: 'info', PENDING: 'warning', APPROVED: 'primary', REJECTED: 'danger', PAID: 'success' }[s] ?? 'info';
 }
+
+// ===== #157 明细行（qiao：一张付款申请里每月加一行费用）=====
+function lineStatusLabel(s: string) {
+  return { DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回' }[s] ?? s;
+}
+function lineTagType(s: string): any {
+  return { DRAFT: 'info', PENDING: 'warning', APPROVED: 'success', REJECTED: 'danger' }[s] ?? 'info';
+}
+function lineTitle(l: any): string {
+  if (l.line_type === 'RECONCILE') return `对账单 ${l.reconcile_no || `#${l.reconcile_id}`}${l.contract_no ? ` · ${l.contract_no}` : ''}`;
+  return l.expense_name || (l.line_type === 'CONTRACT' ? '合同货款' : '—');
+}
+// 已批准/已付款的单上有批准后追加、还没审的行
+const hasPendingLines = (row: any) => ['APPROVED', 'PAID'].includes(row?.approval_status) && Number(row?.pending_line_count ?? 0) > 0;
+const isMine = (createdBy: unknown) => authStore.userId != null && Number(createdBy) === authStore.userId;
+// 追加：非合同付款、批准后、未结束；财务/管理员都行，业务只能在自己建的单上加（与后端同口径）
+const canAppendLine = (row: any) => row?.type === 'NO_CONTRACT'
+  && ['APPROVED', 'PAID'].includes(row?.approval_status) && !row?.closed_at
+  && (canEdit.value || (authStore.hasRole(UserRole.BUSINESS) && isMine(row?.created_by)));
+const canCloseRequest = (row: any) => canEdit.value && row?.approval_status === 'PAID' && !row?.closed_at
+  && !(Number(row?.pending_line_count ?? 0) > 0);
 
 // ====== Prepayment ======
 const prepayLoading = ref(false);
@@ -891,10 +1029,11 @@ function resetPR() {
 // 导出 Excel(无详情接口,用列表行;先拉分批付款记录)
 // 记录拉不到就不出文件（B155）：以前降级成不带记录的表，财务拿到一份缺付款记录的 Excel 还以为没付过
 async function exportPRRow(row: any) {
-  let records: any[] = [];
-  try { records = ((await paymentRequestApi.getRecords(row.id)) as any).data ?? []; }
-  catch (e: any) { errToast(e?.response?.data?.msg ?? '分批付款记录获取失败，未生成文件，请稍后重试'); return; }
-  try { exportPaymentRequestExcel({ ...row, records }); }
+  // 详情接口一次带回付款记录和明细行（#157），导出里两样都要
+  let detail: any = null;
+  try { detail = ((await paymentRequestApi.getDetail(row.id)) as any).data ?? null; }
+  catch (e: any) { errToast(e?.response?.data?.msg ?? '付款申请详情获取失败，未生成文件，请稍后重试'); return; }
+  try { exportPaymentRequestExcel({ ...row, ...(detail ?? {}), records: detail?.records ?? [] }); }
   catch (e: any) { errToast(e?.message ?? '导出失败'); }
 }
 
@@ -916,22 +1055,32 @@ async function doApprove(row: any) {
   try {
     const res: any = await paymentRequestApi.approve(row.id);
     // 10-01：全额冲抵预付款、实付 0 的申请批准即已付，说一声，免得找不到「付款」按钮
-    const st = (res?.data ?? res)?.approval_status;
-    ElMessage.success(st === 'PAID' ? '审批通过；实付为 0（全额冲抵预付款），已直接转为「已付款」' : '审批通过');
+    const d = res?.data ?? res;
+    const st = d?.approval_status;
+    if (d?.approved_line_count) ElMessage.success(`已批准追加的 ${d.approved_line_count} 行，计入应付`);
+    else ElMessage.success(st === 'PAID' ? '审批通过；实付为 0（全额冲抵预付款），已直接转为「已付款」' : '审批通过');
     loadPR();
   } finally { busyKey.value = null; }
 }
 
 const rejectVisible = ref(false);
 const rejectReason = ref('');
+const rejectTitle = ref('驳回原因');
 let rejectTarget: any = null;
-function openReject(row: any) { rejectTarget = row; rejectReason.value = ''; rejectVisible.value = true; }
+function openReject(row: any) {
+  rejectTarget = row;
+  rejectReason.value = '';
+  // #157：已批准的单上只驳回追加的行，标题说清楚，免得以为整张单被驳回
+  rejectTitle.value = hasPendingLines(row) ? `驳回追加的 ${row.pending_line_count} 行` : '驳回原因';
+  rejectVisible.value = true;
+}
 async function doReject() {
   if (!rejectReason.value.trim()) { ElMessage.warning('请填写驳回原因'); return; }
   saving.value = true;
   try {
-    await paymentRequestApi.reject(rejectTarget.id, rejectReason.value);
-    ElMessage.success('已驳回');
+    const res: any = await paymentRequestApi.reject(rejectTarget.id, rejectReason.value);
+    const n = (res?.data ?? res)?.rejected_line_count;
+    ElMessage.success(n ? `已驳回追加的 ${n} 行，已批准的部分不受影响` : '已驳回');
     rejectVisible.value = false;
     loadPR();
   } finally { saving.value = false; }
@@ -1058,6 +1207,79 @@ async function openPRDetail(row: any) {
   finally { prDetailLoading.value = false; }
 }
 
+async function reloadPRDetail() {
+  if (!prDetailVisible.value || !prDetail.value?.id) return;
+  try { prDetail.value = ((await paymentRequestApi.getDetail(prDetail.value.id)) as any).data ?? prDetail.value; } catch { /* 刷不出来就保持原样 */ }
+}
+
+// #157 追加一行
+const appendVisible = ref(false);
+const appendSaving = ref(false);
+const appendTarget = ref<any>(null);
+const emptyAppend = () => ({ expense_name: '', period: '', style_no: '', amount: undefined as number | undefined, invoice_no: '', invoice_url: '', remark: '' });
+const appendForm = reactive(emptyAppend());
+function openAppendLine(row: any) {
+  appendTarget.value = row;
+  Object.assign(appendForm, emptyAppend());
+  appendVisible.value = true;
+}
+async function doAppendLine() {
+  if (appendSaving.value) return;
+  if (!appendForm.expense_name.trim()) { ElMessage.warning('请填写费用名称'); return; }
+  if (!(Number(appendForm.amount) > 0)) { ElMessage.warning('请填写金额'); return; }
+  appendSaving.value = true;
+  try {
+    const t = (v: string) => v.trim() || undefined;
+    await paymentRequestApi.appendLine(appendTarget.value.id, {
+      expense_name: appendForm.expense_name.trim(), period: t(appendForm.period || ''), style_no: t(appendForm.style_no),
+      amount: Number(appendForm.amount), invoice_no: t(appendForm.invoice_no), invoice_url: t(appendForm.invoice_url),
+      remark: t(appendForm.remark),
+    });
+    ElMessage.success('已追加，等审批；批准后计入应付');
+    appendVisible.value = false;
+    loadPR();
+    reloadPRDetail();
+  } finally { appendSaving.value = false; }
+}
+
+// #157 撤回追加的行 / 行发票 / 结束本单
+const canWithdrawLine = (line: any) => line.line_status === 'PENDING' && !!Number(line.added_after_approval)
+  && (canEdit.value || isMine(line.created_by));
+const canLineInvoice = (line: any) => canUploadSlip.value && line.line_status !== 'REJECTED'
+  && prDetail.value?.approval_status !== 'REJECTED';
+async function doWithdrawLine(line: any) {
+  await paymentRequestApi.withdrawLine(prDetail.value.id, line.id);
+  ElMessage.success('已撤回这一行');
+  loadPR();
+  reloadPRDetail();
+}
+const lineInvoiceVisible = ref(false);
+const lineInvoiceSaving = ref(false);
+const lineInvoiceTarget = ref<any>(null);
+const lineInvoiceForm = reactive({ invoice_no: '', invoice_url: '' });
+function openLineInvoice(line: any) {
+  lineInvoiceTarget.value = line;
+  Object.assign(lineInvoiceForm, { invoice_no: line.invoice_no ?? '', invoice_url: line.invoice_url ?? '' });
+  lineInvoiceVisible.value = true;
+}
+async function doAttachLineInvoice() {
+  if (lineInvoiceSaving.value) return;
+  lineInvoiceSaving.value = true;
+  try {
+    await paymentRequestApi.attachLineInvoice(prDetail.value.id, lineInvoiceTarget.value.id,
+      { invoice_no: lineInvoiceForm.invoice_no.trim(), invoice_url: lineInvoiceForm.invoice_url || '' });
+    ElMessage.success('发票已保存');
+    lineInvoiceVisible.value = false;
+    reloadPRDetail();
+  } finally { lineInvoiceSaving.value = false; }
+}
+async function doCloseRequest() {
+  await paymentRequestApi.close(prDetail.value.id);
+  ElMessage.success('已结束本单，之后不能再追加');
+  loadPR();
+  reloadPRDetail();
+}
+
 // #155：批准后补传发票
 const prInvoiceVisible = ref(false);
 const prInvoiceSaving = ref(false);
@@ -1097,7 +1319,14 @@ const prForm = reactive({
   description: '',
   bank_name: '', bank_account: '', related_style_no: '',
   invoice_no: '', invoice_url: '',   // #92：非合同付款自行登记/上传发票
+  lines: [] as any[],                // #157：非合同付款按行填费用
 });
+const emptyPrLine = () => ({ expense_name: '', period: '', style_no: '', amount: undefined as number | undefined, invoice_no: '', invoice_url: '', remark: '' });
+function addPrLine() { prForm.lines.push(emptyPrLine()); }
+// 合计按分累加，免得 0.1+0.2 尾差
+const prLinesTotal = computed(() => prForm.lines.reduce((s: number, l: any) => s + Math.round((Number(l.amount) || 0) * 100), 0) / 100);
+// 切到非合同付款时给一行空白，切回合同付款不清（切错了再切回来，填过的还在）
+watch(() => prForm.type, (t) => { if (t === 'NO_CONTRACT' && !prForm.lines.length) addPrLine(); });
 const prRules: FormRules = {
   type: [{ required: true, message: '请选择类型', trigger: 'change' }],
   factory_id: [{ required: true, message: '请选择工厂', trigger: 'change' }],
@@ -1112,7 +1341,7 @@ const editingPRId = ref<number | null>(null);
 const canEditDraft = (_row: any) => canEdit.value || authStore.hasRole(UserRole.BUSINESS);
 
 function openCreatePR() { editingPRId.value = null; createPRVisible.value = true; }
-function openEditPR(row: any) {
+async function openEditPR(row: any) {
   editingPRId.value = row.id;
   Object.assign(prForm, {
     type: row.type ?? 'CONTRACT',
@@ -1126,11 +1355,25 @@ function openEditPR(row: any) {
     bank_account: row.bank_account ?? '',
     related_style_no: row.related_style_no ?? '',
   });
+  // #157：非合同付款按行编辑。发票附件也带上——保存时整批替换行，不带就把已传的附件冲掉了
+  prForm.lines = [];
+  if (row.type === 'NO_CONTRACT') {
+    try {
+      const d = ((await paymentRequestApi.getDetail(row.id)) as any).data;
+      prForm.lines = (d?.lines ?? []).map((l: any) => ({
+        expense_name: l.expense_name ?? '', period: l.period ?? '', style_no: l.style_no ?? '', amount: +l.amount,
+        invoice_no: l.invoice_no ?? '', invoice_url: l.invoice_url ?? '', remark: l.remark ?? '',
+      }));
+    } catch { /* 取不到明细就按单头金额给一行 */ }
+    if (!prForm.lines.length) {
+      prForm.lines = [{ ...emptyPrLine(), expense_name: String(row.description ?? '').slice(0, 200), amount: +row.amount || undefined }];
+    }
+  }
   createPRVisible.value = true;
 }
 function resetPRForm() {
   editingPRId.value = null; // 不清会让下次「新建」变成改上一条
-  Object.assign(prForm, { type: 'CONTRACT', factory_id: undefined, reconcile_id: undefined, amount: undefined, prepay_offset: 0, description: '', bank_name: '', bank_account: '', related_style_no: '', invoice_no: '', invoice_url: '' });
+  Object.assign(prForm, { type: 'CONTRACT', factory_id: undefined, reconcile_id: undefined, amount: undefined, prepay_offset: 0, description: '', bank_name: '', bank_account: '', related_style_no: '', invoice_no: '', invoice_url: '', lines: [] });
   prPrepayBalance.value = 0;
 }
 // 选择工厂后自动提示是否存在可用预付款余额（付款申请设计稿：存在预付时提示冲抵）
@@ -1150,14 +1393,30 @@ watch(() => prForm.factory_id, async (fid) => {
 // 一键把可用预付款余额（不超过申请金额）填入冲抵栏
 function applyPrepayOffset() {
   const bal = prPrepayBalance.value;
-  const amt = prForm.amount ?? bal;
+  const amt = (prForm.type === 'NO_CONTRACT' ? prLinesTotal.value : prForm.amount) ?? bal;
   prForm.prepay_offset = +Math.min(bal, amt).toFixed(2);
 }
 async function doCreatePR() {
+  // #157：非合同付款金额 = 各行合计；逐行检查，报出是第几行
+  if (prForm.type === 'NO_CONTRACT') {
+    const bad = prForm.lines.findIndex((l: any) => !String(l.expense_name ?? '').trim() || !(Number(l.amount) > 0));
+    if (!prForm.lines.length) { ElMessage.warning('请至少填一行费用'); return; }
+    if (bad >= 0) { ElMessage.warning(`第 ${bad + 1} 行：请填写费用名称和金额`); return; }
+    prForm.amount = prLinesTotal.value;
+  }
   await prFormRef.value?.validate();
   saving.value = true;
   try {
     const dto: any = { ...prForm };
+    if (prForm.type === 'NO_CONTRACT') {
+      const t = (v: unknown) => String(v ?? '').trim() || undefined;
+      dto.lines = prForm.lines.map((l: any) => ({
+        expense_name: String(l.expense_name).trim(), period: t(l.period), style_no: t(l.style_no), amount: Number(l.amount),
+        invoice_no: t(l.invoice_no), invoice_url: t(l.invoice_url), remark: t(l.remark),
+      }));
+    } else {
+      delete dto.lines;
+    }
     // 新建：空的收款信息不发（保持后端建单时的空值口径）；
     // 改草稿：清空要发 ''（后端 dto.x ?? pr.x，delete 掉等于「不改」，清空永远存不进去，B109）
     for (const k of ['bank_name', 'bank_account', 'related_style_no']) {
@@ -1214,6 +1473,11 @@ function clearReconcileFilter() {
 
 <style scoped>
 .detail-sub { margin: 14px 0 6px; font-weight: 600; color: var(--el-text-color-primary); }
+/* #157 明细行 */
+.sub-tag { margin-left: 4px; }
+.pr-lines { width: 100%; }
+.pr-lines-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
+.pr-lines-foot b { font-variant-numeric: tabular-nums; }
 .page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; }
 .page-toolbar .toolbar-tip { font-size: 12px; color: var(--el-text-color-secondary); }
 /* 已付清 / 部分付款 行底色（2026-08-10 qiao）。用浅色底而非文字色：
