@@ -124,7 +124,8 @@
           <el-button size="small" :disabled="bizDisabled" @click="pasteSuppliers">📋 粘贴供应商列</el-button>
           <span class="hint">勾选后「复制行」整行复制（品名/价格/供应商相同仅部位不同的场景）；品名每款单独录入；「实际耗用」「拉链长度」由版师填；支持上传工艺单电子表格（.xlsx/.csv）</span>
         </div>
-        <div class="table-scroll">
+        <!-- 拖拽调序（2026-10 #165 Nina：报价明细能拖、样衣材料只有箭头）：同报价页一样只认「排序」列里的手柄 -->
+        <div class="table-scroll" v-rowdrag="(from: number, to: number) => moveItem(form.materials, from, to)">
           <el-table :data="form.materials" size="small" border v-keynav @selection-change="(v: any[]) => selMaterials = v">
             <el-table-column type="selection" width="38" />
             <el-table-column label="品名" min-width="130" fixed><template #default="{ row }"><el-input v-model="row.itemName" size="small" :disabled="bizDisabled" /></template></el-table-column>
@@ -186,8 +187,11 @@
               </template>
             </el-table-column>
             <el-table-column label="备注" min-width="110"><template #default="{ row }"><el-input v-model="row.remark" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column v-if="!readonly && !patternmaker && !statusLocked" label="排序" width="76" align="center" fixed="right">
+            <el-table-column v-if="!readonly && !patternmaker && !statusLocked" label="排序" width="100" align="center" fixed="right">
               <template #default="{ $index }">
+                <el-tooltip placement="top" content="按住拖到目标位置（挪很远时比点箭头快）">
+                  <span class="row-drag-handle">⣿</span>
+                </el-tooltip>
                 <el-button link size="small" :disabled="$index === 0" @click="moveRow(form.materials, $index, -1)">↑</el-button>
                 <el-button link size="small" :disabled="$index === form.materials.length - 1" @click="moveRow(form.materials, $index, 1)">↓</el-button>
               </template>
@@ -328,6 +332,7 @@ import { useFormDraft } from '@/utils/formDraft';
 import { SAMPLE_CATEGORIES, SAMPLE_STATUS_LABEL, QUOTE_STATUS_LABEL, UserRole, SAMPLE_EDITABLE_STATUSES, SAMPLE_PM_EDITABLE_STATUSES } from '@i9/types';
 import { customerEmptyText } from '@/utils/customerEmptyHint';
 import { todayStr } from '@/utils/format';
+import { moveItem } from '@/utils/tableRowDrag';
 
 const SectionBlock = (props: { title: string; badge?: string }, { slots }: any) =>
   h('div', { class: 'section-block' }, [
@@ -1009,6 +1014,10 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+/* 拖拽手柄与落点提示（v-rowdrag，与报价页同一套） */
+.row-drag-handle { cursor: grab; user-select: none; color: var(--el-text-color-placeholder); margin-right: 4px; }
+.row-drag-handle:active { cursor: grabbing; }
+:deep(tr.row-drag-over > td) { border-top: 2px solid var(--el-color-primary) !important; }
 .edit-page { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .toolbar { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center;
   background: var(--el-bg-color); padding: 10px 14px; border: 1px solid var(--el-border-color-light); border-radius: 6px; }

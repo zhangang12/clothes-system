@@ -593,13 +593,21 @@ export class PortalService {
       const rec = pending[0];
 
       const diff = +(dto.invoice_amount! - +rec.total_amount).toFixed(4);
+      if (diff > 0.01) {
+        // 2026-10-09 s160：一张发票开了两张合同，逐张上传被拦后把发票号末位改了一位才传上去（error_log #51/#52）。
+        // 发票比本合同的对账金额大，多半就是这种情况——说清楚该用「合并开票」，别让人去改发票号
+        throw new BadRequestException(
+          `发票金额 ¥${dto.invoice_amount} 比这张合同的对账金额 ¥${(+rec.total_amount).toFixed(2)} 多。`
+          + '一张发票开了几张合同的，请回到合同列表，点「合并开票（一张发票）」把这几张合同一起提交（发票金额要等于它们的对账合计）',
+        );
+      }
       if (Math.abs(diff) > 0.01) {
         throw new BadRequestException(
           `发票金额 ¥${dto.invoice_amount} 与对账金额 ¥${(+rec.total_amount).toFixed(2)} 不一致,无法提交`,
         );
       }
       // 发票号全局查重（防重复报销）。2026-10 起发票号不再是数据库唯一键（合并开票同组共用），查重加锁做
-      await this._assertInvoiceNoFree(manager, dto.invoice_no!, [+rec.id]);
+      await this._assertInvoiceNoFree(manager, dto.invoice_no!, [+rec.id], { factoryId, ctx: 'single' });
 
       // 发票落到对账单（不再只写日志）
       rec.invoice_no = dto.invoice_no!;
@@ -678,13 +686,28 @@ export class PortalService {
    * 这里用 FOR UPDATE 锁住该号的索引区间：两个请求同时登记同一个号，后到的会等先到的提交后再判，不会双双通过。
    * selfRecIds：本次要写这个号的对账单（它们自己不算重复）。付款申请明细行上登记过这个号的也算重复。
    */
-  private async _assertInvoiceNoFree(manager: EntityManager, invoiceNo: string, selfRecIds: number[]): Promise<void> {
+  private async _assertInvoiceNoFree(
+    manager: EntityManager, invoiceNo: string, selfRecIds: number[],
+    opts: { factoryId?: number; ctx?: 'single' | 'merge' } = {},
+  ): Promise<void> {
     const no = String(invoiceNo ?? '').trim();
     if (!no) return;
     const rows: any[] = await manager.query(
-      'SELECT id, reconcile_no FROM reconciliation WHERE invoice_no = ? AND deleted = 0 FOR UPDATE', [no]);
+      'SELECT id, reconcile_no, factory_id, contract_id FROM reconciliation WHERE invoice_no = ? AND deleted = 0 FOR UPDATE', [no]);
     const other = (rows ?? []).find((r) => !selfRecIds.includes(Number(r.id)));
-    if (other) throw new BadRequestException(`发票号 ${no} 已被对账单 ${other.reconcile_no} 使用（防重复付）`);
+    if (other) {
+      // 同一家工厂的另一张合同已经登记了这张发票：多半是一张发票开了几张合同、在逐张上传。
+      // 指给他「合并开票」；已经单独提交过的那张门户里改不回来，要业务处理（别的工厂撞号照旧只说重复）
+      if (opts.factoryId != null && Number(other.factory_id) === Number(opts.factoryId)) {
+        const c: any[] = other.contract_id
+          ? await manager.query('SELECT contract_no FROM contract WHERE id = ?', [other.contract_id]) : [];
+        const where = c?.[0]?.contract_no ? `本厂合同 ${c[0].contract_no}（对账单 ${other.reconcile_no}）` : `本厂对账单 ${other.reconcile_no}`;
+        throw new BadRequestException(opts.ctx === 'merge'
+          ? `发票号 ${no} 已单独登记在${where}上。要把它并进这次合并开票，请先联系我方业务处理`
+          : `发票号 ${no} 已登记在${where}上。一张发票开了几张合同的，要回到合同列表点「合并开票（一张发票）」一起提交；已经单独提交过的那张，请联系我方业务处理`);
+      }
+      throw new BadRequestException(`发票号 ${no} 已被对账单 ${other.reconcile_no} 使用（防重复付）`);
+    }
     const line: any[] = await manager.query(
       'SELECT p.pr_no FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
       + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND (l.reconcile_id IS NULL OR l.reconcile_id NOT IN (?)) LIMIT 1',
@@ -758,7 +781,7 @@ export class PortalService {
       if (Math.abs(Number(dto.invoice_amount) - total) > 0.01) {
         throw new BadRequestException(`发票金额 ¥${dto.invoice_amount} 与所选合同对账金额合计 ¥${total.toFixed(2)} 不一致，无法提交`);
       }
-      await this._assertInvoiceNoFree(manager, no, picked.map((p) => +p.rec.id));
+      await this._assertInvoiceNoFree(manager, no, picked.map((p) => +p.rec.id), { factoryId, ctx: 'merge' });
 
       for (const { rec } of picked) {
         rec.invoice_no = no;

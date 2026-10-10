@@ -261,3 +261,51 @@ describe('SampleEditView', () => {
     expect(vm.acting).toBeNull();          // 结束后复位，还能再点
   });
 });
+
+// ── 2026-10 #165 Nina「报价明细可以上下拖拽，样衣管理里面没有拖拽只有上下箭头」──
+describe('#165 样衣材料拖拽调序', () => {
+  beforeEach(() => {
+    // 前面用例留下的本地草稿（formDraft 按路由存 localStorage）会在打开页面时被「恢复」，盖掉这里给的材料
+    localStorage.clear();
+    mockListPatternmakers.mockResolvedValue({ data: [] });
+    mockCustomerList.mockResolvedValue({ data: [] });
+    mockCustomerGet.mockResolvedValue({ data: {} });
+  });
+  afterEach(() => { while (mounted.length) mounted.pop()!.unmount(); vi.clearAllMocks(); });
+
+  function mountWithDrag(detail: any, meta: any = {}) {
+    // mockReset 而不是只设返回值：前面用例排队的 mockResolvedValueOnce 没消费完会被这里吃到（clearAllMocks 不清这个）
+    mockSampleGet.mockReset().mockResolvedValue({ data: detail });
+    mockRoute.params = { id: '7' };
+    mockRoute.meta = meta;
+    const pinia = createPinia(); setActivePinia(pinia);
+    useAuthStore().setAuth({ access_token: 'tok', role: UserRole.ADMIN, real_name: '测试用户' });
+    let onMove: ((from: number, to: number) => void) | null = null;
+    // 指令在 main.ts 全局注册；这里换成一个只记下回调的假指令，验证页面把「拖到哪」接到了材料数组上
+    const rowdrag = { mounted: (_el: any, b: any) => { onMove = b.value; }, updated: (_el: any, b: any) => { onMove = b.value; } };
+    const w = mount(SampleEditView, {
+      global: { plugins: [pinia, ElementPlus], stubs: { ...commonStubs, FileUpload: true, RuleHint: true, DocLinks: true }, directives: { rowdrag } },
+    });
+    mounted.push(w);
+    return { w: w as any, move: (f: number, t: number) => onMove!(f, t) };
+  }
+  const mats = [{ id: '1', item_name: '面料A' }, { id: '2', item_name: '里布B' }, { id: '3', item_name: '拉链C' }];
+
+  it('可编辑时排序列有拖拽手柄；把第 1 行拖到第 3 行，材料顺序跟着变（保存按数组顺序落 sort_order）', async () => {
+    const { w, move } = mountWithDrag({ ...makeDetail(), materials: mats });
+    await flushPromises();
+    await vi.waitFor(() => expect(w.vm.form.materials.map((m: any) => m.itemName)).toEqual(['面料A', '里布B', '拉链C']));
+    await w.vm.$nextTick();
+    expect(w.findAll('.row-drag-handle').length).toBe(3);
+    move(0, 2);
+    expect(w.vm.form.materials.map((m: any) => m.itemName)).toEqual(['里布B', '拉链C', '面料A']);
+  });
+
+  it('只读页没有排序列，也就没有拖拽手柄', async () => {
+    const { w } = mountWithDrag({ ...makeDetail(), materials: mats }, { readonly: true });
+    await flushPromises();
+    await vi.waitFor(() => expect(w.vm.form.materials).toHaveLength(3));
+    await w.vm.$nextTick();
+    expect(w.findAll('.row-drag-handle').length).toBe(0);
+  });
+});

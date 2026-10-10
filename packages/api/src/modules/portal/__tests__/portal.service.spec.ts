@@ -602,6 +602,37 @@ describe('PortalService', () => {
       await service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-002', invoice_amount: 5000 }).catch(() => {});
     });
 
+    // 2026-10-09 s160：一张发票开了两张合同在逐张上传，被拦后把发票号末位改了一位（error_log #51/#52）——报错要指到「合并开票」
+    it('单张开票：发票比这张合同的对账金额多 → 说清楚用「合并开票」；比它少照旧说不一致', async () => {
+      contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
+      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 24200, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7 }]);
+      await expect(service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'X', invoice_amount: 107906 }))
+        .rejects.toThrow('发票金额 ¥107906 比这张合同的对账金额 ¥24200.00 多。一张发票开了几张合同的，请回到合同列表，点「合并开票（一张发票）」');
+      await expect(service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'X', invoice_amount: 20000 }))
+        .rejects.toThrow('发票金额 ¥20000 与对账金额 ¥24200.00 不一致');
+      expect(mockManager.save.mock.calls.filter((c: any[]) => c[0] === Reconciliation)).toHaveLength(0);
+    });
+
+    it('单张开票：发票号已登记在本厂另一张合同上 → 指明是哪张合同、用「合并开票」、单独交过的找业务；别的工厂撞号照旧只说重复', async () => {
+      contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
+      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 83706, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7 }]);
+      forUpdate = [{ id: 36, reconcile_no: 'DZ-WR02AQM2280-001', factory_id: '10', contract_id: '314' }];
+      const q0 = mockManager.query;
+      mockManager.query = jest.fn(async (sql: string, params: any[]) => (sql.includes('SELECT contract_no FROM contract') ? [{ contract_no: 'HT-20261008-002' }] : q0(sql, params)));
+      await expect(service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: '26322000008305139071', invoice_amount: 83706 }))
+        .rejects.toThrow('发票号 26322000008305139071 已登记在本厂合同 HT-20261008-002（对账单 DZ-WR02AQM2280-001）上。一张发票开了几张合同的，要回到合同列表点「合并开票（一张发票）」一起提交；已经单独提交过的那张，请联系我方业务处理');
+      forUpdate = [{ id: 36, reconcile_no: 'DZ-X', factory_id: 99, contract_id: 400 }];
+      await expect(service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: '26322000008305139071', invoice_amount: 83706 }))
+        .rejects.toThrow('发票号 26322000008305139071 已被对账单 DZ-X 使用（防重复付）');
+      mockManager.query = q0;
+    });
+
+    it('合并开票：发票号已单独登记在本厂某张合同上 → 说先找业务处理（门户里改不回来）', async () => {
+      forUpdate = [{ id: 36, reconcile_no: 'DZ-36', factory_id: 10, contract_id: null }];
+      await expect(service.mergeInvoice('supplier_A', 10, dto() as any)).rejects.toThrow('发票号 INV-9 已单独登记在本厂对账单 DZ-36上。要把它并进这次合并开票，请先联系我方业务处理');
+      expect(recSaves()).toHaveLength(0);
+    });
+
     it('单张开票：发票号被别的对账单用过 → 拒绝；是自己这张（重复提交前已写）不算', async () => {
       contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
       reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7 }]);

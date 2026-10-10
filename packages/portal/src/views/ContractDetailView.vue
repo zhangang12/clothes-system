@@ -367,6 +367,8 @@
         <van-field v-model="invoiceForm.invoice_no" label="发票号" placeholder="请输入发票号（必填）" required />
         <van-field v-model="invoiceForm.invoice_amount" label="发票金额" type="number" placeholder="请输入发票金额（必填）" required />
         <van-field v-model="invoiceForm.remark" label="备注" placeholder="可选备注" />
+        <!-- 2026-10-09 s160 一张发票开了两张合同在这里逐张传，被拦后改了发票号末位：入口就说清楚 -->
+        <div class="invoice-merge-tip">一张发票开了几张合同？请回到合同列表，用上方的「合并开票（一张发票）」一起提交，不要拆开逐张上传。</div>
         <div class="invoice-upload">
           <span class="upload-label">发票附件</span>
           <van-uploader
@@ -709,6 +711,7 @@ onMounted(load);
 </script>
 
 <style scoped>
+.invoice-merge-tip { margin: 6px 16px 2px; font-size: 12px; line-height: 1.6; color: #b26a00; }
 /* 让位给 .action-area（传了盖章照片时最高约 195px）+ 底部 tabbar，否则末尾内容被压住 */
 .contract-detail {
   background: #FBF8F2;
