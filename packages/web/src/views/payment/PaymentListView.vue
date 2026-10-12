@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <RuleHint>付款<b>支持分批</b>,多次付款自动累计已付/未付,余额=0 整单转已付清;<b>付款须上传银行水单(必填)</b>,业务/船务可先给已批准的申请「传水单」,财务确认付款时自动带入;无合同付款须填收款银行/账号/相关款号;预付款可在建付款申请或批准时冲抵，已批准未付清的可在「付款」里用预付冲抵。</RuleHint>
+    <RuleHint>付款<b>支持分批</b>,多次付款自动累计已付/未付,余额=0 整单转已付清;<b>付款须上传银行水单(必填)</b>,业务/船务给已批准的申请「传水单」即按未付余额记为已付清;无合同付款须填收款银行/账号/相关款号;预付款可在建付款申请或批准时冲抵，已批准未付清的可在「付款」里用预付冲抵。</RuleHint>
     <div class="page-toolbar">
       <span class="toolbar-tip">按工厂一次拉齐该公司往来账：付款申请 + 实付记录 + 预付款 + 对账单</span>
       <el-button type="primary" plain :icon="Download" @click="openStatement">导出工厂账单</el-button>
@@ -294,7 +294,8 @@
               >付款</el-button>
               <!-- 未审批时也把入口露出来（禁用+说明）：此前这一列只剩「导出Excel」，
                    财务看不出「付了多少填在哪儿」，误以为没这功能（2026-08-10 qiao 反馈） -->
-              <!-- #130：业务/船务只挂水单不记账（财务的「付款」按钮里本来就能传，不重复给） -->
+              <!-- #130 业务/船务传水单（财务的「付款」按钮里本来就能传，不重复给）。
+                   10-12 #166 老板拍板「乙」：已批准的单传水单即按未付余额付清、整单转已付款 -->
               <el-button
                 v-if="row.approval_status === 'APPROVED' && !canEdit && canUploadSlip"
                 link type="primary" size="small"
@@ -647,10 +648,10 @@
           <el-input v-model="payForm.remark" placeholder="选填" />
         </el-form-item>
       </el-form>
-      <!-- 水单区两种人共用：财务付款时随记录一起交；业务/船务只挂水单不记账（#130，财务确认付款时自动带入） -->
+      <!-- 水单区两种人共用：财务付款时随记录一起交；业务/船务传水单（#130；10-12 #166 起已批准的单传水单即付清） -->
       <el-form v-if="payMode || slipOnlyMode" label-width="96px">
-        <el-alert v-if="slipOnlyMode" type="info" show-icon :closable="false" style="margin-bottom:10px"
-          :title="payTarget?.approval_status === 'PAID' ? '这笔已付清，这里只是补传/更换水单，不会改动金额与状态' : '只挂水单、不记账：财务点「确认付款」时会自动带入这张水单'" />
+        <el-alert v-if="slipOnlyMode" :type="payTarget?.approval_status === 'PAID' ? 'info' : 'warning'" show-icon :closable="false" style="margin-bottom:10px"
+          :title="payTarget?.approval_status === 'PAID' ? '这笔已付清，这里只是补传/更换水单，不会改动金额与状态' : slipPayOffText" />
         <el-form-item label="付款水单">
           <div class="slip-uploader" @paste="onSlipPaste" tabindex="0">
             <el-upload
@@ -684,7 +685,7 @@
       <template #footer>
         <el-button @click="markPaidVisible = false">关闭</el-button>
         <el-button v-if="payMode" type="primary" :loading="saving" :disabled="slipUploading" @click="doAddRecord">💰 确认付款</el-button>
-        <el-button v-else-if="slipOnlyMode" type="primary" :loading="saving" :disabled="slipUploading || !slipUrl" @click="doAttachSlip">保存水单</el-button>
+        <el-button v-else-if="slipOnlyMode" type="primary" :loading="saving" :disabled="slipUploading || !slipUrl" @click="doAttachSlip">{{ payTarget?.approval_status === 'PAID' ? '保存水单' : '上传并付清' }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -859,7 +860,7 @@ import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { fmtDateTime, todayStr } from '@/utils/format';
 import { Search, Refresh, Plus, UploadFilled, Download } from '@element-plus/icons-vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
@@ -1327,13 +1328,27 @@ async function doAddRecord() {
   } catch (e: any) { errToast(e?.response?.data?.msg ?? '付款登记失败'); }
   finally { saving.value = false; }
 }
-// 只挂水单不记账（#130）
+// 业务/船务传水单（#130）。10-12 #166 老板拍板「乙」：已批准的单传水单即按未付余额付清、整单转已付款；
+// 已付款的只换水单。会改付款状态，传之前先把金额说清楚、让人确认一次
+const slipPayOffText = computed(() =>
+  `上传后按未付余额 ¥${payTarget.value ? prBalance(payTarget.value).toFixed(2) : '0.00'} 记为已付清（付款日期记今天），整单转「已付款」`);
 async function doAttachSlip() {
   if (!slipUrl.value) { ElMessage.warning('请先上传水单'); return; }
+  const wasPaid = payTarget.value?.approval_status === 'PAID';
+  if (!wasPaid) {
+    try {
+      await ElMessageBox.confirm(
+        `确认这张水单已付清未付余额 ¥${prBalance(payTarget.value).toFixed(2)}？确认后整单转「已付款」，付款日期记今天。`,
+        '传水单', { type: 'warning', confirmButtonText: '确认付清', cancelButtonText: '取消' },
+      );
+    } catch { return; }
+  }
   saving.value = true;
   try {
-    await paymentRequestApi.attachSlip(payTarget.value.id, slipUrl.value);
-    ElMessage.success('水单已挂到该付款申请，财务确认付款时会自动带入');
+    const res: any = await paymentRequestApi.attachSlip(payTarget.value.id, slipUrl.value);
+    const d = res?.data ?? res;
+    if (wasPaid) ElMessage.success('水单已更换');
+    else ElMessage.success(+(d?.auto_paid ?? 0) > 0 ? `已付清 ¥${(+d.auto_paid).toFixed(2)}，整单转「已付款」` : '已转「已付款」');
     markPaidVisible.value = false;
     loadPR();
   } catch (e: any) { errToast(e?.response?.data?.msg ?? '保存水单失败'); }

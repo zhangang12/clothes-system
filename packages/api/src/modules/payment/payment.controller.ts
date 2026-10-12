@@ -205,11 +205,11 @@ export class PaymentController {
     return this.service.closeRequest(id, req.user.id);
   }
 
-  // #130：只挂水单不记账。范围（业务+船务+财务+管理员/主管）与前端按钮共用 PAYMENT_SLIP_ROLES；
-  // 记账（records/paid）仍只有财务/管理员
+  // #130 起业务/船务可传水单，范围与前端按钮共用 PAYMENT_SLIP_ROLES。
+  // 2026-10-12 #166 老板拍板「乙」：已批准的单传水单即按未付余额付清（补付款记录、整单转已付款）；已付款的只换水单
   @Patch('requests/:id/slip')
   @Roles(...PAYMENT_SLIP_ROLES)
-  @ApiOperation({ summary: '给已批准/已付款的申请挂银行水单（不改金额与状态；财务确认付款时自动带入）' })
+  @ApiOperation({ summary: '传银行水单：已批准的按未付余额付清并转已付款；已付款的只换水单（#166）' })
   attachSlip(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: MarkPaidDto,

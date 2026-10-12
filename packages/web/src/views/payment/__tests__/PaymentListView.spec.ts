@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import ElementPlus, { ElMessage } from 'element-plus';
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus';
 import PaymentListView from '../PaymentListView.vue';
 import { paymentStubs } from '@/test-utils/el-stubs';
 import { useAuthStore } from '@/stores/auth';
@@ -43,6 +43,8 @@ const mockPRClose = vi.fn().mockResolvedValue({ data: {} });
 const mockPRPayableRecs = vi.fn().mockResolvedValue({ data: [] });
 // 2026-10 #160 已批准未付清的用预付冲抵
 const mockPROffsetPrepay = vi.fn();
+// 2026-10-12 #166 业务传水单即付清
+const mockPRAttachSlip = vi.fn();
 
 vi.mock('@/api/payment', () => ({
   prepaymentApi: {
@@ -56,7 +58,7 @@ vi.mock('@/api/payment', () => ({
     list: (...a: any[]) => mockPRList(...a),
     create: (...a: any[]) => mockPRCreate(...a),
     update: (...a: any[]) => mockPRUpdate(...a),
-    attachSlip: vi.fn(),
+    attachSlip: (...a: any[]) => mockPRAttachSlip(...a),
     submit: (...a: any[]) => mockPRSubmit(...a),
     approve: (...a: any[]) => mockPRApprove(...a),
     reject: (...a: any[]) => mockPRReject(...a),
@@ -1233,5 +1235,63 @@ describe('#160 批准时冲抵预付 / 已批准的用预付冲抵', () => {
     releaseA({ data: 99999 });
     await new Promise((r) => setTimeout(r, 0));
     expect(vm.payPrepayBalance).toBe(7);
+  });
+});
+
+// ── 2026-10-12 #166 qiao「上传水单以后能不能直接显示已付清」（老板拍板「乙」）──
+describe('#166 业务传水单即付清', () => {
+  const confirmSpy = vi.spyOn(ElMessageBox, 'confirm');
+  beforeEach(() => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPrepayGetBalance.mockReset().mockResolvedValue(0);
+    mockPRGetRecords.mockReset().mockResolvedValue({ data: [] });
+    mockPRAttachSlip.mockReset();
+    confirmSpy.mockReset().mockResolvedValue('confirm' as any);
+    ElMessageMock.success.mockClear();
+  });
+  const approved = () => makePR({ id: 4, approval_status: 'APPROVED', amount: '3000.00', actual_pay: '3000.00', paid_total: '1000', slip_url: null });
+
+  it('业务在已批准的单上传水单：弹窗说清按未付余额付清、按钮是「上传并付清」；先确认金额，再传，提示已付清', async () => {
+    mockPRList.mockResolvedValue({ data: [approved()], total: 1 });
+    mockPRAttachSlip.mockResolvedValue({ data: { approval_status: 'PAID', auto_paid: 2000 } });
+    const w: any = mountView(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await w.findAll('button').find((b: any) => b.text() === '传水单')!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('上传后按未付余额 ¥2000.00 记为已付清（付款日期记今天），整单转「已付款」');
+    expect(w.findAll('button').some((b: any) => b.text() === '上传并付清')).toBe(true);
+    w.vm.$.setupState.slipUrl = '/api/v1/uploads/file?p=private%2Fslip.png';
+    await w.vm.doAttachSlip();
+    expect(confirmSpy.mock.calls[0][0]).toContain('确认这张水单已付清未付余额 ¥2000.00');
+    expect(mockPRAttachSlip).toHaveBeenCalledWith(4, '/api/v1/uploads/file?p=private%2Fslip.png');
+    expect(ElMessageMock.success).toHaveBeenCalledWith('已付清 ¥2000.00，整单转「已付款」');
+  });
+
+  it('确认框点取消：不传', async () => {
+    mockPRList.mockResolvedValue({ data: [approved()], total: 1 });
+    confirmSpy.mockRejectedValueOnce('cancel');
+    const w: any = mountView(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await w.vm.openMarkPaid(approved());
+    w.vm.$.setupState.slipUrl = '/u/s.png';
+    await w.vm.doAttachSlip();
+    expect(mockPRAttachSlip).not.toHaveBeenCalled();
+  });
+
+  it('已付款的单只是换水单：不弹确认，提示「水单已更换」，按钮是「保存水单」', async () => {
+    const paid = makePR({ id: 5, approval_status: 'PAID', amount: '3000.00', actual_pay: '3000.00', paid_total: '3000', slip_url: '/u/old.png' });
+    mockPRList.mockResolvedValue({ data: [paid], total: 1 });
+    mockPRAttachSlip.mockResolvedValue({ data: { approval_status: 'PAID' } });
+    const w: any = mountView(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-2024-001'));
+    await w.vm.openMarkPaid(paid);
+    await flushPromises();
+    expect(w.text()).toContain('这笔已付清，这里只是补传/更换水单');
+    expect(w.findAll('button').some((b: any) => b.text() === '保存水单')).toBe(true);
+    w.vm.$.setupState.slipUrl = '/u/new.png';
+    await w.vm.doAttachSlip();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(mockPRAttachSlip).toHaveBeenCalledWith(5, '/u/new.png');
+    expect(ElMessageMock.success).toHaveBeenCalledWith('水单已更换');
   });
 });

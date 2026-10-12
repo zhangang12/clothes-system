@@ -983,21 +983,47 @@ export class PaymentService {
   // 一次性付清(L10):与 addPaymentRecord 同口径——事务内悲观锁读取申请,串行化并发付款,
   // 防「分批流水与标记付清并发」时 paid_total 被盖成全额且不留差额流水
   /**
-   * 只挂水单、不记账（2026-09-09 #130 qiao「让业务自己传收付款水单」，老板拍板 A1）。
-   * 业务/船务把银行水单挂到**已批准/已付款**的申请上，财务「确认付款」时前端自动带入；
-   * 金额、状态、paid_by、slip_uploaded_at（付款日筛选用的实际付款时间）一律不动——那些仍是财务确认那一步的事。
-   * 已付清的也允许换（传错了要能补），同样只动 slip_url。
+   * 传水单（#130 起业务/船务可传）。
+   * 2026-10-12 #166 qiao「上传水单以后能不能直接显示已付清」，老板拍板「乙」（推翻 9-09 的 A1「只挂水单不记账」）：
+   *  - **已批准**的单传水单 = 按未付余额付清：补一条付款记录（金额 = 未付余额、付款日 = 今天、水单 = 这张、记账人 = 上传人），
+   *    整单转「已付款」，关联对账单一起转已付、已确认结算单标重算（与付款登记付清走同一条联动，状态漂移整笔回滚）；
+   *  - **已付款**的单再传只是换水单（传错了要能补），金额与状态不动。
+   * 应付口径与 addPaymentRecord / markPaid 一致：actual_pay（空则 amount）。锁申请行串行化并发付款。
    */
-  async attachSlip(id: number, slipUrl: string, _userId: number): Promise<PaymentRequest> {
+  async attachSlip(id: number, slipUrl: string, userId: number): Promise<PaymentRequest> {
     const url = String(slipUrl ?? '').trim();
     if (!url) throw new BadRequestException('请先上传水单');
-    const pr = await this.prRepo.findOne({ where: { id, deleted: 0 } });
-    if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
-    if (![PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)) {
-      throw new BadRequestException('付款申请批准后才能挂水单（草稿/待审批的请先走审批）');
-    }
-    pr.slip_url = url;
-    return this.prRepo.save(pr);
+    return this.dataSource.transaction(async (manager) => {
+      const pr = await this._lockPr(manager, id);
+      if (![PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)) {
+        throw new BadRequestException('付款申请批准后才能传水单（草稿/待审批的请先走审批）');
+      }
+      pr.slip_url = url;
+      if (pr.approval_status === PaymentApprovalStatus.PAID) return manager.save(PaymentRequest, pr);
+
+      const payable = +(pr.actual_pay ?? pr.amount);
+      const paidBefore = +(pr.paid_total ?? 0);
+      const remaining = r4(payable - paidBefore);
+      if (remaining > 0.005) {
+        await manager.save(PaymentRecord, manager.create(PaymentRecord, {
+          pr_id: id,
+          pay_method: 'BANK',
+          pay_date: todayLocal(),
+          amount: remaining,
+          slip_url: url,
+          remark: '上传水单，按未付余额付清',
+          created_by: userId,
+        }));
+      }
+      pr.paid_total = r4(Math.max(payable, paidBefore));
+      pr.approval_status = PaymentApprovalStatus.PAID;
+      pr.paid_by = userId;
+      pr.slip_uploaded_at = new Date();
+      const saved = await manager.save(PaymentRequest, pr);
+      await this._syncPaidReconciles(manager, pr);
+      (saved as any).auto_paid = remaining > 0.005 ? remaining : 0;
+      return saved;
+    });
   }
 
   async markPaid(id: number, slipUrl: string, paidBy: number): Promise<PaymentRequest> {

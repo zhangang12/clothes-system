@@ -1166,33 +1166,58 @@ describe('PaymentService', () => {
     await expect(service.attachPrepayStatement(404, '/uploads/x.xlsx')).rejects.toThrow(NotFoundException);
   });
 
-  // UT-PAY-SLIP-01～04（#130 老板 9-09 拍板 A1）：只挂水单、不记账
-  it('UT-PAY-SLIP-01 attachSlip 给已批准的申请挂水单：只写 slip_url，状态/paid_by/实际付款时间都不动', async () => {
-    const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, slip_url: null, paid_by: null, slip_uploaded_at: null });
-    mockPrRepo.findOne.mockResolvedValueOnce(pr);
-    mockPrRepo.save.mockImplementationOnce(async (v: any) => v); // 前面的用例把 save 换成过固定返回值
+  // UT-PAY-SLIP-01～05：#130 起业务/船务可传水单；2026-10-12 #166 老板拍板「乙」——已批准的单传水单即按未付余额付清
+  const slipSetup = (pr: any) => {
+    mockManager.findOne.mockResolvedValue(pr);
+    mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
+    mockManager.update.mockResolvedValue({ affected: 1 });
+  };
+  const recordSaves = () => mockManager.save.mock.calls.filter((c: any[]) => c[0] === PaymentRecord).map((c: any[]) => c[1]);
+
+  it('UT-PAY-SLIP-01 已批准的单传水单：补一条付款记录（未付余额、今天、这张水单、上传人），整单转已付款，对账单联动已付', async () => {
+    slipSetup(makePR({ approval_status: PaymentApprovalStatus.APPROVED, reconcile_id: 33, actual_pay: 5000, paid_total: 0, slip_url: null, paid_by: null }));
     const saved: any = await service.attachSlip(1, '  /uploads/slip-a.jpg ', 8);
-    expect(saved.slip_url).toBe('/uploads/slip-a.jpg');
-    expect(saved.approval_status).toBe(PaymentApprovalStatus.APPROVED);
-    expect(saved.paid_by).toBeNull();
-    expect(saved.slip_uploaded_at).toBeNull();
-    expect(mockDataSource.transaction).not.toHaveBeenCalled(); // 不走记账事务
+    expect(mockManager.findOne).toHaveBeenCalledWith(PaymentRequest, expect.objectContaining({ lock: { mode: 'pessimistic_write' } }));
+    const recs = recordSaves();
+    expect(recs).toHaveLength(1);
+    expect(recs[0]).toMatchObject({ pr_id: 1, amount: 5000, slip_url: '/uploads/slip-a.jpg', created_by: 8, pay_method: 'BANK' });
+    expect(recs[0].pay_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(saved).toMatchObject({ approval_status: PaymentApprovalStatus.PAID, paid_total: 5000, paid_by: 8, slip_url: '/uploads/slip-a.jpg', auto_paid: 5000 });
+    expect(saved.slip_uploaded_at).toBeInstanceOf(Date);
+    expect(mockManager.update).toHaveBeenCalledWith(Reconciliation, { id: 33, status: 'CONFIRMED' }, { status: 'PAID' });
   });
 
-  it('UT-PAY-SLIP-02 attachSlip 草稿/待审批的申请不能挂水单（先走审批）', async () => {
-    mockPrRepo.findOne.mockResolvedValueOnce(makePR({ approval_status: PaymentApprovalStatus.PENDING }));
-    await expect(service.attachSlip(1, '/uploads/slip.jpg', 8)).rejects.toThrow(/批准后才能挂水单/);
-    expect(mockPrRepo.save).not.toHaveBeenCalled();
+  it('UT-PAY-SLIP-01b 已分批付过一部分：只补剩下的；已付满（状态还在已批准）：不补记录，直接转已付款', async () => {
+    slipSetup(makePR({ approval_status: PaymentApprovalStatus.APPROVED, reconcile_id: null, actual_pay: 5000, paid_total: 2000 }));
+    await service.attachSlip(1, '/uploads/s.jpg', 8);
+    expect(recordSaves().map((r: any) => r.amount)).toEqual([3000]);
+    mockManager.save.mockClear();
+    slipSetup(makePR({ approval_status: PaymentApprovalStatus.APPROVED, reconcile_id: null, actual_pay: 5000, paid_total: 5000 }));
+    const saved: any = await service.attachSlip(1, '/uploads/s.jpg', 8);
+    expect(recordSaves()).toHaveLength(0);
+    expect(saved).toMatchObject({ approval_status: PaymentApprovalStatus.PAID, paid_total: 5000, auto_paid: 0 });
   });
 
-  it('UT-PAY-SLIP-03 attachSlip 已付清的也能换水单（传错了要能补），仍只动 slip_url', async () => {
-    const pr = makePR({ approval_status: PaymentApprovalStatus.PAID, slip_url: '/uploads/old.jpg', paid_total: 5000 });
-    mockPrRepo.findOne.mockResolvedValueOnce(pr);
-    mockPrRepo.save.mockImplementationOnce(async (v: any) => v);
+  it('UT-PAY-SLIP-02 草稿/待审批的申请不能传水单（先走审批），什么都不写', async () => {
+    slipSetup(makePR({ approval_status: PaymentApprovalStatus.PENDING }));
+    await expect(service.attachSlip(1, '/uploads/slip.jpg', 8)).rejects.toThrow(/批准后才能传水单/);
+    expect(mockManager.save).not.toHaveBeenCalled();
+  });
+
+  it('UT-PAY-SLIP-03 已付款的单再传只是换水单：不补记录、状态与已付金额不动、不碰对账单', async () => {
+    slipSetup(makePR({ approval_status: PaymentApprovalStatus.PAID, reconcile_id: 33, slip_url: '/uploads/old.jpg', paid_total: 5000 }));
     const saved: any = await service.attachSlip(1, '/uploads/new.jpg', 8);
     expect(saved.slip_url).toBe('/uploads/new.jpg');
     expect(saved.approval_status).toBe(PaymentApprovalStatus.PAID);
     expect(saved.paid_total).toBe(5000);
+    expect(recordSaves()).toHaveLength(0);
+    expect(mockManager.update).not.toHaveBeenCalled();
+  });
+
+  it('UT-PAY-SLIP-05 对账单状态已漂移（不是已确认）：付清联动失败，整笔报错回滚', async () => {
+    slipSetup(makePR({ approval_status: PaymentApprovalStatus.APPROVED, reconcile_id: 33, actual_pay: 5000, paid_total: 0 }));
+    mockManager.update.mockResolvedValue({ affected: 0 });
+    await expect(service.attachSlip(1, '/uploads/s.jpg', 8)).rejects.toThrow(/非已确认状态/);
   });
 
   it('UT-PAY-SLIP-04 attachSlip 空水单直接拒，不查库', async () => {
