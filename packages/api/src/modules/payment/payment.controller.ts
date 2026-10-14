@@ -102,6 +102,14 @@ export class PaymentController {
     return this.service.findPaymentRequests(query);
   }
 
+  // #167 申请人筛选的下拉选项。与列表同一道菜单授权；要在 requests/:id 之前声明
+  @Get('requests/applicants')
+  @MenuAccess('payments')
+  @ApiOperation({ summary: '提过付款申请的人（申请人筛选下拉，#167）' })
+  listApplicants() {
+    return this.service.listApplicants();
+  }
+
   // 工厂账单（2026-08-11 qiao）。**不额外加 @Roles**：内容与本页两个 Tab 列表逐字段一致，
   // 只是按工厂汇到一起，没有新增任何暴露面；加了反而让业务看不到导出按钮、又来一条"找不到入口"。
   @Get('factory-statement')

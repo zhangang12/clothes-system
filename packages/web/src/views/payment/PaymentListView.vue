@@ -141,6 +141,12 @@
                 <el-option label="已付款" value="PAID" />
               </el-select>
             </el-form-item>
+            <!-- #167 YSM「申请付款中查找，申请人能筛选么」：选项是提过付款申请的人 -->
+            <el-form-item label="申请人">
+              <el-select v-model="prQuery.created_by" clearable filterable placeholder="全部" style="width:120px" @change="searchPR">
+                <el-option v-for="a in applicants" :key="a.id" :label="a.name" :value="a.id" />
+              </el-select>
+            </el-form-item>
             <el-form-item label="申请日期">
               <el-date-picker
                 v-model="prDateRange"
@@ -1092,7 +1098,14 @@ const prQuery = reactive({
   factory_id: undefined as number | undefined,
   // reconcile_id 只由「对账单详情 → 付款申请」的跳转带入，检索区没有对应输入框
   reconcile_id: undefined as number | undefined,
-  approval_status: undefined as string | undefined, due_start: '', due_end: '', paid_start: '', paid_end: '' });
+  approval_status: undefined as string | undefined, due_start: '', due_end: '', paid_start: '', paid_end: '',
+  created_by: undefined as number | undefined, // #167 申请人
+});
+// #167 申请人下拉选项（提过付款申请的人）；拿不到就空着，不挡列表
+const applicants = ref<Array<{ id: number; name: string }>>([]);
+async function loadApplicants() {
+  try { applicants.value = ((await paymentRequestApi.applicants()) as any)?.data ?? []; } catch { applicants.value = []; }
+}
 // 申请日期范围（工厂+日期组合检索，付款申请设计稿 检索区）
 const prDateRange = ref<[string, string] | null>(null);
 // 返回列表时筛选条件、页码、调过的列宽保持原样（#139/#140，见 utils/listState.ts）
@@ -1120,7 +1133,7 @@ function resetPR() {
   // 四个日期筛选也要清（B154）：不清的话点了重置列表还是筛过的
   Object.assign(prQuery, {
     factory_id: undefined, approval_status: undefined, page: 1,
-    due_start: '', due_end: '', paid_start: '', paid_end: '',
+    due_start: '', due_end: '', paid_start: '', paid_end: '', created_by: undefined,
   });
   prDateRange.value = null;
   loadPR();
@@ -1697,6 +1710,7 @@ async function doCreatePR() {
 // 付款没有详情页，故落点是「过滤后的列表」而不是某一张单。
 const filteredByReconcile = ref<number | null>(null);
 onMounted(() => {
+  loadApplicants();
   const rid = Number(route.query.reconcile_id);
   if (rid) {
     prQuery.reconcile_id = rid;

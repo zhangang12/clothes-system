@@ -45,6 +45,8 @@ const mockPRPayableRecs = vi.fn().mockResolvedValue({ data: [] });
 const mockPROffsetPrepay = vi.fn();
 // 2026-10-12 #166 业务传水单即付清
 const mockPRAttachSlip = vi.fn();
+// 2026-10-14 #167 申请人筛选
+const mockPRApplicants = vi.fn().mockResolvedValue({ data: [] });
 
 vi.mock('@/api/payment', () => ({
   prepaymentApi: {
@@ -59,6 +61,7 @@ vi.mock('@/api/payment', () => ({
     create: (...a: any[]) => mockPRCreate(...a),
     update: (...a: any[]) => mockPRUpdate(...a),
     attachSlip: (...a: any[]) => mockPRAttachSlip(...a),
+    applicants: (...a: any[]) => mockPRApplicants(...a),
     submit: (...a: any[]) => mockPRSubmit(...a),
     approve: (...a: any[]) => mockPRApprove(...a),
     reject: (...a: any[]) => mockPRReject(...a),
@@ -1293,5 +1296,38 @@ describe('#166 业务传水单即付清', () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(mockPRAttachSlip).toHaveBeenCalledWith(5, '/u/new.png');
     expect(ElMessageMock.success).toHaveBeenCalledWith('水单已更换');
+  });
+});
+
+// ── 2026-10-14 #167 YSM「申请付款中查找，申请人能筛选么」──
+describe('#167 付款申请按申请人筛', () => {
+  beforeEach(() => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPRList.mockReset().mockResolvedValue({ data: [], total: 0 });
+    mockPRApplicants.mockReset().mockResolvedValue({ data: [{ id: 6, name: '金小涵' }, { id: 9, name: '姚霜梅' }] });
+    localStorage.clear(); // 筛选条件会被 listState 记住，别串到下一条
+  });
+
+  it('进页面拉申请人选项；选了按申请人查（回第 1 页），重置清掉', async () => {
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    expect(mockPRApplicants).toHaveBeenCalledTimes(1);
+    expect(w.vm.$.setupState.applicants).toEqual([{ id: 6, name: '金小涵' }, { id: 9, name: '姚霜梅' }]);
+    w.vm.$.setupState.prQuery.page = 3;
+    w.vm.$.setupState.prQuery.created_by = 9;
+    w.vm.searchPR();
+    await flushPromises();
+    expect(mockPRList).toHaveBeenLastCalledWith(expect.objectContaining({ created_by: 9, page: 1 }));
+    w.vm.resetPR();
+    await flushPromises();
+    expect(mockPRList.mock.calls.at(-1)[0].created_by).toBeUndefined();
+  });
+
+  it('选项拉不到：下拉空着，列表照常', async () => {
+    mockPRApplicants.mockRejectedValueOnce(new Error('403'));
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    expect(w.vm.$.setupState.applicants).toEqual([]);
+    expect(mockPRList).toHaveBeenCalled();
   });
 });

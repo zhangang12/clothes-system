@@ -36,6 +36,9 @@ export const paymentRequestApi = {
   // 分批付款（设计稿 06 v1.1：多次付款累计已付/未付，余额=0 转已付清）
   addRecord: (id: number, dto: Record<string, unknown>) =>
     http.post<unknown, { data: any }>(`/payments/requests/${id}/records`, dto),
+  // #167 申请人筛选下拉：提过付款申请的人
+  applicants: () =>
+    http.get<unknown, { data: Array<{ id: number; name: string }> }>('/payments/requests/applicants'),
   getRecords: (id: number) =>
     http.get<unknown, { data: any[] }>(`/payments/requests/${id}/records`),
   // #151 只读详情（对账单号/合同号/经办人姓名/付款流水）

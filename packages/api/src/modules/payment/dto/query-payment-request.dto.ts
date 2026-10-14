@@ -1,5 +1,5 @@
 import { IsOptional, IsString, IsInt, Min, Max } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { PaymentApprovalStatus } from '@i9/types';
 
@@ -70,4 +70,12 @@ export class QueryPaymentRequestDto {
   @IsOptional()
   @IsString()
   paid_end?: string;
+
+  // 2026-10-14 #167 YSM「申请付款中查找，申请人能筛选么」。下拉清空时前端发空串，归 undefined（不筛），别 400
+  @ApiPropertyOptional({ description: '申请人（创建人用户 id）' })
+  @Transform(({ value }) => (value === '' || value == null ? undefined : Number(value)))
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  created_by?: number;
 }

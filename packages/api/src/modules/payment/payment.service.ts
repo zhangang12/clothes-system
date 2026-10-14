@@ -601,15 +601,27 @@ export class PaymentService {
 
   // 付款申请列表检索。入参原为 10 个散参，收敛为 DTO（加 reconcile_id 反查时顺手重构）；
   // DTO 键是 snake_case（对齐前端 query），这里解构改回驼峰仅为行内可读，条件语义不变。
+  /** #167 申请人下拉：提过付款申请的人（去重，带姓名），按姓名排；没姓名的用账号 */
+  async listApplicants(): Promise<Array<{ id: number; name: string }>> {
+    const rows: any[] = (await this.dataSource.query(
+      `SELECT DISTINCT p.created_by AS id, COALESCE(NULLIF(u.real_name, ''), u.username) AS name
+         FROM payment_request p LEFT JOIN sys_user u ON u.id = p.created_by
+        WHERE p.deleted = 0 AND p.created_by IS NOT NULL`)) ?? [];
+    return rows
+      .map((r) => ({ id: Number(r.id), name: String(r.name ?? `#${r.id}`) }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+  }
+
   async findPaymentRequests(query: QueryPaymentRequestDto = {}) {
     const {
       factory_id: factoryId, approval_status: approvalStatus, reconcile_id: reconcileId,
       start_date: startDate, end_date: endDate, due_start: dueStart, due_end: dueEnd,
-      paid_start: paidStart, paid_end: paidEnd,
+      paid_start: paidStart, paid_end: paidEnd, created_by: createdBy,
     } = query;
     let { page = 1, size = 20 } = query;
     const where: any = { deleted: 0 };
     if (factoryId) where.factory_id = factoryId;
+    if (createdBy) where.created_by = createdBy; // #167 按申请人筛
     if (approvalStatus) where.approval_status = approvalStatus;
     // 对账→付款申请反查（关联单据 chip）。#135 合并申请（单头不挂、明细行挂）也要查得到
     let mergedIds: number[] = [];
