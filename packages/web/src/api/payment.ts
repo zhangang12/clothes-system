@@ -13,6 +13,9 @@ export const prepaymentApi = {
   // #145：给已登记的预付款挂/换对账单附件（传空串清除）
   attachStatement: (id: number, statementUrl: string) =>
     http.patch<unknown, any>(`/payments/prepayments/${id}/statement`, { statement_url: statementUrl }),
+  // #170：给已登记的预付款挂/换发票（发票号 + 附件；传空串清除）
+  attachInvoice: (id: number, dto: { invoice_no: string; invoice_url: string }) =>
+    http.patch<unknown, any>(`/payments/prepayments/${id}/invoice`, dto),
 };
 
 export const paymentRequestApi = {

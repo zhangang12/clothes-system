@@ -1166,6 +1166,40 @@ describe('PaymentService', () => {
     await expect(service.attachPrepayStatement(404, '/uploads/x.xlsx')).rejects.toThrow(NotFoundException);
   });
 
+  // UT-PAY-PRE-INV-01～03（2026-10-19 #170 qiao：「预付款上传发票在哪边上传」，老板拍板 A）
+  it('UT-PAY-PRE-INV-01 createPrepayment 带上发票号与发票附件（去首尾空格）；空串落 null', async () => {
+    mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
+    const withInv: any = await service.createPrepayment({ factory_id: 5, amount: 100, pay_date: '2026-10-19', invoice_no: ' 26322000000123 ', invoice_url: ' /uploads/i1.pdf,/uploads/i2.jpg ' } as any, 1);
+    expect(withInv).toMatchObject({ invoice_no: '26322000000123', invoice_url: '/uploads/i1.pdf,/uploads/i2.jpg', amount: 100, balance: 100 });
+    const none: any = await service.createPrepayment({ factory_id: 5, amount: 100, pay_date: '2026-10-19', invoice_no: '', invoice_url: '  ' } as any, 1);
+    expect(none.invoice_no).toBeNull();
+    expect(none.invoice_url).toBeNull();
+  });
+
+  it('UT-PAY-PRE-INV-02 attachPrepayInvoice 只写发票两列，金额/余额/水单/对账单不动；不传不改、空串清除', async () => {
+    const row = { id: 9, amount: 100, used_amount: 30, balance: 70, slip_url: '/uploads/slip.jpg', statement_url: '/uploads/dz.xlsx', invoice_no: null, invoice_url: null };
+    mockPrepayRepo.findOne.mockResolvedValueOnce({ ...row });
+    mockPrepayRepo.save.mockImplementationOnce(async (v: any) => v);
+    const saved: any = await service.attachPrepayInvoice(9, { invoice_no: ' 26322000000123 ', invoice_url: '/uploads/i1.pdf' });
+    expect(saved).toEqual({ ...row, invoice_no: '26322000000123', invoice_url: '/uploads/i1.pdf' });
+    // 只换附件、不传发票号：发票号保持
+    mockPrepayRepo.findOne.mockResolvedValueOnce({ ...saved });
+    mockPrepayRepo.save.mockImplementationOnce(async (v: any) => v);
+    const onlyFile: any = await service.attachPrepayInvoice(9, { invoice_url: '/uploads/i2.pdf' });
+    expect(onlyFile).toMatchObject({ invoice_no: '26322000000123', invoice_url: '/uploads/i2.pdf' });
+    // 空串清除
+    mockPrepayRepo.findOne.mockResolvedValueOnce({ ...onlyFile });
+    mockPrepayRepo.save.mockImplementationOnce(async (v: any) => v);
+    const cleared: any = await service.attachPrepayInvoice(9, { invoice_no: '', invoice_url: ' ' });
+    expect(cleared.invoice_no).toBeNull();
+    expect(cleared.invoice_url).toBeNull();
+  });
+
+  it('UT-PAY-PRE-INV-03 attachPrepayInvoice 预付款不存在 → 404', async () => {
+    mockPrepayRepo.findOne.mockResolvedValueOnce(null);
+    await expect(service.attachPrepayInvoice(404, { invoice_no: 'X' })).rejects.toThrow(NotFoundException);
+  });
+
   // UT-PAY-SLIP-01～05：#130 起业务/船务可传水单；2026-10-12 #166 老板拍板「乙」——已批准的单传水单即按未付余额付清
   const slipSetup = (pr: any) => {
     mockManager.findOne.mockResolvedValue(pr);

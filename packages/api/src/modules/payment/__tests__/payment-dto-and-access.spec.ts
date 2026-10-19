@@ -8,6 +8,8 @@ import { MenuGuard, MENU_ACCESS_KEY } from '../../../common/guards/menu.guard';
 import { AddPaymentRecordDto } from '../dto/add-payment-record.dto';
 import { UpdatePaymentRequestDto } from '../dto/update-payment-request.dto';
 import { AttachPrepayStatementDto } from '../dto/attach-prepay-statement.dto';
+import { AttachPrepayInvoiceDto } from '../dto/attach-prepay-invoice.dto';
+import { CreatePrepaymentDto } from '../dto/create-prepayment.dto';
 
 /**
  * 2026-09-20 审查（B006/B057/B011/B127/B136/B079）：
@@ -106,6 +108,22 @@ describe('AttachPrepayStatementDto（预付款挂对账单附件）', () => {
     expect((await errorsOf(AttachPrepayStatementDto, { statement_url: 'x'.repeat(1001) })).fields).toContain('statement_url');
     expect((await errorsOf(AttachPrepayStatementDto, { statement_url: '' })).fields).toEqual([]);
     expect((await errorsOf(AttachPrepayStatementDto, { statement_url: '/u/a.pdf,/u/b.pdf' })).fields).toEqual([]);
+  });
+});
+
+describe('#170 预付款发票 DTO', () => {
+  it('挂发票：发票号超 100、附件超 1000 → 校验失败；空串（清除）与正常值通过；不认识的字段拒收', async () => {
+    expect((await errorsOf(AttachPrepayInvoiceDto, { invoice_no: 'x'.repeat(101) })).fields).toContain('invoice_no');
+    expect((await errorsOf(AttachPrepayInvoiceDto, { invoice_url: 'x'.repeat(1001) })).fields).toContain('invoice_url');
+    expect((await errorsOf(AttachPrepayInvoiceDto, { invoice_no: '', invoice_url: '' })).fields).toEqual([]);
+    expect((await errorsOf(AttachPrepayInvoiceDto, { invoice_no: '26322000000123', invoice_url: '/u/a.pdf,/u/b.jpg' })).fields).toEqual([]);
+    expect((await errorsOf(AttachPrepayInvoiceDto, { amount: 1 })).fields).toContain('amount');
+  });
+
+  it('登记预付时可带发票号与附件（白名单放行），超宽同样拦下', async () => {
+    const base = { factory_id: 5, amount: 100, pay_date: '2026-10-19' };
+    expect((await errorsOf(CreatePrepaymentDto, { ...base, invoice_no: 'N1', invoice_url: '/u/a.pdf' })).fields).toEqual([]);
+    expect((await errorsOf(CreatePrepaymentDto, { ...base, invoice_no: 'x'.repeat(101) })).fields).toContain('invoice_no');
   });
 });
 

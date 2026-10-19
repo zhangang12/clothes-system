@@ -92,15 +92,27 @@
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
+          <!-- #170 qiao「预付款上传发票在哪边上传」：发票号 + 附件（可多份） -->
+          <el-table-column label="发票" width="150">
+            <template #default="{ row }">
+              <template v-if="row.invoice_no || filesOf(row.invoice_url).length">
+                <div v-if="row.invoice_no" class="prepay-inv-no" :title="row.invoice_no">{{ row.invoice_no }}</div>
+                <el-link v-for="(u, i) in filesOf(row.invoice_url)" :key="u" type="primary" style="margin-right:6px"
+                  @click="preview?.open(u, '预付款发票')">{{ filesOf(row.invoice_url).length > 1 ? `第${i + 1}份` : '查看' }}</el-link>
+              </template>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="remark" label="备注" />
           <el-table-column label="创建时间" width="150">
             <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right">
+          <el-table-column label="操作" width="190" fixed="right">
             <template #default="{ row }">
               <el-button link size="small" @click="exportPrepayRow(row)">导出Excel</el-button>
               <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepaySlip(row)">{{ row.slip_url ? '换水单' : '传水单' }}</el-button>
               <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepayStatement(row)">{{ row.statement_url ? '换对账单' : '传对账单' }}</el-button>
+              <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepayInvoice(row)">{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -397,6 +409,13 @@
         <el-form-item label="对账单">
           <FileUpload v-model="prepayForm.statement_url" :limit="5" multiple accept="image/*,.pdf,.xlsx,.xls,.csv" list-type="text" sensitive tip="供应商对账单，图片 / PDF / Excel 都可以，最多 5 份；也可登记后在列表里补传" />
         </el-form-item>
+        <!-- #170：发票（选填；多半是付完款才来票，也可登记后在列表里「传发票」） -->
+        <el-form-item label="发票号">
+          <el-input v-model="prepayForm.invoice_no" maxlength="100" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="发票附件">
+          <FileUpload v-model="prepayForm.invoice_url" :limit="5" multiple accept="image/*,.pdf" list-type="text" sensitive tip="发票照片或 PDF，最多 5 份；也可登记后在列表里补传" />
+        </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="prepayForm.remark" type="textarea" :rows="2" />
         </el-form-item>
@@ -421,6 +440,26 @@
       <template #footer>
         <el-button @click="prepayStatementVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="doAttachPrepayStatement">保存对账单</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 预付款挂/换发票（#170）：只写发票号与附件，不动金额与余额 -->
+    <el-dialog v-model="prepayInvoiceVisible" title="预付款发票" width="480px" destroy-on-close>
+      <el-descriptions :column="2" border size="small" style="margin-bottom:12px">
+        <el-descriptions-item label="工厂">{{ prepayInvoiceTarget?.factory_name || ('工厂#' + prepayInvoiceTarget?.factory_id) }}</el-descriptions-item>
+        <el-descriptions-item label="预付金额">{{ prepayInvoiceTarget ? (+prepayInvoiceTarget.amount).toFixed(2) : '—' }}</el-descriptions-item>
+      </el-descriptions>
+      <el-form label-width="90px">
+        <el-form-item label="发票号">
+          <el-input v-model="prepayInvoiceForm.invoice_no" maxlength="100" placeholder="选填" />
+        </el-form-item>
+        <el-form-item label="发票附件">
+          <FileUpload v-model="prepayInvoiceForm.invoice_url" :limit="5" multiple accept="image/*,.pdf" list-type="text" sensitive tip="发票照片或 PDF，最多 5 份；发票号和附件都清空后保存即清除" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="prepayInvoiceVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="doAttachPrepayInvoice">保存发票</el-button>
       </template>
     </el-dialog>
 
@@ -987,6 +1026,8 @@ const prepayForm = reactive({
   remark: '',
   slip_url: '', // #134
   statement_url: '', // #145 对账单附件（可多份）
+  invoice_no: '', // #170 发票
+  invoice_url: '',
 });
 const prepayRules: FormRules = {
   factory_id: [{ required: true, message: '请选择工厂', trigger: 'change' }],
@@ -1001,7 +1042,7 @@ function onPrepayPickContracts(rows: any[]) {
 }
 function openCreatePrepay() { createPrepayVisible.value = true; }
 function resetPrepayForm() {
-  Object.assign(prepayForm, { factory_id: undefined, contract_ids: [], amount: undefined, pay_date: '', style_no: '', remark: '', slip_url: '', statement_url: '' });
+  Object.assign(prepayForm, { factory_id: undefined, contract_ids: [], amount: undefined, pay_date: '', style_no: '', remark: '', slip_url: '', statement_url: '', invoice_no: '', invoice_url: '' });
   prepayPickedTotal.value = 0;
 }
 // #134：给已登记的预付款挂/换水单
@@ -1027,6 +1068,26 @@ async function doAttachPrepayStatement() {
     prepayStatementVisible.value = false;
     loadPrepay();
   } catch (e: any) { errToast(e?.response?.data?.msg ?? '保存对账单失败'); }
+  finally { saving.value = false; }
+}
+// #170：给已登记的预付款挂/换发票（发票号 + 附件）
+const prepayInvoiceVisible = ref(false);
+const prepayInvoiceTarget = ref<any>(null);
+const prepayInvoiceForm = reactive({ invoice_no: '', invoice_url: '' });
+function openPrepayInvoice(row: any) {
+  prepayInvoiceTarget.value = row;
+  Object.assign(prepayInvoiceForm, { invoice_no: row.invoice_no ?? '', invoice_url: row.invoice_url ?? '' });
+  prepayInvoiceVisible.value = true;
+}
+async function doAttachPrepayInvoice() {
+  const dto = { invoice_no: prepayInvoiceForm.invoice_no.trim(), invoice_url: prepayInvoiceForm.invoice_url };
+  saving.value = true;
+  try {
+    await prepaymentApi.attachInvoice(prepayInvoiceTarget.value.id, dto);
+    ElMessage.success(dto.invoice_no || dto.invoice_url ? '发票已保存' : '已清除发票');
+    prepayInvoiceVisible.value = false;
+    loadPrepay();
+  } catch (e: any) { errToast(e?.response?.data?.msg ?? '保存发票失败'); }
   finally { saving.value = false; }
 }
 async function doAttachPrepaySlip() {
@@ -1779,6 +1840,7 @@ function clearReconcileFilter() {
 .prepay-offset-hint { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; padding: 6px 10px; border-radius: 4px; background: var(--el-color-primary-light-9); font-size: 13px; }
 .prepay-offset-hint b { font-variant-numeric: tabular-nums; }
 .small-tip { margin-top: 8px; font-size: 12px; color: var(--el-text-color-secondary); }
+.prepay-inv-no { font-size: 12px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .small-tip.warn-tip { margin-top: 4px; line-height: 1.4; color: var(--el-color-danger); }
 .text-danger { color: #f56c6c; }
 .pagination { margin-top: 16px; display: flex; justify-content: flex-end; }

@@ -22,6 +22,7 @@ vi.mock('vue-router', () => ({
 const mockPrepayList = vi.fn();
 const mockPrepayGetBalance = vi.fn();
 const mockPrepayCreate = vi.fn();
+const mockPrepayAttachInvoice = vi.fn(); // 2026-10-19 #170
 
 const mockPRList = vi.fn();
 const mockPRCreate = vi.fn();
@@ -55,6 +56,7 @@ vi.mock('@/api/payment', () => ({
     create: (...a: any[]) => mockPrepayCreate(...a),
     attachSlip: vi.fn(),
     attachStatement: vi.fn(),
+    attachInvoice: (...a: any[]) => mockPrepayAttachInvoice(...a),
   },
   paymentRequestApi: {
     list: (...a: any[]) => mockPRList(...a),
@@ -1394,5 +1396,77 @@ describe('付款申请「冲抵预付款」栏：没余额不显示', () => {
     w.vm.$.setupState.prForm.prepay_offset = 0;
     await flushPromises();
     expect(hasOffsetField(w)).toBe(false);
+  });
+});
+
+// ── 2026-10-19 #170 qiao「预付款上传发票在哪边上传」（老板拍板 A）──
+describe('#170 预付款发票', () => {
+  const prepayRow = (o: any = {}) => ({ id: 41, factory_id: 5, factory_name: '于爱军', amount: '5000.00', balance: '5000.00', used_amount: '0.00', ...o });
+  beforeEach(() => {
+    mockPRList.mockReset().mockResolvedValue({ data: [], total: 0 });
+    mockPrepayGetBalance.mockResolvedValue(0);
+    mockPrepayCreate.mockReset().mockResolvedValue({});
+    mockPrepayAttachInvoice.mockReset().mockResolvedValue({});
+    ElMessageMock.success.mockClear();
+    localStorage.clear();
+  });
+  const btn = (w: any, text: string) => w.findAll('button').filter((b: any) => b.text() === text);
+
+  it('列表：有发票的显示发票号与附件（多份逐份点开），没有的显示 —；按钮分「传发票 / 换发票」', async () => {
+    mockPrepayList.mockResolvedValue({ data: [
+      prepayRow({ id: 41, invoice_no: '26322000000123', invoice_url: '/u/i1.pdf,/u/i2.jpg' }),
+      prepayRow({ id: 42 }),
+    ], total: 2 });
+    const w = mountView(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.text()).toContain('26322000000123'));
+    expect(w.text()).toContain('第1份');
+    expect(w.text()).toContain('第2份');
+    expect(btn(w, '换发票')).toHaveLength(1);
+    expect(btn(w, '传发票')).toHaveLength(1);
+  });
+
+  it('补传：弹窗带出原值；保存提交发票号（去空格）与附件，刷新列表；两项都清空即清除', async () => {
+    mockPrepayList.mockResolvedValue({ data: [prepayRow({ invoice_no: 'OLD-1', invoice_url: '/u/old.pdf' })], total: 1 });
+    const w = mountView(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(btn(w, '换发票')).toHaveLength(1));
+    await btn(w, '换发票')[0].trigger('click');
+    const st = (w.vm as any).$.setupState;
+    expect(st.prepayInvoiceVisible).toBe(true);
+    expect({ ...st.prepayInvoiceForm }).toEqual({ invoice_no: 'OLD-1', invoice_url: '/u/old.pdf' });
+    st.prepayInvoiceForm.invoice_no = ' 26322000000123 ';
+    st.prepayInvoiceForm.invoice_url = '/u/i1.pdf,/u/i2.jpg';
+    const listCalls = mockPrepayList.mock.calls.length;
+    await st.doAttachPrepayInvoice();
+    expect(mockPrepayAttachInvoice).toHaveBeenCalledWith(41, { invoice_no: '26322000000123', invoice_url: '/u/i1.pdf,/u/i2.jpg' });
+    expect(ElMessageMock.success).toHaveBeenLastCalledWith('发票已保存');
+    expect(st.prepayInvoiceVisible).toBe(false);
+    expect(mockPrepayList.mock.calls.length).toBeGreaterThan(listCalls);
+    st.openPrepayInvoice(prepayRow({ invoice_no: 'OLD-1', invoice_url: '/u/old.pdf' }));
+    st.prepayInvoiceForm.invoice_no = '';
+    st.prepayInvoiceForm.invoice_url = '';
+    await st.doAttachPrepayInvoice();
+    expect(mockPrepayAttachInvoice).toHaveBeenLastCalledWith(41, { invoice_no: '', invoice_url: '' });
+    expect(ElMessageMock.success).toHaveBeenLastCalledWith('已清除发票');
+  });
+
+  it('登记预付时可直接带发票号与附件；关掉弹窗后清空，下次新建不残留', async () => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    const w = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    const vm = w.vm as any;
+    vm.openCreatePrepay();
+    Object.assign(vm.prepayForm, { factory_id: 5, amount: 5000, pay_date: '2026-10-19', invoice_no: '26322000000123', invoice_url: '/u/i1.pdf' });
+    await vm.doCreatePrepay();
+    expect(mockPrepayCreate).toHaveBeenCalledWith(expect.objectContaining({ invoice_no: '26322000000123', invoice_url: '/u/i1.pdf' }));
+    vm.resetPrepayForm();
+    expect(vm.prepayForm.invoice_no).toBe('');
+    expect(vm.prepayForm.invoice_url).toBe('');
+  });
+
+  it('没有传附件权限的角色看不到「传发票」', async () => {
+    mockPrepayList.mockResolvedValue({ data: [prepayRow()], total: 1 });
+    const w = mountView(UserRole.PATTERNMAKER);
+    await flushPromises();
+    expect(btn(w, '传发票')).toHaveLength(0);
   });
 });

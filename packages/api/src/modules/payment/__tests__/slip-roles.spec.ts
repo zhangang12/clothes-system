@@ -19,6 +19,7 @@ describe('#130 水单/收汇权限矩阵', () => {
       [PaymentController, 'attachInvoice'], // #155/#163：待审批/已批准/已付款补传发票，与挂水单同一范围
       [PaymentController, 'attachPrepaySlip'],
       [PaymentController, 'attachPrepayStatement'],
+      [PaymentController, 'attachPrepayInvoice'], // #170 预付款发票
       [SettlementController, 'addReceipt'],
       [ExportInvoiceController, 'addReceipt'],
     ] as const) {

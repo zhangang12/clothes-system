@@ -76,6 +76,8 @@ export class PaymentService {
         style_no: dto.style_no ?? null,
         slip_url: dto.slip_url?.trim() || null, // #134：'' 也落 null，别存空串
         statement_url: dto.statement_url?.trim() || null, // #145 对账单附件（可多份）
+        invoice_no: dto.invoice_no?.trim() || null, // #170 发票
+        invoice_url: dto.invoice_url?.trim() || null,
         remark: dto.remark ?? null,
         created_by: createdBy,
       }));
@@ -105,6 +107,18 @@ export class PaymentService {
     const p = await this.prepayRepo.findOne({ where: { id } });
     if (!p) throw new NotFoundException(`预付款 #${id} 不存在`);
     p.statement_url = String(statementUrl ?? '').trim() || (null as any);
+    return this.prepayRepo.save(p);
+  }
+
+  /**
+   * 给已登记的预付款挂/换发票（2026-10-19 #170 qiao）。只写发票号与发票附件两列，金额/余额/日期不动；
+   * 不传=不改，传空串=清除。不做发票号查重（预付的票常与后续对账单上的是同一张）
+   */
+  async attachPrepayInvoice(id: number, dto: { invoice_no?: string; invoice_url?: string }): Promise<Prepayment> {
+    const p = await this.prepayRepo.findOne({ where: { id } });
+    if (!p) throw new NotFoundException(`预付款 #${id} 不存在`);
+    if (dto.invoice_no !== undefined) p.invoice_no = String(dto.invoice_no ?? '').trim() || (null as any);
+    if (dto.invoice_url !== undefined) p.invoice_url = String(dto.invoice_url ?? '').trim() || (null as any);
     return this.prepayRepo.save(p);
   }
 

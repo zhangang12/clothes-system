@@ -897,6 +897,8 @@ CREATE TABLE IF NOT EXISTS `prepayment` (
   `style_no`  VARCHAR(60) DEFAULT NULL COMMENT '相关款号(预付登记归集,P3#40)',
   `slip_url`  VARCHAR(500) DEFAULT NULL COMMENT '银行水单(2026-09-11 #134 预付也是真实付款,要留凭证)',
   `statement_url` VARCHAR(1000) DEFAULT NULL COMMENT '对账单附件(2026-09-20 #145 供应商对账单,图片/PDF/Excel,逗号分隔多份)',
+  `invoice_no`    VARCHAR(100)  DEFAULT NULL COMMENT '发票号(2026-10-19 #170 预付款的发票,只存凭证不查重)',
+  `invoice_url`   VARCHAR(1000) DEFAULT NULL COMMENT '发票附件(2026-10-19 #170 图片/PDF,逗号分隔多份)',
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -2317,6 +2319,10 @@ CALL _i9_add_col('prepayment','slip_url',"VARCHAR(500) DEFAULT NULL COMMENT '银
 CALL _i9_sync_col('prepayment','slip_url',"VARCHAR(500)","VARCHAR(500) DEFAULT NULL COMMENT '银行水单(2026-09-11 #134 预付也是真实付款,要留凭证)'");
 CALL _i9_add_col('prepayment','statement_url',"VARCHAR(1000) DEFAULT NULL COMMENT '对账单附件(2026-09-20 #145 供应商对账单,图片/PDF/Excel,逗号分隔多份)'");
 CALL _i9_sync_col('prepayment','statement_url',"VARCHAR(1000)","VARCHAR(1000) DEFAULT NULL COMMENT '对账单附件(2026-09-20 #145 供应商对账单,图片/PDF/Excel,逗号分隔多份)'");
+CALL _i9_add_col('prepayment','invoice_no',"VARCHAR(100)  DEFAULT NULL COMMENT '发票号(2026-10-19 #170 预付款的发票,只存凭证不查重)'");
+CALL _i9_sync_col('prepayment','invoice_no',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL COMMENT '发票号(2026-10-19 #170 预付款的发票,只存凭证不查重)'");
+CALL _i9_add_col('prepayment','invoice_url',"VARCHAR(1000) DEFAULT NULL COMMENT '发票附件(2026-10-19 #170 图片/PDF,逗号分隔多份)'");
+CALL _i9_sync_col('prepayment','invoice_url',"VARCHAR(1000)","VARCHAR(1000) DEFAULT NULL COMMENT '发票附件(2026-10-19 #170 图片/PDF,逗号分隔多份)'");
 CALL _i9_add_col('prepayment','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_sync_col('prepayment','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_add_col('prepayment','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");

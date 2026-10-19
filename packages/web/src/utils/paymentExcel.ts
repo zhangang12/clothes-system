@@ -135,6 +135,8 @@ export function exportPrepaymentExcel(detail: any): void {
     ['制单日期', d10(detail.created_at)],
     ['银行水单', detail.slip_url ? '已上传' : '未上传'], // #134
     ['对账单', detail.statement_url ? `已上传 ${String(detail.statement_url).split(',').filter(Boolean).length} 份` : '未上传'], // #145
+    ['发票号', detail.invoice_no], // #170
+    ['发票', detail.invoice_url ? `已上传 ${String(detail.invoice_url).split(',').filter(Boolean).length} 份` : '未上传'],
     ['备注', detail.remark],
   ];
 

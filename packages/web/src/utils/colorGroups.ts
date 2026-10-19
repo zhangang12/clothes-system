@@ -20,9 +20,9 @@ export function splitColorGroups(colors: unknown): string[] {
     .filter(Boolean);
 }
 
-/** 一批材料里最多有几个色组（决定要摊开成几列） */
-export function maxColorGroups(materials: any[]): number {
-  return (materials ?? []).reduce((n, m) => Math.max(n, splitColorGroups(m?.colors).length), 0);
+/** 一批材料里最多有几个色组（决定要摊开成几列）。样衣材料的字段是 colors，报价明细是 color（#168） */
+export function maxColorGroups(materials: any[], key: 'colors' | 'color' = 'colors'): number {
+  return (materials ?? []).reduce((n, m) => Math.max(n, splitColorGroups(m?.[key]).length), 0);
 }
 
 /** 第 i 个色组的列名：颜色一 / 颜色二 …；超过十个退回数字 */

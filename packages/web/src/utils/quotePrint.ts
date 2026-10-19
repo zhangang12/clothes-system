@@ -4,6 +4,7 @@
 // 抬头默认公司名（当未传入本司主体时兜底）
 import { withPrintToolbar } from './printToolbar';
 import { currencySymbol } from './currency';
+import { splitColorGroups, maxColorGroups, colorGroupLabel } from './colorGroups';
 
 const DEFAULT_COMPANY = 'DATEX 服装智造';
 
@@ -79,6 +80,14 @@ function fxTotalLine(detail: any): string {
 function buildQuoteBody(detail: any, companyName: string, opts: QuotePrintOpts = {}): string {
   const items: any[] = detail.items ?? [];
   const fees: any[] = detail.fees ?? [];
+  // #168：颜色按色组摊成「颜色一/颜色二…」，与样衣工艺单同口径；只有一个色组时仍是一列「颜色」、原样输出
+  const ng = maxColorGroups(items, 'color');
+  const colorHead = ng > 1 ? Array.from({ length: ng }, (_, i) => colorGroupLabel(i)) : ['颜色'];
+  const colorTds = (it: any): string => {
+    const g = splitColorGroups(it.color);
+    const cells = ng > 1 ? Array.from({ length: ng }, (_, i) => g[i] ?? '') : [it.color];
+    return cells.map((c) => `<td class="c">${esc(c)}</td>`).join('');
+  };
 
   const itemRows = items.map((it, i) => `
     <tr>
@@ -86,12 +95,12 @@ function buildQuoteBody(detail: any, companyName: string, opts: QuotePrintOpts =
       <td>${esc(it.part)}</td>
       <td>${esc(it.item_name)}</td>
       <td class="c">${esc(it.width)}</td>
-      <td class="c">${esc(it.color)}</td>
+      ${colorTds(it)}
       <td class="c">${esc(it.unit)}</td>
       <td class="r">${n4(it.quote_usage)}</td>
       <td class="r">${n4(it.rmb_price)}</td>
       <td class="r">${n2(it.loss_amount)}</td>
-    </tr>`).join('') || `<tr><td class="c" colspan="9">（无报价明细）</td></tr>`;
+    </tr>`).join('') || `<tr><td class="c" colspan="${8 + colorHead.length}">（无报价明细）</td></tr>`;
 
   const feeRows = fees.map((f, i) => `
     <tr>
@@ -127,7 +136,7 @@ function buildQuoteBody(detail: any, companyName: string, opts: QuotePrintOpts =
   <table>
     <thead><tr>
       <th style="width:36px">#</th><th>部位</th><th>品名</th><th style="width:56px">门幅</th>
-      <th style="width:56px">颜色</th><th style="width:44px">单位</th><th style="width:70px">报价耗用</th>
+      ${colorHead.map((h) => `<th style="width:56px">${h}</th>`).join('')}<th style="width:44px">单位</th><th style="width:70px">报价耗用</th>
       <th style="width:74px">单价</th><th style="width:84px">含损金额</th>
     </tr></thead>
     <tbody>${itemRows}</tbody>

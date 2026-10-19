@@ -192,7 +192,8 @@
             </el-table-column>
             <el-table-column label="部位" width="90"><template #default="{ row }"><el-input v-model="row.part" size="small" /></template></el-table-column>
             <el-table-column label="门幅" width="80"><template #default="{ row }"><el-input v-model="row.width" size="small" /></template></el-table-column>
-            <el-table-column label="颜色" width="80"><template #default="{ row }"><el-input v-model="row.color" size="small" /></template></el-table-column>
+            <!-- #168 YSM：跟样衣一样按色组一组一格（库里仍是逗号串，从样衣导入/粘贴/保存都不变） -->
+            <el-table-column label="颜色（色组）" min-width="180"><template #default="{ row }"><ColorGroupsInput v-model="row.color" :disabled="contentDisabled" /></template></el-table-column>
             <el-table-column label="供应商" min-width="120"><template #default="{ row }"><el-input v-model="row.supplier" size="small" /></template></el-table-column>
             <el-table-column label="单位" width="92">
               <template #default="{ row }">
@@ -287,6 +288,7 @@ import { pasteRowsFromClipboard } from '@/utils/pasteRows';
 import { parseSheetFile, guessMapping, rowsToMaterials, QUOTE_ITEM_FIELDS } from '@/utils/sheetImport';
 import { CLIPBOARD_CANCELLED } from '@/utils/clipboard';
 import { useFormDraft } from '@/utils/formDraft';
+import ColorGroupsInput from '@/components/ColorGroupsInput.vue';
 import { printQuote } from '@/utils/quotePrint';
 import { exportQuoteExcel } from '@/utils/quoteExcel';
 import FileUpload from '@/components/FileUpload.vue';

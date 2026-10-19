@@ -36,4 +36,8 @@ export class CreatePrepaymentDto {
 
   // 对账单附件（#145）：图片/PDF/Excel，多份逗号分隔
   @IsOptional() @IsString() @MaxLength(1000) statement_url?: string;
+
+  // 发票（#170）：发票号 + 附件（图片/PDF，多份逗号分隔），也可登记后补传
+  @IsOptional() @IsString() @MaxLength(100) invoice_no?: string;
+  @IsOptional() @IsString() @MaxLength(1000) invoice_url?: string;
 }

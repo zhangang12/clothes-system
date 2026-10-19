@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus from 'element-plus';
 import QuoteEditView from '../QuoteEditView.vue';
@@ -332,5 +332,52 @@ describe('QuoteEditView · PDF 资料（#161/#162）', () => {
     expect(attrs['list-type'] ?? attrs.listType).toBe('text');
     expect(attrs.multiple === '' || attrs.multiple === 'true' || attrs.multiple === true).toBe(true);
     expect(String(attrs.tip)).toContain('只存档');
+  });
+});
+
+// #168 YSM「样衣明细中有颜色分组，现在报价从样衣带入后颜色不分组」（老板 10-19 拍板 A）
+describe('QuoteEditView 报价明细颜色按色组分格（#168）', () => {
+  beforeEach(() => {
+    mockCustomerList.mockResolvedValue({ data: [{ id: 1, customer_no: 'C-001', name: '在列客户' }] });
+    mockSampleList.mockResolvedValue({ data: [] });
+    mockCustomerGet.mockResolvedValue({ data: { id: 1, customer_no: 'C-001', name: '在列客户', contacts: [] } });
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, buyer_id: null, sample_id: null, items: [
+      { item_name: '300春亚纺', part: '前后大身', width: '1.45', color: '深咖色，咖色', loss_rate: 3 },
+      { item_name: 'PU', part: '拉链盖齿', width: '1.45', color: '', loss_rate: 3 },
+    ] } });
+    localStorage.clear(); // 报价编辑页有本地草稿，别串到下一条
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.params = { id: '7' }; mockRoute.meta = {}; });
+
+  it('从样衣带进来的「深咖色，咖色」一组一格；改一格回写到行上，保存仍是一个逗号串、不多带字段', async () => {
+    const w = mountView();
+    const vm: any = w.vm;
+    await vi.waitFor(() => expect(vm.form.items.length).toBe(2));
+    await flushPromises();
+    expect(vm.contentDisabled).toBe(false);
+    const cells = w.findAllComponents({ name: 'ColorGroupsInput' });
+    expect(cells).toHaveLength(2);
+    const vals = (i: number) => cells[i].findAll('input').map((x) => (x.element as HTMLInputElement).value);
+    expect(vals(0)).toEqual(['深咖色', '咖色']);
+    expect(vals(1)).toEqual(['']);
+    await cells[0].findAll('input')[1].setValue('黑色');
+    expect(vm.form.items[0].color).toBe('深咖色，黑色');
+    const dto = vm.buildDto();
+    expect(dto.items[0].color).toBe('深咖色，黑色');
+    expect(Object.keys(dto.items[0]).sort()).toEqual(
+      ['color', 'itemName', 'lossRate', 'part', 'quoteUsage', 'remark', 'rmbPrice', 'sortOrder', 'supplier', 'unit', 'width']);
+  });
+
+  it('已报价锁定后色组格只读：不出「＋色组」和 ✕', async () => {
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, buyer_id: null, sample_id: null, status: 'QUOTED', items: [
+      { item_name: '300春亚纺', color: '深咖色，咖色', loss_rate: 3 },
+    ] } });
+    const w = mountView();
+    await vi.waitFor(() => expect((w.vm as any).form.items.length).toBe(1));
+    await flushPromises();
+    const cell = w.findComponent({ name: 'ColorGroupsInput' });
+    expect(cell.props('disabled')).toBe(true);
+    expect(cell.text()).not.toContain('＋色组');
+    expect(cell.findAll('.cg-x')).toHaveLength(0);
   });
 });

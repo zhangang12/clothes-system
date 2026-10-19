@@ -39,6 +39,14 @@ export class Prepayment {
   @Column({ length: 1000, nullable: true })
   statement_url: string;
 
+  // 发票（2026-10-19 #170 qiao：「预付款上传发票在哪边上传」）。只存凭证、不动金额，
+  // 也不进发票号查重：预付的票常和后面对账单上的是同一张，查重会把正常的对账拦住
+  @Column({ length: 100, nullable: true })
+  invoice_no: string;
+
+  @Column({ length: 1000, nullable: true })
+  invoice_url: string;
+
   @Column({ type: 'bigint' })
   created_by: number;
 

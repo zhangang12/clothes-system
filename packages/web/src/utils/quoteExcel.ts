@@ -6,6 +6,7 @@
 // 塞进 HTML 工作表的 .xls，Excel 打开时那张图根本不渲染（和合同导出同一个病，2026-08-06 一并修）。
 
 import { exportDocXlsx, d10, numOr, sum, imgCell, type Block } from './docExcel';
+import { splitColorGroups, maxColorGroups, colorGroupLabel } from './colorGroups';
 
 // 数值单元格（#115 同口径，理由见 contractExcel.ts）：耗用/单价 4 位、金额 2 位、数量 General
 const qty = (v: unknown) => numOr(v, 'General');
@@ -15,6 +16,13 @@ const money4 = (v: unknown) => numOr(v, '#,##0.0000');
 export async function exportQuoteExcel(detail: any): Promise<void> {
   const items: any[] = detail.items ?? [];
   const fees: any[] = detail.fees ?? [];
+  // #168：颜色按色组摊成「颜色一/颜色二…」，与样衣导出同口径；只有一个色组时仍是一列「颜色」、原样输出
+  const ng = maxColorGroups(items, 'color');
+  const colorHead = ng > 1 ? Array.from({ length: ng }, (_, i) => colorGroupLabel(i)) : ['颜色'];
+  const colorCells = (it: any): unknown[] => {
+    const g = splitColorGroups(it.color);
+    return ng > 1 ? Array.from({ length: ng }, (_, i) => g[i] ?? '') : [it.color];
+  };
 
   const blocks: Block[] = [
     {
@@ -43,12 +51,12 @@ export async function exportQuoteExcel(detail: any): Promise<void> {
     {
       kind: 'table',
       title: '报价明细',
-      head: ['#', '部位', '品名', '门幅', '颜色', '单位', '报价耗用', '单价', '含损金额'],
+      head: ['#', '部位', '品名', '门幅', ...colorHead, '单位', '报价耗用', '单价', '含损金额'],
       rows: items.map((it, i) => [
-        i + 1, it.part, it.item_name, it.width, it.color, it.unit,
+        i + 1, it.part, it.item_name, it.width, ...colorCells(it), it.unit,
         money4(it.quote_usage), money4(it.rmb_price), money2(it.loss_amount),
       ]),
-      foot: ['合计', '', '', '', '', '', '', '', money2(sum(items, (it) => it.loss_amount))],
+      foot: ['合计', '', '', '', ...colorHead.map(() => ''), '', '', '', money2(sum(items, (it) => it.loss_amount))],
       empty: '（无报价明细）',
     },
   ];

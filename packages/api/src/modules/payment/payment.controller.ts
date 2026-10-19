@@ -14,6 +14,7 @@ import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
 import { UpdatePaymentRequestDto } from './dto/update-payment-request.dto';
 import { AddPaymentRecordDto } from './dto/add-payment-record.dto';
 import { AttachPrepayStatementDto } from './dto/attach-prepay-statement.dto';
+import { AttachPrepayInvoiceDto } from './dto/attach-prepay-invoice.dto';
 import { AttachPrInvoiceDto } from './dto/attach-pr-invoice.dto';
 import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
 import { MarkPaidDto } from './dto/mark-paid.dto';
@@ -68,6 +69,14 @@ export class PaymentController {
   @ApiOperation({ summary: '给预付款挂/换对账单附件（不改金额与余额；传空串可清除）' })
   attachPrepayStatement(@Param('id', ParseIntPipe) id: number, @Body() dto: AttachPrepayStatementDto) {
     return this.service.attachPrepayStatement(id, dto.statement_url ?? '');
+  }
+
+  // #170：预付款挂/换发票（发票号 + 附件）。与挂水单、对账单同一批角色
+  @Patch('prepayments/:id/invoice')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  @ApiOperation({ summary: '给预付款挂/换发票（不改金额与余额；不传不改，传空串清除）' })
+  attachPrepayInvoice(@Param('id', ParseIntPipe) id: number, @Body() dto: AttachPrepayInvoiceDto) {
+    return this.service.attachPrepayInvoice(id, dto);
   }
 
   @Get('prepayments/balance')
