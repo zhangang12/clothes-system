@@ -1331,3 +1331,68 @@ describe('#167 付款申请按申请人筛', () => {
     expect(mockPRList).toHaveBeenCalled();
   });
 });
+
+// ── 10-15 yao：没有预付余额的工厂填了冲抵 680，提交 5 次都被后端以「超过可用余额 0.00」拒掉 ──
+describe('付款申请「冲抵预付款」栏：没余额不显示', () => {
+  beforeEach(() => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPRList.mockReset().mockResolvedValue({ data: [], total: 0 });
+    mockPRGetDetail.mockReset();
+    mockPrepayGetBalance.mockReset().mockImplementation(async (fid: number) => ({ data: fid === 6 ? 1000 : 0 }));
+    localStorage.clear();
+  });
+  const hasOffsetField = (w: any) => w.findAll('.el-form-item__label').some((l: any) => l.text() === '冲抵预付款');
+
+  it('新建：工厂没余额不出这一栏；有余额才出，填超了当场提示', async () => {
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    const vm = w.vm as any;
+    vm.openCreatePR();
+    vm.prForm.type = 'NO_CONTRACT';
+    vm.prForm.factory_id = 5;
+    await flushPromises();
+    expect(mockPrepayGetBalance).toHaveBeenLastCalledWith(5);
+    expect(hasOffsetField(w)).toBe(false);
+    vm.prForm.factory_id = 6;
+    await flushPromises();
+    expect(hasOffsetField(w)).toBe(true);
+    expect(w.text()).not.toContain('超过该工厂可用预付余额');
+    vm.prForm.prepay_offset = 1500;
+    await flushPromises();
+    expect(w.text()).toContain('超过该工厂可用预付余额 ¥1000.00，请改小');
+  });
+
+  it('改无合同草稿：先等明细再开弹窗，余额照样拉到（原来只盯工厂，弹窗没开就早退，余额一直是 0）', async () => {
+    mockPRGetDetail.mockResolvedValue({ data: { id: 31, lines: [{ expense_name: '翻箱擦霉斑', amount: '680.0000' }] } });
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    await w.vm.openEditPR(makePR({ id: 31, type: 'NO_CONTRACT', approval_status: 'DRAFT', factory_id: 6, amount: '680.00' }));
+    await flushPromises();
+    expect(mockPrepayGetBalance).toHaveBeenCalledWith(6);
+    expect(w.vm.$.setupState.prPrepayBalance).toBe(1000);
+    expect(hasOffsetField(w)).toBe(true);
+    expect(w.text()).toContain('该工厂存在可用预付款余额 ¥1000.00');
+  });
+
+  it('改草稿：接口里的工厂 ID 是字符串 "6"，带进表单要转成数字，工厂下拉才认得出（原来框里显示成 6）', async () => {
+    mockPRGetDetail.mockResolvedValue({ data: { id: 31, lines: [] } });
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    await w.vm.openEditPR(makePR({ id: 31, type: 'NO_CONTRACT', approval_status: 'DRAFT', factory_id: '6', amount: '500.00' }));
+    await flushPromises();
+    expect(w.vm.$.setupState.prForm.factory_id).toBe(6);
+  });
+
+  it('老草稿已填了冲抵、工厂却没余额：栏照常显示并提示，方便改回 0', async () => {
+    mockPRGetDetail.mockResolvedValue({ data: { id: 62, lines: [{ expense_name: '翻箱擦霉斑', amount: '680.0000' }] } });
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    await w.vm.openEditPR(makePR({ id: 62, type: 'NO_CONTRACT', approval_status: 'DRAFT', factory_id: 5, amount: '680.00', prepay_offset: '680.00' }));
+    await flushPromises();
+    expect(hasOffsetField(w)).toBe(true);
+    expect(w.text()).toContain('超过该工厂可用预付余额 ¥0.00，请改小');
+    w.vm.$.setupState.prForm.prepay_offset = 0;
+    await flushPromises();
+    expect(hasOffsetField(w)).toBe(false);
+  });
+});

@@ -247,6 +247,15 @@ describe('SampleEditView', () => {
     expect(remarkCol).toContain(':disabled="readonly || locked"');
   });
 
+  // #169 daisy（2026-10-16）：克重、门幅挪到品名后面，三列放一起
+  it('#169 材料明细列序：品名｜克重｜门幅 挨着，后面才是安排日期', () => {
+    const src = readFileSync(join(process.cwd(), 'src/views/sample/SampleEditView.vue'), 'utf8');
+    const matTable = src.slice(src.indexOf('<el-table :data="form.materials"'));
+    const labels = [...matTable.slice(0, matTable.indexOf('</el-table>')).matchAll(/<el-table-column[^>]*\slabel="([^"]+)"/g)].map((m) => m[1]);
+    expect(labels.slice(0, 4)).toEqual(['品名', '克重', '门幅', '安排日期']);
+    expect(labels.filter((l) => l === '克重' || l === '门幅')).toHaveLength(2); // 没留下重复列
+  });
+
   // B110：18 个状态流转按钮没有 loading/禁用，双击会发两次请求
   it('B110 状态流转进行中时再点一次不会发第二个请求', async () => {
     const vm: any = mountView().vm;

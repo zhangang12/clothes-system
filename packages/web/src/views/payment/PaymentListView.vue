@@ -538,8 +538,13 @@
             </div>
           </div>
         </el-form-item>
-        <el-form-item label="冲抵预付款">
+        <!-- 10-15 yao 给没有预付余额的工厂填了冲抵 680，连提 5 次都被后端以「超过可用余额 0.00」拒掉：
+             没余额就不给这一栏；老草稿里已填过冲抵的照常显示，方便改回 0 -->
+        <el-form-item v-if="prPrepayBalance > 0 || +prForm.prepay_offset > 0" label="冲抵预付款">
           <el-input-number v-model="prForm.prepay_offset" :min="0" :precision="2" style="width:100%" />
+          <div v-if="+prForm.prepay_offset > prPrepayBalance + 0.005" class="small-tip warn-tip">
+            超过该工厂可用预付余额 ¥{{ prPrepayBalance.toFixed(2) }}，请改小
+          </div>
         </el-form-item>
         <template v-if="prForm.type === 'NO_CONTRACT'">
           <el-form-item label="收款银行">
@@ -1595,7 +1600,8 @@ async function openEditPR(row: any) {
   editingPRId.value = row.id;
   Object.assign(prForm, {
     type: row.type ?? 'CONTRACT',
-    factory_id: row.factory_id ?? undefined,
+    // bigint 主键接口里是字符串 "5"，工厂下拉的选项值是数字（FactorySelect 统一转了），不转就对不上、框里显示成工厂 ID
+    factory_id: row.factory_id != null ? Number(row.factory_id) : undefined,
     reconcile_id: row.reconcile_id ?? undefined,
     amount: +row.amount || undefined,
     prepay_offset: +row.prepay_offset || 0,
@@ -1640,7 +1646,8 @@ function resetPRForm() {
 // 选择工厂后自动提示是否存在可用预付款余额（付款申请设计稿：存在预付时提示冲抵）
 // 【请求序号】连续切两个工厂，第一个响应更慢会把第二个工厂的余额盖掉，「一键冲抵」填的就是别家的钱（B108）
 let balanceSeq = 0;
-watch(() => prForm.factory_id, async (fid) => {
+// 也盯弹窗开关：编辑无合同草稿时 openEditPR 先改工厂、等明细接口回来才开弹窗，只盯工厂会因弹窗未开早退、余额一直是 0
+watch([() => prForm.factory_id, createPRVisible], async ([fid]) => {
   const mine = ++balanceSeq;
   prPrepayBalance.value = 0;
   // getBalance 现在是 @Roles(ADMIN, FINANCE, BUSINESS)；版师等角色仍会被拦截器弹红字、
@@ -1772,6 +1779,7 @@ function clearReconcileFilter() {
 .prepay-offset-hint { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; padding: 6px 10px; border-radius: 4px; background: var(--el-color-primary-light-9); font-size: 13px; }
 .prepay-offset-hint b { font-variant-numeric: tabular-nums; }
 .small-tip { margin-top: 8px; font-size: 12px; color: var(--el-text-color-secondary); }
+.small-tip.warn-tip { margin-top: 4px; line-height: 1.4; color: var(--el-color-danger); }
 .text-danger { color: #f56c6c; }
 .pagination { margin-top: 16px; display: flex; justify-content: flex-end; }
 .slip-uploader { width: 100%; outline: none; }

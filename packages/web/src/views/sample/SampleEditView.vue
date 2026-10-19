@@ -129,8 +129,10 @@
           <el-table :data="form.materials" size="small" border v-keynav @selection-change="(v: any[]) => selMaterials = v">
             <el-table-column type="selection" width="38" />
             <el-table-column label="品名" min-width="130" fixed><template #default="{ row }"><el-input v-model="row.itemName" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="安排日期" width="130"><template #default="{ row }"><el-date-picker v-model="row.arrangeDate" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%" :disabled="bizDisabled" /></template></el-table-column>
+            <!-- #169 daisy（2026-10-16）：克重、门幅挪到品名后面，三列放一起 -->
+            <el-table-column label="克重" width="90"><template #default="{ row }"><el-input v-model="row.gramWeight" size="small" :disabled="bizDisabled" placeholder="如350gsm" /></template></el-table-column>
             <el-table-column label="门幅" width="90"><template #default="{ row }"><el-input v-model="row.width" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column label="安排日期" width="130"><template #default="{ row }"><el-date-picker v-model="row.arrangeDate" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%" :disabled="bizDisabled" /></template></el-table-column>
             <!-- 部位在前、颜色在后（2026-08-04 business_user 反馈要求对调这两列） -->
             <el-table-column label="部位" width="100"><template #default="{ row }"><el-input v-model="row.part" size="small" :disabled="bizDisabled" /></template></el-table-column>
             <el-table-column label="颜色（色组）" min-width="180">
@@ -154,7 +156,6 @@
             <!-- 拉齿：补齐拉链三件套，随报价/订单带到供应商合同（2026-08-08） -->
             <el-table-column label="拉齿" width="80"><template #default="{ row }"><el-input v-model="row.zipperTeeth" size="small" :disabled="bizDisabled" /></template></el-table-column>
             <el-table-column label="数量" width="90"><template #default="{ row }"><el-input v-model="row.qty" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="克重" width="90"><template #default="{ row }"><el-input v-model="row.gramWeight" size="small" :disabled="bizDisabled" placeholder="如350gsm" /></template></el-table-column>
             <el-table-column label="尺寸" width="110"><template #default="{ row }"><el-input v-model="row.size" size="small" :disabled="bizDisabled" /></template></el-table-column>
             <!-- 参考价格属敏感字段:版师视图隐藏(对外/版师脱敏) -->
             <el-table-column v-if="!patternmaker" label="参考价格" width="100"><template #default="{ row }"><el-input v-model="row.refPrice" size="small" :disabled="bizDisabled" /></template></el-table-column>
