@@ -12,6 +12,8 @@
       </div>
       <div class="ops">
         <el-button v-if="!readonly" type="primary" :icon="Check" :loading="saving" @click="save">保存</el-button>
+        <!-- #172（10-23 老板拍板 A）：已生成合同/生产中，只能改还没下合同的材料行 -->
+        <el-button v-if="matOpen" type="primary" :icon="Check" :loading="saving" @click="saveMaterials">保存用料</el-button>
         <!-- 新建时也要有（#116/#117：两个人都在新建页找不到导入，Grace 还以为"系统不稳定"——
              其实是旧条件要求先保存草稿按钮才出现，但没人知道要先保存） -->
         <el-button v-if="!readonly" :icon="Download" :loading="importing" @click="importDialog = true">从报价导入</el-button>
@@ -68,7 +70,8 @@
       title="单耗为预估——关联样衣未填实测耗用，用料核算基于预估值，请在实测后复核"
     />
 
-    <RuleHint><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;只有草稿状态可保存。</RuleHint>
+    <RuleHint><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;只有草稿状态可保存整单;<b>已生成合同后,还没下合同的材料行仍可改</b>(点「保存用料」),绿色「已订」的行锁定。</RuleHint>
+    <div class="form-stack">
     <el-form ref="formRef" :model="form" :rules="rules" label-width="104px" :disabled="readonly" class="form-body">
       <!-- 基础信息 -->
       <section-block title="▣ 基础信息" badge="15 字段">
@@ -184,6 +187,11 @@
         </el-row>
       </section-block>
 
+    </el-form>
+    <!-- 材料明细单独一个表单（#172）：已生成合同后抬头/矩阵仍锁，用料区要能放开。
+         区里的按钮、批量设置这些没写 disabled 的控件跟随所在表单，拆开后它们跟 matReadonly 走；
+         行内格子另按 rowLocked 逐格判（见 rowLocked 的注释） -->
+    <el-form :model="form" label-width="104px" :disabled="matReadonly" class="form-body">
       <!-- 材料明细 -->
       <section-block title="▣ 材料明细（从报价带入，品名可改）" badge="13 字段">
         <!-- #131 daisy：分批下合同的入口放在材料表正上方——勾选要先下的行、点生成。
@@ -195,7 +203,9 @@
           <el-button size="small" plain @click="onGenContract('material')">为未下单的材料生成</el-button>
           <span class="hint">勾选要先下的材料行再点生成；绿色「已订」的行会自动跳过；同一供应商分批下会得到多张合同</span>
         </div>
-        <div v-if="!readonly" class="subtable-ops">
+        <el-alert v-if="matOpen" type="info" :closable="false" show-icon class="mat-open-tip"
+          title="已生成合同：绿色「已订」的行锁定（要改请到对应合同里调整或走补料），其余行可以改供应商、数量、颜色等，也能加行、删行，改完点上方「保存用料」" />
+        <div v-if="!matReadonly" class="subtable-ops">
           <el-button size="small" :icon="Plus" @click="addMat">添加行</el-button>
           <el-button size="small" :icon="Minus" :disabled="!selMats.length" @click="delMats">删除</el-button>
           <!-- 批量设置（滑雪服/大货几十行同供应商同单位同损耗场景，对照样衣反馈举一反三） -->
@@ -228,7 +238,7 @@
                            size_specs 后端是按纯尺码「S」建表的，用 key 存会对不上、尺寸带不进合同 -->
                       <el-table-column v-if="hasSizeDim(row.splitMode)" label="尺寸" width="120">
                         <template #default="{ row: srow }">
-                          <el-input v-if="!readonly" v-model="row.sizeSpecs[srow.size]" size="small" :placeholder="row.width || '同门幅'" />
+                          <el-input v-if="!rowLocked(row)" v-model="row.sizeSpecs[srow.size]" size="small" :placeholder="row.width || '同门幅'" />
                           <span v-else>{{ row.sizeSpecs?.[srow.size] || row.width || '—' }}</span>
                         </template>
                       </el-table-column>
@@ -244,7 +254,7 @@
             <el-table-column label="品名" min-width="130" fixed>
               <template #default="{ row }">
                 <div class="mat-name">
-                  <el-input v-model="row.itemName" size="small" />
+                  <el-input v-model="row.itemName" :disabled="rowLocked(row)" size="small" />
                   <!-- 已生成合同的料标出来，未标 = 还没订（用户反馈 2026-08-03）；
                        底色之外再给标签，不单靠颜色传达信息 -->
                   <el-tooltip v-if="row.contracted" :content="`已生成合同：${(row.contracts || []).map((c: any) => c.contract_no).join('、') || '—'}`" placement="top">
@@ -253,8 +263,8 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="部位" width="90"><template #default="{ row }"><el-input v-model="row.part" size="small" /></template></el-table-column>
-            <el-table-column label="门幅/尺寸" width="100"><template #default="{ row }"><el-input v-model="row.width" size="small" /></template></el-table-column>
+            <el-table-column label="部位" width="90"><template #default="{ row }"><el-input v-model="row.part" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column label="门幅/尺寸" width="100"><template #default="{ row }"><el-input v-model="row.width" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
             <el-table-column label="颜色" width="120">
               <template #default="{ row }">
                 <!-- 按颜色/色码拆的行：颜色由矩阵决定，这格手填会误导（daisy 填的「咖色」≠矩阵的「浅棕18-1048」）-->
@@ -263,25 +273,25 @@
                   <el-tag size="small" effect="plain" type="success">自动分色</el-tag>
                 </el-tooltip>
                 <!-- 按色单行（#122）：一行一个颜色，只能从矩阵里选——手打的外号对不上矩阵，该色件数就是 0 -->
-                <el-select v-else-if="row.splitMode === 'PER_COLOR'" v-model="row.color" size="small" filterable placeholder="选矩阵颜色" style="width:100%"
+                <el-select v-else-if="row.splitMode === 'PER_COLOR'" v-model="row.color" :disabled="rowLocked(row)" size="small" filterable placeholder="选矩阵颜色" style="width:100%"
                   :class="{ 'dev-warn': row.color && !matrixColors.includes(row.color) }">
                   <el-option v-for="c in matrixColors" :key="c" :label="c" :value="c" />
                 </el-select>
-                <el-input v-else v-model="row.color" size="small" />
+                <el-input v-else v-model="row.color" :disabled="rowLocked(row)" size="small" />
               </template>
             </el-table-column>
-            <el-table-column label="成份" width="100"><template #default="{ row }"><el-input v-model="row.composition" size="small" /></template></el-table-column>
+            <el-table-column label="成份" width="100"><template #default="{ row }"><el-input v-model="row.composition" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
             <!-- 拉链三件套：报价带入、此处可改，生成合同时快照进合同行（供应商合同按真实版式各自成列）-->
-            <el-table-column label="拉头" width="88"><template #default="{ row }"><el-input v-model="row.puller" size="small" /></template></el-table-column>
-            <el-table-column label="拉齿" width="88"><template #default="{ row }"><el-input v-model="row.zipperTeeth" size="small" /></template></el-table-column>
-            <el-table-column label="码带" width="88"><template #default="{ row }"><el-input v-model="row.codeBand" size="small" /></template></el-table-column>
-            <el-table-column label="供应商" min-width="130"><template #default="{ row }"><el-select v-model="row.supplier" size="small" filterable clearable placeholder="从工厂库选(面/辅料)" style="width:100%"><el-option v-for="f in supplierFactories" :key="f.id" :label="f.name" :value="f.name" /></el-select></template></el-table-column>
-            <el-table-column label="单位" width="70"><template #default="{ row }"><el-input v-model="row.unit" size="small" /></template></el-table-column>
-            <el-table-column label="单价(元)" width="90"><template #default="{ row }"><el-input v-model="row.unitPrice" size="small" type="number" /></template></el-table-column>
-            <el-table-column label="取整" width="92"><template #default="{ row }"><el-select v-model="row.roundUp" size="small" style="width:100%" clearable placeholder="自动"><el-option label="强制取整" :value="1" /><el-option label="不取整" :value="0" /></el-select></template></el-table-column>
-            <el-table-column label="单件耗用" width="90"><template #default="{ row }"><el-input v-model="row.netUsage" size="small" /></template></el-table-column>
-            <el-table-column label="损耗%" width="80"><template #default="{ row }"><el-input v-model="row.lossRate" size="small" /></template></el-table-column>
-            <el-table-column label="拆分" width="100"><template #default="{ row }"><el-select v-model="row.splitMode" size="small" style="width:100%"><el-option label="不拆" value="NONE" /><el-option label="按尺码" value="BY_SIZE" /><el-option label="按颜色" value="BY_COLOR" /><el-option label="颜色+尺码" value="BY_BOTH" /><el-option label="按色单行" value="PER_COLOR" /></el-select></template></el-table-column>
+            <el-table-column label="拉头" width="88"><template #default="{ row }"><el-input v-model="row.puller" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column label="拉齿" width="88"><template #default="{ row }"><el-input v-model="row.zipperTeeth" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column label="码带" width="88"><template #default="{ row }"><el-input v-model="row.codeBand" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column label="供应商" min-width="130"><template #default="{ row }"><el-select v-model="row.supplier" :disabled="rowLocked(row)" size="small" filterable clearable placeholder="从工厂库选(面/辅料)" style="width:100%"><el-option v-for="f in supplierFactories" :key="f.id" :label="f.name" :value="f.name" /></el-select></template></el-table-column>
+            <el-table-column label="单位" width="70"><template #default="{ row }"><el-input v-model="row.unit" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column label="单价(元)" width="90"><template #default="{ row }"><el-input v-model="row.unitPrice" :disabled="rowLocked(row)" size="small" type="number" /></template></el-table-column>
+            <el-table-column label="取整" width="92"><template #default="{ row }"><el-select v-model="row.roundUp" :disabled="rowLocked(row)" size="small" style="width:100%" clearable placeholder="自动"><el-option label="强制取整" :value="1" /><el-option label="不取整" :value="0" /></el-select></template></el-table-column>
+            <el-table-column label="单件耗用" width="90"><template #default="{ row }"><el-input v-model="row.netUsage" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column label="损耗%" width="80"><template #default="{ row }"><el-input v-model="row.lossRate" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column label="拆分" width="100"><template #default="{ row }"><el-select v-model="row.splitMode" :disabled="rowLocked(row)" size="small" style="width:100%"><el-option label="不拆" value="NONE" /><el-option label="按尺码" value="BY_SIZE" /><el-option label="按颜色" value="BY_COLOR" /><el-option label="颜色+尺码" value="BY_BOTH" /><el-option label="按色单行" value="PER_COLOR" /></el-select></template></el-table-column>
             <!-- 【分色要摆在面上】（#120 B改良版）：系统一直在按矩阵分色，但这列只显示整单总数，
                  分组藏在展开面板里——daisy 以为没分色，自己一色建一行，合同翻倍多签 20.2 万。
                  现在拆分行直接把各组量写在总数下面；矩阵分不出组时也明说，不再无声退回整单。 -->
@@ -293,11 +303,11 @@
             </el-table-column>
             <el-table-column label="最终采购量" width="120">
               <template #default="{ row }">
-                <el-input v-model="row.finalPurchase" size="small" :class="{ 'dev-warn': deviated(row) }" @blur="checkDeviation(row)" />
+                <el-input v-model="row.finalPurchase" :disabled="rowLocked(row)" size="small" :class="{ 'dev-warn': deviated(row) }" @blur="checkDeviation(row)" />
               </template>
             </el-table-column>
-            <el-table-column label="备注" min-width="100"><template #default="{ row }"><el-input v-model="row.remark" size="small" /></template></el-table-column>
-            <el-table-column v-if="!readonly" label="操作" width="60" fixed="right">
+            <el-table-column label="备注" min-width="100"><template #default="{ row }"><el-input v-model="row.remark" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column v-if="!matReadonly" label="操作" width="60" fixed="right">
               <template #default="{ $index }">
                 <el-tooltip content="复制这一行插到下面（#118：同一种料多个颜色，复制后只改颜色）" placement="top">
                   <el-button link size="small" @click="copyMatLine($index)">复制</el-button>
@@ -308,6 +318,8 @@
         </div>
       </section-block>
 
+    </el-form>
+    <el-form :model="form" label-width="104px" :disabled="readonly" class="form-body">
       <!-- 用料核算 -->
       <section-block title="▣ 用料核算" badge="">
         <el-form-item label="整单核算模式">
@@ -321,6 +333,7 @@
         <div class="hint">采购量公式：不拆分 = 大货总数×单件耗用×(1+损耗率)；按分码/分色分别出量；按色单行 = 该色件数×单件耗用×(1+损耗率)，一行一色、供应商与单价按行填（同一种料不同颜色不同供应商/单价时用）。整数类材料(个/条)损耗后向上取整。</div>
       </section-block>
     </el-form>
+    </div>
 
     <!-- Excel 导入尺码数量搭配（设计稿 03：4 步 · 含 PO 维度） -->
     <PoImportDialog v-model="poDialog" :customer-id="poCustomerId" :order-style-no="form.styleNo" :default-po="form.customerPo"
@@ -403,7 +416,7 @@ import { factoryApi } from '@/api/factory';
 import FileUpload from '@/components/FileUpload.vue';
 import PoImportDialog from '@/components/PoImportDialog.vue';
 import { customsDocApi } from '@/api/customsDoc';
-import { ORDER_STATUS_LABEL, QuoteStatus, QUOTE_STATUS_LABEL, matrixColorsOf, colorPiecesOf, perColorRowErrors, draftOrderFromQuotePayload } from '@i9/types';
+import { ORDER_STATUS_LABEL, QuoteStatus, UserRole, QUOTE_STATUS_LABEL, matrixColorsOf, colorPiecesOf, perColorRowErrors, draftOrderFromQuotePayload } from '@i9/types';
 import { useAuthStore } from '@/stores/auth';
 import { downloadBlob } from '@/utils/docExcel';
 
@@ -478,6 +491,17 @@ async function onGenContract(cmd: string) {
 const readonly = computed(() => !!route.meta.readonly || loadFailed.value
   || (!!editId.value && !!form.status && form.status !== 'DRAFT'));
 const editId = computed(() => (route.params.id ? Number(route.params.id) : null));
+// #172（10-23 老板拍板 A）：已生成合同/生产中的订单，还没下合同的材料行仍可改（抬头/矩阵照旧锁）。
+// 角色与后端 PUT /orders/:id/materials 同一批（管理员/业务）；非草稿订单从列表进的是查看页，这里同样放开
+const matOpen = computed(() => !!editId.value && !loadFailed.value && ['CONTRACTED', 'PRODUCING'].includes(form.status)
+  && (authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS)));
+const matReadonly = computed(() => readonly.value && !matOpen.value);
+/**
+ * 这一行能不能改：整块只读时全锁；放开模式下已下合同的行锁（草稿编辑照旧，已订行不锁）。
+ * 【必须把 matReadonly 算进来】element-plus 2.14 的 useFormDisabled 是 `控件自己的 disabled ?? 表单的 disabled`：
+ * 控件上写了 :disabled="false" 就压过外层表单的禁用——只写「已订才锁」，只读查看时其余格子反倒能改
+ */
+const rowLocked = (row: any) => matReadonly.value || (matOpen.value && !!row?.contracted);
 const modeLabel = computed(() => (readonly.value ? '查看' : editId.value ? '编辑' : '新建'));
 
 // 报价下拉：远程搜索（口径与理由见 utils/remoteOptions.ts）。
@@ -731,12 +755,15 @@ function matRowClass({ row }: { row: any }) { return row.contracted ? 'mat-contr
 // 批量设置 供应商/单位/损耗%（几十行同值场景，与样衣批量供应商同款）
 const batchField = reactive({ supplier: '', unit: '', loss: '' });
 function applyBatchMats() {
-  for (const r of selMats.value) {
+  // #172：已生成合同的订单里，「已订」行是锁的，批量设置跳过它们
+  const targets = selMats.value.filter((r: any) => !rowLocked(r));
+  const skipped = selMats.value.length - targets.length;
+  for (const r of targets) {
     if (batchField.supplier) r.supplier = batchField.supplier;
     if (batchField.unit) r.unit = batchField.unit;
     if (batchField.loss !== '') r.lossRate = batchField.loss;
   }
-  ElMessage.success(`已批量设置 ${selMats.value.length} 行`);
+  ElMessage.success(`已批量设置 ${targets.length} 行${skipped ? `（${skipped} 行已生成合同，未改）` : ''}`);
 }
 /**
  * 复制材料行（#118 daisy：「TC底PU 下合同有黑/酒红/咖三色，报价只有黑色」——
@@ -1022,6 +1049,25 @@ async function save() {
     errToast(e?.response?.data?.msg ?? '保存失败（新建订单需先从报价导入带出客户）');
   } finally { saving.value = false; }
 }
+/**
+ * #172：已生成合同/生产中的订单只存材料表（PUT /orders/:id/materials）。
+ * 整张材料表原样提交，后端对「已订」行按库里原样保留、只认排序；抬头与矩阵不提交也不会被改。
+ * 存完留在本页重新装载（拿回新行的 ID 与最新「已订」标记），并把草稿基线校准到新数据上
+ */
+async function saveMaterials() {
+  if (saving.value || !editId.value) return;
+  const numErr = checkOrderNumbers();
+  if (numErr) { ElMessage.error(numErr); return; }
+  saving.value = true;
+  try {
+    await orderApi.updateMaterials(editId.value, buildDto().materials);
+    ElMessage.success('用料已保存');
+    await load();
+    draft.markClean();
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '保存失败');
+  } finally { saving.value = false; }
+}
 // ===== Excel(CSV) 导入尺码数量搭配（设计稿 03：模板→上传→校验→确认入库） =====
 const excelDialog = ref(false);
 
@@ -1270,6 +1316,8 @@ onMounted(async () => {
 .title { font-size: 16px; font-weight: 600; color: #1E3A5F; }
 .ops { display: flex; gap: 8px; flex-wrap: wrap; }
 .form-body { display: flex; flex-direction: column; gap: 14px; }
+.form-stack { display: flex; flex-direction: column; gap: 14px; }
+.mat-open-tip { margin-bottom: 8px; }
 .table-scroll { overflow-x: auto; }
 .calc { color: #C04042; font-weight: 600; }
 .total-input :deep(.el-input__wrapper) { background: #EAF6F3; font-weight: 700; }

@@ -1,7 +1,8 @@
 import { PartialType } from '@nestjs/swagger';
-import { IsObject } from 'class-validator';
+import { IsArray, IsObject, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
-import { CreateOrderDto } from './create-order.dto';
+import { CreateOrderDto, CreateOrderMaterialDto } from './create-order.dto';
 
 // B006：PUT /orders/:id 原来用 `Partial<CreateOrderDto>` 接 body——TS 的 Partial<> 编译后 metatype 是 Object，
 // 全局 ValidationPipe 对 Object 直接跳过，whitelist/forbidNonWhitelisted/类型校验整体失效（字符串金额、
@@ -15,4 +16,14 @@ export class UpdateMatrixDto {
   @ApiProperty({ description: '尺码数量搭配矩阵 JSON（{pos:[…], rows:[…]}）' })
   @IsObject()
   matrix_data: Record<string, unknown>;
+}
+
+// 10-23 #172 daisy（老板拍板 A）：已生成合同/生产中的订单，只改「还没下合同」的材料行。
+// 整张用料表原样提交（与编辑页 buildDto().materials 同形状），已下合同的行后端原样保留
+export class UpdateOrderMaterialsDto {
+  @ApiProperty({ type: [CreateOrderMaterialDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CreateOrderMaterialDto)
+  materials: CreateOrderMaterialDto[];
 }

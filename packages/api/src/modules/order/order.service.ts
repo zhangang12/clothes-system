@@ -322,6 +322,84 @@ export class OrderService {
     });
   }
 
+  /**
+   * 已生成合同 / 生产中的订单改「还没下合同」的材料行（10-23 #172 daisy，老板拍板 A）。
+   *
+   * 【为什么要有】先下面料合同、里辅料还没确认是常态；原来订单一生成合同就整单锁死（update 只认草稿），
+   * 后面确认的里辅料改不了供应商/数量/颜色，只能到合同草稿里改，订单上的用料和合同对不上。
+   *
+   * 【规则】整张用料表原样提交：
+   *  - 已下合同的行（有未删除合同挂着它的 order_material_id）一律按库里原样保留，提交里的改动忽略，
+   *    只认排序；从提交里拿掉 = 想删 → 400（同 update 的 B007 口径）。要改去合同里调或走补料。
+   *  - 其余行照草稿编辑的口径：带 id 原地更新、不带 id 新增、没回传的删掉；采购量按库里的大货总数与矩阵重算。
+   *  - 订单抬头、尺码矩阵、审批状态都不动；也不刷 content_updated_at（已有合同的行没变，别让合同侧误报「源订单已变更」）。
+   */
+  async updateOpenMaterials(id: number, materials: CreateOrderMaterialDto[]): Promise<{ saved: number }> {
+    return this.dataSource.transaction(async (manager) => {
+      // 锁订单行：与「生成合同」并发时，别一边按旧行生成合同、一边把这些行改掉或删掉
+      const order = await manager.findOne(OrderMain, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
+      if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
+        throw new BadRequestException('只有已生成合同或生产中的订单在这里改材料；草稿订单请直接编辑保存');
+      }
+      const existing = await manager.find(OrderMaterial, { where: { order_id: id } });
+      const byId = new Map(existing.map((r) => [String(r.id), r]));
+      const linked: Array<{ omid: string | number; contract_no: string }> = existing.length
+        ? await manager.query(
+          `SELECT DISTINCT cm.order_material_id AS omid, c.contract_no AS contract_no
+             FROM contract_material cm
+             JOIN contract c ON c.id = cm.contract_id
+            WHERE c.deleted = 0 AND cm.order_material_id IN (?)`,
+          [existing.map((r) => r.id)],
+        )
+        : [];
+      const lockedNos = new Map<string, string[]>();
+      for (const l of linked) {
+        const k = String(l.omid);
+        lockedNos.set(k, [...(lockedNos.get(k) ?? []), l.contract_no]);
+      }
+      // 越权守卫同 update：只认本订单的行 ID，其余当新增
+      const incoming = materials.map((m) => (m.id && byId.has(String(m.id)) ? m : { ...m, id: undefined }));
+      const sentIds = new Set(incoming.filter((m) => m.id).map((m) => String(m.id)));
+      const droppedLocked = existing.filter((r) => lockedNos.has(String(r.id)) && !sentIds.has(String(r.id)));
+      if (droppedLocked.length) {
+        const nos = [...new Set(droppedLocked.flatMap((r) => lockedNos.get(String(r.id)) ?? []))];
+        throw new BadRequestException(
+          `材料「${droppedLocked.map((r) => r.item_name).join('、')}」已生成合同（${nos.join('、')}），不能从订单里删除；如需调整请先处理相关合同`,
+        );
+      }
+      // 已下合同的行换成库里原值再一起过 buildMaterials：同名拆分重复（#120）、按色单行颜色这些整表校验要连它们一起算
+      const effective: CreateOrderMaterialDto[] = incoming.map((m, idx) => {
+        const r = m.id ? byId.get(String(m.id)) : undefined;
+        if (!r || !lockedNos.has(String(r.id))) return m;
+        return {
+          id: r.id, quote_item_id: r.quote_item_id ?? undefined, item_name: r.item_name, part: r.part, width: r.width,
+          color: r.color, composition: r.composition, supplier: r.supplier, puller: r.puller, zipper_teeth: r.zipper_teeth,
+          code_band: r.code_band, split_mode: r.split_mode, size_specs: r.size_specs ?? undefined, unit: r.unit,
+          net_usage: r.net_usage == null ? undefined : +r.net_usage, loss_rate: r.loss_rate == null ? undefined : +r.loss_rate,
+          final_purchase: r.final_purchase == null ? undefined : +r.final_purchase,
+          round_up: r.round_up ?? undefined, unit_price: r.unit_price == null ? undefined : +r.unit_price,
+          sort_order: m.sort_order ?? idx,
+        } as CreateOrderMaterialDto;
+      });
+      const mxRows: any[] = ((await manager.findOne(OrderSizeMatrix, { where: { order_id: id } }))?.matrix_data as any)?.rows ?? [];
+      const built = this.buildMaterials(id, order.qty_total, effective, mxRows);
+      const isLocked = (r: OrderMaterial) => r.id != null && lockedNos.has(String(r.id));
+      const keep = built.map((r) => r.id).filter((v): v is number => v != null);
+      await manager.delete(OrderMaterial, keep.length ? { order_id: id, id: Not(In(keep)) } : { order_id: id });
+      const open = built.filter((r) => !isLocked(r));
+      await manager.save(OrderMaterial, open);
+      // 已下合同的行只认排序，其余一个字段都不碰（重算出来的采购量也不写回，合同按当时的量签的）
+      for (const r of built.filter(isLocked)) {
+        const orig = byId.get(String(r.id))!;
+        if (Number(orig.sort_order) !== Number(r.sort_order)) {
+          await manager.update(OrderMaterial, { id: orig.id }, { sort_order: r.sort_order });
+        }
+      }
+      return { saved: open.length };
+    });
+  }
+
   // 从报价一键导入：带出基础字段 + 复制报价明细到材料明细（单件耗用=报价耗用），快照
   async importFromQuote(id: number, quoteId: number): Promise<OrderMain> {
     const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });

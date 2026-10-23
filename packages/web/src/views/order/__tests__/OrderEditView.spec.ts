@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus, { ElMessage } from 'element-plus';
 import { h, defineComponent, Fragment, Comment } from 'vue';
@@ -23,6 +23,7 @@ const mockGet = vi.fn();
 const mockUpdate = vi.fn().mockResolvedValue({ data: { id: 1 } });
 const mockOrderCreate = vi.fn();
 const mockImportFromQuote = vi.fn();
+const mockUpdateMaterials = vi.fn().mockResolvedValue({ data: { saved: 1 } }); // #172
 const mockErrToast = vi.fn();
 vi.mock('@/api', () => ({ errToast: (...a: any[]) => mockErrToast(...a) }));
 vi.mock('@/api/order', () => ({
@@ -33,6 +34,7 @@ vi.mock('@/api/order', () => ({
     update: (...a: any[]) => mockUpdate(...a),
     importFromQuote: (...a: any[]) => mockImportFromQuote(...a),
     advance: vi.fn(),
+    updateMaterials: (...a: any[]) => mockUpdateMaterials(...a),
   },
 }));
 const mockQuoteGet = vi.fn().mockResolvedValue({ data: {} });
@@ -482,5 +484,115 @@ describe('#76 D 订单页的「清关单据」· 无菜单', () => {
     await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-1'));
     await new Promise((r) => setTimeout(r, 20));
     expect(mockCustomsDocList).not.toHaveBeenCalled();
+  });
+});
+
+// ── 10-23 #172 daisy（老板拍板 A）：已生成合同/生产中的订单，还没下合同的材料行仍可改 ──
+describe('#172 已生成合同的订单改未下合同的材料行', () => {
+  beforeEach(() => {
+    mockRoute.params = { id: '148' };
+    mockRoute.meta = { readonly: true }; // 非草稿订单从列表进的是查看页
+    mockUpdateMaterials.mockClear().mockResolvedValue({ data: { saved: 1 } });
+    localStorage.clear();
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.meta = {}; mockRoute.params = { id: '1' }; });
+  const detail = (status = 'CONTRACTED') => ({
+    id: 148, order_no: 'O-20261021-001', status, customer_po: 'PO-1', style_no: 'LM003T', qty_total: 600,
+    matrix: { matrix_data: { pos: [], rows: [] } },
+    materials: [
+      { id: '11', item_name: '面料A', supplier: '坤业', unit: '米', net_usage: '1.2000', loss_rate: '3.00', split_mode: 'NONE', contracted: true, contracts: [{ id: 3, contract_no: 'HT-1' }] },
+      { id: '12', item_name: '里布B', supplier: '', unit: '米', net_usage: '1.0000', loss_rate: '3.00', split_mode: 'NONE' },
+    ],
+  });
+  const mountAs = (role: UserRole) => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useAuthStore().setAuth({ access_token: 't', role, real_name: '测试' });
+    return mount(OrderEditView, {
+      global: {
+        plugins: [pinia, ElementPlus],
+        stubs: { ...commonStubs, ElDropdown: ElDropdownStub, ElDropdownMenu: ElDropdownMenuStub, ElDropdownItem: ElDropdownItemStub },
+      },
+    });
+  };
+  const inputByValue = (w: any, v: string) => w.findAll('input').find((i: any) => (i.element as HTMLInputElement).value === v);
+  const btn = (w: any, t: string) => w.findAll('button').filter((b: any) => b.text() === t);
+
+  it('业务打开已生成合同的订单：有「保存用料」没有「保存」；已订行锁、未下合同的行可改；抬头仍锁', async () => {
+    mockGet.mockResolvedValue({ data: detail() });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.vm.form.materials.length).toBe(2));
+    await flushPromises();
+    expect(btn(w, '保存用料')).toHaveLength(1);
+    expect(btn(w, '保存')).toHaveLength(0);
+    expect((inputByValue(w, '面料A').element as HTMLInputElement).disabled).toBe(true);
+    expect((inputByValue(w, '里布B').element as HTMLInputElement).disabled).toBe(false);
+    expect((inputByValue(w, 'PO-1').element as HTMLInputElement).disabled).toBe(true);
+    expect(w.text()).toContain('已生成合同：绿色「已订」的行锁定');
+    expect(btn(w, '添加行')).toHaveLength(1);
+    // 用料区的按钮跟用料区走，不跟抬头一起锁
+    expect((btn(w, '添加行')[0].element as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('保存用料：整张材料表提交（带行 ID），存完重新装载；数值不合法先拦下不发请求', async () => {
+    mockGet.mockResolvedValue({ data: detail() });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.vm.form.materials.length).toBe(2));
+    const st = w.vm.$.setupState;
+    st.form.materials[1].supplier = '吴江丝绸';
+    st.form.materials[1].netUsage = '若干';
+    await st.saveMaterials();
+    expect(mockUpdateMaterials).not.toHaveBeenCalled();
+    st.form.materials[1].netUsage = '1.5';
+    const gets = mockGet.mock.calls.length;
+    await st.saveMaterials();
+    expect(mockUpdateMaterials).toHaveBeenCalledTimes(1);
+    const [id, mats] = mockUpdateMaterials.mock.calls[0];
+    expect(id).toBe(148);
+    expect(mats.map((m: any) => [m.id, m.item_name])).toEqual([['11', '面料A'], ['12', '里布B']]);
+    expect(mats[1]).toMatchObject({ supplier: '吴江丝绸', net_usage: 1.5 });
+    expect(mockGet.mock.calls.length).toBe(gets + 1);
+  });
+
+  it('批量设置跳过已订行', async () => {
+    mockGet.mockResolvedValue({ data: detail() });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.vm.form.materials.length).toBe(2));
+    const st = w.vm.$.setupState;
+    st.selMats = [...st.form.materials];
+    st.batchField.supplier = '义乌辅料';
+    const ok = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ id: '' } as any));
+    st.applyBatchMats();
+    expect(st.form.materials.map((m: any) => m.supplier)).toEqual(['坤业', '义乌辅料']);
+    expect(ok).toHaveBeenCalledWith('已批量设置 1 行（1 行已生成合同，未改）');
+    ok.mockRestore();
+  });
+
+  it('生产中同样放开；财务/已完成/草稿不走这条：财务与已完成全锁，草稿照旧整单编辑、已订行不锁', async () => {
+    mockGet.mockResolvedValue({ data: detail('PRODUCING') });
+    const p: any = mountAs(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(p.vm.form.materials.length).toBe(2));
+    expect(p.vm.$.setupState.matOpen).toBe(true);
+
+    mockGet.mockResolvedValue({ data: detail() });
+    const f: any = mountAs(UserRole.FINANCE);
+    await vi.waitFor(() => expect(f.vm.form.materials.length).toBe(2));
+    await flushPromises();
+    expect(btn(f, '保存用料')).toHaveLength(0);
+    expect((inputByValue(f, '里布B').element as HTMLInputElement).disabled).toBe(true);
+
+    mockGet.mockResolvedValue({ data: detail('DONE') });
+    const d: any = mountAs(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(d.vm.form.materials.length).toBe(2));
+    expect(d.vm.$.setupState.matOpen).toBe(false);
+
+    mockRoute.meta = {};
+    mockGet.mockResolvedValue({ data: detail('DRAFT') });
+    const dr: any = mountAs(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(dr.vm.form.materials.length).toBe(2));
+    await flushPromises();
+    expect(btn(dr, '保存')).toHaveLength(1);
+    expect(btn(dr, '保存用料')).toHaveLength(0);
+    expect((inputByValue(dr, '面料A').element as HTMLInputElement).disabled).toBe(false);
   });
 });

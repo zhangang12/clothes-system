@@ -5,6 +5,8 @@ import { plainToInstance } from 'class-transformer';
 import { MENU_ACCESS_KEY, MenuGuard } from '../../../common/guards/menu.guard';
 import { ContractController } from '../contract.controller';
 import { ApproveShipmentDto } from '../dto/approve-shipment.dto';
+import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
+import { UserRole } from '@i9/types';
 
 /**
  * B003 / B079（2026-09-20 审查）：合同的三个只读接口此前没有任何权限声明——
@@ -19,6 +21,11 @@ describe('合同接口的权限与入参校验', () => {
     for (const m of ['findAll', 'findOne', 'getLogs']) {
       expect(menuOf(m)).toEqual(['contracts']);
     }
+  });
+
+  it('#174 删除合同：管理员与业务（业务只能删自己建的，归属在 service 判）；财务/主管/版师不给', () => {
+    const roles: string[] = Reflect.getMetadata(ROLES_KEY, (ContractController as any).prototype.remove) ?? [];
+    expect([...roles].sort()).toEqual([UserRole.ADMIN, UserRole.BUSINESS].sort());
   });
 
   it('B003 控制器挂了 MenuGuard，否则 @MenuAccess 只是一句注释', () => {

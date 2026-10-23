@@ -850,3 +850,143 @@ describe('订单材料行 ID 落库前统一成字符串（2026-09-21 生产 500
     expect('id' in rows[2]).toBe(false); // 新行不带 id，由库自增
   });
 });
+
+// ===== 10-23 #172 daisy（老板拍板 A）：已生成合同/生产中的订单，改还没下合同的材料行 =====
+describe('OrderService.updateOpenMaterials（#172）', () => {
+  let svc: OrderService;
+  const mockDs: any = { transaction: jest.fn(), query: jest.fn() };
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        OrderService,
+        { provide: getRepositoryToken(OrderMain), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(OrderSizeMatrix), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(OrderMaterial), useValue: mockMaterialRepo },
+        { provide: getRepositoryToken(OrderShipment), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(Quotation), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(QuotationItem), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(SampleMaterial), useValue: { find: jest.fn() } },
+        { provide: NumberingService, useValue: { next: jest.fn() } },
+        { provide: REDIS_CLIENT, useValue: {} },
+        { provide: SysConfigService, useValue: { getNumber: jest.fn() } },
+        { provide: CustomerService, useValue: {} },
+        { provide: DataSource, useValue: mockDs },
+      ],
+    }).compile();
+    svc = module.get(OrderService);
+  });
+
+  // 库里：11 面料A（已进合同 HT-1）、12 里布B（没下合同）
+  const rows = () => [
+    { id: '11', order_id: 1, item_name: '面料A', supplier: '坤业', color: '黑', split_mode: 'NONE', unit: '米', net_usage: '1.2000', loss_rate: '3.00', qty: 600, total_purchase: '741.6000', final_purchase: '741.6000', unit_price: '12.0000', sort_order: 0 },
+    { id: '12', order_id: 1, item_name: '里布B', supplier: '待定', color: '', split_mode: 'NONE', unit: '米', net_usage: '1.0000', loss_rate: '3.00', qty: 600, total_purchase: '618.0000', final_purchase: '618.0000', unit_price: null, sort_order: 1 },
+  ];
+  const tx = (order: any, over: Record<string, any> = {}) => {
+    const m: any = {
+      findOne: jest.fn().mockImplementation((entity: any) =>
+        Promise.resolve(entity === OrderMain ? order : (entity === OrderSizeMatrix ? { matrix_data: { rows: [] } } : null))),
+      find: jest.fn().mockResolvedValue(rows()),
+      query: jest.fn().mockResolvedValue([{ omid: '11', contract_no: 'HT-1' }]),
+      delete: jest.fn().mockResolvedValue({}),
+      save: jest.fn().mockImplementation((_: any, v: any) => Promise.resolve(v)),
+      update: jest.fn().mockResolvedValue({}),
+      ...over,
+    };
+    mockDs.transaction.mockImplementationOnce((cb: any) => cb(m));
+    return m;
+  };
+  const contracted = () => makeOrder({ status: OrderStatus.CONTRACTED, qty_total: 600 });
+
+  it('草稿/已下单/已完成走不了这里；订单不存在 404；锁订单行再判', async () => {
+    for (const st of [OrderStatus.DRAFT, OrderStatus.CONFIRMED, OrderStatus.DONE]) {
+      tx(makeOrder({ status: st }));
+      await expect(svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }] as any))
+        .rejects.toThrow(/只有已生成合同或生产中/);
+    }
+    tx(null);
+    await expect(svc.updateOpenMaterials(1, [])).rejects.toThrow(NotFoundException);
+    const m = tx(makeOrder({ status: OrderStatus.PRODUCING, qty_total: 600 }));
+    await svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }] as any);
+    expect(m.findOne).toHaveBeenCalledWith(OrderMain, expect.objectContaining({ where: { id: 1, deleted: 0 }, lock: { mode: 'pessimistic_write' } }));
+  });
+
+  it('没下合同的行按提交改（供应商/颜色/耗用，采购量重算）、可新增；已下合同的行一个字段都不写', async () => {
+    const m = tx(contracted());
+    const res = await svc.updateOpenMaterials(1, [
+      { id: 11, item_name: '面料A改', supplier: '别家', net_usage: 9, sort_order: 0 },     // 已下合同：改动应被忽略
+      { id: 12, item_name: '里布B', supplier: '吴江丝绸', color: '藏青', net_usage: 1.5, loss_rate: 3, unit: '米', sort_order: 1 },
+      { item_name: '辅料C', supplier: '义乌辅料', net_usage: 2, unit: '个', sort_order: 2 },
+    ] as any);
+    expect(res).toEqual({ saved: 2 });
+    const saved = m.save.mock.calls.find((c: any[]) => c[0] === OrderMaterial)[1];
+    expect(saved.map((r: any) => r.item_name)).toEqual(['里布B', '辅料C']);
+    expect(saved[0]).toMatchObject({ id: '12', supplier: '吴江丝绸', color: '藏青', net_usage: 1.5 });
+    expect(+saved[0].total_purchase).toBeCloseTo(927, 4); // 600 × 1.5 × 1.03
+    expect(saved[1].id).toBeUndefined();
+    expect(saved.some((r: any) => String(r.id) === '11')).toBe(false);
+    expect(m.update).not.toHaveBeenCalled(); // 排序没变，11 号行完全不碰
+    // 只删没回传的行：11、12 都在 keep 里
+    const del = m.delete.mock.calls[0][1];
+    expect(del.order_id).toBe(1);
+    expect(JSON.stringify(del.id)).toContain('11');
+    expect(JSON.stringify(del.id)).toContain('12');
+    // 订单抬头不动
+    expect(m.save.mock.calls.some((c: any[]) => c[0] === OrderMain)).toBe(false);
+  });
+
+  it('删掉已下合同的行 → 400 点名品名与合同号，什么都不改；删没下合同的行 → 照删', async () => {
+    const m = tx(contracted());
+    await expect(svc.updateOpenMaterials(1, [{ id: 12, item_name: '里布B' }] as any)).rejects.toThrow(/面料A.*HT-1/);
+    expect(m.delete).not.toHaveBeenCalled();
+    expect(m.save).not.toHaveBeenCalled();
+    const m2 = tx(contracted());
+    await svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A', sort_order: 0 }] as any);
+    expect(JSON.stringify(m2.delete.mock.calls[0][1].id)).not.toContain('12');
+    expect(JSON.stringify(m2.delete.mock.calls[0][1].id)).toContain('11');
+  });
+
+  it('已下合同的行只认排序：挪了位置才更新 sort_order', async () => {
+    const m = tx(contracted());
+    await svc.updateOpenMaterials(1, [
+      { id: 12, item_name: '里布B', sort_order: 0 },
+      { id: 11, item_name: '面料A', sort_order: 1 },
+    ] as any);
+    expect(m.update).toHaveBeenCalledWith(OrderMaterial, { id: '11' }, { sort_order: 1 });
+    expect(m.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('整表校验带上已下合同的行：新增一行与它同名且都标了拆分 → 400（#120 防线）', async () => {
+    const lockedSplit = rows();
+    lockedSplit[0].split_mode = 'BY_COLOR';
+    const m = tx(contracted(), { find: jest.fn().mockResolvedValue(lockedSplit) });
+    await expect(svc.updateOpenMaterials(1, [
+      { id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' },
+      { item_name: '面料A', color: '红', split_mode: 'BY_COLOR', net_usage: 1 },
+    ] as any)).rejects.toThrow(/面料A/);
+    expect(m.save).not.toHaveBeenCalled();
+  });
+
+  it('已订行按库里原值参与校验：提交里把它改成非法值（按色单行选了矩阵里没有的颜色）也不影响保存', async () => {
+    const lockedPerColor = rows();
+    Object.assign(lockedPerColor[0], { split_mode: 'PER_COLOR', color: '黑' });
+    const m = tx(contracted(), {
+      find: jest.fn().mockResolvedValue(lockedPerColor),
+      findOne: jest.fn().mockImplementation((entity: any) => Promise.resolve(entity === OrderMain ? contracted()
+        : (entity === OrderSizeMatrix ? { matrix_data: { rows: [{ style_no: 'X', color: '黑', size: 'S', qtys: [600] }] } } : null))),
+    });
+    await svc.updateOpenMaterials(1, [
+      { id: 11, item_name: '面料A', split_mode: 'PER_COLOR', color: '紫' },
+      { id: 12, item_name: '里布B', supplier: '吴江丝绸' },
+    ] as any);
+    const saved = m.save.mock.calls.find((c: any[]) => c[0] === OrderMaterial)[1];
+    expect(saved.map((r: any) => r.item_name)).toEqual(['里布B']);
+  });
+
+  it('别单的行 ID 当新增处理，不能借这里改绑别人的料', async () => {
+    const m = tx(contracted());
+    await svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }, { id: 999, item_name: '外单料' }] as any);
+    const saved = m.save.mock.calls.find((c: any[]) => c[0] === OrderMaterial)[1];
+    expect(saved.find((r: any) => r.item_name === '外单料').id).toBeUndefined();
+  });
+});

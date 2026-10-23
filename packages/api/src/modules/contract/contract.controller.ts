@@ -153,10 +153,11 @@ export class ContractController {
     return this.service.updateStatus(id, dto.status);
   }
 
+  // 10-23 #174 老板拍板「放开」：业务可删自己建的草稿合同（误点「生成合同」能自己撤），管理员不限；归属在 service 里判
   @Delete(':id')
-  @Roles(UserRole.ADMIN)
-  @ApiOperation({ summary: '删除合同（草稿状态，逻辑删除）' })
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.service.remove(id);
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @ApiOperation({ summary: '删除合同（草稿状态，逻辑删除；业务只能删自己建的）' })
+  remove(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.remove(id, req.user);
   }
 }

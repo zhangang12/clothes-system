@@ -56,3 +56,44 @@ describe('ContractListView 复制 / 补料跳转（#154）', () => {
     expect(mockPush).toHaveBeenCalledWith({ path: '/contracts/new', query: { type: 'MATERIAL', copy_from: '68' } });
   });
 });
+
+// #174（10-23 老板拍板「放开」）：业务能删自己建的草稿合同；别人的、非草稿的看不到删除；管理员不限
+describe('ContractListView 删除草稿合同（#174）', () => {
+  const tokenFor = (sub: number) => `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_')}.s`;
+  const mountAs = (role: UserRole, sub: number) => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useAuthStore().setAuth({ access_token: tokenFor(sub), role, real_name: '测试' });
+    const w = mount(ContractListView, { global: { plugins: [pinia, ElementPlus], stubs: { ...commonStubs, RuleHint: true } } });
+    mounted.push(w);
+    return w;
+  };
+  let saved: any[] = [];
+  beforeEach(() => {
+    saved = rows.splice(0, rows.length,
+      { id: '334', contract_no: 'HT-MINE', type: 'MATERIAL', portal_status: 'DRAFT', factory_id: '5', total_amount: '0', created_by: '15' } as any,
+      { id: '335', contract_no: 'HT-OTHER', type: 'MATERIAL', portal_status: 'DRAFT', factory_id: '5', total_amount: '0', created_by: '7' } as any,
+      { id: '336', contract_no: 'HT-PUSHED', type: 'MATERIAL', portal_status: 'PUSHED', factory_id: '5', total_amount: '0', created_by: '15' } as any);
+  });
+  afterEach(async () => { await flushPromises(); while (mounted.length) mounted.pop()!.unmount(); rows.splice(0, rows.length, ...saved); });
+  const delCount = (w: any) => w.findAll('button').filter((b: any) => b.text() === '删除').length;
+
+  it('业务：只在自己建的草稿上有「删除」', async () => {
+    const w = mountAs(UserRole.BUSINESS, 15);
+    await flushPromises();
+    expect(w.text()).toContain('HT-OTHER');
+    expect(delCount(w)).toBe(1);
+    const vm: any = w.vm;
+    expect(vm.canDelete({ created_by: '15' })).toBe(true);
+    expect(vm.canDelete({ created_by: '7' })).toBe(false);
+  });
+
+  it('管理员：所有草稿都有；财务：都没有', async () => {
+    const a = mountAs(UserRole.ADMIN, 1);
+    await flushPromises();
+    expect(delCount(a)).toBe(2);
+    const f = mountAs(UserRole.FINANCE, 15);
+    await flushPromises();
+    expect(delCount(f)).toBe(0);
+  });
+});

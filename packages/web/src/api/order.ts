@@ -9,6 +9,9 @@ export const orderApi = {
     http.post<unknown, { data: any }>('/orders', dto),
   update: (id: number, dto: Record<string, unknown>) =>
     http.put<unknown, { data: any }>(`/orders/${id}`, dto),
+  // #172：已生成合同/生产中的订单只改还没下合同的材料行（已订行后端原样保留）
+  updateMaterials: (id: number, materials: Array<Record<string, unknown>>) =>
+    http.put<unknown, { data: { saved: number } }>(`/orders/${id}/materials`, { materials }),
   importFromQuote: (id: number, quoteId: number) =>
     http.patch<unknown, { data: any }>(`/orders/${id}/import-quote/${quoteId}`),
   advance: (id: number) =>

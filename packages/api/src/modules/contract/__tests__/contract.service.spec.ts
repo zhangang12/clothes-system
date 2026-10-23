@@ -16,7 +16,7 @@ import { SupplierAccount } from '../../auth/supplier-account.entity';
 import { NumberingService, REDIS_CLIENT } from '../../../common/services/numbering.service';
 import { SysConfigService } from '../../../common/config/sys-config.service';
 import { todayLocal } from '../../../common/utils/local-date';
-import { ContractPortalStatus, ContractType, OrderStatus } from '@i9/types';
+import { ContractPortalStatus, ContractType, OrderStatus, UserRole } from '@i9/types';
 import { Reconciliation } from '../../reconciliation/reconciliation.entity';
 import { ReconciliationShipment } from '../../reconciliation/reconciliation-shipment.entity';
 import { Prepayment } from '../../payment/prepayment.entity';
@@ -347,6 +347,7 @@ describe('ContractService', () => {
   });
 
   // remove 自 B039 起整个走事务（删合同 + 订单状态回退要么一起成、要么一起不成）
+  const ADMIN_USER = { id: 1, role: UserRole.ADMIN };
   const removeManager = (contract: any, order: any = null, remaining = 0) => ({
     findOne: jest.fn().mockImplementation((entity: any) =>
       Promise.resolve(entity === Contract ? contract : (entity === OrderMain ? order : null))),
@@ -358,7 +359,7 @@ describe('ContractService', () => {
   it('UT-CON-07 remove throws BadRequest if portal_status is not DRAFT', async () => {
     const manager = removeManager(makeContract({ portal_status: ContractPortalStatus.PUSHED }));
     mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
-    await expect(service.remove(1)).rejects.toThrow(BadRequestException);
+    await expect(service.remove(1, ADMIN_USER)).rejects.toThrow(BadRequestException);
     expect(manager.save).not.toHaveBeenCalled();
   });
 
@@ -366,7 +367,7 @@ describe('ContractService', () => {
   it('UT-CON-08 remove logical-deletes a DRAFT contract', async () => {
     const manager = removeManager(makeContract({ portal_status: ContractPortalStatus.DRAFT, order_id: null }));
     mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
-    await service.remove(1);
+    await service.remove(1, ADMIN_USER);
     expect(manager.save).toHaveBeenCalledWith(Contract, expect.objectContaining({ deleted: 1 }));
   });
 
@@ -376,7 +377,7 @@ describe('ContractService', () => {
     const order = { id: 10, status: OrderStatus.CONTRACTED, deleted: 0 };
     const manager = removeManager(makeContract({ portal_status: ContractPortalStatus.DRAFT, order_id: 10 }), order, 0);
     mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
-    await service.remove(1);
+    await service.remove(1, ADMIN_USER);
     expect(manager.findOne).toHaveBeenCalledWith(OrderMain, expect.objectContaining({
       where: { id: 10, deleted: 0 }, lock: { mode: 'pessimistic_write' },
     }));
@@ -387,7 +388,7 @@ describe('ContractService', () => {
     const order = { id: 10, status: OrderStatus.CONTRACTED, deleted: 0 };
     const manager = removeManager(makeContract({ portal_status: ContractPortalStatus.DRAFT, order_id: 10 }), order, 2);
     mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
-    await service.remove(1);
+    await service.remove(1, ADMIN_USER);
     expect(manager.save).not.toHaveBeenCalledWith(OrderMain, expect.anything());
     expect(order.status).toBe(OrderStatus.CONTRACTED);
   });
@@ -396,9 +397,37 @@ describe('ContractService', () => {
     const order = { id: 10, status: OrderStatus.PRODUCING, deleted: 0 };
     const manager = removeManager(makeContract({ portal_status: ContractPortalStatus.DRAFT, order_id: 10 }), order, 0);
     mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
-    await service.remove(1);
+    await service.remove(1, ADMIN_USER);
     expect(manager.save).not.toHaveBeenCalledWith(OrderMain, expect.anything());
     expect(order.status).toBe(OrderStatus.PRODUCING);
+  });
+
+  // #174（10-23 老板拍板「放开」）：业务能删自己建的草稿合同；别人的不行；管理员不限
+  it('#174 业务删自己建的草稿合同：放行，订单照常回退', async () => {
+    const order = { id: 148, status: OrderStatus.CONTRACTED, deleted: 0 };
+    const manager = removeManager(makeContract({ portal_status: ContractPortalStatus.DRAFT, order_id: 148, created_by: '15' }), order, 0);
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    await service.remove(334, { id: 15, role: UserRole.BUSINESS });
+    expect(manager.save).toHaveBeenCalledWith(Contract, expect.objectContaining({ deleted: 1 }));
+    expect(manager.save).toHaveBeenCalledWith(OrderMain, expect.objectContaining({ status: OrderStatus.CONFIRMED }));
+  });
+
+  it('#174 业务删别人建的草稿合同 → 403，什么都不改；管理员删别人建的照常', async () => {
+    const manager = removeManager(makeContract({ portal_status: ContractPortalStatus.DRAFT, order_id: null, created_by: '7' }));
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    await expect(service.remove(1, { id: 15, role: UserRole.BUSINESS })).rejects.toThrow(ForbiddenException);
+    expect(manager.save).not.toHaveBeenCalled();
+    const m2 = removeManager(makeContract({ portal_status: ContractPortalStatus.DRAFT, order_id: null, created_by: '7' }));
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m2));
+    await service.remove(1, ADMIN_USER);
+    expect(m2.save).toHaveBeenCalledWith(Contract, expect.objectContaining({ deleted: 1 }));
+  });
+
+  it('#174 业务删自己建的但已推送的合同 → 仍是「只有草稿可删」', async () => {
+    const manager = removeManager(makeContract({ portal_status: ContractPortalStatus.PUSHED, created_by: 15 }));
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    await expect(service.remove(1, { id: 15, role: UserRole.BUSINESS })).rejects.toThrow(BadRequestException);
+    expect(manager.save).not.toHaveBeenCalled();
   });
 
   // UT-CON-09: findOne throws NotFoundException for missing record

@@ -11,7 +11,7 @@ import { OrderService } from './order.service';
 import { maskOrder } from '../../common/masking/field-mask';
 import { CreateOrderDto, AddShipmentDto } from './dto/create-order.dto';
 import { QueryOrderDto } from './dto/query-order.dto';
-import { UpdateOrderDto, UpdateMatrixDto } from './dto/update-order.dto';
+import { UpdateOrderDto, UpdateMatrixDto, UpdateOrderMaterialsDto } from './dto/update-order.dto';
 
 @ApiTags('订单管理')
 @ApiBearerAuth()
@@ -93,6 +93,14 @@ export class OrderController {
   @ApiOperation({ summary: '添加出货记录' })
   addShipment(@Param('id', ParseIntPipe) id: number, @Body() dto: AddShipmentDto, @Request() req: any) {
     return this.service.addShipment(id, dto, req.user.id);
+  }
+
+  // 10-23 #172（老板拍板 A）：已生成合同/生产中的订单，改还没下合同的材料行；已下合同的行原样保留
+  @Put(':id/materials')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @ApiOperation({ summary: '改订单里还没下合同的材料行（已生成合同/生产中）' })
+  updateOpenMaterials(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateOrderMaterialsDto) {
+    return this.service.updateOpenMaterials(id, dto.materials);
   }
 
   @Patch(':id/matrix')

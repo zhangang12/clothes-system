@@ -1,8 +1,10 @@
 // DTO 上的装饰器要靠 reflect-metadata，单测配置没全局引入，这里显式补一句
 import 'reflect-metadata';
 import { ValidationPipe, BadRequestException } from '@nestjs/common';
-import { UpdateOrderDto, UpdateMatrixDto } from '../dto/update-order.dto';
+import { UpdateOrderDto, UpdateMatrixDto, UpdateOrderMaterialsDto } from '../dto/update-order.dto';
 import { OrderController } from '../order.controller';
+import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
+import { UserRole } from '@i9/types';
 
 /**
  * B006：PUT /orders/:id 与 PATCH /orders/:id/matrix 原来用 `Partial<CreateOrderDto>` / 内联类型接 body，
@@ -70,5 +72,35 @@ describe('B006 订单更新类接口的 body 校验', () => {
     await expect(pipe.transform({}, bodyOf(UpdateMatrixDto))).rejects.toThrow(BadRequestException);
     await expect(pipe.transform({ matrix_data: 'oops' }, bodyOf(UpdateMatrixDto))).rejects.toThrow(BadRequestException);
     await expect(pipe.transform({ matrix_data: md, qty_total: 1 }, bodyOf(UpdateMatrixDto))).rejects.toThrow(BadRequestException);
+  });
+});
+
+// 10-23 #172：已生成合同的订单改没下合同的料。body 只收 materials，形状同编辑页 buildDto().materials
+describe('#172 PUT /orders/:id/materials 的 body 与权限', () => {
+  const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+  const body = { type: 'body' as const, metatype: UpdateOrderMaterialsDto };
+  const row = () => ({
+    id: '1712', item_name: '里布', part: '全里', width: '150', color: '藏青', composition: '', supplier: '吴江丝绸',
+    unit: '米', unit_price: 12.5, net_usage: 1.2, loss_rate: 3, split_mode: 'NONE', final_purchase: 741.6, sort_order: 0,
+  });
+
+  it('编辑页发的行原样通过（行 ID 是库里读出来的字符串，新增行不带 ID）', async () => {
+    const out: any = await pipe.transform({ materials: [row(), { ...row(), id: undefined, item_name: '辅料' }] }, body);
+    expect(out.materials).toHaveLength(2);
+    expect(out.materials[0].id).toBe('1712');
+  });
+
+  it('不带 materials、行里夹别的字段、抬头字段混进来 → 400', async () => {
+    await expect(pipe.transform({}, body)).rejects.toThrow(BadRequestException);
+    await expect(pipe.transform({ materials: [{ ...row(), contracted: true }] }, body)).rejects.toThrow(BadRequestException);
+    await expect(pipe.transform({ materials: [row()], qty_total: 1 }, body)).rejects.toThrow(BadRequestException);
+  });
+
+  it('控制器参数确是这个 DTO；与编辑订单同一批角色', () => {
+    const types = Reflect.getMetadata('design:paramtypes', OrderController.prototype, 'updateOpenMaterials');
+    expect(types[1]).toBe(UpdateOrderMaterialsDto);
+    expect(Reflect.getMetadata(ROLES_KEY, (OrderController.prototype as any).updateOpenMaterials))
+      .toEqual(Reflect.getMetadata(ROLES_KEY, (OrderController.prototype as any).update));
+    expect(Reflect.getMetadata(ROLES_KEY, (OrderController.prototype as any).updateOpenMaterials)).toEqual([UserRole.ADMIN, UserRole.BUSINESS]);
   });
 });

@@ -21,7 +21,7 @@ import { ChangeLogService } from '../../common/changelog/change-log.service';
 import { SysConfigService } from '../../common/config/sys-config.service';
 import { todayLocal, toLocalDateStr, dateColToStr } from '../../common/utils/local-date';
 import {
-  ContractPortalStatus, ContractType, OrderStatus, ApprovalStatus, APPROVAL_THRESHOLD_KEYS,
+  ContractPortalStatus, ContractType, OrderStatus, ApprovalStatus, APPROVAL_THRESHOLD_KEYS, UserRole,
   findSplitDupConflicts, perColorRowErrors, matrixColorsOf,
 } from '@i9/types';
 
@@ -1299,10 +1299,14 @@ export class ContractService {
     return this.repo.save(contract);
   }
 
-  async remove(id: number): Promise<void> {
+  async remove(id: number, user: { id: number; role: string }): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       const contract = await manager.findOne(Contract, { where: { id, deleted: 0 } });
       if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
+      // #174：管理员不限；其余（业务）只能删自己建的。从订单生成的合同 created_by 是点「生成合同」的人
+      if (user.role !== UserRole.ADMIN && Number(contract.created_by) !== Number(user.id)) {
+        throw new ForbiddenException('只能删除自己建的草稿合同');
+      }
       if (contract.portal_status !== ContractPortalStatus.DRAFT) {
         throw new BadRequestException('只有草稿状态的合同可以删除');
       }

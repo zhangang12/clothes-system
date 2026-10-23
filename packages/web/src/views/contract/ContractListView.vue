@@ -51,7 +51,7 @@
             <el-popconfirm v-if="row.portal_status === 'PUSHED' && canEdit" title="撤销后合同回到草稿，可修改后重新推送。确认撤销？" @confirm="doRecall(row)">
               <template #reference><el-button link type="warning" size="small" :loading="acting === `recall:${row.id}`">撤销推送</el-button></template>
             </el-popconfirm>
-            <el-popconfirm v-if="row.portal_status === 'DRAFT' && isAdmin" title="确认删除？" @confirm="remove(row.id)">
+            <el-popconfirm v-if="row.portal_status === 'DRAFT' && canDelete(row)" title="确认删除？" @confirm="remove(row.id)">
               <template #reference><el-button link type="danger" size="small" :loading="acting === `remove:${row.id}`">删除</el-button></template>
             </el-popconfirm>
           </template>
@@ -262,6 +262,9 @@ function goSupplement(row: any) {
   router.push({ path: '/contracts/new', query: { type: 'SUPPLEMENT', parent_id: String(row.id), copy_from: String(row.id) } });
 }
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
+// #174（10-23 老板拍板「放开」）：业务也能删自己建的草稿合同（误点「生成合同」自己撤），管理员不限；与后端同一口径
+const canDelete = (row: any) => isAdmin.value
+  || (authStore.hasRole(UserRole.BUSINESS) && authStore.userId != null && Number(row.created_by) === authStore.userId);
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS));
 const canReview = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.SUPERVISOR));
 
