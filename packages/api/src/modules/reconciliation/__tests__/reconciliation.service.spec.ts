@@ -553,6 +553,30 @@ describe('ReconciliationService', () => {
     expect(arg.where).toMatchObject({ contract_id: 10, deleted: 0 });
   });
 
+  // UT-REC-171a～c（#171 YSM「对账中不能按照业务筛选么」）：对账单 created_by 即合同业务员
+  it('UT-REC-171a findAll 带 created_by 按业务员筛，可与状态/工厂组合；不带不筛', async () => {
+    mockReconciliationRepo.findAndCount.mockResolvedValue([[], 0]);
+    await service.findAll({ created_by: 9, status: 'PENDING', factory_id: 5 } as any);
+    expect(mockReconciliationRepo.findAndCount.mock.calls.at(-1)[0].where).toMatchObject({ deleted: 0, created_by: 9, status: 'PENDING', factory_id: 5 });
+    await service.findAll({ created_by: 9, keyword: 'WR02' } as any);
+    const w = mockReconciliationRepo.findAndCount.mock.calls.at(-1)[0].where;
+    expect(Array.isArray(w) && w.every((x: any) => x.created_by === 9)).toBe(true); // 关键词的两种口径都带上
+    await service.findAll({} as any);
+    expect(mockReconciliationRepo.findAndCount.mock.calls.at(-1)[0].where).not.toHaveProperty('created_by');
+  });
+
+  it('UT-REC-171b 业务下拉：未删对账单的建单人（排除 0），id 转数字、按姓名排，姓名空用账号', async () => {
+    mockDataSource.query.mockResolvedValueOnce([{ id: '9', name: '姚霜梅' }, { id: '6', name: '金小涵' }, { id: '5', name: null }]);
+    const opts = await service.listOwners();
+    expect(opts.map((o) => o.id).sort()).toEqual([5, 6, 9]);
+    expect(opts.every((o) => typeof o.id === 'number')).toBe(true);
+    expect(opts.find((o) => o.id === 5)!.name).toBe('#5');
+    const sql = mockDataSource.query.mock.calls.at(-1)[0];
+    expect(sql).toMatch(/r\.deleted = 0/);
+    expect(sql).toMatch(/r\.created_by > 0/);
+    expect(sql).toMatch(/COALESCE\(NULLIF\(u\.real_name, ''\), u\.username\)/);
+  });
+
   // UT-REC-20: 详情带出上游合同号 + 工厂名（此前只有列表补名，详情显示「工厂#12」）
   it('UT-REC-20 findOne returns contract_no and factory_name', async () => {
     mockReconciliationRepo.findOne.mockResolvedValue(makeReconciliation({ contract_id: 10, factory_id: 5 }));

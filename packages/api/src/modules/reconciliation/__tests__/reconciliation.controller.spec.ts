@@ -5,6 +5,7 @@ import { plainToInstance } from 'class-transformer';
 import { ReconciliationController } from '../reconciliation.controller';
 import { UpdateReconciliationDraftDto } from '../dto/update-reconciliation-draft.dto';
 import { CreateReconciliationDto } from '../dto/create-reconciliation.dto';
+import { QueryReconciliationDto } from '../dto/query-reconciliation.dto';
 import { MenuGuard, MENU_ACCESS_KEY } from '../../../common/guards/menu.guard';
 
 // 与 main.ts 全局 ValidationPipe 同一口径
@@ -39,5 +40,32 @@ describe('ReconciliationController 审查回归', () => {
     expect(Reflect.getMetadata(MENU_ACCESS_KEY, proto.findOne)).toEqual(['reconciliations']);
     const guards: any[] = Reflect.getMetadata('__guards__', ReconciliationController) ?? [];
     expect(guards).toContain(MenuGuard);
+  });
+});
+
+// #171：业务下拉选项接口 + 列表参数
+describe('#171 对账单按业务员筛', () => {
+  const parse = async (q: any) => {
+    const o: any = plainToInstance(QueryReconciliationDto, q);
+    return { o, errs: await validate(o, { whitelist: true, forbidNonWhitelisted: true }) };
+  };
+
+  it('下拉清空发的空串不筛也不报错；字符串 id 转数字；0 / 非数字被拦', async () => {
+    let r = await parse({ created_by: '' });
+    expect(r.errs).toEqual([]);
+    expect(r.o.created_by).toBeUndefined();
+    r = await parse({ created_by: '9' });
+    expect(r.errs).toEqual([]);
+    expect(r.o.created_by).toBe(9);
+    expect((await parse({ created_by: '0' })).errs.length).toBeGreaterThan(0);
+    expect((await parse({ created_by: 'abc' })).errs.length).toBeGreaterThan(0);
+  });
+
+  it('owners 与列表同一菜单授权，且声明在 :id 之前（否则被 ParseIntPipe 当 id 拦成 400）', () => {
+    const proto: any = ReconciliationController.prototype;
+    expect(Reflect.getMetadata(MENU_ACCESS_KEY, proto.listOwners)).toEqual(Reflect.getMetadata(MENU_ACCESS_KEY, proto.findAll));
+    const names = Object.getOwnPropertyNames(proto);
+    expect(names.indexOf('listOwners')).toBeGreaterThan(-1);
+    expect(names.indexOf('listOwners')).toBeLessThan(names.indexOf('findOne'));
   });
 });

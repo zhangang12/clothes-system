@@ -1,5 +1,5 @@
-import { IsEnum, IsNumber, IsOptional, Min, Max } from 'class-validator';
-import { Type } from 'class-transformer';
+import { IsEnum, IsInt, IsNumber, IsOptional, Min, Max } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { ReconcileType } from '@i9/types';
 import { ReconciliationStatus } from '../reconciliation.entity';
 
@@ -38,4 +38,13 @@ export class QueryReconciliationDto {
 
   @IsOptional()
   keyword?: string;
+
+  // #171 YSM「对账中不能按照业务筛选么」：按业务员筛。对账单的 created_by 就是合同业务员
+  //（门户建单时取 contract.created_by，后台建单是本人），口径同 #167 付款申请按申请人筛。
+  // 清空下拉发空串：归 undefined 当「不筛」，别 400
+  @Transform(({ value }) => (value === '' || value == null ? undefined : Number(value)))
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  created_by?: number;
 }

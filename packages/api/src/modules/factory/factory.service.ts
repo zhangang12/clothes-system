@@ -242,10 +242,14 @@ export class FactoryService {
   }
 
   // 下拉选择：仅返回启用的工厂
+  // 地址/联系人/电话一并带出（#173 Nina「合同里面甲方无法填写」）：合同编辑页的「甲方住所」「甲方代表/电话」
+  // 与打印件上的甲方住所、甲方代表都从这份下拉里取，原来只回编号和名称，这几处一直是「—」。
+  // 这三项不在 FACTORY_SENSITIVE 里（工厂详情对各角色本就可见）；银行/税号/开票信息仍不出现在这里
   async listForSelect(type?: string) {
     const qb = this.repo
       .createQueryBuilder('f')
-      .select(['f.id', 'f.factory_no', 'f.name', 'f.short_name', 'f.type', 'f.extra_types'])
+      .select(['f.id', 'f.factory_no', 'f.name', 'f.short_name', 'f.type', 'f.extra_types',
+        'f.address', 'f.contact_name', 'f.contact_phone'])
       .where('f.status = 1 AND f.deleted = 0');
     // 工厂双身份：主身份 或 附加身份 命中即返回（设计稿 A4）；支持逗号分隔多类型(如 FABRIC,ACCESSORY)
     if (type) {

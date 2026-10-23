@@ -459,6 +459,9 @@ const { options: orders, loading: orderSearching, search: searchOrders } = useRe
 const filteredFactories = computed(() => {
   const want = isProcess.value ? ['OUTSOURCE'] : ['FABRIC', 'ACCESSORY'];
   return factories.value.filter((f: any) => {
+    // 已选中的那家照样留在选项里（#173）：类型对不上时（如占位工厂被改成了加工厂）原来下拉里没有它，
+    // 框里只剩裸 ID「139」，看不出现在挂的是谁，也就不知道要改
+    if (f.id === form.factory_id) return true;
     const types = [f.type, ...String(f.extra_types || '').split(',')].filter(Boolean);
     return types.some((t: string) => want.includes(t) || t === 'OTHER');
   });

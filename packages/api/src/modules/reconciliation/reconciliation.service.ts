@@ -329,14 +329,29 @@ export class ReconciliationService {
     });
   }
 
+  /**
+   * #171：「业务」下拉选项——建过对账单的人（未删对账单的 created_by，即合同业务员）。
+   * 门户建单时合同没记业务员会落 0，排除；姓名空用账号，账号也查不到就给编号
+   */
+  async listOwners(): Promise<Array<{ id: number; name: string }>> {
+    const rows: any[] = (await this.dataSource.query(
+      `SELECT DISTINCT r.created_by AS id, COALESCE(NULLIF(u.real_name, ''), u.username) AS name
+         FROM reconciliation r LEFT JOIN sys_user u ON u.id = r.created_by
+        WHERE r.deleted = 0 AND r.created_by > 0`)) ?? [];
+    return rows
+      .map((r) => ({ id: Number(r.id), name: String(r.name ?? `#${r.id}`) }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+  }
+
   async findAll(query: QueryReconciliationDto) {
-    const { page = 1, size = 20, keyword, type, status, factory_id, contract_id } = query;
+    const { page = 1, size = 20, keyword, type, status, factory_id, contract_id, created_by } = query;
     const base: FindOptionsWhere<Reconciliation> = {
       deleted: 0,
       ...(type !== undefined && { type }),
       ...(status !== undefined && { status }),
       ...(factory_id !== undefined && { factory_id }),
       ...(contract_id !== undefined && { contract_id }), // 合同→对账反查（关联单据 chip）
+      ...(created_by !== undefined && { created_by }), // #171 按业务员筛
     };
     // 支持按对账单号或款号检索（设计稿 对账 A2）
     const where: FindOptionsWhere<Reconciliation> | FindOptionsWhere<Reconciliation>[] = keyword

@@ -44,6 +44,14 @@ export class ReconciliationController {
     return this.service.findAll(query);
   }
 
+  // #171：业务下拉选项。须声明在 :id 之前，否则 'owners' 先被 ParseIntPipe 当 id 拦成 400
+  @Get('owners')
+  @MenuAccess('reconciliations')
+  @ApiOperation({ summary: '对账单的业务员选项（建过对账单的人）' })
+  listOwners() {
+    return this.service.listOwners();
+  }
+
   @Get(':id')
   @MenuAccess('reconciliations')
   @ApiOperation({ summary: '对账单详情（含出货明细）' })

@@ -267,5 +267,17 @@ describe('FactoryService', () => {
         { t0: 'FABRIC', t1: 'ACCESSORY' },
       );
     });
+
+    // #173 Nina「合同里面甲方无法填写」：合同页的甲方住所/代表/电话与打印件都靠这份下拉，原来只回编号名称
+    it('UT-FAC-13: 带出地址/联系人/电话；银行、税号、开票信息不出现在下拉里', async () => {
+      const qb = makeQb();
+      mockRepo.createQueryBuilder.mockReturnValueOnce(qb);
+      await service.listForSelect();
+      const cols: string[] = qb.select.mock.calls[0][0];
+      expect(cols).toEqual(expect.arrayContaining(['f.id', 'f.name', 'f.address', 'f.contact_name', 'f.contact_phone']));
+      for (const c of ['bank_account', 'bank_account2', 'tax_no', 'tax_no2', 'invoice_phone', 'invoice_address']) {
+        expect(cols).not.toContain(`f.${c}`);
+      }
+    });
   });
 });

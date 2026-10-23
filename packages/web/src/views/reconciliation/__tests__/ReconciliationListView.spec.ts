@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus, { ElMessage } from 'element-plus';
 import ReconciliationListView from '../ReconciliationListView.vue';
@@ -26,6 +26,7 @@ const mockConfirm = vi.fn();
 const mockRemove = vi.fn();
 const mockSubmit = vi.fn();
 const mockSampleList = vi.fn();
+const mockOwners = vi.fn().mockResolvedValue({ data: [] }); // #171 业务下拉
 
 // 样衣（工时对账候选池）、合同、付款申请此前没打桩，测试里会真的发请求（jsdom XHR 报错噪音）
 vi.mock('@/api/sample', () => ({ sampleApi: { list: (...a: any[]) => mockSampleList(...a) } }));
@@ -43,6 +44,7 @@ vi.mock('@/api/reconciliation', () => ({
     submit: (...a: any[]) => mockSubmit(...a),
     generateLabor: vi.fn().mockResolvedValue({}),
     updateDraft: vi.fn().mockResolvedValue({}),
+    owners: (...a: any[]) => mockOwners(...a),
   },
 }));
 
@@ -429,5 +431,46 @@ describe('ReconciliationListView', () => {
     await vi.waitFor(() => expect(mockPRListForLinks).toHaveBeenCalledWith(
       expect.objectContaining({ reconcile_id: 42 }),
     ));
+  });
+});
+
+// ── 2026-10-22 #171 YSM「对账中不能按照业务筛选么」 ──
+describe('#171 对账单按业务筛', () => {
+  beforeEach(() => {
+    mockList.mockReset().mockResolvedValue({ data: [], total: 0 });
+    mockSampleList.mockResolvedValue({ data: [], total: 0 });
+    mockOwners.mockReset().mockResolvedValue({ data: [{ id: 6, name: '金小涵' }, { id: 9, name: '姚霜梅' }] });
+    localStorage.clear(); // 筛选条件会被 listState 记住，别串到下一条
+  });
+
+  it('进页面拉业务选项；选了按业务查（回第 1 页），可与状态一起用；重置清掉', async () => {
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    expect(mockOwners).toHaveBeenCalledTimes(1);
+    const st = w.vm.$.setupState;
+    expect(st.owners).toEqual([{ id: 6, name: '金小涵' }, { id: 9, name: '姚霜梅' }]);
+    st.query.page = 3;
+    st.query.status = 'PENDING';
+    st.query.created_by = 9;
+    st.search();
+    await flushPromises();
+    expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({ created_by: 9, status: 'PENDING', page: 1 }));
+    st.reset();
+    await flushPromises();
+    expect(mockList.mock.calls.at(-1)[0].created_by).toBeUndefined();
+  });
+
+  it('选项拉不到：下拉空着，列表照常', async () => {
+    mockOwners.mockRejectedValueOnce(new Error('403'));
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    expect(w.vm.$.setupState.owners).toEqual([]);
+    expect(mockList).toHaveBeenCalled();
+  });
+
+  it('检索区有「业务」下拉', async () => {
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    expect(w.findAll('.el-form-item__label').map((l: any) => l.text())).toContain('业务');
   });
 });

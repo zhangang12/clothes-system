@@ -24,6 +24,12 @@
         <el-form-item label="工厂">
           <div style="width:200px"><factory-select v-model="query.factory_id" placeholder="按名称筛选工厂" @update:model-value="search" /></div>
         </el-form-item>
+        <!-- #171 YSM「对账中不能按照业务筛选么」：对账单归属合同业务员，选项是建过对账单的人 -->
+        <el-form-item label="业务">
+          <el-select v-model="query.created_by" clearable filterable placeholder="全部" style="width:120px" @change="search">
+            <el-option v-for="o in owners" :key="o.id" :label="o.name" :value="o.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" :icon="Search" @click="search">搜索</el-button>
           <el-button :icon="Refresh" @click="reset">重置</el-button>
@@ -646,7 +652,13 @@ const query = reactive({
   type: undefined as string | undefined,
   status: undefined as string | undefined,
   factory_id: undefined as number | undefined,
+  created_by: undefined as number | undefined, // #171 业务
 });
+// #171 业务下拉选项；拿不到就空着，不挡列表
+const owners = ref<Array<{ id: number; name: string }>>([]);
+async function loadOwners() {
+  try { owners.value = ((await reconciliationApi.owners()) as any)?.data ?? []; } catch { owners.value = []; }
+}
 // 返回列表时筛选条件、页码、调过的列宽保持原样（#139/#140，见 utils/listState.ts）
 useListState('reconciliations', { query });
 const { tableRef: colTableRef, onHeaderDragend } = useColumnWidths('reconciliations');
@@ -663,11 +675,12 @@ async function load() {
 // 点「搜索」/改筛选条件时页码归 1（B107）：翻到第 3 页再搜，结果不足 3 页会得到一张空表
 function search() { query.page = 1; load(); }
 function reset() {
-  Object.assign(query, { keyword: '', type: undefined, status: undefined, factory_id: undefined, page: 1 });
+  Object.assign(query, { keyword: '', type: undefined, status: undefined, factory_id: undefined, created_by: undefined, page: 1 });
   load();
 }
 
 onMounted(async () => {
+  loadOwners();
   await load();
   // 别的单据跳过来(/reconciliations/:id/view):自动打开该对账单详情。
   // 该单可能不在当前页,故列表里找不到就只按 id 开,工厂名由详情接口自己带。

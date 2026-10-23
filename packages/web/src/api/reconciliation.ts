@@ -3,6 +3,9 @@ import { http } from './index';
 export const reconciliationApi = {
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, any>('/reconciliations', { params }),
+  // #171 业务下拉选项（建过对账单的业务员）。附加信息：拉不到不弹红字，下拉空着
+  owners: () =>
+    http.get<unknown, { data: Array<{ id: number; name: string }> }>('/reconciliations/owners', { silent: true } as any),
   get: (id: number) =>
     http.get<unknown, any>(`/reconciliations/${id}`),
   create: (dto: Record<string, unknown>) =>
