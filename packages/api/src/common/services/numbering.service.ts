@@ -29,8 +29,8 @@ export const NUM_PREFIX = {
  *   保证 Redis 突然挂掉时 DB 兜底的起点不落后；
  * - Redis 挂掉：捕获异常，改用 sys_sequence 行级原子发号（LAST_INSERT_ID(value+1)），
  *   建单只降速、不阻断；
- * - Redis 恢复但计数落后（兜底期间 DB 领先）：影子推进后检测 DB > Redis 号，
- *   放弃 Redis 发出的旧号，改用 DB 续发，并把 Redis SET 追平——自动切回快路径。
+ * - Redis 计数落后（兜底期间 DB 领先，或分段号键 30 天过期后从 1 重来）：先读影子，影子 ≥ Redis 号
+ *   即说明这个号发过，放弃它改用 DB 续发，并把 Redis SET 追平——自动切回快路径。
  *
  * 纯单测（无 DataSource）时退化为原 Redis-only 行为。
  */
@@ -129,21 +129,26 @@ export class NumberingService {
     }
     if (!this.dataSource) return redisSeq;
 
-    // 影子推进 + 落后检测（同步一条 UPSERT + 一条 SELECT，建单低频可承受）
+    // 落后检测 + 影子推进（同步一条 SELECT + 一条 UPSERT，建单低频可承受）
+    //
+    // 【先读影子再推进，比的是「影子 ≥ 本号」】(2026-10-27 门户对账 500：Duplicate entry 'DZ-MNA263B508-001')
+    // 影子记的是「已经发到第几号」，Redis 发出的号只要不大于它，就是发过的号。原来先 UPSERT 成 GREATEST(影子, 本号)
+    // 再比「影子 > 本号」：分段号键 30 天过期后 Redis 从 1 重来，若这个款之前恰好只发过 1 号（影子=1），
+    // 推进后 1 > 1 不成立 → 又发一次 001 → 撞唯一索引。之前发过 ≥2 个号的款才碰巧拦得住
     try {
+      const rows = await this.dataSource.query('SELECT value FROM sys_sequence WHERE name = ?', [key]);
+      const issued = Number(rows?.[0]?.value ?? 0);
+      if (issued >= redisSeq) {
+        // Redis 计数落后（键过期重来，或兜底期间 DB 已发到 issued）：放弃这个号，DB 续发并把 Redis 追平
+        const seq = await this.dbAllocate(key, baseline);
+        await this.redis.set(key, seq).catch(() => undefined);
+        this.logger.warn(`Redis 计数落后（redis=${redisSeq} ≤ 已发=${issued}），已用 DB 续发 ${seq} 并追平 Redis：${key}`);
+        return seq;
+      }
       await this.dataSource.query(
         'INSERT INTO sys_sequence (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = GREATEST(value, VALUES(value))',
         [key, redisSeq],
       );
-      const rows = await this.dataSource.query('SELECT value FROM sys_sequence WHERE name = ?', [key]);
-      const dbSeq = Number(rows?.[0]?.value ?? 0);
-      if (dbSeq > redisSeq) {
-        // Redis 恢复但计数落后（兜底期间 DB 已发到 dbSeq）：放弃旧号，DB 续发并把 Redis 追平
-        const seq = await this.dbAllocate(key, baseline);
-        await this.redis.set(key, seq).catch(() => undefined);
-        this.logger.warn(`Redis 计数落后（redis=${redisSeq} < db=${dbSeq}），已用 DB 续发 ${seq} 并追平 Redis：${key}`);
-        return seq;
-      }
     } catch {
       // 影子推进失败不阻断发号（尽力而为；极端时序下兜底可能撞唯一索引报错重试，不静默错号）
     }

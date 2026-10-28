@@ -128,6 +128,10 @@
         <div v-if="!readonly" class="subtable-ops">
           <el-button size="small" :icon="Plus" @click="addMatrixRow">加款·色·尺码行</el-button>
           <el-button size="small" :icon="Minus" :disabled="!selSizes.length" @click="delMatrixRows">删除行</el-button>
+          <!-- #175 EVA：同款同色同洗标、只是尺码不同，复制整行再改尺码和数量 -->
+          <el-tooltip placement="top" content="复制勾选的行插到各自下方：带上款号、颜色、洗标号，尺码和各 PO 数量留空待填">
+            <el-button size="small" :icon="CopyDocument" :disabled="!selSizes.length" @click="copyMatrixRows">复制行</el-button>
+          </el-tooltip>
           <el-button size="small" @click="addPoCol">＋ 加 PO 列</el-button>
           <el-button size="small" type="primary" plain @click="excelDialog = true">📋 Excel 导入</el-button>
           <!-- #76 qiao：直接读客人发来的 PO 原件（每家格式不同，第一次核对列对应后按客户记住） -->
@@ -398,7 +402,7 @@ import { ref, reactive, computed, onMounted, h } from 'vue';
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { FormInstance, FormRules } from 'element-plus';
-import { Back, Check, Plus, Minus, Download, Promotion, ArrowDown, Printer, RefreshLeft } from '@element-plus/icons-vue';
+import { Back, Check, Plus, Minus, Download, Promotion, ArrowDown, Printer, RefreshLeft, CopyDocument } from '@element-plus/icons-vue';
 import { orderApi } from '@/api/order';
 import DictSelect from '@/components/DictSelect.vue';
 import { printOrder } from '@/utils/orderPrint';
@@ -737,6 +741,20 @@ const rules: FormRules = {
 };
 
 function addMatrixRow() { form.matrix.rows.push(emptyMatrixRow(form.matrix.pos.length)); }
+/**
+ * 复制尺码数量行（#175 EVA）：插在原行正下方，带上款号/颜色/洗标号。
+ * 【尺码和数量不跟着复制】复制的目的就是改尺码；数量照抄的话，忘改一格大货总数就多算一遍、采购量跟着多
+ */
+function copyMatrixRows() {
+  const idxs = form.matrix.rows
+    .map((r: any, i: number) => (selSizes.value.includes(r) ? i : -1))
+    .filter((i: number) => i >= 0)
+    .sort((a: number, b: number) => b - a); // 从后往前插，前面的下标不受影响
+  for (const i of idxs) {
+    const src = form.matrix.rows[i];
+    form.matrix.rows.splice(i + 1, 0, { ...emptyMatrixRow(form.matrix.pos.length), style_no: src.style_no, color: src.color, article: src.article });
+  }
+}
 function delMatrixRows() {
   form.matrix.rows = form.matrix.rows.filter((r: any) => !selSizes.value.includes(r));
   if (!form.matrix.rows.length) form.matrix.rows.push(emptyMatrixRow(form.matrix.pos.length));

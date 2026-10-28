@@ -596,3 +596,45 @@ describe('#172 已生成合同的订单改未下合同的材料行', () => {
     expect((inputByValue(dr, '面料A').element as HTMLInputElement).disabled).toBe(false);
   });
 });
+
+// ── 10-28 #175 EVA：尺码数量搭配整行复制（同款同色同洗标，只是尺码不同）──
+describe('#175 尺码数量搭配复制行', () => {
+  beforeEach(() => { mockRoute.params = { id: '154' }; mockRoute.meta = {}; localStorage.clear(); });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.params = { id: '1' }; });
+  const PO_C = { po_no: '4200549853', destination: '意大利', consignee: '' };
+  const row = (size: string, q: any[]) => ({ style_no: 'LM003T.000.727HL', color: 'C05Z', article: '2299929', size, qtys: q });
+
+  it('复制勾选的行插到各自下方：带款号/颜色/洗标号，尺码和各 PO 数量留空；不勾选不能点', async () => {
+    mockGet.mockResolvedValue({ data: { ...makeDetail('DRAFT', [PO_C, PO_A], [row('S', [10, 5]), row('M', [20, 0]), row('L', [30, 1])]) } });
+    const w: any = mountView();
+    await vi.waitFor(() => expect(w.vm.form.matrix.rows.length).toBe(3));
+    const st = w.vm.$.setupState;
+    const copyBtn = () => w.findAll('button').find((b: any) => b.text() === '复制行');
+    expect(copyBtn().attributes('disabled')).toBeDefined();
+    st.selSizes = [st.form.matrix.rows[0], st.form.matrix.rows[2]];
+    await w.vm.$nextTick();
+    expect(copyBtn().attributes('disabled')).toBeUndefined();
+    st.copyMatrixRows();
+    const rows = st.form.matrix.rows.map((r: any) => [r.style_no, r.color, r.article, r.size, r.qtys.join('/')]);
+    expect(rows).toEqual([
+      ['LM003T.000.727HL', 'C05Z', '2299929', 'S', '10/5'],
+      ['LM003T.000.727HL', 'C05Z', '2299929', '', '/'],
+      ['LM003T.000.727HL', 'C05Z', '2299929', 'M', '20/0'],
+      ['LM003T.000.727HL', 'C05Z', '2299929', 'L', '30/1'],
+      ['LM003T.000.727HL', 'C05Z', '2299929', '', '/'],
+    ]);
+    // 新行是独立对象，改它不带动原行；数量列数跟 PO 列数一致
+    st.form.matrix.rows[1].size = 'XS';
+    expect(st.form.matrix.rows[0].size).toBe('S');
+    expect(st.form.matrix.rows[1].qtys).toHaveLength(2);
+    expect(st.form.matrix.rows[1].qtys).not.toBe(st.form.matrix.rows[0].qtys);
+  });
+
+  it('查看页没有复制行', async () => {
+    mockRoute.meta = { readonly: true };
+    mockGet.mockResolvedValue({ data: makeDetail('CONTRACTED', [PO_A], [matrixRow([5])]) });
+    const w: any = mountView();
+    await vi.waitFor(() => expect(w.vm.form.matrix.rows.length).toBe(1));
+    expect(w.findAll('button').some((b: any) => b.text() === '复制行')).toBe(false);
+  });
+});

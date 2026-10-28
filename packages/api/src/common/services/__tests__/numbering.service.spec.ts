@@ -103,7 +103,7 @@ describe('NumberingService', () => {
     it('UT-NUM-09: skips DB seed when counter already exists', async () => {
       mockRedis.exists.mockResolvedValue(1); // 计数器已存在
       mockRedis.incr.mockResolvedValue(7);
-      mockDataSource.query.mockResolvedValue([{ value: 7 }]); // 影子推进后读回(不领先)
+      mockDataSource.query.mockResolvedValue([{ value: 6 }]); // 发号前读影子：已发到 6，本号 7 不落后
       const result = await service.nextGlobal('S');
       // 不做种子基线查询(SELECT MAX)、不 SET NX；影子 UPSERT 属发号常规动作,允许
       const seedCalls = mockDataSource.query.mock.calls.filter((c: any[]) => String(c[0]).includes('MAX'));
@@ -135,9 +135,7 @@ describe('NumberingService', () => {
 
     it('UT-NUM-11: Redis 恢复但计数落后 → 放弃旧号、DB 续发并追平 Redis', async () => {
       mockRedis.eval.mockResolvedValue(3); // Redis 发出 3（落后）
-      mockDataSource.query
-        .mockResolvedValueOnce({}) // 影子 UPSERT
-        .mockResolvedValueOnce([{ value: 9 }]); // 影子读回：DB 已发到 9 > 3
+      mockDataSource.query.mockResolvedValueOnce([{ value: 9 }]); // 先读影子：DB 已发到 9 ≥ 3
       mockQueryRunner.query
         .mockResolvedValueOnce({ affectedRows: 2 })
         .mockResolvedValueOnce([{ v: 10 }]); // DB 续发 10
@@ -145,6 +143,39 @@ describe('NumberingService', () => {
       const result = await service.next('HT', new Date('2024-06-01'));
       expect(result).toBe('HT-20240601-010'); // 用 DB 续发的 10,不用落后的 3
       expect(mockRedis.set).toHaveBeenCalledWith('seq:HT:20240601', 10); // 追平后自动切回快路径
+    });
+
+    // 2026-10-27 门户对账 500（Duplicate entry 'DZ-MNA263B508-001'）：分段号键 30 天过期，Redis 从 1 重来；
+    // 这个款之前只发过 1 号（影子=1）。原来「先推进影子再比 >」：1 > 1 不成立 → 又发 001 撞号
+    it('UT-NUM-11b: 分段号键过期后 Redis 从 1 重来、影子恰好也是 1 → 不再重发 001，DB 续发 002', async () => {
+      mockRedis.eval.mockResolvedValue(1);
+      mockDataSource.query.mockResolvedValueOnce([{ value: 1 }]); // 已发到 1
+      mockQueryRunner.query
+        .mockResolvedValueOnce({ affectedRows: 2 })
+        .mockResolvedValueOnce([{ v: 2 }]);
+      mockRedis.set.mockResolvedValue('OK');
+      const no = await service.nextWithSegment('DZ', 'MNA263B508');
+      expect(no).toBe('DZ-MNA263B508-002');
+      expect(mockRedis.set).toHaveBeenCalledWith('seq:DZ:MNA263B508', 2);
+      // 落后时不再拿旧号去推进影子
+      expect(mockDataSource.query.mock.calls.some((c: any[]) => String(c[0]).includes('GREATEST'))).toBe(false);
+    });
+
+    it('UT-NUM-11c: 正常情况（影子落后于本号）照常用 Redis 的号，并把影子推进到本号', async () => {
+      mockRedis.eval.mockResolvedValue(5);
+      mockDataSource.query.mockResolvedValueOnce([{ value: 4 }]).mockResolvedValueOnce({});
+      const no = await service.nextWithSegment('JS', 'LM003T');
+      expect(no).toBe('JS-LM003T-005');
+      expect(mockQueryRunner.query).not.toHaveBeenCalled();
+      const upsert = mockDataSource.query.mock.calls.find((c: any[]) => String(c[0]).includes('GREATEST'));
+      expect(upsert[1]).toEqual(['seq:JS:LM003T', 5]);
+    });
+
+    it('UT-NUM-11d: 影子还没有这一行（新款号）照常用 Redis 的号', async () => {
+      mockRedis.eval.mockResolvedValue(1);
+      mockDataSource.query.mockResolvedValueOnce([]).mockResolvedValueOnce({});
+      expect(await service.nextWithSegment('FH', 'NEW01')).toBe('FH-NEW01-001');
+      expect(mockQueryRunner.query).not.toHaveBeenCalled();
     });
 
     it('UT-NUM-12: 无 DataSource（纯单测环境）时 Redis 异常原样上抛（退化行为）', async () => {
