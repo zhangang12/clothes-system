@@ -1,6 +1,6 @@
 import { PartialType } from '@nestjs/swagger';
-import { IsArray, IsObject, ValidateNested } from 'class-validator';
-import { Type } from 'class-transformer';
+import { IsArray, IsNotEmpty, IsObject, IsString, MaxLength, ValidateNested } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 import { CreateOrderDto, CreateOrderMaterialDto } from './create-order.dto';
 
@@ -26,4 +26,15 @@ export class UpdateOrderMaterialsDto {
   @ValidateNested({ each: true })
   @Type(() => CreateOrderMaterialDto)
   materials: CreateOrderMaterialDto[];
+}
+
+// 10-28 #176 Nina（老板拍板 A）：已生成合同/生产中的订单单独改客户 PO（其余抬头仍锁）。
+// 列宽 255 与建单 DTO 同口径；去首尾空格后不能为空（编辑页这一栏本就必填）
+export class UpdateCustomerPoDto {
+  @ApiProperty({ description: '客户PO号（多个用逗号分隔）' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @IsNotEmpty({ message: '客户PO号不能为空' })
+  @MaxLength(255)
+  customer_po: string;
 }

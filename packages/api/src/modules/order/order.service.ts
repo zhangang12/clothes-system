@@ -18,6 +18,7 @@ import { CreateOrderDto, CreateOrderMaterialDto, AddShipmentDto } from './dto/cr
 import { UpdateOrderDto } from './dto/update-order.dto';
 import { QueryOrderDto } from './dto/query-order.dto';
 import { todayLocal } from '../../common/utils/local-date';
+import { ChangeLogService } from '../../common/changelog/change-log.service';
 
 const STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus> = {
   [OrderStatus.DRAFT]: OrderStatus.CONFIRMED,
@@ -56,6 +57,7 @@ export class OrderService {
     private readonly config: SysConfigService,
     private readonly dataSource: DataSource,
     private readonly customerService: CustomerService,
+    private readonly changeLog: ChangeLogService,
   ) {}
 
   private buildMaterials(orderId: number, qtyTotal: number, materials: CreateOrderMaterialDto[], matrixRows: any[]): OrderMaterial[] {
@@ -398,6 +400,29 @@ export class OrderService {
       }
       return { saved: open.length };
     });
+  }
+
+  /**
+   * 已生成合同 / 生产中的订单单独改客户 PO（10-28 #176 Nina，老板拍板 A）。
+   *
+   * 【为什么要有】报价转订单时客户 PO 先用报价单号占位（quote.service 自动建单），没改就生成了合同，
+   * 订单抬头随之锁死，占位号一直挂在订单列表、检索和打印上。
+   * 【只改这一列】客户 PO 不进合同/对账快照（合同检索、按 PO 统计、订单打印都是现查订单），所以：
+   * 不动其它抬头、不清审批、不刷 content_updated_at（刷了合同侧会误报「源订单已变更」）；改值留痕到 change_log
+   */
+  async updateCustomerPo(id: number, customerPo: string, operatorId?: number): Promise<{ customer_po: string }> {
+    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
+    if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
+      throw new BadRequestException('只有已生成合同或生产中的订单在这里单独改客户PO；草稿订单请直接编辑保存');
+    }
+    const next = String(customerPo ?? '').trim();
+    if (!next) throw new BadRequestException('客户PO号不能为空');
+    const old = order.customer_po ?? null;
+    if (old === next) return { customer_po: next };
+    await this.orderRepo.update({ id: order.id }, { customer_po: next });
+    await this.changeLog.record('ORDER', Number(order.id), [{ field: 'customer_po', old, new: next }], operatorId);
+    return { customer_po: next };
   }
 
   // 从报价一键导入：带出基础字段 + 复制报价明细到材料明细（单件耗用=报价耗用），快照

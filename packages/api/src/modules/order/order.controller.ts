@@ -11,7 +11,7 @@ import { OrderService } from './order.service';
 import { maskOrder } from '../../common/masking/field-mask';
 import { CreateOrderDto, AddShipmentDto } from './dto/create-order.dto';
 import { QueryOrderDto } from './dto/query-order.dto';
-import { UpdateOrderDto, UpdateMatrixDto, UpdateOrderMaterialsDto } from './dto/update-order.dto';
+import { UpdateOrderDto, UpdateMatrixDto, UpdateOrderMaterialsDto, UpdateCustomerPoDto } from './dto/update-order.dto';
 
 @ApiTags('订单管理')
 @ApiBearerAuth()
@@ -101,6 +101,14 @@ export class OrderController {
   @ApiOperation({ summary: '改订单里还没下合同的材料行（已生成合同/生产中）' })
   updateOpenMaterials(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateOrderMaterialsDto) {
     return this.service.updateOpenMaterials(id, dto.materials);
+  }
+
+  // 10-28 #176（老板拍板 A）：已生成合同/生产中的订单单独改客户 PO（其余抬头仍锁）；角色同编辑订单
+  @Patch(':id/customer-po')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @ApiOperation({ summary: '单独改客户PO（已生成合同/生产中）' })
+  updateCustomerPo(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateCustomerPoDto, @Request() req: any) {
+    return this.service.updateCustomerPo(id, dto.customer_po, req.user.id);
   }
 
   @Patch(':id/matrix')

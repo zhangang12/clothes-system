@@ -24,6 +24,7 @@ const mockUpdate = vi.fn().mockResolvedValue({ data: { id: 1 } });
 const mockOrderCreate = vi.fn();
 const mockImportFromQuote = vi.fn();
 const mockUpdateMaterials = vi.fn().mockResolvedValue({ data: { saved: 1 } }); // #172
+const mockUpdateCustomerPo = vi.fn(); // #176
 const mockErrToast = vi.fn();
 vi.mock('@/api', () => ({ errToast: (...a: any[]) => mockErrToast(...a) }));
 vi.mock('@/api/order', () => ({
@@ -35,6 +36,7 @@ vi.mock('@/api/order', () => ({
     importFromQuote: (...a: any[]) => mockImportFromQuote(...a),
     advance: vi.fn(),
     updateMaterials: (...a: any[]) => mockUpdateMaterials(...a),
+    updateCustomerPo: (...a: any[]) => mockUpdateCustomerPo(...a),
   },
 }));
 const mockQuoteGet = vi.fn().mockResolvedValue({ data: {} });
@@ -636,5 +638,135 @@ describe('#175 尺码数量搭配复制行', () => {
     const w: any = mountView();
     await vi.waitFor(() => expect(w.vm.form.matrix.rows.length).toBe(1));
     expect(w.findAll('button').some((b: any) => b.text() === '复制行')).toBe(false);
+  });
+});
+
+// ── 10-28 #176 Nina（老板拍板 A）：已生成合同/生产中的订单单独改客户 PO ──
+describe('#176 已生成合同的订单单独改客户PO', () => {
+  beforeEach(() => {
+    mockRoute.params = { id: '148' };
+    mockRoute.meta = { readonly: true };
+    mockUpdateCustomerPo.mockReset().mockImplementation(async (_id: number, po: string) => ({ data: { customer_po: po } }));
+    localStorage.clear();
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.meta = {}; mockRoute.params = { id: '1' }; });
+  const detail = (status = 'CONTRACTED', pos: any[] = [{ po_no: '4200549853', destination: '', consignee: '' }]) => ({
+    id: 148, order_no: 'O-20261021-001', status, customer_po: 'Q-20260915-013', style_no: 'LM003T', qty_total: 600,
+    matrix: { matrix_data: { pos, rows: [{ style_no: 'LM003T', color: '黑', article: '', size: 'S', qtys: pos.map(() => 10) }] } },
+    materials: [{ id: '11', item_name: '面料A', unit: '米', net_usage: '1', loss_rate: '3', split_mode: 'NONE', contracted: true, contracts: [] }],
+  });
+  const mountAs = (role: UserRole) => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useAuthStore().setAuth({ access_token: 't', role, real_name: '测试' });
+    return mount(OrderEditView, {
+      global: { plugins: [pinia, ElementPlus], stubs: { ...commonStubs, ElDropdown: ElDropdownStub, ElDropdownMenu: ElDropdownMenuStub, ElDropdownItem: ElDropdownItemStub } },
+    });
+  };
+  const btn = (w: any, t: string) => w.findAll('button').filter((b: any) => b.text() === t);
+  const loaded = async (w: any) => { await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-20261021-001')); await flushPromises(); };
+
+  it('业务打开已生成合同的订单：客户PO 栏有可点的「修改」；改了保存只发这一项（去空格），框里换成新值', async () => {
+    mockGet.mockResolvedValue({ data: detail() });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await loaded(w);
+    const st = w.vm.$.setupState;
+    const edit = btn(w, '修改');
+    expect(edit).toHaveLength(1);
+    expect((edit[0].element as HTMLButtonElement).disabled).toBe(false);
+    await edit[0].trigger('click');
+    expect(st.poEditVisible).toBe(true);
+    expect(st.poEditValue).toBe('Q-20260915-013');
+    st.poEditValue = '  4200549853, 4200549989 ';
+    await st.savePoEdit();
+    expect(mockUpdateCustomerPo).toHaveBeenCalledWith(148, '4200549853, 4200549989');
+    expect(st.form.customerPo).toBe('4200549853, 4200549989');
+    expect(st.poEditVisible).toBe(false);
+    expect(st.draft.isDirty()).toBe(false); // 已存的值不算没保存的改动
+  });
+
+  it('保存失败：提示原因，弹窗不关，框里还是旧值；空值不发请求', async () => {
+    mockGet.mockResolvedValue({ data: detail() });
+    mockUpdateCustomerPo.mockRejectedValueOnce({ response: { data: { msg: '只有已生成合同或生产中的订单在这里单独改客户PO' } } });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await loaded(w);
+    const st = w.vm.$.setupState;
+    st.openPoEdit();
+    st.poEditValue = 'PO-NEW';
+    await st.savePoEdit();
+    expect(mockErrToast).toHaveBeenCalledWith('只有已生成合同或生产中的订单在这里单独改客户PO');
+    expect(st.poEditVisible).toBe(true);
+    expect(st.form.customerPo).toBe('Q-20260915-013');
+    mockUpdateCustomerPo.mockClear();
+    st.poEditValue = '   ';
+    await st.savePoEdit();
+    expect(mockUpdateCustomerPo).not.toHaveBeenCalled();
+  });
+
+  it('弹窗里可从尺码表的 PO 列带入', async () => {
+    mockGet.mockResolvedValue({ data: detail('CONTRACTED', [
+      { po_no: '4200549853', destination: '', consignee: '' }, { po_no: '4200549989', destination: '', consignee: '' },
+    ]) });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await loaded(w);
+    const st = w.vm.$.setupState;
+    st.openPoEdit();
+    st.fillPoEditFromMatrix();
+    expect(st.poEditValue).toBe('4200549853, 4200549989');
+    expect(st.form.customerPo).toBe('Q-20260915-013'); // 没保存前不动表单
+  });
+
+  it('改用料没保存时改客户PO：草稿照旧留着（不把没保存的用料改动标成已保存）', async () => {
+    mockGet.mockResolvedValue({ data: detail() });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await loaded(w);
+    const st = w.vm.$.setupState;
+    st.draft.markClean();
+    st.form.materials.push({ itemName: '新料' });
+    expect(st.draft.isDirty()).toBe(true);
+    st.openPoEdit();
+    st.poEditValue = 'PO-NEW';
+    await st.savePoEdit();
+    expect(st.form.customerPo).toBe('PO-NEW');
+    expect(st.draft.isDirty()).toBe(true);
+  });
+
+  it('只给已生成合同/生产中 + 管理员/业务：财务、已完成都没有「修改」；草稿照旧整栏可编辑、有「从 PO 列带入」', async () => {
+    mockGet.mockResolvedValue({ data: detail('PRODUCING') });
+    const p: any = mountAs(UserRole.ADMIN);
+    await loaded(p);
+    expect(btn(p, '修改')).toHaveLength(1);
+
+    mockGet.mockResolvedValue({ data: detail() });
+    const f: any = mountAs(UserRole.FINANCE);
+    await loaded(f);
+    expect(btn(f, '修改')).toHaveLength(0);
+
+    mockGet.mockResolvedValue({ data: detail('DONE') });
+    const d: any = mountAs(UserRole.BUSINESS);
+    await loaded(d);
+    expect(btn(d, '修改')).toHaveLength(0);
+
+    mockRoute.meta = {};
+    mockGet.mockResolvedValue({ data: detail('DRAFT') });
+    const dr: any = mountAs(UserRole.BUSINESS);
+    await loaded(dr);
+    expect(btn(dr, '修改')).toHaveLength(0);
+    expect(btn(dr, '从 PO 列带入')).toHaveLength(1);
+  });
+
+  it('草稿里「从 PO 列带入」照旧：拼好写进客户PO；超出 255 的 PO 号整个不带并提示', async () => {
+    mockRoute.meta = {};
+    const long = Array.from({ length: 30 }, (_, i) => ({ po_no: `42005${String(i).padStart(5, '0')}`, destination: '', consignee: '' }));
+    mockGet.mockResolvedValue({ data: detail('DRAFT', long) });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await loaded(w);
+    const st = w.vm.$.setupState;
+    const warn = vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ id: '' } as any));
+    st.fillPoFromMatrix();
+    expect(st.form.customerPo.length).toBeLessThanOrEqual(255);
+    expect(st.form.customerPo.split(', ').every((x: string) => /^42005\d{5}$/.test(x))).toBe(true); // 没有半截 PO 号
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^已带入 \d+ 个 PO 号；还有 \d+ 个因字段长度上限未带入/));
+    warn.mockRestore();
   });
 });

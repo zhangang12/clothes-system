@@ -16,6 +16,9 @@ import { SysConfigService } from '../../../common/config/sys-config.service';
 import { OrderStatus, QuoteStatus, ApprovalStatus } from '@i9/types';
 import { OrderService as OrderServiceStatic } from '../order.service';
 import { todayLocal } from '../../../common/utils/local-date';
+import { ChangeLogService } from '../../../common/changelog/change-log.service';
+
+const mockChangeLog = { record: jest.fn().mockResolvedValue(undefined) }; // #176 改客户PO留痕
 
 const makeOrder = (overrides = {}): any => ({
   id: 1,
@@ -84,6 +87,7 @@ describe('OrderService', () => {
         { provide: NumberingService, useValue: new NumberingService(mockRedis as any) },
         { provide: SysConfigService, useValue: { getNumber: jest.fn().mockResolvedValue(0) } },
         { provide: DataSource, useValue: mockDataSource },
+        { provide: ChangeLogService, useValue: mockChangeLog },
         { provide: REDIS_CLIENT, useValue: mockRedis },
       ],
     }).compile();
@@ -872,6 +876,7 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
         { provide: SysConfigService, useValue: { getNumber: jest.fn() } },
         { provide: CustomerService, useValue: {} },
         { provide: DataSource, useValue: mockDs },
+        { provide: ChangeLogService, useValue: mockChangeLog },
       ],
     }).compile();
     svc = module.get(OrderService);
@@ -988,5 +993,67 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
     await svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }, { id: 999, item_name: '外单料' }] as any);
     const saved = m.save.mock.calls.find((c: any[]) => c[0] === OrderMaterial)[1];
     expect(saved.find((r: any) => r.item_name === '外单料').id).toBeUndefined();
+  });
+});
+
+// ===== 10-28 #176 Nina（老板拍板 A）：已生成合同/生产中的订单单独改客户 PO =====
+describe('OrderService.updateCustomerPo（#176）', () => {
+  let svc: OrderService;
+  const repo = { findOne: jest.fn(), update: jest.fn().mockResolvedValue({ affected: 1 }) };
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        OrderService,
+        { provide: getRepositoryToken(OrderMain), useValue: repo },
+        { provide: getRepositoryToken(OrderSizeMatrix), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(OrderMaterial), useValue: mockMaterialRepo },
+        { provide: getRepositoryToken(OrderShipment), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(Quotation), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(QuotationItem), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(SampleMaterial), useValue: { find: jest.fn() } },
+        { provide: NumberingService, useValue: { next: jest.fn() } },
+        { provide: REDIS_CLIENT, useValue: {} },
+        { provide: SysConfigService, useValue: { getNumber: jest.fn() } },
+        { provide: CustomerService, useValue: {} },
+        { provide: DataSource, useValue: { transaction: jest.fn(), query: jest.fn() } },
+        { provide: ChangeLogService, useValue: mockChangeLog },
+      ],
+    }).compile();
+    svc = module.get(OrderService);
+  });
+  const order = (o: any = {}) => makeOrder({ id: '148', status: OrderStatus.CONTRACTED, customer_po: 'Q-20260915-013', approval_status: ApprovalStatus.APPROVED, ...o });
+
+  it('已生成合同/生产中：只改客户PO 这一列（去首尾空格），并留痕旧值→新值与操作人', async () => {
+    for (const st of [OrderStatus.CONTRACTED, OrderStatus.PRODUCING]) {
+      repo.findOne.mockResolvedValueOnce(order({ status: st }));
+      const res = await svc.updateCustomerPo(148, '  4200549853, 4200549989 ', 15);
+      expect(res).toEqual({ customer_po: '4200549853, 4200549989' });
+    }
+    expect(repo.update).toHaveBeenCalledWith({ id: '148' }, { customer_po: '4200549853, 4200549989' });
+    // 只有这一列：不清审批、不刷 content_updated_at（合同侧会误报「源订单已变更」）
+    for (const c of repo.update.mock.calls) expect(Object.keys(c[1])).toEqual(['customer_po']);
+    expect(mockChangeLog.record).toHaveBeenCalledWith('ORDER', 148,
+      [{ field: 'customer_po', old: 'Q-20260915-013', new: '4200549853, 4200549989' }], 15);
+  });
+
+  it('草稿/已下单/已完成走不了这里；订单不存在 404；空值 400；都不写库不留痕', async () => {
+    for (const st of [OrderStatus.DRAFT, OrderStatus.CONFIRMED, OrderStatus.DONE]) {
+      repo.findOne.mockResolvedValueOnce(order({ status: st }));
+      await expect(svc.updateCustomerPo(148, 'PO-1', 15)).rejects.toThrow(/只有已生成合同或生产中/);
+    }
+    repo.findOne.mockResolvedValueOnce(null);
+    await expect(svc.updateCustomerPo(148, 'PO-1', 15)).rejects.toThrow(NotFoundException);
+    repo.findOne.mockResolvedValueOnce(order());
+    await expect(svc.updateCustomerPo(148, '   ', 15)).rejects.toThrow(BadRequestException);
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(mockChangeLog.record).not.toHaveBeenCalled();
+  });
+
+  it('跟原来一样就不写库也不留痕', async () => {
+    repo.findOne.mockResolvedValueOnce(order({ customer_po: 'PO-9' }));
+    expect(await svc.updateCustomerPo(148, ' PO-9 ', 15)).toEqual({ customer_po: 'PO-9' });
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(mockChangeLog.record).not.toHaveBeenCalled();
   });
 });

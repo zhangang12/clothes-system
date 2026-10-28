@@ -70,7 +70,7 @@
       title="单耗为预估——关联样衣未填实测耗用，用料核算基于预估值，请在实测后复核"
     />
 
-    <RuleHint><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;只有草稿状态可保存整单;<b>已生成合同后,还没下合同的材料行仍可改</b>(点「保存用料」),绿色「已订」的行锁定。</RuleHint>
+    <RuleHint><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;只有草稿状态可保存整单;<b>已生成合同后,还没下合同的材料行仍可改</b>(点「保存用料」),绿色「已订」的行锁定;客户PO号可点「修改」单独改。</RuleHint>
     <div class="form-stack">
     <el-form ref="formRef" :model="form" :rules="rules" label-width="104px" :disabled="readonly" class="form-body">
       <!-- 基础信息 -->
@@ -95,6 +95,11 @@
                   <el-tooltip placement="top" :content="matrixPoNos.length ? `从下方矩阵带入：${matrixPoNos.join('、')}` : '下方「尺码数量搭配」里填/导入 PO 号后可一键带入'">
                     <el-button :disabled="!matrixPoNos.length" @click="fillPoFromMatrix()">从 PO 列带入</el-button>
                   </el-tooltip>
+                </template>
+                <!-- #176（10-28 老板拍板 A）：已生成合同/生产中，抬头锁着但客户 PO 可单独改。
+                     按钮在禁用的表单里，element-plus 是「控件 disabled ?? 表单 disabled」，要显式写 false 才点得动 -->
+                <template v-else-if="poEditable" #append>
+                  <el-button :disabled="false" @click="openPoEdit">修改</el-button>
                 </template>
               </el-input>
             </el-form-item>
@@ -339,6 +344,19 @@
     </el-form>
     </div>
 
+    <!-- #176：已生成合同/生产中的订单单独改客户 PO（放在表单外，别被表单的禁用带上） -->
+    <el-dialog v-model="poEditVisible" title="修改客户 PO 号" width="480px" append-to-body>
+      <el-input v-model="poEditValue" :maxlength="255" show-word-limit placeholder="多个 PO 用逗号分隔" />
+      <div class="hint po-edit-hint">
+        只改客户 PO，订单其它内容和已生成的合同、对账单不变。
+        <el-button v-if="matrixPoNos.length" link type="primary" size="small" @click="fillPoEditFromMatrix">从 PO 列带入</el-button>
+      </div>
+      <template #footer>
+        <el-button @click="poEditVisible = false">取消</el-button>
+        <el-button type="primary" :loading="poSaving" :disabled="!poEditValue.trim()" @click="savePoEdit">保存</el-button>
+      </template>
+    </el-dialog>
+
     <!-- Excel 导入尺码数量搭配（设计稿 03：4 步 · 含 PO 维度） -->
     <PoImportDialog v-model="poDialog" :customer-id="poCustomerId" :order-style-no="form.styleNo" :default-po="form.customerPo"
       :existing-rows="filledMatrixRows" @confirm="onPoImported" />
@@ -500,6 +518,8 @@ const editId = computed(() => (route.params.id ? Number(route.params.id) : null)
 const matOpen = computed(() => !!editId.value && !loadFailed.value && ['CONTRACTED', 'PRODUCING'].includes(form.status)
   && (authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS)));
 const matReadonly = computed(() => readonly.value && !matOpen.value);
+// #176（10-28 老板拍板 A）：同一批订单（已生成合同/生产中、管理员/业务）客户 PO 可单独改，其余抬头仍锁
+const poEditable = computed(() => matOpen.value);
 /**
  * 这一行能不能改：整块只读时全锁；放开模式下已下合同的行锁（草稿编辑照旧，已订行不锁）。
  * 【必须把 matReadonly 算进来】element-plus 2.14 的 useFormDisabled 是 `控件自己的 disabled ?? 表单的 disabled`：
@@ -1226,26 +1246,59 @@ const matrixPoNos = computed<string[]>(() => [...new Set(
     .filter((v: string) => v && v !== PO_PLACEHOLDER),
 )] as string[]);
 
-function fillPoFromMatrix(opts: { silent?: boolean } = {}) {
+/** 矩阵 PO 号拼成客户 PO 串：逐个累加，装不下就停——不做截断，避免把一个 PO 号切成半截 */
+function joinMatrixPos(): { text: string; kept: number; dropped: number } {
   const all = matrixPoNos.value;
-  if (!all.length) {
-    if (!opts.silent) ElMessage.warning('尺码数量搭配里还没有填 PO 号');
-    return;
-  }
-  // 逐个累加，装不下就停——不做截断，避免把一个 PO 号切成半截
   const kept: string[] = [];
   for (const po of all) {
     const next = [...kept, po].join(', ');
     if (next.length > CUSTOMER_PO_MAX) break;
     kept.push(po);
   }
-  form.customerPo = kept.join(', ');
-  const dropped = all.length - kept.length;
-  if (dropped > 0) {
-    ElMessage.warning(`已带入 ${kept.length} 个 PO 号；还有 ${dropped} 个因字段长度上限未带入，请自行取舍`);
-  } else if (!opts.silent) {
-    ElMessage.success(`已带入 ${kept.length} 个 PO 号`);
+  return { text: kept.join(', '), kept: kept.length, dropped: all.length - kept.length };
+}
+function fillPoFromMatrix(opts: { silent?: boolean } = {}) {
+  if (!matrixPoNos.value.length) {
+    if (!opts.silent) ElMessage.warning('尺码数量搭配里还没有填 PO 号');
+    return;
   }
+  const r = joinMatrixPos();
+  form.customerPo = r.text;
+  if (r.dropped > 0) {
+    ElMessage.warning(`已带入 ${r.kept} 个 PO 号；还有 ${r.dropped} 个因字段长度上限未带入，请自行取舍`);
+  } else if (!opts.silent) {
+    ElMessage.success(`已带入 ${r.kept} 个 PO 号`);
+  }
+}
+
+// ── #176：已生成合同/生产中的订单单独改客户 PO（PATCH /orders/:id/customer-po）──
+const poEditVisible = ref(false);
+const poEditValue = ref('');
+const poSaving = ref(false);
+function openPoEdit() {
+  poEditValue.value = form.customerPo ?? '';
+  poEditVisible.value = true;
+}
+function fillPoEditFromMatrix() {
+  const r = joinMatrixPos();
+  poEditValue.value = r.text;
+  if (r.dropped > 0) ElMessage.warning(`已带入 ${r.kept} 个 PO 号；还有 ${r.dropped} 个因字段长度上限未带入，请自行取舍`);
+}
+async function savePoEdit() {
+  const v = poEditValue.value.trim();
+  if (!v || !editId.value || poSaving.value) return;
+  poSaving.value = true;
+  try {
+    const res: any = await orderApi.updateCustomerPo(editId.value, v);
+    // 只把这一栏换成已存的值；别的格子若有没保存的改动（如用料），草稿照旧留着，没有才把基线校准过来
+    const wasDirty = draft.isDirty();
+    form.customerPo = res?.data?.customer_po ?? v;
+    if (!wasDirty) draft.markClean();
+    poEditVisible.value = false;
+    ElMessage.success('客户PO已修改');
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '修改失败');
+  } finally { poSaving.value = false; }
 }
 
 async function doImport() {
@@ -1336,6 +1389,7 @@ onMounted(async () => {
 .form-body { display: flex; flex-direction: column; gap: 14px; }
 .form-stack { display: flex; flex-direction: column; gap: 14px; }
 .mat-open-tip { margin-bottom: 8px; }
+.po-edit-hint { margin-top: 8px; }
 .table-scroll { overflow-x: auto; }
 .calc { color: #C04042; font-weight: 600; }
 .total-input :deep(.el-input__wrapper) { background: #EAF6F3; font-weight: 700; }

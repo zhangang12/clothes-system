@@ -1,7 +1,7 @@
 // DTO 上的装饰器要靠 reflect-metadata，单测配置没全局引入，这里显式补一句
 import 'reflect-metadata';
 import { ValidationPipe, BadRequestException } from '@nestjs/common';
-import { UpdateOrderDto, UpdateMatrixDto, UpdateOrderMaterialsDto } from '../dto/update-order.dto';
+import { UpdateOrderDto, UpdateMatrixDto, UpdateOrderMaterialsDto, UpdateCustomerPoDto } from '../dto/update-order.dto';
 import { OrderController } from '../order.controller';
 import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
 import { UserRole } from '@i9/types';
@@ -102,5 +102,28 @@ describe('#172 PUT /orders/:id/materials 的 body 与权限', () => {
     expect(Reflect.getMetadata(ROLES_KEY, (OrderController.prototype as any).updateOpenMaterials))
       .toEqual(Reflect.getMetadata(ROLES_KEY, (OrderController.prototype as any).update));
     expect(Reflect.getMetadata(ROLES_KEY, (OrderController.prototype as any).updateOpenMaterials)).toEqual([UserRole.ADMIN, UserRole.BUSINESS]);
+  });
+});
+
+// 10-28 #176：单独改客户 PO 的 body 与权限
+describe('#176 PATCH /orders/:id/customer-po 的 body 与权限', () => {
+  const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true });
+  const body = { type: 'body' as const, metatype: UpdateCustomerPoDto };
+
+  it('去首尾空格；空、全空格、超 255、夹带别的字段 → 400', async () => {
+    const out: any = await pipe.transform({ customer_po: ' 4200549853 ' }, body);
+    expect(out.customer_po).toBe('4200549853');
+    await expect(pipe.transform({ customer_po: 'x'.repeat(255) }, body)).resolves.toBeTruthy();
+    for (const bad of [{}, { customer_po: '' }, { customer_po: '   ' }, { customer_po: 'x'.repeat(256) }, { customer_po: 123 },
+      { customer_po: 'PO-1', style_no: 'X' }]) {
+      await expect(pipe.transform(bad, body)).rejects.toThrow(BadRequestException);
+    }
+  });
+
+  it('控制器参数确是这个 DTO；与编辑订单同一批角色', () => {
+    const types = Reflect.getMetadata('design:paramtypes', OrderController.prototype, 'updateCustomerPo');
+    expect(types[1]).toBe(UpdateCustomerPoDto);
+    expect(Reflect.getMetadata(ROLES_KEY, (OrderController.prototype as any).updateCustomerPo))
+      .toEqual(Reflect.getMetadata(ROLES_KEY, (OrderController.prototype as any).update));
   });
 });
