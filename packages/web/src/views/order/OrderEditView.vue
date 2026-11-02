@@ -153,12 +153,16 @@
               <template #default="{ row }"><el-input v-model="row.article" size="small" placeholder="洗标号" :disabled="readonly" /></template>
             </el-table-column>
             <el-table-column label="尺码" width="100"><template #default="{ row }"><DictSelect v-model="row.size" type="size" size="small" placeholder="选或填" :disabled="readonly" /></template></el-table-column>
-            <el-table-column v-for="(p, pi) in form.matrix.pos" :key="pi" :min-width="130" align="center">
+            <el-table-column v-for="(_p, pi) in form.matrix.pos" :key="pi" :min-width="130" align="center">
+              <!-- 表头必须经 form.matrix.pos[pi] 取值，别用 v-for 的 p（2026-11-03 Nina 截图：查看页 PO 列头全是空的）。
+                   el-table 的表头只在自己读到的响应式数据变化时重画；查看页一开始 readonly=true，下面「删列」那句
+                   短路没读 form.matrix，load() 整个换掉 form.matrix 后表头不重画、还绑着最初的空 PO 对象——
+                   只有一个 PO 列时尤其（不触发列重排）。经 form.matrix 取值，换矩阵时表头一定跟着重画 -->
               <template #header>
                 <div class="po-head">
-                  <el-input v-model="p.po_no" size="small" placeholder="PO号" :disabled="readonly" />
-                  <DictSelect v-model="p.destination" type="destination" size="small" placeholder="目的地·选或填" :disabled="readonly" />
-                  <DictSelect v-model="p.consignee" type="consignee" size="small" placeholder="收货人·选或填" :disabled="readonly" />
+                  <el-input v-model="form.matrix.pos[pi].po_no" size="small" placeholder="PO号" :disabled="readonly" />
+                  <DictSelect v-model="form.matrix.pos[pi].destination" type="destination" size="small" placeholder="目的地·选或填" :disabled="readonly" />
+                  <DictSelect v-model="form.matrix.pos[pi].consignee" type="consignee" size="small" placeholder="收货人·选或填" :disabled="readonly" />
                   <el-button v-if="!readonly && form.matrix.pos.length > 1" link type="danger" size="small" @click="delPoCol(pi)">删列</el-button>
                 </div>
               </template>

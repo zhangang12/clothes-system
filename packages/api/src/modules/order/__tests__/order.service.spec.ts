@@ -257,6 +257,16 @@ describe('OrderService', () => {
   });
 
   // UT-ORD-14: M9——已完成(终态)订单禁止改矩阵
+  // 2026-11-03 收紧为只认草稿：已下单改大数量会绕过金额审批，已生成合同/生产中会改写已签合同的用料量
+  it('updateMatrix 只认草稿：已下单/已生成合同/生产中/已完成都拒，且一行库都不写', async () => {
+    for (const st of [OrderStatus.CONFIRMED, OrderStatus.CONTRACTED, OrderStatus.PRODUCING, OrderStatus.DONE]) {
+      mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: st, qty_total: 500 }));
+      await expect(service.updateMatrix(1, { pos: [], rows: [{ style_no: 'A', qtys: [900] }] }))
+        .rejects.toThrow(/只有草稿订单可以修改尺码数量矩阵/);
+    }
+    expect(mockDataSource.transaction).not.toHaveBeenCalled();
+  });
+
   it('UT-ORD-14 updateMatrix rejects DONE orders (M9)', async () => {
     mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DONE }));
     await expect(service.updateMatrix(1, { rows: [] })).rejects.toThrow(BadRequestException);
@@ -265,7 +275,7 @@ describe('OrderService', () => {
 
   // UT-ORD-15: M9——矩阵变更回填 qty_total/重算 total_amount 与材料,矩阵/主表/材料三线一致
   it('UT-ORD-15 updateMatrix backfills qty_total and recalcs materials (M9)', async () => {
-    const order = makeOrder({ status: OrderStatus.CONFIRMED, qty_total: 500, unit_price: 10, total_amount: 5000 });
+    const order = makeOrder({ status: OrderStatus.DRAFT, qty_total: 500, unit_price: 10, total_amount: 5000 });
     mockOrderRepo.findOne.mockResolvedValue(order);
     mockMatrixRepo.findOne.mockResolvedValue({ id: 9, order_id: 1, matrix_data: { pos: [], rows: [{ style_no: 'A', qtys: [500] }] } });
     const material = {
@@ -294,7 +304,7 @@ describe('OrderService', () => {
   // UT-ORD-16: M9——矩阵内容无变化时不 bump content_updated_at,防合同侧「源订单已变更」误报
   it('UT-ORD-16 updateMatrix does not bump content_updated_at when matrix unchanged (M9)', async () => {
     const md = { pos: [], rows: [{ style_no: 'A', qtys: [500] }] };
-    const order = makeOrder({ status: OrderStatus.CONFIRMED, qty_total: 500, unit_price: 10, total_amount: 5000 });
+    const order = makeOrder({ status: OrderStatus.DRAFT, qty_total: 500, unit_price: 10, total_amount: 5000 });
     (order as any).content_updated_at = null;
     mockOrderRepo.findOne.mockResolvedValue(order);
     mockMatrixRepo.findOne.mockResolvedValue({ id: 9, order_id: 1, matrix_data: md });
@@ -586,7 +596,7 @@ describe('OrderService', () => {
   });
 
   it('UT-PC-ORD-04 updateMatrix：颜色之间挪数、总数不变，按色单行的行也要重算（原来只看总数变没变）', async () => {
-    const order = makeOrder({ status: OrderStatus.CONFIRMED, qty_total: 4528, unit_price: 10, total_amount: 45280 });
+    const order = makeOrder({ status: OrderStatus.DRAFT, qty_total: 4528, unit_price: 10, total_amount: 45280 });
     mockOrderRepo.findOne.mockResolvedValue(order);
     mockMatrixRepo.findOne.mockResolvedValue({ id: 9, order_id: 1, matrix_data: MX });
     const perColor = { id: 5, order_id: 1, item_name: '金属丝底PU', color: '米白11-0602', split_mode: 'PER_COLOR', unit: '米',
@@ -707,7 +717,7 @@ describe('OrderService', () => {
   });
 
   it('B055 改矩阵把颜色改名后，按色单行对不上 → 拒绝，不把该行算成 0 也不落矩阵', async () => {
-    const order = makeOrder({ status: OrderStatus.CONFIRMED, qty_total: 4528, unit_price: 10 });
+    const order = makeOrder({ status: OrderStatus.DRAFT, qty_total: 4528, unit_price: 10 });
     mockOrderRepo.findOne.mockResolvedValue(order);
     mockMatrixRepo.findOne.mockResolvedValue({ id: 9, order_id: 1, matrix_data: MX });
     const perColor = { id: 5, order_id: 1, item_name: '金属丝底PU', color: '米白11-0602', split_mode: 'PER_COLOR', unit: '米',
@@ -738,7 +748,7 @@ describe('OrderService', () => {
     await service.update(1, { unit_price: 99 } as any);
     expect(o1).toMatchObject({ approval_status: ApprovalStatus.NONE, approved_by: null, approved_at: null });
     // updateMatrix（数量变了）
-    const o2 = makeOrder({ status: OrderStatus.CONFIRMED, qty_total: 500, ...stamp });
+    const o2 = makeOrder({ status: OrderStatus.DRAFT, qty_total: 500, ...stamp });
     mockOrderRepo.findOne.mockResolvedValue(o2);
     mockMatrixRepo.findOne.mockResolvedValue(null);
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(txManager()));
@@ -788,7 +798,7 @@ describe('OrderService', () => {
   });
 
   it('B132 改矩阵时 final_purchase=0 视为未微调，跟随系统量重算（与合同侧拆行同口径）', async () => {
-    const order = makeOrder({ status: OrderStatus.CONFIRMED, qty_total: 500, unit_price: 10 });
+    const order = makeOrder({ status: OrderStatus.DRAFT, qty_total: 500, unit_price: 10 });
     mockOrderRepo.findOne.mockResolvedValue(order);
     mockMatrixRepo.findOne.mockResolvedValue(null);
     const zero = { id: 5, order_id: 1, item_name: '面料A', unit: 'M', net_usage: 1.5, loss_rate: 10,

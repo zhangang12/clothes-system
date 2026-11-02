@@ -894,6 +894,53 @@ describe('ContractService', () => {
     expect(savedLines[0]).toMatchObject({ item_name: '主面料', qty: 120, order_material_id: 77 });
   });
 
+  // 2026-11-03 排查发现：拉链三件套 DTO 收了、订单生成也组装了，create/update 映射却漏了，生产 1150 行全空
+  it('UT-CON-ZIP 新建与编辑合同都把拉头/拉齿/码带存进明细；空串存成 null', async () => {
+    const lines: any[] = [];
+    const mk = () => ({
+      find: jest.fn().mockResolvedValue([]),
+      create: jest.fn().mockImplementation((_: any, v: any) => v),
+      save: jest.fn().mockImplementation((_: any, v: any) => {
+        if (Array.isArray(v)) lines.push(...v);
+        return Promise.resolve(Array.isArray(v) ? v : { ...v, id: 3 });
+      }),
+      delete: jest.fn().mockResolvedValue({}),
+      findOne: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      query: jest.fn().mockResolvedValue([]),
+    });
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(mk()));
+    await service.create({
+      type: 'MATERIAL', factory_id: 5,
+      materials: [
+        { item_name: '5#尼龙拉链', unit_price: 1, qty: 10, puller: '自锁拉头', zipper_teeth: '金牙', code_band: '黑色码带' },
+        { item_name: '主面料', unit_price: 8, qty: 5, puller: '', zipper_teeth: '', code_band: '' },
+      ],
+    } as any, 1);
+    expect(lines[0]).toMatchObject({ puller: '自锁拉头', zipper_teeth: '金牙', code_band: '黑色码带' });
+    expect(lines[1]).toMatchObject({ puller: null, zipper_teeth: null, code_band: null });
+
+    lines.length = 0;
+    mockRepo.findOne.mockResolvedValue(makeContract({ id: 3, approval_status: 'NONE' }));
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(mk()));
+    await service.update(3, {
+      materials: [{ item_name: '5#尼龙拉链', unit_price: 1, qty: 12, puller: '自锁拉头', zipper_teeth: '金牙', code_band: '黑色码带' }],
+    } as any);
+    expect(lines[0]).toMatchObject({ qty: 12, puller: '自锁拉头', zipper_teeth: '金牙', code_band: '黑色码带' });
+  });
+
+  it('#174 主管删别人建的草稿合同：放行（主管视同管理员，与 RolesGuard、前端口径一致）', async () => {
+    const manager = {
+      findOne: jest.fn().mockImplementation((entity: any) =>
+        Promise.resolve(entity === Contract ? makeContract({ portal_status: ContractPortalStatus.DRAFT, order_id: null, created_by: '7' }) : null)),
+      count: jest.fn().mockResolvedValue(0),
+      save: jest.fn().mockImplementation((_: any, v: any) => Promise.resolve(v)),
+    };
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    await service.remove(1, { id: 5, role: UserRole.SUPERVISOR });
+    expect(manager.save).toHaveBeenCalledWith(Contract, expect.objectContaining({ deleted: 1 }));
+  });
+
   // ── 列表关键词搜索（2026-08-07 King：「合同号记不住」，要能按供应商/款号找）──────
   describe('findAll 关键词搜索', () => {
     const whereOf = () => (mockRepo.findAndCount.mock.calls.at(-1)![0] as any).where;

@@ -693,9 +693,12 @@ export class OrderService {
   async updateMatrix(id: number, matrix_data: Record<string, unknown>): Promise<OrderSizeMatrix> {
     const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
-    // 状态守卫:终态订单禁止改矩阵(订单状态机无「已取消」,DONE 为唯一终态)
-    if (order.status === OrderStatus.DONE) {
-      throw new BadRequestException('已完成订单不可再修改尺码数量矩阵');
+    // 状态守卫：只认草稿（2026-11-03 收紧，原来只拦已完成）。
+    // 这个接口会按新矩阵改大货总数和金额、清审批，还会把本订单全部材料行重算写库——已下单的单
+    // 改大数量就绕过了金额审批（审批只在「草稿→已下单」那一步查），已生成合同的单还会改写已签合同的用料量
+    // （#172 定的是已订行原样保留）。网页从没调用过它；已下单的单要改矩阵走「撤回下单→草稿→编辑」
+    if (order.status !== OrderStatus.DRAFT) {
+      throw new BadRequestException('只有草稿订单可以修改尺码数量矩阵；已下单的请先撤回下单');
     }
     const existing = await this.matrixRepo.findOne({ where: { order_id: id } });
     // 矩阵→大货总数:新结构 qtys=各PO数量数组;旧平铺行 qty 单值(口径同合同材料拆行 expandMaterialLines)

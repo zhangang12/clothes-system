@@ -770,3 +770,57 @@ describe('#176 已生成合同的订单单独改客户PO', () => {
     warn.mockRestore();
   });
 });
+
+// ── 2026-11-03：查看页只有一个 PO 列时，PO 列头不显示库里的值（Nina #177 截图三格全空）──
+// el-table 的表头只在自己读到的数据变化时重画；用 ElTable 桩测不出来，这里用真的 el-table
+describe('查看页尺码数量表的 PO 列头', () => {
+  beforeEach(() => { mockRoute.params = { id: '148' }; localStorage.clear(); });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.meta = {}; mockRoute.params = { id: '1' }; });
+  const { ElTable: _t, ElTableColumn: _c, ...stubsWithRealTable } = commonStubs as any;
+  const mountReal = () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useAuthStore().setAuth({ access_token: 't', role: UserRole.BUSINESS, real_name: '测试' });
+    return mount(OrderEditView, {
+      attachTo: document.body,
+      global: { plugins: [pinia, ElementPlus], stubs: { ...stubsWithRealTable, ElDropdown: ElDropdownStub, ElDropdownMenu: ElDropdownMenuStub, ElDropdownItem: ElDropdownItemStub } },
+    });
+  };
+  const detail = (status: string, pos: any[]) => ({
+    id: 148, order_no: 'O-20261021-001', status, customer_po: 'Q-20260915-013', style_no: 'LM003T', qty_total: 60,
+    matrix: { matrix_data: { pos, rows: [{ style_no: 'LM003T.000.727HH', color: 'C044', article: '2299928', size: 'S', qtys: pos.map(() => 60) }] } },
+    materials: [],
+  });
+  const headerValues = (w: any) => {
+    const heads = w.findAll('.po-head');
+    return heads.map((h: any) => ({
+      po: (h.find('input').element as HTMLInputElement).value,
+      dict: h.findAllComponents({ name: 'DictSelect' }).map((d: any) => d.props('modelValue')),
+    }));
+  };
+
+  it('从列表点「查看」进来（一开始就是只读）、只有一个 PO 列：列头显示库里的 PO 号、目的地', async () => {
+    mockRoute.meta = { readonly: true };
+    // 接口晚一点回来：表格先按空矩阵挂好表头，再整块换成库里的矩阵（线上就是这个顺序；立刻返回测不出来）
+    mockGet.mockImplementation(() => new Promise((r) => setTimeout(() =>
+      r({ data: detail('CONTRACTED', [{ po_no: 'Q-20260915-013', destination: '4200549853', consignee: '' }]) }), 120)));
+    const w: any = mountReal();
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-20261021-001'));
+    await flushPromises();
+    await vi.waitFor(() => expect(headerValues(w)).toEqual([{ po: 'Q-20260915-013', dict: ['4200549853', ''] }]));
+    w.unmount();
+  });
+
+  it('草稿编辑页照常：改列头写回表单（保存时带上）', async () => {
+    mockRoute.meta = {};
+    mockGet.mockResolvedValue({ data: detail('DRAFT', [{ po_no: 'PO-A', destination: '意大利', consignee: '' }]) });
+    const w: any = mountReal();
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-20261021-001'));
+    await flushPromises();
+    await vi.waitFor(() => expect(headerValues(w)[0].po).toBe('PO-A'));
+    await w.find('.po-head input').setValue('4200549853');
+    expect(w.vm.form.matrix.pos[0].po_no).toBe('4200549853');
+    expect(w.vm.$.setupState.buildDto().matrix_data.pos[0].po_no).toBe('4200549853');
+    w.unmount();
+  });
+});

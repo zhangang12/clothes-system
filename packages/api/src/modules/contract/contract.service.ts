@@ -21,7 +21,7 @@ import { ChangeLogService } from '../../common/changelog/change-log.service';
 import { SysConfigService } from '../../common/config/sys-config.service';
 import { todayLocal, toLocalDateStr, dateColToStr } from '../../common/utils/local-date';
 import {
-  ContractPortalStatus, ContractType, OrderStatus, ApprovalStatus, APPROVAL_THRESHOLD_KEYS, UserRole,
+  ContractPortalStatus, ContractType, OrderStatus, ApprovalStatus, APPROVAL_THRESHOLD_KEYS, isAdminRole,
   findSplitDupConflicts, perColorRowErrors, matrixColorsOf,
 } from '@i9/types';
 
@@ -745,6 +745,11 @@ export class ContractService {
         qty_source: mi.qty_source ?? null,
         remark: mi.remark,
         order_material_id: mi.order_material_id ?? null,
+        // 拉链三件套（8-08 加列时漏了这里和下面 update 的映射：DTO 收、订单生成也组装了，却一直没落库，
+        // 生产 1150 行合同明细三列全空；合同打印、门户 Excel 这三列因此一直是空的。2026-11-03 补上）
+        puller: mi.puller || null,
+        zipper_teeth: mi.zipper_teeth || null,
+        code_band: mi.code_band || null,
       }));
       // B036：落库前校验请求体自带的溯源 id 确实属于本合同的订单
       await this.assertOwnOrderMaterials(
@@ -1068,6 +1073,9 @@ export class ContractService {
           qty_source: m.qty_source ?? null,
           remark: m.remark,
           order_material_id: m.order_material_id ?? inherit(m),
+          puller: m.puller || null, // 拉链三件套，同 create（原来漏映射，编辑保存一次就清空）
+          zipper_teeth: m.zipper_teeth || null,
+          code_band: m.code_band || null,
         }));
         // B036：同 create——只校验请求体自带的 id，从旧行接力回来的那些本来就是本订单的
         await this.assertOwnOrderMaterials(
@@ -1303,8 +1311,10 @@ export class ContractService {
     await this.dataSource.transaction(async (manager) => {
       const contract = await manager.findOne(Contract, { where: { id, deleted: 0 } });
       if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
-      // #174：管理员不限；其余（业务）只能删自己建的。从订单生成的合同 created_by 是点「生成合同」的人
-      if (user.role !== UserRole.ADMIN && Number(contract.created_by) !== Number(user.id)) {
+      // #174：管理员不限；其余（业务）只能删自己建的。从订单生成的合同 created_by 是点「生成合同」的人。
+      // 管理员按 isAdminRole 判：主管视同管理员（RolesGuard、前端 hasRole(ADMIN) 同一口径）。原来直接比 ADMIN，
+      // 主管在别人的草稿上看得到「删除」、点了却被拒（2026-11-03 排查发现）
+      if (!isAdminRole(user.role) && Number(contract.created_by) !== Number(user.id)) {
         throw new ForbiddenException('只能删除自己建的草稿合同');
       }
       if (contract.portal_status !== ContractPortalStatus.DRAFT) {
