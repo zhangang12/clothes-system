@@ -1222,6 +1222,21 @@ describe('ContractService', () => {
     });
   });
 
+  // ——— 2026-11-03：几张订单的料合进一张合同，合同只挂第一张订单 ———
+  // 原来按 c.order_id 查「已订」，其余订单这些行算未订：「为未下单的材料生成」再下一次、按品名认回再占一次
+  // （生产 HT-20261102-008 合了 10 张订单的春亚纺；全库 157 行、54 张订单）
+  it('11-03 contractedOrderMaterialIds 按料行所属订单查：挂在别的订单名下的合同里的行也算已订', async () => {
+    const runner: any = { query: jest.fn().mockResolvedValue([{ omid: '2286' }]) };
+    const ids: Set<number> = await (service as any).contractedOrderMaterialIds(runner, 156);
+    expect([...ids]).toEqual([2286]);
+    const [sql, params] = runner.query.mock.calls[0];
+    expect(sql).toMatch(/JOIN order_material om ON om\.id = cm\.order_material_id/);
+    expect(sql).toMatch(/WHERE om\.order_id = \?/);
+    expect(sql).not.toMatch(/c\.order_id/); // 不再按合同挂的订单过滤
+    expect(sql).toMatch(/c\.deleted = 0/);
+    expect(params).toEqual([156]);
+  });
+
 
   // ——— #89 手工建的材料合同也要能标绿（2026-08-12 King：「咋还是不行呢」）———
   describe('linkOrderMaterials 按品名认回订单材料行', () => {

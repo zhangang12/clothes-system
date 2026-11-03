@@ -306,7 +306,16 @@
             <el-table v-if="importMaterials.length" :data="importMaterials" size="small" border max-height="320"
               @selection-change="(v: any[]) => (importChecked = v)">
               <el-table-column type="selection" width="40" />
-              <el-table-column prop="item_name" label="品名" min-width="120" />
+              <el-table-column prop="item_name" label="品名" min-width="140">
+                <template #default="{ row }">
+                  {{ row.item_name }}
+                  <!-- 已下过合同的料标出来（含合进别的订单合同的，11-03）：再勾一次就是重复下单 -->
+                  <el-tooltip v-if="row.contracts.length" :content="`已生成合同：${row.contracts.map((c: any) => c.contract_no).join('、')}`" placement="top">
+                    <el-tag type="success" size="small" effect="light" class="ordered-tag">已订</el-tag>
+                  </el-tooltip>
+                </template>
+              </el-table-column>
+              <el-table-column prop="supplier" label="供应商" min-width="110"><template #default="{ row }">{{ row.supplier || '—' }}</template></el-table-column>
               <el-table-column prop="spec" label="规格" min-width="110"><template #default="{ row }">{{ row.spec || '—' }}</template></el-table-column>
               <el-table-column prop="puller" label="拉头" width="80"><template #default="{ row }">{{ row.puller || '—' }}</template></el-table-column>
               <el-table-column prop="zipper_teeth" label="拉齿" width="80"><template #default="{ row }">{{ row.zipper_teeth || '—' }}</template></el-table-column>
@@ -652,6 +661,11 @@ async function loadImportMaterials() {
       splits: splitLinesOf(m, importMatrixRows.value),
       item_name: m.item_name,
       spec: [m.width, m.composition].filter(Boolean).join(' / '),
+      supplier: m.supplier || '',
+      // 拉链三件套：表格一直有这三列，却没映射进来，恒显示「—」，带入的行也没带上（11-03 补，与生成合同同口径）
+      puller: m.puller || '', zipper_teeth: m.zipper_teeth || '', code_band: m.code_band || '',
+      // 已下过的合同：订单详情接口按料行查，含挂在别的订单名下的合并合同（11-03）
+      contracts: (m.contracts ?? []) as Array<{ id: number; contract_no: string }>,
       color: m.color || '', unit: m.unit || '',
       net_usage: +m.net_usage || 0,
       split_mode: m.split_mode || 'NONE',
@@ -664,8 +678,28 @@ async function loadImportMaterials() {
   } catch (e: any) { errToast(e?.response?.data?.msg ?? '加载订单材料失败'); }
   finally { importing.value = false; }
 }
+// 勾选的料里有已经下过合同的（本合同自己的行除外：编辑草稿时重新带入替换是正常操作），点名让业务确认。
+// 只确认不硬拦：分批下单也会让同一行料进第二张合同；补料合同本来就是对下过的料再下一次，不问（11-03）
+async function confirmReorder(): Promise<boolean> {
+  const dup = importChecked.value
+    .map((c: any) => ({
+      name: c.item_name,
+      // 本合同自己的行只在「替换」时不算（追加会让同一行料在本合同里出现两次，照样要问）
+      nos: (c.contracts ?? [])
+        .filter((k: any) => importMode.value !== 'replace' || Number(k.id) !== Number(contractId.value))
+        .map((k: any) => k.contract_no),
+    }))
+    .filter((x: any) => x.nos.length);
+  if (!dup.length) return true;
+  const list = dup.slice(0, 5).map((x: any) => `${x.name}（${x.nos.join('、')}）`).join('；');
+  return ElMessageBox.confirm(
+    `勾选的材料中有 ${dup.length} 行已经下过合同：${list}${dup.length > 5 ? ' 等' : ''}。再带入会重复下单，确定继续？`,
+    '已下过合同的材料', { confirmButtonText: '仍要带入', cancelButtonText: '取消', type: 'warning' },
+  ).then(() => true).catch(() => false);
+}
 async function doImport() {
   if (!importOrderId.value) { ElMessage.warning('请选择订单'); return; }
+  if (!isProcess.value && !isSupplement.value && !(await confirmReorder())) return;
   importing.value = true;
   try {
     const res: any = await orderApi.get(importOrderId.value);
@@ -691,6 +725,7 @@ async function doImport() {
             const dim = sizeKey ? String(c.raw?.size_specs?.[sizeKey] ?? '').trim() : '';
             lines.push({
               item_name: c.item_name, spec: c.spec,
+              puller: c.puller, zipper_teeth: c.zipper_teeth, code_band: c.code_band,
               color: l.dim === 'size' ? (c.color || '') : l.color, size: sizeKey ? (dim ? `${sizeKey}(${dim})` : sizeKey) : '',
               style_no: od.style_no || '', unit: c.unit || '', qty: l.qty,
               unit_price: +c.raw?.unit_price || 0, delivery_date: dd, photo_url: '',
@@ -704,6 +739,7 @@ async function doImport() {
           lines.push({
             item_name: c.item_name,
             spec: c.spec,
+            puller: c.puller, zipper_teeth: c.zipper_teeth, code_band: c.code_band,
             color: c.color || '', size: '', style_no: od.style_no || '',
             unit: c.unit || '', qty: +c.qty || 0,
             unit_price: +c.raw?.unit_price || 0, delivery_date: dd, photo_url: '', qty_source: c.qty_from_purchase ? '采购量含损耗' : '单耗×件数',
@@ -964,6 +1000,7 @@ onMounted(async () => {
 .bulk-date { display: flex; flex-direction: column; gap: 8px; }
 .bulk-date-hint { font-size: 12px; color: var(--el-text-color-secondary); }
 .no-order-tip { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.4; margin-top: 2px; }
+.ordered-tag { margin-left: 4px; }
 .edit-page { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .toolbar-card, .section-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 6px; padding: 12px 16px; }
 .head-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }

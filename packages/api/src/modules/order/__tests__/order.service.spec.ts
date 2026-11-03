@@ -375,6 +375,35 @@ describe('OrderService', () => {
     expect(res.materials[1]).toMatchObject({ id: 12, contracted: false, contracts: [] });
   });
 
+  // 2026-11-03：几张订单的料合进一张合同（合同只挂第一张订单），其余订单原来显示「未订」、再点生成就重复下单
+  // （生产 HT-20261102-008 合了 10 张订单的春亚纺，另外 9 张都显示未订；全库 157 行、54 张订单）
+  it('11-03 findOne 按料行查已订：挂在别的订单名下的合并合同也算，并带上那张订单号', async () => {
+    mockOrderRepo.findOne.mockResolvedValue(makeOrder({ id: 156 }));
+    mockMaterialRepo.find.mockResolvedValueOnce([{ id: '2286', item_name: '240T春亚纺' }, { id: '2290', item_name: '扁松紧' }]);
+    mockDataSource.query.mockResolvedValueOnce([   // mysql2 的 bigint 是字符串
+      { omid: '2286', contract_id: '386', contract_no: 'HT-20261102-008', order_id: '157', order_no: 'O-20261028-005' },
+    ]);
+    const res: any = await service.findOne(156);
+    expect(res.materials[0]).toMatchObject({
+      contracted: true,
+      contracts: [{ id: 386, contract_no: 'HT-20261102-008', order_id: 157, order_no: 'O-20261028-005' }],
+    });
+    expect(res.materials[1]).toMatchObject({ contracted: false, contracts: [] });
+    const [sql, params] = mockDataSource.query.mock.calls.at(-1)!;
+    expect(sql).toMatch(/cm\.order_material_id IN \(\?\)/);
+    expect(sql).not.toMatch(/c\.order_id = \?/); // 不再只认挂在本订单名下的合同
+    expect(sql).toMatch(/c\.deleted = 0/);
+    expect(params).toEqual([['2286', '2290']]);
+  });
+
+  it('11-03 findOne 订单没有材料行时不查合同（IN () 是语法错误，详情会 500）', async () => {
+    mockOrderRepo.findOne.mockResolvedValue(makeOrder());
+    mockMaterialRepo.find.mockResolvedValueOnce([]);
+    const res: any = await service.findOne(1);
+    expect(res.materials).toEqual([]);
+    expect(mockDataSource.query.mock.calls.some(([sql]) => String(sql).includes('contract_material'))).toBe(false);
+  });
+
   // UT-ORD-22: 编辑订单必须保住材料行 ID——否则合同侧 order_material_id 悬空、「已订」标记全丢
   it('UT-ORD-22 update keeps existing material row ids and only deletes dropped rows', async () => {
     mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DRAFT }));
@@ -729,6 +758,33 @@ describe('OrderService', () => {
     ] })).rejects.toThrow(/金属丝底PU.*米白11-0602.*不在数量搭配矩阵里/);
     expect(perColor.total_purchase).toBe(2264); // 没被改成 0
     expect(manager.save.mock.calls.some((c) => c[0] === OrderSizeMatrix || c[0] === OrderMaterial)).toBe(false);
+  });
+
+  it('11-03 料合进了别的订单的合同 → 不能删单（删了那张合同的行就指向已删订单）', async () => {
+    mockOrderRepo.findOne.mockResolvedValue(makeOrder({ id: 156, status: OrderStatus.DRAFT, quote_id: 7 }));
+    mockDataSource.query
+      .mockResolvedValueOnce([])                                       // 名下没有合同
+      .mockResolvedValueOnce([{ contract_no: 'HT-20261102-008' }]);    // 但料合进了订单 157 的合同
+    await expect(service.remove(156)).rejects.toThrow(/合进别的订单的合同（HT-20261102-008）.*不能删除/);
+    expect(mockOrderRepo.save).not.toHaveBeenCalled();
+    expect(mockQuoteRepo.update).not.toHaveBeenCalled();
+    const [sql, params] = mockDataSource.query.mock.calls.at(-1)!;
+    expect(sql).toMatch(/om\.order_id = \?/);
+    expect(sql).toMatch(/c\.order_id IS NULL OR c\.order_id <> \?/);
+    expect(params).toEqual([156, 156]);
+  });
+
+  it('11-03 料合进了别的订单的合同 → 不能从报价重导（整表重插会让那张合同的行悬空）', async () => {
+    mockOrderRepo.findOne.mockResolvedValueOnce({ ...IMP_ORDER });
+    mockQuoteRepo.findOne.mockResolvedValueOnce({ ...IMP_QUOTE });
+    mockQuoteItemRepo.find.mockResolvedValueOnce([]);
+    mockDataSource.query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ contract_no: 'HT-20261102-008' }, { contract_no: 'HT-20261102-003' }]);
+    mockDataSource.transaction.mockClear();
+    await expect(service.importFromQuote(32, 7))
+      .rejects.toThrow(/合进别的订单的合同（HT-20261102-008、HT-20261102-003）.*直接修改材料行/);
+    expect(mockDataSource.transaction).not.toHaveBeenCalled(); // 一行都没动
   });
 
   it('B056 草稿订单名下还有未删除合同 → 不能删', async () => {

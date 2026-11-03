@@ -209,20 +209,33 @@ export class OrderService {
     }
     // 行级「已生成合同」标记（用户反馈 2026-08-03）：订单编辑页据此给材料行上底色 + 「已订」标签，
     // 未标记 = 这条料还没下单。走 contract_material.order_material_id 精确到行，不靠品名猜。
-    const linked: Array<{ omid: string | number; contract_id: string | number; contract_no: string }> =
-      await this.dataSource.query(
-        `SELECT cm.order_material_id AS omid, c.id AS contract_id, c.contract_no AS contract_no
+    // 【不管合同挂在哪张订单名下】（2026-11-03）：合同页「选订单款号带入」能把几张订单的料合进一张合同，
+    // 合同只挂第一张订单。原来只认挂在本订单名下的合同，其余订单这行显示「未订」，再点生成就重复下单
+    // （生产 157 行、54 张订单）。与 B007 删行、#172 锁行、ContractService.contractedOrderMaterialIds 同一口径：
+    // 任一未删合同引用了这行就算已订。合同挂在别的订单时带上那张订单号，页面提示「合在哪张订单的合同里」
+    const linked: Array<{
+      omid: string | number; contract_id: string | number; contract_no: string;
+      order_id: string | number | null; order_no: string | null;
+    }> = materials.length
+      ? await this.dataSource.query(
+        `SELECT cm.order_material_id AS omid, c.id AS contract_id, c.contract_no AS contract_no,
+                c.order_id AS order_id, o.order_no AS order_no
            FROM contract_material cm
            JOIN contract c ON c.id = cm.contract_id
-          WHERE c.order_id = ? AND c.deleted = 0 AND cm.order_material_id IS NOT NULL
-          GROUP BY cm.order_material_id, c.id, c.contract_no`,
-        [id],
-      );
-    const byMaterial = new Map<string, Array<{ id: number; contract_no: string }>>();
+           LEFT JOIN order_main o ON o.id = c.order_id
+          WHERE cm.order_material_id IN (?) AND c.deleted = 0
+          GROUP BY cm.order_material_id, c.id, c.contract_no, c.order_id, o.order_no`,
+        [materials.map((m) => m.id)],
+      )
+      : [];
+    const byMaterial = new Map<string, Array<{ id: number; contract_no: string; order_id: number | null; order_no: string | null }>>();
     for (const r of linked) {
       const key = String(r.omid);
       if (!byMaterial.has(key)) byMaterial.set(key, []);
-      byMaterial.get(key)!.push({ id: +r.contract_id, contract_no: r.contract_no });
+      byMaterial.get(key)!.push({
+        id: +r.contract_id, contract_no: r.contract_no,
+        order_id: r.order_id == null ? null : +r.order_id, order_no: r.order_no ?? null,
+      });
     }
     const materialsWithFlag = materials.map((m) => {
       const contracts = byMaterial.get(String(m.id)) ?? [];
@@ -448,6 +461,15 @@ export class OrderService {
       throw new BadRequestException(
         `该订单已生成合同（${contracts.map((c) => c.contract_no).join('、')}），重新导入会打断合同与材料行的关联。`
         + '如确需重导，请先删除相关合同',
+      );
+    }
+    // 同理：本订单的料被合进了挂在别的订单名下的合同（11-03），重导一样会让那张合同的行悬空，
+    // 新插的行还显示「未订」能再下一次
+    const merged = await this.mergedContractNos(id);
+    if (merged.length) {
+      throw new BadRequestException(
+        `该订单的材料已合进别的订单的合同（${merged.join('、')}），重新导入会打断合同与材料行的关联；`
+        + '请在订单里直接修改材料行',
       );
     }
 
@@ -778,6 +800,13 @@ export class OrderService {
         `该订单已生成合同（${contracts.map((c) => c.contract_no).join('、')}），不能删除；请先删除相关合同`,
       );
     }
+    // 料被合进别的订单的合同（11-03）：删了单，那张合同的行就指向已删订单，之后草稿合同一保存就被 B036 拒
+    const merged = await this.mergedContractNos(id);
+    if (merged.length) {
+      throw new BadRequestException(
+        `该订单的材料已合进别的订单的合同（${merged.join('、')}），不能删除；如确需删除，请先在这些合同里去掉本订单的材料`,
+      );
+    }
     order.deleted = 1;
     await this.orderRepo.save(order);
     // 删除引用报价的草稿订单：若该报价已无其它订单引用，解锁报价（已成单→已报价）使其可再编辑/转单
@@ -787,6 +816,22 @@ export class OrderService {
         await this.quoteRepo.update({ id: order.quote_id, status: QuoteStatus.ORDERED }, { status: QuoteStatus.QUOTED });
       }
     }
+  }
+
+  /**
+   * 引用了本订单材料行、却挂在别的订单名下的未删合同号（合同页跨订单带入的合并合同）。
+   * 删单、从报价重导只查「挂在本订单名下的合同」会漏掉这些，合同行就悬空了。
+   */
+  private async mergedContractNos(id: number): Promise<string[]> {
+    const rows: Array<{ contract_no: string }> = (await this.dataSource.query(
+      `SELECT DISTINCT c.contract_no AS contract_no
+         FROM contract_material cm
+         JOIN contract c ON c.id = cm.contract_id
+         JOIN order_material om ON om.id = cm.order_material_id
+        WHERE om.order_id = ? AND c.deleted = 0 AND (c.order_id IS NULL OR c.order_id <> ?)`,
+      [id, id],
+    )) ?? [];
+    return rows.map((r) => r.contract_no);
   }
 
   static calcPurchase = calcPurchase;

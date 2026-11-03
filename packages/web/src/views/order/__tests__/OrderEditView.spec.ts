@@ -536,6 +536,22 @@ describe('#172 已生成合同的订单改未下合同的材料行', () => {
     expect((btn(w, '添加行')[0].element as HTMLButtonElement).disabled).toBe(false);
   });
 
+  // 11-03：料合进了挂在别的订单名下的合同，详情接口现在也标已订——这行要锁（原来能改、保存后被后端悄悄换回），
+  // 提示里点明合同挂在哪张订单，业务在本订单的合同里找不到它
+  it('合进别的订单合同的行：显示已订并锁住，提示写明合同挂在哪张订单名下', async () => {
+    const d = detail();
+    d.materials[1] = { ...d.materials[1], contracted: true,
+      contracts: [{ id: 386, contract_no: 'HT-20261102-008', order_id: 157, order_no: 'O-20261028-005' }] } as any;
+    d.materials[0] = { ...d.materials[0], contracts: [{ id: 3, contract_no: 'HT-1', order_id: 148, order_no: 'O-20261021-001' }] } as any;
+    mockGet.mockResolvedValue({ data: d });
+    const w: any = mountAs(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.vm.form.materials.length).toBe(2));
+    await flushPromises();
+    expect((inputByValue(w, '里布B').element as HTMLInputElement).disabled).toBe(true);
+    expect(w.vm.contractedTip(w.vm.form.materials[1])).toBe('已生成合同：HT-20261102-008（挂在订单 O-20261028-005 名下）');
+    expect(w.vm.contractedTip(w.vm.form.materials[0])).toBe('已生成合同：HT-1'); // 本订单名下的合同照旧只写合同号
+  });
+
   it('保存用料：整张材料表提交（带行 ID），存完重新装载；数值不合法先拦下不发请求', async () => {
     mockGet.mockResolvedValue({ data: detail() });
     const w: any = mountAs(UserRole.BUSINESS);
@@ -805,9 +821,10 @@ describe('查看页尺码数量表的 PO 列头', () => {
     mockGet.mockImplementation(() => new Promise((r) => setTimeout(() =>
       r({ data: detail('CONTRACTED', [{ po_no: 'Q-20260915-013', destination: '4200549853', consignee: '' }]) }), 120)));
     const w: any = mountReal();
-    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-20261021-001'));
+    // 真 el-table 挂载慢，全量并发跑时 1 秒默认超时不够（11-04 全量跑偶发超时），放宽到 5 秒
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-20261021-001'), { timeout: 5000 });
     await flushPromises();
-    await vi.waitFor(() => expect(headerValues(w)).toEqual([{ po: 'Q-20260915-013', dict: ['4200549853', ''] }]));
+    await vi.waitFor(() => expect(headerValues(w)).toEqual([{ po: 'Q-20260915-013', dict: ['4200549853', ''] }]), { timeout: 5000 });
     w.unmount();
   });
 
@@ -815,9 +832,9 @@ describe('查看页尺码数量表的 PO 列头', () => {
     mockRoute.meta = {};
     mockGet.mockResolvedValue({ data: detail('DRAFT', [{ po_no: 'PO-A', destination: '意大利', consignee: '' }]) });
     const w: any = mountReal();
-    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-20261021-001'));
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-20261021-001'), { timeout: 5000 });
     await flushPromises();
-    await vi.waitFor(() => expect(headerValues(w)[0].po).toBe('PO-A'));
+    await vi.waitFor(() => expect(headerValues(w)[0].po).toBe('PO-A'), { timeout: 5000 });
     await w.find('.po-head input').setValue('4200549853');
     expect(w.vm.form.matrix.pos[0].po_no).toBe('4200549853');
     expect(w.vm.$.setupState.buildDto().matrix_data.pos[0].po_no).toBe('4200549853');

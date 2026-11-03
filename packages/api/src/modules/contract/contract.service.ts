@@ -235,12 +235,16 @@ export class ContractService {
    * 本订单下已进过任一未删除合同的材料行 id——与订单页「已订」标记（OrderService.findOne）同一条 SQL 口径。
    * generateFromOrder 的按行幂等（B004，事务内锁后查）、手建合同带出（B034）、按品名认回（B033）三处共用，
    * 口径只此一份，别再各写一条。
+   * 【按料行所属订单查，不按合同挂的订单查】（2026-11-03）：跨订单带入的合并合同只挂第一张订单，
+   * 原来按 c.order_id 查，其余订单的这些行算「未订」，「为未下单的材料生成」会再下一次（生产 157 行、54 张订单）。
    */
   private async contractedOrderMaterialIds(runner: EntityManager | DataSource, orderId: number): Promise<Set<number>> {
     const rows: Array<{ omid: string | number }> = (await runner.query(
       `SELECT DISTINCT cm.order_material_id AS omid
-         FROM contract_material cm JOIN contract c ON c.id = cm.contract_id
-        WHERE c.order_id = ? AND c.deleted = 0 AND cm.order_material_id IS NOT NULL`,
+         FROM contract_material cm
+         JOIN contract c ON c.id = cm.contract_id
+         JOIN order_material om ON om.id = cm.order_material_id
+        WHERE om.order_id = ? AND c.deleted = 0`,
       [orderId],
     )) ?? [];
     return new Set(rows.map((r) => +r.omid));
@@ -261,11 +265,10 @@ export class ContractService {
   }
 
   /**
-   * B036：手建/编辑合同带上来的 `order_material_id` 必须属于本合同挂的那张订单。
-   *
-   * 【为什么是钱的问题】订单侧有越权守卫，合同侧没有：带别的订单的行 id 进来，那张订单的该行就会显示
-   * 「已订」，生成合同时被永远跳过 → 那份料没有人买。前端正常流程不会这么发（id 来自本订单的带出），
-   * 所以这里直接 400 点名，不做静默纠正——静默是比报错更糟的失败方式。
+   * B036：手建/编辑合同带上来的 `order_material_id` 必须是真实存在、所属订单没删的订单材料行。
+   * 不要求属于本合同挂的那张订单（9-22 放开，原因见函数体注释）；跨订单带入的行在它自己的订单上
+   * 照样算「已订」（11-03 起 contractedOrderMaterialIds / OrderService.findOne 按料行所属订单查）。
+   * 编造或已删除的 id 直接 400 点名，不做静默纠正——静默是比报错更糟的失败方式。
    * 合同没挂订单时（挂卡/销样面料）根本无从校验，一律清空该字段。
    */
   private async assertOwnOrderMaterials(
@@ -751,7 +754,7 @@ export class ContractService {
         zipper_teeth: mi.zipper_teeth || null,
         code_band: mi.code_band || null,
       }));
-      // B036：落库前校验请求体自带的溯源 id 确实属于本合同的订单
+      // B036：落库前校验请求体自带的溯源 id 确实存在、所属订单没删（可以是别的订单的行，见函数注释）
       await this.assertOwnOrderMaterials(
         m, dto.order_id ?? null, materials,
         opts.trustedOrderMaterialIds ? new Set<number>() : this.clientSuppliedOmIds(dto.materials),

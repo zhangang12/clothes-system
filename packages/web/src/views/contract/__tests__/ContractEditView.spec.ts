@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import ElementPlus from 'element-plus';
+import ElementPlus, { ElMessageBox } from 'element-plus';
 import ContractEditView from '../ContractEditView.vue';
+import { orderApi } from '@/api/order';
 import { commonStubs } from '@/test-utils/el-stubs';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
@@ -83,5 +84,106 @@ describe('ContractEditView 甲方信息（#173）', () => {
     const ids = (w.vm as any).$.setupState.filteredFactories.map((f: any) => f.id);
     expect(ids).toEqual(['12', '139']);
     expect(valueOf(w, '甲方住所')).toBe('金湖县衡阳南路85号');
+  });
+});
+
+// 2026-11-03：几张订单的料合进一张合同后，其余订单原来显示「未订」；带入弹窗也看不出哪行下过，再勾一次就重复下单
+describe('ContractEditView 选订单款号带入：已下过合同的料', () => {
+  // 订单 156 的三行料：2286 已合进订单 157 名下的 HT-20261102-008；2295 没下过；2300 在本合同（路由 334）里
+  const ORDER156 = {
+    id: 156, order_no: 'O-20261028-004', style_no: 'LM1156.000.82972R', qty_total: 1223, delivery_date: '2026-12-30',
+    matrix: { matrix_data: { rows: [] } },
+    materials: [
+      { id: 2286, item_name: '240T再生春亚纺涂层', supplier: '苏州誉绸纺织有限公司', unit: '米', net_usage: 0.72, split_mode: 'NONE',
+        total_purchase: 906.98, final_purchase: 0, unit_price: 10, contracted: true,
+        contracts: [{ id: 386, contract_no: 'HT-20261102-008', order_id: 157, order_no: 'O-20261028-005' }] },
+      { id: 2295, item_name: '4号尼龙勿尾P头', supplier: '开易（广东）服装配件有限公司', unit: '条', net_usage: 1, split_mode: 'NONE',
+        total_purchase: 1260, final_purchase: 0, unit_price: 1.2, puller: '勿尾P头', zipper_teeth: '4号尼龙', code_band: '白色码带',
+        contracted: false, contracts: [] },
+      { id: 2300, item_name: '洗标+进口标', supplier: '嘉兴古美印刷有限公司', unit: '套', net_usage: 1, split_mode: 'NONE',
+        total_purchase: 1260, final_purchase: 0, unit_price: 0.3, contracted: true,
+        contracts: [{ id: 334, contract_no: 'HT-20261021-002', order_id: 148, order_no: 'O-20261021-001' }] },
+    ],
+  };
+  let confirmSpy: any; // ElMessageBox.confirm 的重载类型对不上 vi.spyOn 的默认 MockInstance
+  async function openDialog() {
+    mockContractGet.mockResolvedValue({ data: contract({ factory_id: '12' }) });
+    vi.mocked(orderApi.get).mockResolvedValue({ data: ORDER156 } as any);
+    const w = mountView();
+    await flushPromises();
+    const st = (w.vm as any).$.setupState;
+    st.importOrderId = 156;
+    st.importDialogVisible = true;
+    await st.loadImportMaterials();
+    await flushPromises();
+    return { w, st };
+  }
+  const pick = (st: any, ...ids: number[]) => { st.importChecked = st.importMaterials.filter((m: any) => ids.includes(m.raw.id)); };
+  afterEach(() => {
+    confirmSpy?.mockRestore();
+    vi.mocked(orderApi.get).mockResolvedValue({ data: { id: 148, order_no: 'O-20261021-001' } } as any);
+  });
+
+  it('弹窗每行标出「已订」和供应商；拉链三件套显示订单上的值（原来恒为「—」）', async () => {
+    const { w } = await openDialog();
+    const dlg = w.find('.el-dialog-stub');
+    expect(dlg.findAll('.ordered-tag')).toHaveLength(2); // 2286（别的订单的合同）、2300（本合同）
+    expect(dlg.text()).toContain('苏州誉绸纺织有限公司');
+    expect(dlg.text()).toContain('开易（广东）服装配件有限公司');
+    expect(dlg.text()).toContain('勿尾P头');
+    expect(dlg.text()).toContain('白色码带');
+  });
+
+  it('勾了已下过合同的料：先点名确认；点取消就不带入，连订单都不再去取', async () => {
+    const { st } = await openDialog();
+    confirmSpy = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue('cancel');
+    pick(st, 2286, 2295);
+    const getCalls = vi.mocked(orderApi.get).mock.calls.length;
+    await st.doImport();
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(String(confirmSpy.mock.calls[0][0])).toMatch(/1 行已经下过合同：240T再生春亚纺涂层（HT-20261102-008）/);
+    expect(st.form.materials).toEqual([]);
+    expect(st.importDialogVisible).toBe(true);
+    expect(vi.mocked(orderApi.get).mock.calls.length).toBe(getCalls);
+  });
+
+  it('确认后照常带入：行上带着溯源 id 和拉链三件套', async () => {
+    const { st } = await openDialog();
+    confirmSpy = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any);
+    pick(st, 2286, 2295);
+    await st.doImport();
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(st.form.materials.map((l: any) => l.order_material_id)).toEqual([2286, 2295]);
+    expect(st.form.materials[1]).toMatchObject({ puller: '勿尾P头', zipper_teeth: '4号尼龙', code_band: '白色码带' });
+  });
+
+  it('只勾本合同自己已有的行（编辑草稿时重新带入替换）不弹确认', async () => {
+    const { st } = await openDialog();
+    confirmSpy = vi.spyOn(ElMessageBox, 'confirm');
+    pick(st, 2300, 2295);
+    await st.doImport();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(st.form.materials.map((l: any) => l.order_material_id)).toEqual([2295, 2300]);
+  });
+
+  it('追加模式再带入本合同已有的行要确认（否则同一行料在本合同里出现两次）', async () => {
+    const { st } = await openDialog();
+    st.importMode = 'append';
+    confirmSpy = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue('cancel');
+    pick(st, 2300);
+    await st.doImport();
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(String(confirmSpy.mock.calls[0][0])).toMatch(/洗标\+进口标（HT-20261021-002）/);
+    expect(st.form.materials).toEqual([]);
+  });
+
+  it('补料合同带入已下过的料不弹确认（补料本来就是对下过的料再下一次）', async () => {
+    const { st } = await openDialog();
+    st.form.type = 'SUPPLEMENT';
+    confirmSpy = vi.spyOn(ElMessageBox, 'confirm');
+    pick(st, 2286);
+    await st.doImport();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(st.form.materials.map((l: any) => l.order_material_id)).toEqual([2286]);
   });
 });

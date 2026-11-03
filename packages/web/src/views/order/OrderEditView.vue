@@ -270,7 +270,7 @@
                   <el-input v-model="row.itemName" :disabled="rowLocked(row)" size="small" />
                   <!-- 已生成合同的料标出来，未标 = 还没订（用户反馈 2026-08-03）；
                        底色之外再给标签，不单靠颜色传达信息 -->
-                  <el-tooltip v-if="row.contracted" :content="`已生成合同：${(row.contracts || []).map((c: any) => c.contract_no).join('、') || '—'}`" placement="top">
+                  <el-tooltip v-if="row.contracted" :content="contractedTip(row)" placement="top">
                     <el-tag type="success" size="small" effect="light" class="mat-tag">已订</el-tag>
                   </el-tooltip>
                 </div>
@@ -794,6 +794,13 @@ function delPoCol(pi: number) {
 function addMat() { form.materials.push(emptyMat()); }
 // 已生成合同的材料行上浅绿底（未标 = 还没订）；标签在品名列，色弱用户不靠底色也能分辨
 function matRowClass({ row }: { row: any }) { return row.contracted ? 'mat-contracted' : ''; }
+// 「已订」提示的合同号。合同挂在别的订单名下（几张订单的料合进一张合同）时点明是哪张订单，
+// 不然业务在本订单的合同里找不到它（11-03 起这类行也算已订）
+function contractedTip(row: any): string {
+  const nos = (row.contracts || []).map((c: any) => (c.order_id != null && c.order_no && Number(c.order_id) !== Number(editId.value)
+    ? `${c.contract_no}（挂在订单 ${c.order_no} 名下）` : c.contract_no));
+  return `已生成合同：${nos.join('、') || '—'}`;
+}
 // 批量设置 供应商/单位/损耗%（几十行同值场景，与样衣批量供应商同款）
 const batchField = reactive({ supplier: '', unit: '', loss: '' });
 function applyBatchMats() {
