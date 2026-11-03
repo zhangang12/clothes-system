@@ -428,6 +428,55 @@ describe('OrderService', () => {
     expect(manager.delete.mock.calls[0][1].id).toBeDefined();
   });
 
+  // ——— 11-04 老板拍板：最终采购量第一次保存后不再跟着件数/单耗/拆分方式变（生产 196 行对不上，整单多 140%）———
+  describe('编辑时最终采购量跟着重算', () => {
+    // 库里这一行：1000 件 × 1.2 × 1.03 = 1236
+    const prevRow = (o: any = {}) => ({ id: '11', item_name: '面料A', unit: '米', net_usage: '1.2000', loss_rate: '3.00',
+      split_mode: 'NONE', color: '', total_purchase: '1236.0000', final_purchase: '1236.0000', ...o });
+    const saveWith = async (prev: any, sub: any, dto: any = { qty_total: 2000 }) => {
+      mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DRAFT, qty_total: 1000 }));
+      const manager = {
+        find: jest.fn().mockResolvedValue([prev]), delete: jest.fn().mockResolvedValue({}),
+        create: jest.fn().mockImplementation((_: any, v: any) => v),
+        save: jest.fn().mockImplementation((_: any, v: any) => Promise.resolve(v)),
+        findOne: jest.fn().mockResolvedValue(null), query: jest.fn().mockResolvedValue([]),
+      };
+      mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
+      await service.update(1, { ...dto, materials: [{ id: 11, item_name: '面料A', unit: '米', net_usage: 1.2, loss_rate: 3,
+        split_mode: prev.split_mode, color: prev.color, final_purchase: +prev.final_purchase, ...sub }] } as any);
+      return manager.save.mock.calls.find((c) => Array.isArray(c[1]))![1][0];
+    };
+
+    it('原来跟系统量一致（没手调过）、这次件数 1000→2000：跟着算成 2472，不再停在 1236', async () => {
+      const row = await saveWith(prevRow(), {});
+      expect(row.total_purchase).toBeCloseTo(2472);
+      expect(row.final_purchase).toBeCloseTo(2472);
+    });
+
+    it('以前手调过（1300 ≠ 1236）、这次没动它：保留 1300', async () => {
+      const row = await saveWith(prevRow({ final_purchase: '1300.0000' }), {});
+      expect(row.final_purchase).toBe(1300);
+    });
+
+    it('这次手改了最终采购量：用改的值', async () => {
+      const row = await saveWith(prevRow(), { final_purchase: 2500 });
+      expect(row.final_purchase).toBe(2500);
+    });
+
+    it('不拆改成按色单行：就算以前手调过，也换成该色的量（原来每个颜色都沿用整单量，多订几倍）', async () => {
+      const row = await saveWith(prevRow({ final_purchase: '1300.0000' }), { split_mode: 'PER_COLOR', color: '白' }, {
+        qty_total: 1000, matrix_data: { pos: [{ po_no: 'P1' }], rows: [{ color: '白', size: 'S', qtys: [400] }, { color: '黑', size: 'S', qtys: [600] }] },
+      });
+      expect(row.total_purchase).toBeCloseTo(494.4);
+      expect(row.final_purchase).toBeCloseTo(494.4);
+    });
+
+    it('库里是 0（老数据没填过）：跟系统量走', async () => {
+      const row = await saveWith(prevRow({ final_purchase: '0.0000' }), { final_purchase: 0 });
+      expect(row.final_purchase).toBeCloseTo(2472);
+    });
+  });
+
   // UT-ORD-23: 越权守卫——传别的订单的材料行 ID，当新增行处理，不得把那行改绑过来
   it('UT-ORD-23 update treats foreign material ids as new rows', async () => {
     mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DRAFT }));
@@ -1004,6 +1053,16 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
     expect(JSON.stringify(del.id)).toContain('12');
     // 订单抬头不动
     expect(m.save.mock.calls.some((c: any[]) => c[0] === OrderMain)).toBe(false);
+  });
+
+  it('11-04 没下合同的行改了单耗：页面原样回传的旧最终采购量（=旧系统量）跟着重算，不再停在 618', async () => {
+    const m = tx(contracted());
+    await svc.updateOpenMaterials(1, [
+      { id: 11, item_name: '面料A', sort_order: 0 },
+      { id: 12, item_name: '里布B', net_usage: 1.5, loss_rate: 3, unit: '米', final_purchase: 618, sort_order: 1 },
+    ] as any);
+    const saved = m.save.mock.calls.find((c: any[]) => c[0] === OrderMaterial)[1];
+    expect(+saved[0].final_purchase).toBeCloseTo(927, 4); // 600 × 1.5 × 1.03
   });
 
   it('删掉已下合同的行 → 400 点名品名与合同号，什么都不改；删没下合同的行 → 照删', async () => {

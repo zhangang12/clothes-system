@@ -1310,9 +1310,11 @@ describe('ContractService', () => {
 
   // ——— #87 材料合同的发货地址＝该款加工厂地址（Grace 2026-08-12）———
   describe('resolveShipToAddress 发货地址取该款加工厂', () => {
-    // 按款号查是一条 SQL，桩掉 m.query 即可；同时验证传进去的参数对不对
-    const mk = (addresses: string[], order?: any) => ({
-      query: jest.fn().mockResolvedValue(addresses.map((a) => ({ address: a }))),
+    // 按款号查是一条 SQL，桩掉 m.query 即可；同时验证传进去的参数对不对。
+    // 每行是「一张加工合同的款号 + 它的工厂地址」；默认这张加工合同覆盖了用例里用到的全部款号
+    const mk = (addresses: Array<string | [string, string]>, order?: any) => ({
+      query: jest.fn().mockResolvedValue(addresses.map((a) => (Array.isArray(a)
+        ? { style_nos: a[0], address: a[1] } : { style_nos: 'CHA271M502,A001,A002,A003', address: a }))),
       findOne: jest.fn().mockResolvedValue(order ?? null),
     });
 
@@ -1356,6 +1358,22 @@ describe('ContractService', () => {
     it('UT-ADDR-06 同一家工厂被多个款命中时去重，照常填', async () => {
       const m = mk(['同一个地址', '同一个地址']);
       await expect((service as any).resolveShipToAddress(m, 34, 'A001,A002')).resolves.toBe('同一个地址');
+    });
+
+    // 11-04：多款号合一张材料合同，原来命中一个地址就用，款 B 的料跟着发往款 A 的加工厂
+    it('11-04 多款号里有一个款还没定加工厂 → 留空，不拿另一个款的工厂地址顶上', async () => {
+      const m = mk([['A001', '甲厂地址']]);
+      await expect((service as any).resolveShipToAddress(m, 34, 'A001,A002')).resolves.toBeNull();
+    });
+
+    it('11-04 多款号分在两家加工厂 → 留空', async () => {
+      const m = mk([['A001', '甲厂地址'], ['A002', '乙厂地址']]);
+      await expect((service as any).resolveShipToAddress(m, 34, 'A001,A002')).resolves.toBeNull();
+    });
+
+    it('11-04 多款号都在同一家加工厂（一张或几张加工合同）→ 照常填', async () => {
+      const m = mk([['A001', '甲厂地址'], ['A002,A009', '甲厂地址']]);
+      await expect((service as any).resolveShipToAddress(m, 34, 'A001,A002')).resolves.toBe('甲厂地址');
     });
 
     it('UT-ADDR-07 查库出错不能把建合同整个搞挂——发货地址只是锦上添花', async () => {
@@ -1768,7 +1786,7 @@ describe('ContractService', () => {
           // B036 存在性查询：默认「请求的订单用料行都真实存在」；要测不存在的用例用 omExists 覆盖
           /FROM order_material om JOIN order_main/.test(String(sql)) ? (params?.[0] ?? []).map((id: any) => ({ id: String(id) }))
             : String(sql).includes('contract_material') ? (opts.contracted ?? []).map((omid) => ({ omid }))
-            : (String(sql).includes('SELECT DISTINCT f.address') ? (opts.addressRows ?? []) : []),
+            : (String(sql).includes('f.address address') ? (opts.addressRows ?? []) : []),
         )),
       };
       return m;
@@ -1920,11 +1938,23 @@ describe('ContractService', () => {
       mockOrderRepo.findOne.mockResolvedValue({ id: 10, style_no: 'M525', qty_total: 100, delivery_date: null, deleted: 0 });
       const m = txManager({ factory: { id: 9, name: '合肥鑫凯', address: '合肥市某某路 1 号', deleted: 0 } });
       mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
+      const base = m.query;
+      // 候选：同款号、还空着地址的草稿材料合同 21（单款）与 22（另含一个没定加工厂的款）
+      m.query = jest.fn().mockImplementation((sql: string, params?: any[]) => {
+        if (String(sql).includes('SELECT id, style_nos FROM contract')) {
+          return Promise.resolve([{ id: '21', style_nos: 'M525' }, { id: '22', style_nos: 'M525,M999' }]);
+        }
+        if (String(sql).includes('f.address address')) {
+          return Promise.resolve([{ style_nos: 'M525', address: '合肥市某某路 1 号' }]); // 刚建的这张加工合同
+        }
+        return base(sql, params);
+      });
       await service.create({ type: ContractType.PROCESS, factory_id: 9, order_id: 10 } as any, 1);
-      const upd = m.query.mock.calls.find((c: any[]) => String(c[0]).includes('UPDATE contract SET ship_to_address'));
-      expect(upd).toBeTruthy();
-      expect(String(upd![0])).toContain('portal_status = ?');
-      expect(upd![1]).toContain(ContractPortalStatus.DRAFT);
+      const cand = m.query.mock.calls.find((c: any[]) => String(c[0]).includes('SELECT id, style_nos FROM contract'));
+      expect(String(cand![0])).toContain('portal_status = ?');
+      expect(cand![1]).toContain(ContractPortalStatus.DRAFT);
+      const addrUpdates = m.update.mock.calls.filter((c: any[]) => c[2]?.ship_to_address !== undefined);
+      expect(addrUpdates).toEqual([[Contract, { id: '21' }, { ship_to_address: '合肥市某某路 1 号' }]]); // 22 有款没着落，不填
     });
 
     // ── B038：编辑合同接力 order_material_id 要按出现顺序，同键不能互相覆盖 ──

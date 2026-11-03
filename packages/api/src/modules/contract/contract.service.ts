@@ -416,8 +416,8 @@ export class ContractService {
     }
     if (!keys.length) return null;
 
-    const rows: Array<{ address: string | null }> = await m.query(
-      `SELECT DISTINCT f.address address
+    const rows: Array<{ style_nos: string | null; address: string | null }> = await m.query(
+      `SELECT DISTINCT c.style_nos style_nos, f.address address
          FROM contract c
          JOIN factory f ON f.id = c.factory_id AND f.deleted = 0
         WHERE c.type = ? AND c.deleted = 0
@@ -434,7 +434,11 @@ export class ContractService {
     const addrs = [...new Set(rows.map((r) => (r.address ?? '').trim()).filter(Boolean))];
     // 命中多个不同加工厂时**不猜**：这批料真要分送两家，系统表达不了，
     // 留空让业务自己写清楚，比替他选一家安全。
-    return addrs.length === 1 ? addrs[0] : null;
+    // 【每个款号都要有着落】（2026-11-04 老板拍板修）：多款号合一张材料合同时，原来只要命中一个地址就用——
+    // 款 A 定了甲厂、款 B 还没定或在乙厂，整张合同（含款 B 的料）都发往甲厂。现在每个款号都得查到地址、且是同一个才填
+    const covered = keys.every((k) => rows.some((r) => (r.address ?? '').trim()
+      && String(r.style_nos ?? '').split(',').includes(k)));
+    return addrs.length === 1 && covered ? addrs[0] : null;
   }
 
   /**
@@ -780,16 +784,24 @@ export class ContractService {
         const keys = String(contract.style_nos ?? '').split(',').map((x) => x.trim()).filter(Boolean);
         if (addr && keys.length) {
           // B037：只补**草稿**材料合同。已推送/已盖章的是供应商看过、签过的文件，地址为空也不能事后改写（无留痕）
-          await m.query(
-            `UPDATE contract SET ship_to_address = ?
-              WHERE type = ? AND deleted = 0 AND portal_status = ?
-                AND (ship_to_address IS NULL OR ship_to_address = '')
-                AND (${keys.map(() => 'FIND_IN_SET(?, style_nos)').join(' OR ')})`,
-            [addr, ContractType.MATERIAL, ContractPortalStatus.DRAFT, ...keys],
-          ).catch((e: any) => {
+          // 11-04：多款号的材料合同不再一律填这家——逐张按它全部款号重查（resolveShipToAddress，本加工合同已在事务里存下），
+          // 每个款号都落在同一个地址才填；否则留空，等业务手填
+          try {
+            const cands: Array<{ id: string | number; style_nos: string | null }> = await m.query(
+              `SELECT id, style_nos FROM contract
+                WHERE type = ? AND deleted = 0 AND portal_status = ?
+                  AND (ship_to_address IS NULL OR ship_to_address = '')
+                  AND (${keys.map(() => 'FIND_IN_SET(?, style_nos)').join(' OR ')})`,
+              [ContractType.MATERIAL, ContractPortalStatus.DRAFT, ...keys],
+            );
+            for (const c of cands) {
+              const a = await this.resolveShipToAddress(m, null, c.style_nos);
+              if (a) await m.update(Contract, { id: c.id }, { ship_to_address: a });
+            }
+          } catch (e: any) {
             // B120：回填失败不阻断建加工合同，但要留日志，不能再无声吞掉
             this.logger.warn(`材料合同发货地址回填失败（加工合同照常创建）款号=${keys.join(',')}: ${e?.message ?? e}`);
-          });
+          }
         }
       }
 

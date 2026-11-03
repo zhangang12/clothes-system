@@ -60,7 +60,30 @@ export class OrderService {
     private readonly changeLog: ChangeLogService,
   ) {}
 
-  private buildMaterials(orderId: number, qtyTotal: number, materials: CreateOrderMaterialDto[], matrixRows: any[]): OrderMaterial[] {
+  /**
+   * 编辑时这一行的最终采购量该存什么（2026-11-04 老板拍板修）。
+   * 页面把库里的 final_purchase 原样回传，原来「有值就用提交值」——第一次保存后它就不再跟着件数、单耗、损耗、
+   * 拆分方式变，合同按旧量签（生产 11-04：196 行对不上，O-20260916-002 整单多 140%）；不拆改按色单行时
+   * 每个颜色都沿用整单量，多订几倍。规则（与 updateMatrix 的 B132 wasAuto 同口径）：
+   *  - 这次手改了（提交值 ≠ 库里值）→ 用提交值；
+   *  - 拆分方式或颜色变了 → 旧量的算量基数已经不是这一行了，用新系统量；
+   *  - 库里的值原本就跟系统量一致（或空、0）→ 跟着新系统量走；
+   *  - 否则是以前手调过的 → 保留。
+   */
+  private resolveFinalPurchase(m: CreateOrderMaterialDto, prev: OrderMaterial | undefined, total: number): number {
+    if (m.final_purchase == null) return total;
+    if (!prev) return m.final_purchase;
+    const same = (a: unknown, b: unknown) => Math.abs(Number(a ?? 0) - Number(b ?? 0)) < 0.0001;
+    if (!same(m.final_purchase, prev.final_purchase)) return m.final_purchase;
+    if ((m.split_mode ?? 'NONE') !== (prev.split_mode ?? 'NONE') || (m.color ?? '') !== (prev.color ?? '')) return total;
+    const wasAuto = prev.final_purchase == null || +prev.final_purchase === 0 || same(prev.final_purchase, prev.total_purchase);
+    return wasAuto ? total : m.final_purchase;
+  }
+
+  private buildMaterials(
+    orderId: number, qtyTotal: number, materials: CreateOrderMaterialDto[], matrixRows: any[],
+    prevById?: Map<string, OrderMaterial>,
+  ): OrderMaterial[] {
     // 【#120 防线·保存闸】同名材料多行且标了拆分：生成合同时每行都把矩阵拆一遍，行数×组数翻倍
     // （订单 73 因此多签 20.2 万）。前端保存前有同样的提示，但复制订单、API 直写不经过前端——
     // 这里是 create/update/importFromQuote 三条路的共同漏斗，拦一处即全覆盖。
@@ -85,7 +108,7 @@ export class OrderService {
       // 按色单行的算量基数是该色件数，不是大货总数（#122：一行只代表一个颜色）
       const pieces = m.split_mode === 'PER_COLOR' ? colorPiecesOf(matrixRows, m.color ?? '') : qtyTotal;
       const { perUnit, total } = calcPurchase(pieces, m.net_usage ?? 0, lossRate, m.unit, roundOverride);
-      const finalPurchase = m.final_purchase ?? total;
+      const finalPurchase = this.resolveFinalPurchase(m, m.id ? prevById?.get(String(m.id)) : undefined, total);
       const budget = m.unit_price ? +(finalPurchase * m.unit_price).toFixed(4) : null;
       return this.materialRepo.create({
         // 带 id 即原地更新（保住行 ID，合同侧 contract_material.order_material_id 才不会悬空）。
@@ -298,7 +321,7 @@ export class OrderService {
         // 按色单行要按矩阵算该色件数：本次没带矩阵就用库里现有的
         const mxRows: any[] = (dto.matrix_data as any)?.rows
           ?? ((await manager.findOne(OrderSizeMatrix, { where: { order_id: id } }))?.matrix_data as any)?.rows ?? [];
-        const rows = this.buildMaterials(id, order.qty_total, incoming, mxRows);
+        const rows = this.buildMaterials(id, order.qty_total, incoming, mxRows, new Map(existing.map((r) => [String(r.id), r])));
         const keep = rows.map((r) => r.id).filter((v): v is number => v != null);
         // B007：本次没回传的行会被删——先查它们有没有进过未删除的合同。删了合同行的 order_material_id 就悬空
         // （无外键、无声），订单侧「已订」标记丢失，按行幂等不再认识它，同料重新加行还能再下一张合同。
@@ -398,7 +421,7 @@ export class OrderService {
         } as CreateOrderMaterialDto;
       });
       const mxRows: any[] = ((await manager.findOne(OrderSizeMatrix, { where: { order_id: id } }))?.matrix_data as any)?.rows ?? [];
-      const built = this.buildMaterials(id, order.qty_total, effective, mxRows);
+      const built = this.buildMaterials(id, order.qty_total, effective, mxRows, byId);
       const isLocked = (r: OrderMaterial) => r.id != null && lockedNos.has(String(r.id));
       const keep = built.map((r) => r.id).filter((v): v is number => v != null);
       await manager.delete(OrderMaterial, keep.length ? { order_id: id, id: Not(In(keep)) } : { order_id: id });

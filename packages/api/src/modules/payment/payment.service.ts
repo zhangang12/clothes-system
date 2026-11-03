@@ -1294,16 +1294,35 @@ export class PaymentService {
    * 按 id 升序处理，任何一张状态不对就整笔报错回滚（与单张同一口径）。
    */
   private async _syncPaidReconciles(manager: any, pr: PaymentRequest): Promise<void> {
-    if (pr.reconcile_id) { await this._syncReconcilePaid(manager, +pr.reconcile_id); return; }
+    if (pr.reconcile_id) { await this._syncReconcilePaid(manager, +pr.reconcile_id, +pr.id, +pr.amount); return; }
     const lines: PaymentRequestLine[] = await manager.find(PaymentRequestLine,
       { where: { pr_id: pr.id, deleted: 0, line_status: PrLineStatus.APPROVED } });
-    const ids = [...new Set(lines.map((l) => Number(l.reconcile_id)).filter(Boolean))].sort((a, b) => a - b);
-    for (const rid of ids) await this._syncReconcilePaid(manager, rid);
+    const byRec = new Map<number, number>();
+    for (const l of lines) {
+      if (l.reconcile_id) byRec.set(Number(l.reconcile_id), r4((byRec.get(Number(l.reconcile_id)) ?? 0) + +l.amount));
+    }
+    for (const rid of [...byRec.keys()].sort((a, b) => a - b)) await this._syncReconcilePaid(manager, rid, +pr.id, byRec.get(rid)!);
   }
 
   // 付清联动(H8):对账单须由 CONFIRMED 翻 PAID 且恰好命中一行;
   // 0 行说明对账单状态已漂移(如被退回/未确认),抛错回滚,保证「付款申请 PAID ⇒ 对账单 PAID」原子一致
-  private async _syncReconcilePaid(manager: any, reconcileId: number): Promise<void> {
+  // 【分次付款】（2026-11-04 老板拍板修）：同一张对账单可以拆成几张付款申请（闸门③按累计申请 ≤ 应付放行），
+  // 原来任何一张付清就整张翻 PAID——剩下的再也申请不了，已建好的第二张付清时联动 0 行、整笔回滚，永远付不掉；
+  // 结算还把整张当已付。现在「本单这次付的 + 其它已付清申请」累计够应付才翻；不够时只核对仍是已确认（漂移照旧回滚）
+  private async _syncReconcilePaid(manager: any, reconcileId: number, prId: number, mine: number): Promise<void> {
+    const recon = await manager.findOne(Reconciliation, { where: { id: reconcileId } });
+    if (!recon || recon.status !== ReconciliationStatus.CONFIRMED) {
+      throw new BadRequestException(`对账单 #${reconcileId} 非已确认状态，无法联动已付款`);
+    }
+    const [row] = await manager.query(
+      `SELECT (SELECT COALESCE(SUM(p.amount), 0) FROM payment_request p
+                WHERE p.reconcile_id = ? AND p.deleted = 0 AND p.approval_status = 'PAID' AND p.id <> ?)
+            + (SELECT COALESCE(SUM(l.amount), 0) FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id
+                WHERE l.reconcile_id = ? AND l.deleted = 0 AND l.line_status = 'APPROVED'
+                  AND p.deleted = 0 AND p.approval_status = 'PAID' AND p.reconcile_id IS NULL AND p.id <> ?) AS s`,
+      [reconcileId, prId, reconcileId, prId],
+    );
+    if (r4(Number(row?.s ?? 0) + mine) < +recon.total_amount - 0.01) return;
     const upd = await manager.update(Reconciliation,
       { id: reconcileId, status: ReconciliationStatus.CONFIRMED },
       { status: ReconciliationStatus.PAID });

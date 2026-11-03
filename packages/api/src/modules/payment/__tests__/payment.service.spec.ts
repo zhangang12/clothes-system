@@ -77,6 +77,10 @@ const mockDataSource = {
   transaction: jest.fn().mockImplementation((cb) => cb(mockManager)),
 };
 
+/** 付清联动先读对账单核状态与应付（11-04 分次付款）：默认已确认、应付 = 这张申请的金额，即一次付清 */
+const recFor = (pr: any) => ({ id: pr?.reconcile_id, status: ReconciliationStatus.CONFIRMED, total_amount: pr?.amount, type: ReconcileType.CONTRACT });
+const byEntity = (pr: any) => (e: any) => Promise.resolve(e === Reconciliation ? recFor(pr) : pr);
+
 describe('PaymentService', () => {
   let service: PaymentService;
 
@@ -444,7 +448,7 @@ describe('PaymentService', () => {
   // 10-01 老板拍板：全额冲抵预付款、实付为 0 → 批准即已付（原来停在「已批准」，付款登记要求金额 > 0，永远付不清）
   describe('实付为 0 的付款申请批准即已付', () => {
     const mgr = (pr: any, prepays: any[] = []) => ({
-      findOne: jest.fn().mockResolvedValue(pr),
+      findOne: jest.fn().mockImplementation(byEntity(pr)),
       find: jest.fn().mockResolvedValue(prepays),
       save: jest.fn().mockImplementation((_: any, v: any) => Promise.resolve(v)),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
@@ -682,7 +686,7 @@ describe('PaymentService', () => {
 
   // ===== 分批付款（设计稿 06 v1.1）=====
   const makeRecordManager = (pr: any) => ({
-    findOne: jest.fn().mockResolvedValue(pr),
+    findOne: jest.fn().mockImplementation(byEntity(pr)),
     find: jest.fn().mockResolvedValue([]),
     create: jest.fn().mockImplementation((_e: any, v: any) => v),
     save: jest.fn().mockImplementation((_e: any, v: any) => Promise.resolve({ ...v, id: v.id ?? 9 })),
@@ -710,6 +714,49 @@ describe('PaymentService', () => {
     expect(res.request.approval_status).toBe(PaymentApprovalStatus.PAID);
     expect(res.balance).toBe(0);
     expect(manager.update).toHaveBeenCalled(); // 对账单 CONFIRMED→PAID
+  });
+
+  // ——— 11-04 老板拍板：同一张对账单分几张付款申请，付够了才转已付 ———
+  // 原来任何一张付清就整张翻 PAID：剩下的申请不了，已建的第二张付清时联动 0 行整笔回滚，永远付不掉
+  describe('分次付款的对账单联动', () => {
+    const syncMgr = (recs: Record<number, number>, othersPaid = 0, lines: any[] = []) => ({
+      findOne: jest.fn().mockImplementation((_e: any, o: any) => Promise.resolve(
+        { id: o.where.id, status: ReconciliationStatus.CONFIRMED, total_amount: recs[o.where.id], type: ReconcileType.CONTRACT })),
+      find: jest.fn().mockResolvedValue(lines),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      query: jest.fn().mockImplementation((sql: string) => Promise.resolve(
+        String(sql).includes("approval_status = 'PAID'") ? [{ s: String(othersPaid) }] : [])),
+    });
+    const flipped = (m: any) => m.update.mock.calls.filter((c: any[]) => c[0] === Reconciliation).map((c: any[]) => c[1].id);
+
+    it('第一张（6000/10000）付清：累计不够应付，对账单仍是已确认，不报错', async () => {
+      const m = syncMgr({ 7: 10000 });
+      await (service as any)._syncPaidReconciles(m, makePR({ id: 1, reconcile_id: 7, amount: 6000 }));
+      expect(flipped(m)).toEqual([]);
+    });
+
+    it('第二张（4000）付清：加上已付清的 6000 够了，对账单转已付；其它申请按「已付清」口径排除本单', async () => {
+      const m = syncMgr({ 7: 10000 }, 6000);
+      await (service as any)._syncPaidReconciles(m, makePR({ id: 2, reconcile_id: 7, amount: 4000 }));
+      expect(flipped(m)).toEqual([7]);
+      const [sql, params] = m.query.mock.calls.find((c: any[]) => String(c[0]).includes("approval_status = 'PAID'"));
+      expect(sql.match(/p\.id <> \?/g)).toHaveLength(2); // 单头、明细两段都排除本单（本单这次付的另算）
+      expect(params).toEqual([7, 2, 7, 2]);
+    });
+
+    it('合并付款（明细行挂多张对账单）：按对账单分别累计，够的转已付、不够的留着', async () => {
+      const lines = [{ reconcile_id: 7, amount: 3000 }, { reconcile_id: 7, amount: 2000 }, { reconcile_id: 8, amount: 500 }];
+      const m = syncMgr({ 7: 5000, 8: 1000 }, 0, lines);
+      await (service as any)._syncPaidReconciles(m, makePR({ id: 3, reconcile_id: null, amount: 5500 }));
+      expect(flipped(m)).toEqual([7]);
+    });
+
+    it('对账单已不是已确认（被退回等）：照旧整笔报错回滚', async () => {
+      const m = syncMgr({ 7: 10000 });
+      m.findOne.mockResolvedValue({ id: 7, status: ReconciliationStatus.PENDING, total_amount: 10000 });
+      await expect((service as any)._syncPaidReconciles(m, makePR({ reconcile_id: 7, amount: 6000 })))
+        .rejects.toThrow('非已确认状态');
+    });
   });
 
   // UT-PAY-REC-03: 累计超应付被拦截
@@ -862,7 +909,7 @@ describe('PaymentService', () => {
   // UT-L7-01: 无合同费用对账付清后,按款号补标同款式结算单 needs_recalc
   it('UT-L7-01 final payment on NO_CONTRACT reconciliation marks settlement needs_recalc by style_no', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, actual_pay: 5000, paid_total: 3000, reconcile_id: 7 });
-    const ncRec = makeRec({ type: ReconcileType.NO_CONTRACT, style_no: 'ST001' });
+    const ncRec = makeRec({ type: ReconcileType.NO_CONTRACT, style_no: 'ST001', total_amount: 5000 });
     const manager = makeRecordManager(pr);
     manager.findOne.mockImplementation((e: any) => Promise.resolve(e === Reconciliation ? ncRec : pr));
     mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
@@ -1202,7 +1249,7 @@ describe('PaymentService', () => {
 
   // UT-PAY-SLIP-01～05：#130 起业务/船务可传水单；2026-10-12 #166 老板拍板「乙」——已批准的单传水单即按未付余额付清
   const slipSetup = (pr: any) => {
-    mockManager.findOne.mockResolvedValue(pr);
+    mockManager.findOne.mockImplementation(byEntity(pr));
     mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
     mockManager.update.mockResolvedValue({ affected: 1 });
   };
