@@ -3321,10 +3321,14 @@ UPDATE order_main o
 --    后台业务自建并已提交的视为业务已复核，转「待主管审批」，复核人记建单人。
 --    只动 reviewed_at 为空的：主管「退回业务」的单 reviewed_at 留着，下次发版不会被再翻回去；
 --    新代码下后台单提交即进待主管审批，不会再有 reviewed_at 为空的后台 PENDING
+--    【前缀用 UNHEX 写，别写中文字面量】deploy.sh 用 docker exec mysql 灌这个文件、没带 --default-character-set，
+--    客户端是 latin1，中文字面量被读成乱码、一行都匹配不上——11-04 首次发版就因此把 9 张门户单全迁成了待主管审批。
+--    E4BE9B…B5B7 = 「供应商门户发起」的 UTF-8 字节
 UPDATE reconciliation
    SET status = 'REVIEWED', reviewed_by = created_by, reviewed_at = NOW()
  WHERE status = 'PENDING' AND reviewed_at IS NULL AND deleted = 0
-   AND (description IS NULL OR description NOT LIKE '供应商门户发起%');
+   AND (description IS NULL
+        OR description NOT LIKE CONCAT(CONVERT(UNHEX('E4BE9BE5BA94E59586E997A8E688B7E58F91E8B5B7') USING utf8mb4), '%'));
 
 -- ── 清理助手 ─────────────────────────────────────────────────────
 DROP PROCEDURE IF EXISTS _i9_add_col;
