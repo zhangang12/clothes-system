@@ -10,7 +10,7 @@ import { ReconciliationExpenseItem } from '../reconciliation-expense-item.entity
 import { ContractShipment } from '../../contract/contract-shipment.entity';
 import { SampleGarment } from '../../sample/sample-garment.entity';
 import { NumberingService, REDIS_CLIENT } from '../../../common/services/numbering.service';
-import { ReconcileType, ReconcileSubType, SampleStatus, ContractType } from '@i9/types';
+import { ReconcileType, ReconcileSubType, SampleStatus, ContractType, UserRole } from '@i9/types';
 import { Contract } from '../../contract/contract.entity';
 import { OrderMain } from '../../order/order-main.entity';
 
@@ -232,14 +232,15 @@ describe('ReconciliationService', () => {
     expect(savedItems[0]).toMatchObject({ expense_name: '快递费', amount: 120 });
   });
 
-  // UT-REC-04a: submit transitions DRAFT → PENDING (业务员初审)
-  it('UT-REC-04a submit transitions DRAFT→PENDING', async () => {
+  // UT-REC-04a: submit 后台自建单 DRAFT → REVIEWED（#178：提交即算业务复核，复核人记提交人）
+  it('UT-REC-04a submit transitions DRAFT→REVIEWED and records the submitter as reviewer', async () => {
     const rec = makeReconciliation({ status: ReconciliationStatus.DRAFT });
     const manager = makeManager(rec); // 非批次型（rs/cs 默认 0），ensureBatchesHeld 直接放行
-    manager.save.mockResolvedValue({ ...rec, status: ReconciliationStatus.PENDING });
+    manager.save.mockImplementation((_: any, r: any) => Promise.resolve(r));
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
-    const result = await service.submit(1);
-    expect(result.status).toBe(ReconciliationStatus.PENDING);
+    const result = await service.submit(1, { id: 8 });
+    expect(result).toMatchObject({ status: ReconciliationStatus.REVIEWED, reviewed_by: 8 });
+    expect(result.reviewed_at).toBeInstanceOf(Date);
   });
 
   // UT-REC-17: reject 整单退回 PENDING→DRAFT 并记录退回批注 + 释放占用批次(门户B3)
@@ -263,8 +264,8 @@ describe('ReconciliationService', () => {
   });
 
   // UT-REC-04: confirm transitions PENDING → CONFIRMED (主管复核，二级审批)
-  it('UT-REC-04 confirm transitions PENDING→CONFIRMED', async () => {
-    const rec = makeReconciliation({ status: ReconciliationStatus.PENDING });
+  it('UT-REC-04 confirm transitions REVIEWED→CONFIRMED（#178：业务复核过才轮到主管）', async () => {
+    const rec = makeReconciliation({ status: ReconciliationStatus.REVIEWED });
     const manager = makeManager(rec);
     manager.save.mockResolvedValue({ ...rec, status: ReconciliationStatus.CONFIRMED });
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
@@ -369,13 +370,13 @@ describe('ReconciliationService', () => {
     };
 
     it('B071 contract_material 为空但订单有大货数：累计实发超订单量须填超发原因', async () => {
-      const rec = makeReconciliation({ status: ReconciliationStatus.PENDING, contract_id: 10 });
+      const rec = makeReconciliation({ status: ReconciliationStatus.REVIEWED, contract_id: 10 });
       confirmManager(rec, { id: 10, type: 'PROCESS', order_id: 100, shipped_qty: 300 }, { id: 100, qty_total: 100 });
       await expect(service.confirm(1)).rejects.toThrow('OVER_SHIP');
     });
 
     it('B071 填了超发原因即放行并留痕', async () => {
-      const rec = makeReconciliation({ status: ReconciliationStatus.PENDING, contract_id: 10 });
+      const rec = makeReconciliation({ status: ReconciliationStatus.REVIEWED, contract_id: 10 });
       confirmManager(rec, { id: 10, type: 'PROCESS', order_id: 100, shipped_qty: 300 }, { id: 100, qty_total: 100 });
       const saved = await service.confirm(1, '客户加单，业务已确认');
       expect(saved.over_reason).toBe('客户加单，业务已确认');
@@ -383,14 +384,14 @@ describe('ReconciliationService', () => {
     });
 
     it('B071 回退只对加工合同：材料合同按米/公斤发货，不拿订单件数去比（2026-09-22 复查）', async () => {
-      const rec = makeReconciliation({ status: ReconciliationStatus.PENDING, contract_id: 10 });
+      const rec = makeReconciliation({ status: ReconciliationStatus.REVIEWED, contract_id: 10 });
       confirmManager(rec, { id: 10, type: 'MATERIAL', order_id: 100, shipped_qty: 3000 }, { id: 100, qty_total: 100 });
       const saved = await service.confirm(1);
       expect(saved.status).toBe(ReconciliationStatus.CONFIRMED);
     });
 
     it('B071 订单也没有数量 → 无从判断，维持放行不强求原因', async () => {
-      const rec = makeReconciliation({ status: ReconciliationStatus.PENDING, contract_id: 10 });
+      const rec = makeReconciliation({ status: ReconciliationStatus.REVIEWED, contract_id: 10 });
       confirmManager(rec, { id: 10, type: 'PROCESS', order_id: 100, shipped_qty: 300 }, { id: 100, qty_total: 0 });
       const saved = await service.confirm(1);
       expect(saved.status).toBe(ReconciliationStatus.CONFIRMED);
@@ -660,10 +661,10 @@ describe('ReconciliationService', () => {
   it('UT-REC-27 submit passes when batches are still held by the reconciliation', async () => {
     const rec = makeReconciliation({ status: ReconciliationStatus.DRAFT });
     const manager = makeManager(rec, [], { rs: 1, cs: 1 }); // 有明细行 + 批次仍被本单占用
-    manager.save.mockResolvedValue({ ...rec, status: ReconciliationStatus.PENDING });
+    manager.save.mockImplementation((_: any, r: any) => Promise.resolve(r));
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
     const result = await service.submit(1);
-    expect(result.status).toBe(ReconciliationStatus.PENDING);
+    expect(result.status).toBe(ReconciliationStatus.REVIEWED);
   });
 
   // UT-REC-28: 有明细行、批次已释放且带退回批注（整单退回留痕）→ submit 拦截
@@ -680,10 +681,10 @@ describe('ReconciliationService', () => {
     const manager = makeManager(rec, [], { rs: 1, cs: 0 });
     manager.find.mockImplementation((entity: any) =>
       entity === ReconciliationShipment ? Promise.resolve([{ shipment_id: 1 }]) : Promise.resolve([]));
-    manager.save.mockResolvedValue({ ...rec, status: ReconciliationStatus.PENDING });
+    manager.save.mockImplementation((_: any, r: any) => Promise.resolve(r));
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
     const result = await service.submit(1);
-    expect(result.status).toBe(ReconciliationStatus.PENDING);
+    expect(result.status).toBe(ReconciliationStatus.REVIEWED);
     expect(manager.update).toHaveBeenCalledWith(
       ContractShipment, { id: 1, reconcile_id: null }, { reconcile_id: rec.id },
     );
@@ -723,10 +724,10 @@ describe('ReconciliationService', () => {
     manager.update
       .mockResolvedValueOnce({ affected: 0 }) // 条件占用未抢到（陈旧占用非 NULL）
       .mockResolvedValue({ affected: 1 });    // 清陈旧后重占
-    manager.save.mockResolvedValue({ ...rec, status: ReconciliationStatus.PENDING });
+    manager.save.mockImplementation((_: any, r: any) => Promise.resolve(r));
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
     const result = await service.submit(1);
-    expect(result.status).toBe(ReconciliationStatus.PENDING);
+    expect(result.status).toBe(ReconciliationStatus.REVIEWED);
     expect(manager.update).toHaveBeenLastCalledWith(ContractShipment, { id: 1 }, { reconcile_id: rec.id });
   });
 
@@ -734,7 +735,7 @@ describe('ReconciliationService', () => {
 
   // UT-REC-29: confirm 无单一 contract_id 时，按明细批次涉及的所有合同逐张标「待重算」
   it('UT-REC-29 confirm marks needs_recalc for every contract involved (一单多合同)', async () => {
-    const rec = makeReconciliation({ status: ReconciliationStatus.PENDING, contract_id: null });
+    const rec = makeReconciliation({ status: ReconciliationStatus.REVIEWED, contract_id: null });
     const manager = makeManager(rec);
     manager.query
       .mockResolvedValueOnce([{ contract_id: 11 }, { contract_id: '22' }]) // 明细批次反查（bigint 字符串归一）
@@ -865,6 +866,90 @@ describe('ReconciliationService', () => {
       const res: any = await service.findOne(1);
       expect(res.expenseItems).toHaveLength(1);
       expect(res.expenseItems[0]).toMatchObject({ expense_name: '次品退货', amount: -500 });
+    });
+  });
+
+  // ===== #178 Grace（11-04 老板拍板）：业务复核（可加扣款）→ 主管审批，复核人≠审批人 =====
+  describe('#178 两级：业务复核 → 主管审批', () => {
+    const BIZ = { id: 8, role: UserRole.BUSINESS };       // 归属业务员 Grace
+    const SUP = { id: 2, role: UserRole.SUPERVISOR };
+    const pending = (o: any = {}) => makeReconciliation({ status: ReconciliationStatus.PENDING, created_by: 8, total_amount: 344292, ...o });
+    const tx = (rec: any) => {
+      const m: any = makeManager(rec);
+      m.save.mockImplementation((_: any, r: any) => Promise.resolve(r));
+      m.delete = jest.fn().mockResolvedValue({});
+      m.query.mockImplementation((sql: string) => Promise.resolve(String(sql).includes('reconciliation_shipment') ? [{ g: '344292.0000' }] : []));
+      mockDataSource.transaction.mockImplementationOnce((cb) => cb(m));
+      return m;
+    };
+
+    it('归属业务员复核：待业务复核 → 待主管审批，记复核人；不传扣款就不动明细和金额', async () => {
+      const m = tx(pending());
+      const r = await service.review(1, BIZ);
+      expect(r).toMatchObject({ status: ReconciliationStatus.REVIEWED, reviewed_by: 8, total_amount: 344292 });
+      expect(m.delete).not.toHaveBeenCalled();
+    });
+
+    it('别的业务员不能复核；主管/管理员可以代复核', async () => {
+      tx(pending());
+      await expect(service.review(1, { id: 9, role: UserRole.BUSINESS })).rejects.toThrow(ForbiddenException);
+      tx(pending());
+      await expect(service.review(1, { id: 1, role: UserRole.ADMIN })).resolves.toMatchObject({ reviewed_by: 1 });
+    });
+
+    it('复核时加扣款：整组替换扣款行，对账金额 = 发货金额 + 扣款，税额和发票差额跟着算', async () => {
+      const m = tx(pending({ tax_rate: 13, invoice_amount: 344292 }));
+      const r = await service.review(1, BIZ, [{ reason: '次品退货', amount: -2000 }, { reason: '短装', amount: -292.5, style_no: 'MNA263M523' }] as any);
+      expect(m.delete).toHaveBeenCalledWith(ReconciliationExpenseItem, { reconcile_id: 1 });
+      const saved = m.save.mock.calls.find((c: any[]) => c[0] === ReconciliationExpenseItem)[1];
+      expect(saved.map((x: any) => [x.expense_name, x.amount])).toEqual([['次品退货', -2000], ['短装', -292.5]]);
+      expect(r).toMatchObject({ total_amount: 341999.5, tax_amount: 44459.935, invoice_diff: 2292.5, status: ReconciliationStatus.REVIEWED });
+    });
+
+    it('扣款扣光或超过发货金额、事由没写、金额为 0、非合同对账 → 400，不动库', async () => {
+      for (const [rec, ded] of [
+        [pending(), [{ reason: '全扣', amount: -344292 }]],
+        [pending(), [{ reason: ' ', amount: -1 }]],
+        [pending(), [{ reason: '运费', amount: 0 }]],
+        [pending({ type: ReconcileType.NO_CONTRACT }), [{ reason: '运费', amount: -1 }]],
+      ] as any[]) {
+        const m = tx(rec);
+        await expect(service.review(1, BIZ, ded)).rejects.toThrow(BadRequestException);
+        expect(m.save).not.toHaveBeenCalled();
+      }
+    });
+
+    it('主管审批：待主管审批 → 已确认，记审批人', async () => {
+      const m = tx(makeReconciliation({ status: ReconciliationStatus.REVIEWED, reviewed_by: 8 }));
+      m.save.mockImplementation((_: any, r: any) => Promise.resolve(r));
+      const r = await service.confirm(1, undefined, SUP);
+      expect(r).toMatchObject({ status: ReconciliationStatus.CONFIRMED, confirmed_by: 2 });
+    });
+
+    it('管理员不能审批（领导就是主管）；复核人自己不能审批；还没业务复核的不能审批', async () => {
+      tx(makeReconciliation({ status: ReconciliationStatus.REVIEWED, reviewed_by: 8 }));
+      await expect(service.confirm(1, undefined, { id: 1, role: UserRole.ADMIN })).rejects.toThrow('只有主管');
+      tx(makeReconciliation({ status: ReconciliationStatus.REVIEWED, reviewed_by: 2 }));
+      await expect(service.confirm(1, undefined, SUP)).rejects.toThrow('复核人和审批人不能是同一个人');
+      tx(pending());
+      await expect(service.confirm(1, undefined, SUP)).rejects.toThrow('还没经过业务复核');
+    });
+
+    it('主管退回业务：待主管审批 → 待业务复核，批次不释放；只有主管能退回业务', async () => {
+      const m = tx(makeReconciliation({ status: ReconciliationStatus.REVIEWED, reviewed_by: 8 }));
+      const r = await service.reject(1, '扣款依据不足', SUP, true);
+      expect(r).toMatchObject({ status: ReconciliationStatus.PENDING, review_remark: '扣款依据不足' });
+      expect(m.update).not.toHaveBeenCalled();
+      tx(makeReconciliation({ status: ReconciliationStatus.REVIEWED }));
+      await expect(service.reject(1, 'x', BIZ, true)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('整单退回：待业务复核时归属业务员可以；待主管审批时业务员不行', async () => {
+      const m = tx(pending());
+      await expect(service.reject(1, '批次不对', BIZ)).resolves.toMatchObject({ status: ReconciliationStatus.DRAFT });
+      expect(m.update).toHaveBeenCalled(); // 释放批次
+      tx(makeReconciliation({ status: ReconciliationStatus.REVIEWED, created_by: 8 }));
+      await expect(service.reject(1, 'x', BIZ)).rejects.toThrow('只有主管可以退回');
     });
   });
 });

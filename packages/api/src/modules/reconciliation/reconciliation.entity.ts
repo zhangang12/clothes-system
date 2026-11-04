@@ -3,7 +3,8 @@ import { ReconcileType } from '@i9/types';
 
 export enum ReconciliationStatus {
   DRAFT = 'DRAFT',
-  PENDING = 'PENDING',   // 待主管复核（业务员初审提交后）
+  PENDING = 'PENDING',   // 待业务复核（供应商门户发起 / 主管退回业务）——归属业务员复核，可加扣款（#178）
+  REVIEWED = 'REVIEWED', // 待主管审批（业务已复核；后台自建的提交即到这里）——只有主管能批（#178 老板拍板）
   CONFIRMED = 'CONFIRMED',
   PAID = 'PAID',
 }
@@ -74,6 +75,15 @@ export class Reconciliation {
 
   @Column({ type: 'enum', enum: ReconciliationStatus, default: ReconciliationStatus.DRAFT })
   status: ReconciliationStatus;
+
+  @Column({ type: 'bigint', nullable: true })
+  reviewed_by: number | null; // 业务复核人（#178）
+
+  @Column({ type: 'datetime', nullable: true })
+  reviewed_at: Date | null;
+
+  @Column({ type: 'bigint', nullable: true })
+  confirmed_by: number | null; // 主管审批人（#178；原来不记谁批的）
 
   @Column({ type: 'datetime', nullable: true })
   confirmed_at: Date;

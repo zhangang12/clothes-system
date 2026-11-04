@@ -25,6 +25,7 @@ const mockCreate = vi.fn();
 const mockConfirm = vi.fn();
 const mockRemove = vi.fn();
 const mockSubmit = vi.fn();
+const mockReview = vi.fn().mockResolvedValue({}); // #178 业务复核
 const mockSampleList = vi.fn();
 const mockOwners = vi.fn().mockResolvedValue({ data: [] }); // #171 业务下拉
 
@@ -42,6 +43,7 @@ vi.mock('@/api/reconciliation', () => ({
     confirm: (...a: any[]) => mockConfirm(...a),
     remove: (...a: any[]) => mockRemove(...a),
     submit: (...a: any[]) => mockSubmit(...a),
+    review: (...a: any[]) => mockReview(...a),
     generateLabor: vi.fn().mockResolvedValue({}),
     updateDraft: vi.fn().mockResolvedValue({}),
     owners: (...a: any[]) => mockOwners(...a),
@@ -63,11 +65,13 @@ const makeItem = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-function mountView(role: UserRole) {
+function mountView(role: UserRole, userId?: number) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const auth = useAuthStore();
-  auth.setAuth({ access_token: 'tok', role, real_name: '测试用户' });
+  // 带 userId 时给一个能解出 sub 的令牌（页面按它判断「是不是归属业务员 / 复核人」）
+  const token = userId ? `h.${btoa(JSON.stringify({ sub: userId })).replace(/=+$/, '')}.s` : 'tok';
+  auth.setAuth({ access_token: token, role, real_name: '测试用户' });
 
   return mount(ReconciliationListView, {
     global: {
@@ -203,7 +207,7 @@ describe('ReconciliationListView', () => {
   });
 
   // ────────────────────────────── 确认 button only shown for DRAFT + canEdit
-  it('shows "提交复核" on DRAFT and "复核确认" on PENDING (ADMIN, 二级审批)', async () => {
+  it('shows "提交审批" on DRAFT and "业务复核" on PENDING (ADMIN 可代复核，#178)', async () => {
     mockList.mockResolvedValue({
       data: [
         makeItem({ id: 1, status: 'DRAFT' }),
@@ -217,19 +221,60 @@ describe('ReconciliationListView', () => {
       expect(detailBtns).toHaveLength(2);
     });
 
-    const submitBtns = wrapper.findAll('button').filter((b) => b.text() === '提交复核');
-    const reviewBtns = wrapper.findAll('button').filter((b) => b.text() === '复核确认');
+    const submitBtns = wrapper.findAll('button').filter((b) => b.text() === '提交审批');
+    const reviewBtns = wrapper.findAll('button').filter((b) => b.text() === '业务复核');
     expect(submitBtns.length).toBe(1); // DRAFT row
     expect(reviewBtns.length).toBe(1); // PENDING row
   });
 
-  it('hides "复核确认" button for FINANCE user on PENDING row (仅主管/ADMIN)', async () => {
-    mockList.mockResolvedValue({ data: [makeItem({ status: 'PENDING' })], total: 1 });
-    const wrapper = mountView(UserRole.FINANCE);
+  it('财务看待业务复核的单：没有「业务复核」，只露出灰掉的说明按钮', async () => {
+    mockList.mockResolvedValue({ data: [makeItem({ status: 'PENDING', created_by: 8 })], total: 1 });
+    const wrapper = mountView(UserRole.FINANCE, 3);
     await vi.waitFor(() => expect(wrapper.text()).toContain('RC-2024-001'));
+    expect(wrapper.findAll('button').filter((b) => b.text() === '业务复核')).toHaveLength(0);
+    expect(wrapper.text()).toContain('业务复核（需归属业务员）');
+  });
 
-    const reviewBtns = wrapper.findAll('button').filter((b) => b.text() === '复核确认');
-    expect(reviewBtns.length).toBe(0);
+  it('#178 归属业务员看自己的待复核单有「业务复核」「整单退回」；别人的没有', async () => {
+    mockList.mockResolvedValue({ data: [
+      makeItem({ id: 1, status: 'PENDING', created_by: 8 }), makeItem({ id: 2, reconcile_no: 'RC-002', status: 'PENDING', created_by: 9 }),
+    ], total: 2 });
+    const wrapper = mountView(UserRole.BUSINESS, 8);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('RC-002'));
+    expect(wrapper.findAll('button').filter((b) => b.text() === '业务复核')).toHaveLength(1);
+    expect(wrapper.findAll('button').filter((b) => b.text() === '整单退回')).toHaveLength(1);
+  });
+
+  it('#178 待主管审批：主管看到「主管审批」「退回业务」；自己复核的不能批；管理员只能看说明', async () => {
+    mockList.mockResolvedValue({ data: [
+      makeItem({ id: 1, status: 'REVIEWED', reviewed_by: 8 }), makeItem({ id: 2, reconcile_no: 'RC-002', status: 'REVIEWED', reviewed_by: 2 }),
+    ], total: 2 });
+    const sup = mountView(UserRole.SUPERVISOR, 2);
+    await vi.waitFor(() => expect(sup.text()).toContain('RC-002'));
+    expect(sup.findAll('button').filter((b) => b.text() === '主管审批')).toHaveLength(1);       // 只有 8 复核的那张
+    expect(sup.text()).toContain('主管审批（需另一位主管）');                                   // 自己复核的
+    expect(sup.findAll('button').filter((b) => b.text() === '退回业务')).toHaveLength(2);
+    sup.unmount();
+    const admin = mountView(UserRole.ADMIN, 1);
+    await vi.waitFor(() => expect(admin.text()).toContain('RC-002'));
+    expect(admin.findAll('button').filter((b) => b.text() === '主管审批')).toHaveLength(0);
+    expect(admin.text()).toContain('主管审批（需主管）');
+  });
+
+  it('#178 业务复核弹窗：没动扣款就不提交扣款；加了扣款就整组带上', async () => {
+    mockList.mockResolvedValue({ data: [makeItem({ id: 56, status: 'PENDING', created_by: 8, type: 'CONTRACT' })], total: 1 });
+    mockGet.mockResolvedValue({ data: { id: 56, type: 'CONTRACT', shipments: [{ amount: '344292.0000' }], expenseItems: [] } });
+    const wrapper: any = mountView(UserRole.BUSINESS, 8);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('RC-2024-001'));
+    const st = wrapper.vm.$.setupState;
+    await st.openReview({ id: 56, status: 'PENDING', type: 'CONTRACT', created_by: 8 });
+    await st.submitReview();
+    expect(mockReview).toHaveBeenLastCalledWith(56, undefined);
+    await st.openReview({ id: 56, status: 'PENDING', type: 'CONTRACT', created_by: 8 });
+    expect(st.reviewGoods).toBe(344292);
+    st.reviewDeductions.push({ reason: '次品退货', amount: -2292.5, style_no: '', attach_url: '' });
+    await st.submitReview();
+    expect(mockReview).toHaveBeenLastCalledWith(56, [{ reason: '次品退货', amount: -2292.5, style_no: undefined, attach_url: undefined }]);
   });
 
   // ──────────────────────────────────────────── 删除 button (ADMIN only)
@@ -381,28 +426,28 @@ describe('ReconciliationListView', () => {
     await vi.waitFor(() => expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('候选样衣加载失败')));
   });
 
-  it('B110 「提交复核」连点两次只发一次请求', async () => {
+  it('B110 「提交审批」连点两次只发一次请求', async () => {
     let release!: (v: unknown) => void;
     mockSubmit.mockImplementation(() => new Promise((res) => { release = res; }));
     mockList.mockResolvedValue({ data: [makeItem({ id: 3, status: 'DRAFT' })], total: 1 });
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(wrapper.text()).toContain('RC-2024-001'));
 
-    const btn = wrapper.findAll('button').find((b) => b.text() === '提交复核')!;
+    const btn = wrapper.findAll('button').find((b) => b.text() === '提交审批')!;
     await btn.trigger('click');
     await btn.trigger('click');
     expect(mockSubmit).toHaveBeenCalledTimes(1);
     release({});
   });
 
-  it('B110 「复核确认」连点两次只发一次请求', async () => {
+  it('B110 「主管审批」连点两次只发一次请求', async () => {
     let release!: (v: unknown) => void;
     mockConfirm.mockImplementation(() => new Promise((res) => { release = res; }));
-    mockList.mockResolvedValue({ data: [makeItem({ id: 4, status: 'PENDING' })], total: 1 });
-    const wrapper = mountView(UserRole.ADMIN);
+    mockList.mockResolvedValue({ data: [makeItem({ id: 4, status: 'REVIEWED', reviewed_by: 8 })], total: 1 });
+    const wrapper = mountView(UserRole.SUPERVISOR, 2);
     await vi.waitFor(() => expect(wrapper.text()).toContain('RC-2024-001'));
 
-    const btn = wrapper.findAll('button').find((b) => b.text() === '复核确认')!;
+    const btn = wrapper.findAll('button').find((b) => b.text() === '主管审批')!;
     await btn.trigger('click');
     await btn.trigger('click');
     expect(mockConfirm).toHaveBeenCalledTimes(1);

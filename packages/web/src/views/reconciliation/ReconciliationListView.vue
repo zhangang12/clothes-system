@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <RuleHint>一张对账单<b>只能含同一类型合同</b>(材料或加工),不可混;补料合同对账可勾「并入原合同」;含票时<b>发票金额须=对账金额</b>(±0.01);累计实发超合同量时,复核确认须由业务填超发原因放行。</RuleHint>
+    <RuleHint>一张对账单<b>只能含同一类型合同</b>(材料或加工),不可混;补料合同对账可勾「并入原合同」;含票时<b>发票金额须=对账金额</b>(±0.01);累计实发超合同量时,主管审批须填超发原因放行;<b>两级审批</b>:供应商发起的先由归属业务员复核(可加扣款),再由主管审批,复核人不能自己审批。</RuleHint>
     <el-card class="search-card">
       <el-form :model="query" inline>
         <el-form-item label="关键词">
@@ -16,7 +16,8 @@
         <el-form-item label="状态">
           <el-select v-model="query.status" clearable placeholder="全部" style="width:110px" @change="search">
             <el-option label="草稿" value="DRAFT" />
-            <el-option label="待复核" value="PENDING" />
+            <el-option label="待业务复核" value="PENDING" />
+            <el-option label="待主管审批" value="REVIEWED" />
             <el-option label="已确认" value="CONFIRMED" />
             <el-option label="已付款" value="PAID" />
           </el-select>
@@ -106,29 +107,45 @@
               link type="warning" size="small"
               :loading="busyKey === `submit:${row.id}`" :disabled="!!busyKey"
               @click="doSubmit(row)"
-            >提交复核</el-button>
+            >提交审批</el-button>
+            <!-- #178（11-04 老板拍板）两级：待业务复核（归属业务员，可加扣款）→ 待主管审批（只有主管，复核人不能自己批） -->
             <el-button
-              v-if="row.status === 'PENDING' && canReview"
+              v-if="canReviewRow(row)"
+              link type="success" size="small" :disabled="!!busyKey"
+              @click="openReview(row)"
+            >业务复核</el-button>
+            <el-button
+              v-if="canApproveRow(row)"
               link type="success" size="small"
               :loading="busyKey === `confirm:${row.id}`" :disabled="!!busyKey"
               @click="doConfirm(row)"
-            >复核确认</el-button>
+            >主管审批</el-button>
             <el-button
-              v-if="row.status === 'PENDING' && canReview"
+              v-if="row.status === 'REVIEWED' && isSupervisor"
+              link type="warning" size="small"
+              :loading="busyKey === `back:${row.id}`" :disabled="!!busyKey"
+              @click="doReject(row, true)"
+            >退回业务</el-button>
+            <el-button
+              v-if="canRejectRow(row)"
               link type="danger" size="small"
               :loading="busyKey === `reject:${row.id}`" :disabled="!!busyKey"
               @click="doReject(row)"
             >整单退回</el-button>
-            <!-- 无权复核时也把入口和原因露出来（2026-08-11 群里问「这个待复核从哪复核」）：
+            <!-- 无权操作时也把入口和原因露出来（2026-08-11 群里问「这个待复核从哪复核」）：
                  此前非主管看到的操作列只有「详情/导出Excel」，既找不到入口、也不知道该找谁 -->
-            <el-tooltip v-if="row.status === 'PENDING' && !canReview" placement="top"
-              content="复核确认需要主管或管理员操作，请转交他们处理">
-              <span><el-button link size="small" disabled>复核确认（需主管）</el-button></span>
+            <el-tooltip v-if="row.status === 'PENDING' && !canReviewRow(row)" placement="top"
+              content="由这张对账单的归属业务员复核，主管或管理员可以代复核">
+              <span><el-button link size="small" disabled>业务复核（需归属业务员）</el-button></span>
             </el-tooltip>
-            <!-- 同理：草稿要先提交复核，无权时说清楚 -->
+            <el-tooltip v-if="row.status === 'REVIEWED' && !canApproveRow(row)" placement="top"
+              :content="isSupervisor ? '这张是您复核的，复核人和审批人不能是同一个人，请另一位主管审批' : '主管审批只有主管能操作'">
+              <span><el-button link size="small" disabled>{{ isSupervisor ? '主管审批（需另一位主管）' : '主管审批（需主管）' }}</el-button></span>
+            </el-tooltip>
+            <!-- 同理：草稿要先提交，无权时说清楚 -->
             <el-tooltip v-if="row.status === 'DRAFT' && !canEdit" placement="top"
-              content="提交复核需要业务/财务/管理员操作">
-              <span><el-button link size="small" disabled>提交复核（无权限）</el-button></span>
+              content="提交需要业务/财务/管理员操作">
+              <span><el-button link size="small" disabled>提交审批（无权限）</el-button></span>
             </el-tooltip>
             <!-- 改草稿（2026-08-11 ZYT：草稿能不能改/删）。只放开发票/税率/说明，
                  批次与费用行是结构性的、改动牵扯占用释放与金额重算，建错了删掉重建更稳 -->
@@ -201,7 +218,9 @@
             <span v-else>--</span>
           </el-descriptions-item>
           <el-descriptions-item label="确认时间">{{ detailData.confirmed_at ?? '--' }}</el-descriptions-item>
-          <el-descriptions-item v-if="detailData.review_remark" label="退回批注" :span="3">
+          <el-descriptions-item v-if="detailData.reviewed_by_name" label="业务复核">{{ detailData.reviewed_by_name }} · {{ fmtDateTime(detailData.reviewed_at) }}</el-descriptions-item>
+          <el-descriptions-item v-if="detailData.confirmed_by_name" label="主管审批">{{ detailData.confirmed_by_name }}</el-descriptions-item>
+          <el-descriptions-item v-if="detailData.review_remark" :label="detailData.status === 'PENDING' ? '主管退回原因' : '退回批注'" :span="3">
             <span style="color:var(--el-color-danger)">{{ detailData.review_remark }}</span>
           </el-descriptions-item>
           <el-descriptions-item v-if="detailData.over_reason" label="超发放行原因" :span="3">
@@ -304,7 +323,7 @@
     <el-dialog v-model="laborVisible" title="生成工时对账（勾选多款样衣·同一版师）" width="820px">
       <el-alert
         type="info" :closable="false" show-icon style="margin-bottom:12px"
-        title="仅显示「已对账」状态的样衣；一张工时对账单需为同一版师，勾选后合并金额生成待复核对账单。"
+        title="仅显示「已对账」状态的样衣；一张工时对账单需为同一版师，勾选后合并金额生成对账单草稿，提交后等主管审批。"
       />
       <el-form inline style="margin-bottom:8px">
         <el-form-item label="筛选">
@@ -490,6 +509,42 @@
 
     <!-- 发票等附件在页面内预览，不再靠浏览器开新标签（2026-08-10 King：能不能直接点开，不要下载）-->
     <!-- 改草稿：只放开非结构性字段 -->
+    <!-- #178 业务复核：发完货才知道的扣款在这里加；改了扣款对账金额跟着变，主管批完后供应商门户才看得到 -->
+    <el-dialog v-model="reviewVisible" :title="`业务复核 · ${reviewRow?.reconcile_no ?? ''}`" width="760px" destroy-on-close>
+      <div v-loading="reviewLoading">
+        <template v-if="reviewRow?.type === 'CONTRACT'">
+          <div class="adj-hint">
+            <b>减钱填负数</b>：次品退货、短装、延期等扣款；<b>加钱填正数</b>：运费、版费等。
+            扣款在主管审批通过后才显示给供应商。
+          </div>
+          <div v-for="(d, idx) in reviewDeductions" :key="'rv' + idx" class="item-row">
+            <el-row :gutter="8" align="top">
+              <el-col :span="7"><el-input v-model="d.reason" placeholder="事由，如：次品退货 20 件" /></el-col>
+              <el-col :span="5">
+                <el-input-number v-model="d.amount" :precision="2" :controls="false" placeholder="减钱负数/加钱正数" style="width:100%" />
+              </el-col>
+              <el-col :span="4"><el-input v-model="d.style_no" placeholder="相关款号(可空)" maxlength="60" /></el-col>
+              <el-col :span="6"><file-upload v-model="d.attach_url" :limit="3" multiple tip="照片/说明" /></el-col>
+              <el-col :span="2"><el-button link type="danger" @click="reviewDeductions.splice(idx, 1)">删</el-button></el-col>
+            </el-row>
+          </div>
+          <el-button style="width:100%;margin-top:8px" @click="reviewDeductions.push({ reason: '', amount: undefined, style_no: '', attach_url: '' })">+ 添加扣款 / 费用行</el-button>
+          <div class="labor-sum">
+            发货金额 ¥{{ reviewGoods.toFixed(2) }}
+            <span :class="reviewDedTotal < 0 ? 'ded-minus' : 'ded-plus'">
+              {{ reviewDedTotal < 0 ? '− 扣款' : '＋ 费用' }} ¥{{ Math.abs(reviewDedTotal).toFixed(2) }}
+            </span>
+            ＝ 对账金额 <b>¥{{ (reviewGoods + reviewDedTotal).toFixed(2) }}</b>
+          </div>
+        </template>
+        <p v-else class="adj-hint">对账金额 ¥{{ (+(reviewRow?.total_amount ?? 0)).toFixed(2) }}。这类对账单复核时不改明细。</p>
+      </div>
+      <template #footer>
+        <el-button @click="reviewVisible = false">取消</el-button>
+        <el-button type="primary" :loading="busyKey === `review:${reviewRow?.id}`" @click="submitReview">复核通过，交主管审批</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="editDraftVisible" title="修改对账单草稿" width="460px" destroy-on-close>
       <el-form label-width="92px">
         <el-form-item label="发票号"><el-input v-model="editDraftForm.invoice_no" placeholder="没有就留空" /></el-form-item>
@@ -599,7 +654,13 @@ function goContract(contractId: number) {
   router.push({ name: 'ContractEdit', params: { id: contractId } });
 }
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.FINANCE) || authStore.hasRole(UserRole.BUSINESS));
-const canReview = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.SUPERVISOR));
+// #178（11-04 老板拍板）：业务复核 = 归属业务员（主管/管理员可代）；主管审批只有主管，且不能审自己复核的
+const isSupervisor = computed(() => authStore.role === UserRole.SUPERVISOR);
+const isMine = (row: any) => authStore.userId != null && Number(row.created_by) === authStore.userId;
+const canReviewRow = (row: any) => row.status === 'PENDING' && (isMine(row) || authStore.hasRole(UserRole.ADMIN));
+const canApproveRow = (row: any) => row.status === 'REVIEWED' && isSupervisor.value
+  && !(row.reviewed_by != null && Number(row.reviewed_by) === authStore.userId);
+const canRejectRow = (row: any) => canReviewRow(row) || (row.status === 'REVIEWED' && authStore.hasRole(UserRole.ADMIN));
 // 与付款页「新建付款申请」同一套口径（后端 POST /payments/requests 放行 ADMIN/FINANCE/BUSINESS）
 const canCreatePayment = computed(() => authStore.hasRole(UserRole.ADMIN)
   || authStore.hasRole(UserRole.FINANCE) || authStore.hasRole(UserRole.BUSINESS));
@@ -626,10 +687,10 @@ const canBusiness = computed(() =>
   authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.FINANCE) || authStore.hasRole(UserRole.BUSINESS));
 
 function statusLabel(s: string) {
-  return { DRAFT: '草稿', PENDING: '待复核', CONFIRMED: '已确认', PAID: '已付款' }[s] ?? s;
+  return { DRAFT: '草稿', PENDING: '待业务复核', REVIEWED: '待主管审批', CONFIRMED: '已确认', PAID: '已付款' }[s] ?? s;
 }
 function statusTagType(s: string): any {
-  return { DRAFT: 'info', PENDING: 'warning', CONFIRMED: 'primary', PAID: 'success' }[s] ?? 'info';
+  return { DRAFT: 'info', PENDING: 'warning', REVIEWED: 'warning', CONFIRMED: 'primary', PAID: 'success' }[s] ?? 'info';
 }
 function typeLabel(t: string) {
   return { CONTRACT: '合同对账', NO_CONTRACT: '非合同对账', LABOR: '工时对账' }[t] ?? t;
@@ -749,7 +810,7 @@ async function doSubmit(row: any) {
   busyKey.value = `submit:${row.id}`;
   try {
     await reconciliationApi.submit(row.id);
-    ElMessage.success('已提交主管复核');
+    ElMessage.success('已提交，等主管审批');
     load();
   } finally { busyKey.value = null; }
 }
@@ -759,7 +820,7 @@ async function doConfirm(row: any) {
   busyKey.value = `confirm:${row.id}`;
   try {
     await reconciliationApi.confirm(row.id);
-    ElMessage.success('主管复核已确认');
+    ElMessage.success('主管审批已通过');
     load();
   } catch (e: any) {
     const msg = String(e?.response?.data?.msg ?? e?.response?.data?.msg ?? '');
@@ -776,22 +837,76 @@ async function doConfirm(row: any) {
       } catch { /* 取消 */ }
       return;
     }
-    ElMessage.error(msg || '复核确认失败');
+    ElMessage.error(msg || '审批失败');
   } finally { busyKey.value = null; }
 }
 
-async function doReject(row: any) {
+// toBusiness：主管「退回业务」——回到待业务复核、批次不释放；否则整单退回（批次释放，门户可见退回原因）
+async function doReject(row: any, toBusiness = false) {
   if (busyKey.value) return;
-  busyKey.value = `reject:${row.id}`;
+  busyKey.value = `${toBusiness ? 'back' : 'reject'}:${row.id}`;
   try {
-    const { value } = await ElMessageBox.prompt('请填写退回原因（批注）', '整单退回', {
+    const { value } = await ElMessageBox.prompt('请填写退回原因（批注）', toBusiness ? '退回业务' : '整单退回', {
       confirmButtonText: '确认退回', cancelButtonText: '取消', inputType: 'textarea',
     });
-    await reconciliationApi.reject(row.id, value);
-    ElMessage.success('已整单退回，业务员可修改后重新提交');
+    await reconciliationApi.reject(row.id, value, toBusiness);
+    ElMessage.success(toBusiness ? '已退回业务，业务员改好后重新复核' : '已整单退回');
     load();
   } catch (e: any) {
     if (e !== 'cancel') errToast(e?.response?.data?.msg ?? '退回失败');
+  } finally { busyKey.value = null; }
+}
+
+// #178 业务复核弹窗：扣款明细（合同对账）可增删改；没动过就不提交扣款，免得按发货明细重算出零头差
+const reviewVisible = ref(false);
+const reviewLoading = ref(false);
+const reviewRow = ref<any>(null);
+const reviewDeductions = ref<any[]>([]);
+const reviewGoods = ref(0);
+let reviewBaseline = '';
+const reviewDedTotal = computed(() => reviewDeductions.value.reduce((t: number, d: any) => t + (+d.amount || 0), 0));
+async function openReview(row: any) {
+  reviewRow.value = row;
+  reviewDeductions.value = [];
+  reviewGoods.value = 0;
+  reviewVisible.value = true;
+  reviewLoading.value = true;
+  try {
+    const d: any = (await reconciliationApi.get(row.id))?.data ?? {};
+    reviewRow.value = { ...row, ...d };
+    reviewGoods.value = (d.shipments ?? []).reduce((t: number, x: any) => t + (+x.amount || 0), 0);
+    reviewDeductions.value = (d.expenseItems ?? []).map((e: any) => ({
+      reason: e.expense_name, amount: +e.amount, style_no: e.style_no ?? '', attach_url: e.attach_url ?? '',
+    }));
+    reviewBaseline = JSON.stringify(reviewDeductions.value);
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '加载对账单失败');
+    reviewVisible.value = false;
+  } finally { reviewLoading.value = false; }
+}
+async function submitReview() {
+  const row = reviewRow.value;
+  if (!row || busyKey.value) return;
+  const rows = reviewDeductions.value.filter((d: any) => String(d.reason ?? '').trim() || d.amount);
+  if (rows.some((d: any) => !String(d.reason ?? '').trim() || !+d.amount)) {
+    ElMessage.warning('扣款行要写事由，金额填非零数字（扣钱填负数）');
+    return;
+  }
+  const changed = row.type === 'CONTRACT' && JSON.stringify(reviewDeductions.value) !== reviewBaseline;
+  if (changed && reviewGoods.value + reviewDedTotal.value <= 0) {
+    ElMessage.warning('扣完后对账金额不能为零或负数，请核对扣款金额');
+    return;
+  }
+  busyKey.value = `review:${row.id}`;
+  try {
+    await reconciliationApi.review(row.id, changed ? rows.map((d: any) => ({
+      reason: String(d.reason).trim(), amount: +d.amount, style_no: d.style_no || undefined, attach_url: d.attach_url || undefined,
+    })) : undefined);
+    ElMessage.success('已复核，等主管审批');
+    reviewVisible.value = false;
+    load();
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '复核失败');
   } finally { busyKey.value = null; }
 }
 

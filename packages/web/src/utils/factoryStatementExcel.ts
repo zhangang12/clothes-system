@@ -17,9 +17,9 @@ const typeLabel = (t: unknown): string =>
 const prStatus = (s: unknown): string =>
   ({ DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回', PAID: '已付款' } as Record<string, string>)[String(s)] ?? String(s ?? '');
 
-// 与 ReconciliationListView.vue 一致（PENDING 是「待主管复核」，不是待审批）
+// 与 ReconciliationListView.vue 一致（#178 起 PENDING 是「待业务复核」、REVIEWED 是「待主管审批」）
 const recStatus = (s: unknown): string =>
-  ({ DRAFT: '草稿', PENDING: '待复核', CONFIRMED: '已确认', PAID: '已付清' } as Record<string, string>)[String(s)] ?? String(s ?? '');
+  ({ DRAFT: '草稿', PENDING: '待业务复核', REVIEWED: '待主管审批', CONFIRMED: '已确认', PAID: '已付清' } as Record<string, string>)[String(s)] ?? String(s ?? '');
 
 const payMethod = (m: unknown): string =>
   ({ BANK: '银行转账', ACCEPTANCE: '承兑汇票', OTHER: '其他' } as Record<string, string>)[String(m)] ?? String(m ?? '');

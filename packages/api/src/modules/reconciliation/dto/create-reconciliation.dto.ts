@@ -40,6 +40,7 @@ export class CreateDeductionLineDto {
   amount: number; // 带符号：加钱为正（运费/版费，#86 #88），减钱为负（打折/退货，#74）
 
   @IsOptional() @IsString()
+  @MaxLength(60) // 对齐 reconciliation_expense_item.style_no 列宽；超长原来直接 500
   style_no?: string;
 
   @IsOptional() @IsString()

@@ -138,12 +138,17 @@
             <van-tag v-if="r.status === 'PAID'" type="success">已付款</van-tag>
             <van-tag v-else-if="r.status === 'CONFIRMED'" type="primary">已确认</van-tag>
             <van-tag v-else-if="r.status === 'PENDING'" type="warning">业务复核中</van-tag>
+            <van-tag v-else-if="r.status === 'REVIEWED'" type="warning">审批中</van-tag>
             <van-tag v-else-if="r.status === 'DRAFT' && r.review_remark" type="danger">已退回</van-tag>
             <van-tag v-else plain>草稿</van-tag>
           </template>
         </van-cell>
         <div v-if="r.status === 'DRAFT' && r.review_remark" class="reject-remark">
           ⚠️ 退回原因：{{ r.review_remark }}——批次已释放，请修正后重新勾选发起对账
+        </div>
+        <!-- #178：业务复核加的扣款，审批通过后才显示；金额已是扣完后的，开票按这个金额 -->
+        <div v-if="r.deductions && r.deductions.length" class="deduction-list">
+          <div v-for="(d, i) in r.deductions" :key="i">{{ d.amount < 0 ? '扣款' : '费用' }}：{{ d.reason }} {{ d.amount < 0 ? '−' : '＋' }}¥{{ Math.abs(d.amount).toFixed(2) }}</div>
         </div>
       </template>
     </van-cell-group>
@@ -783,4 +788,5 @@ onMounted(load);
   font-size: 12px;
   line-height: 1.6;
 }
+.deduction-list { margin: 0 16px 8px; padding: 6px 10px; font-size: 12px; line-height: 1.7; color: #646566; background: #f7f8fa; border-radius: 4px; }
 </style>

@@ -822,7 +822,10 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `invoice_url`      VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径',
   `invoice_group`    VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)',
   `has_invoice`      TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票',
-  `status`           ENUM('DRAFT','PENDING','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT',
+  `status`           ENUM('DRAFT','PENDING','REVIEWED','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT' COMMENT 'PENDING=待业务复核 REVIEWED=待主管审批(#178 两级)',
+  `reviewed_by`      BIGINT         DEFAULT NULL COMMENT '业务复核人(#178)',
+  `reviewed_at`      DATETIME       DEFAULT NULL COMMENT '业务复核时间(#178)',
+  `confirmed_by`     BIGINT         DEFAULT NULL COMMENT '主管审批人(#178)',
   `confirmed_at`     DATETIME       DEFAULT NULL,
   `review_remark`    VARCHAR(500)   DEFAULT NULL COMMENT '主管复核批注/整单退回原因',
   `over_reason`   VARCHAR(200)  DEFAULT NULL COMMENT '超发放行原因(对账确认时业务填,P2#28)',
@@ -2229,8 +2232,14 @@ CALL _i9_add_col('reconciliation','invoice_group',"VARCHAR(30)    DEFAULT NULL C
 CALL _i9_sync_col('reconciliation','invoice_group',"VARCHAR(30)","VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)'");
 CALL _i9_add_col('reconciliation','has_invoice',"TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票'");
 CALL _i9_sync_col('reconciliation','has_invoice',"TINYINT","TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票'");
-CALL _i9_add_col('reconciliation','status',"ENUM('DRAFT','PENDING','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT'");
-CALL _i9_sync_col('reconciliation','status',"ENUM('DRAFT','PENDING','CONFIRMED','PAID')","ENUM('DRAFT','PENDING','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_add_col('reconciliation','status',"ENUM('DRAFT','PENDING','REVIEWED','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT' COMMENT 'PENDING=待业务复核 REVIEWED=待主管审批(#178 两级)'");
+CALL _i9_sync_col('reconciliation','status',"ENUM('DRAFT','PENDING','REVIEWED','CONFIRMED','PAID')","ENUM('DRAFT','PENDING','REVIEWED','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT' COMMENT 'PENDING=待业务复核 REVIEWED=待主管审批(#178 两级)'");
+CALL _i9_add_col('reconciliation','reviewed_by',"BIGINT         DEFAULT NULL COMMENT '业务复核人(#178)'");
+CALL _i9_sync_col('reconciliation','reviewed_by',"BIGINT","BIGINT         DEFAULT NULL COMMENT '业务复核人(#178)'");
+CALL _i9_add_col('reconciliation','reviewed_at',"DATETIME       DEFAULT NULL COMMENT '业务复核时间(#178)'");
+CALL _i9_sync_col('reconciliation','reviewed_at',"DATETIME","DATETIME       DEFAULT NULL COMMENT '业务复核时间(#178)'");
+CALL _i9_add_col('reconciliation','confirmed_by',"BIGINT         DEFAULT NULL COMMENT '主管审批人(#178)'");
+CALL _i9_sync_col('reconciliation','confirmed_by',"BIGINT","BIGINT         DEFAULT NULL COMMENT '主管审批人(#178)'");
 CALL _i9_add_col('reconciliation','confirmed_at',"DATETIME       DEFAULT NULL");
 CALL _i9_sync_col('reconciliation','confirmed_at',"DATETIME","DATETIME       DEFAULT NULL");
 CALL _i9_add_col('reconciliation','review_remark',"VARCHAR(500)   DEFAULT NULL COMMENT '主管复核批注/整单退回原因'");
@@ -3306,6 +3315,16 @@ UPDATE order_main o
                       AND COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) < e.total_amount - 0.01)
    AND EXISTS (SELECT 1 FROM settlement s WHERE s.order_id = o.id AND s.deleted = 0)
    AND NOT EXISTS (SELECT 1 FROM settlement s WHERE s.order_id = o.id AND s.deleted = 0 AND s.status <> 'CONFIRMED');
+
+-- ── #178 对账两级审批存量迁移(2026-11-04 老板拍板,幂等):原「待复核」PENDING 现在的含义是「待业务复核」。
+--    供应商门户发起的(说明以「供应商门户发起」开头)留在待业务复核，由归属业务员复核；
+--    后台业务自建并已提交的视为业务已复核，转「待主管审批」，复核人记建单人。
+--    只动 reviewed_at 为空的：主管「退回业务」的单 reviewed_at 留着，下次发版不会被再翻回去；
+--    新代码下后台单提交即进待主管审批，不会再有 reviewed_at 为空的后台 PENDING
+UPDATE reconciliation
+   SET status = 'REVIEWED', reviewed_by = created_by, reviewed_at = NOW()
+ WHERE status = 'PENDING' AND reviewed_at IS NULL AND deleted = 0
+   AND (description IS NULL OR description NOT LIKE '供应商门户发起%');
 
 -- ── 清理助手 ─────────────────────────────────────────────────────
 DROP PROCEDURE IF EXISTS _i9_add_col;

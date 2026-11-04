@@ -181,6 +181,24 @@ describe('PortalService', () => {
     expect(result.logs).toHaveLength(0);
   });
 
+  // #178（11-04 老板拍板）：业务复核加的扣款主管批完才给供应商看
+  it('#178 扣款：主管批之前不列明细、金额按扣款前显示；批完（已确认）列出事由和金额', async () => {
+    contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.SHIPPING }));
+    materialRepo.find.mockResolvedValue([]);
+    logRepo.find.mockResolvedValue([]);
+    reconcileRepo.find.mockResolvedValue([
+      { id: 56, reconcile_no: 'DZ-1', status: 'REVIEWED', total_amount: '341999.5000' },
+      { id: 57, reconcile_no: 'DZ-2', status: 'CONFIRMED', total_amount: '9500.0000' },
+    ]);
+    mockDsQuery.mockResolvedValueOnce([
+      { reconcile_id: '56', expense_name: '次品退货', amount: '-2292.5000' },
+      { reconcile_id: '57', expense_name: '短装', amount: '-500.0000' },
+    ]);
+    const res: any = await service.getContract(1, 10);
+    expect(res.reconciliations[0]).toMatchObject({ total_amount: 344292, deductions: [] });
+    expect(res.reconciliations[1]).toMatchObject({ total_amount: '9500.0000', deductions: [{ reason: '短装', amount: -500 }] });
+  });
+
   // UT-PORTAL-04: getContract throws NotFoundException for wrong factory
   it('UT-PORTAL-04 getContract throws NotFoundException for wrong factory', async () => {
     contractRepo.findOne.mockResolvedValue(null);

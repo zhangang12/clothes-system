@@ -13,6 +13,7 @@ import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
 import { GenerateLaborDto } from './dto/generate-labor.dto';
 import { QueryReconciliationDto } from './dto/query-reconciliation.dto';
 import { UpdateReconciliationDraftDto } from './dto/update-reconciliation-draft.dto';
+import { ReviewReconciliationDto } from './dto/review-reconciliation.dto';
 
 @ApiTags('对账管理')
 @ApiBearerAuth()
@@ -61,23 +62,37 @@ export class ReconciliationController {
 
   @Patch(':id/submit')
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
-  @ApiOperation({ summary: '提交复核（业务员初审，DRAFT→PENDING）' })
-  submit(@Param('id', ParseIntPipe) id: number) {
-    return this.service.submit(id);
+  @ApiOperation({ summary: '提交（后台自建单 DRAFT→REVIEWED，提交即算业务复核）' })
+  submit(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.submit(id, { id: req.user.id });
   }
 
+  // #178（11-04 老板拍板）：业务复核，可加扣款；归属业务员，主管/管理员可代
+  @Patch(':id/review')
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.BUSINESS)
+  @ApiOperation({ summary: '业务复核（PENDING→REVIEWED，可加扣款）' })
+  review(@Param('id', ParseIntPipe) id: number, @Body() dto: ReviewReconciliationDto, @Request() req: any) {
+    return this.service.review(id, { id: req.user.id, role: req.user.role }, dto.deductions);
+  }
+
+  // 只有主管能批（老板「领导就是主管」）：只挂 SUPERVISOR，管理员在守卫这一关就过不去；服务里再判复核人≠审批人
   @Patch(':id/confirm')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR)
-  @ApiOperation({ summary: '主管复核确认（PENDING→CONFIRMED，二级审批）' })
-  confirm(@Param('id', ParseIntPipe) id: number, @Body('over_reason') overReason?: string) {
-    return this.service.confirm(id, overReason);
+  @Roles(UserRole.SUPERVISOR)
+  @ApiOperation({ summary: '主管审批（REVIEWED→CONFIRMED，复核人不能审批）' })
+  confirm(@Param('id', ParseIntPipe) id: number, @Body('over_reason') overReason: string | undefined, @Request() req: any) {
+    return this.service.confirm(id, overReason, { id: req.user.id, role: req.user.role });
   }
 
   @Patch(':id/reject')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR)
-  @ApiOperation({ summary: '主管整单退回（PENDING→DRAFT，记录退回批注）' })
-  reject(@Param('id', ParseIntPipe) id: number, @Body('remark') remark?: string) {
-    return this.service.reject(id, remark);
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.BUSINESS)
+  @ApiOperation({ summary: '整单退回（→草稿，释放批次）；to_business=true 时主管退回业务（REVIEWED→PENDING）' })
+  reject(
+    @Param('id', ParseIntPipe) id: number,
+    @Body('remark') remark: string | undefined,
+    @Body('to_business') toBusiness: boolean | undefined,
+    @Request() req: any,
+  ) {
+    return this.service.reject(id, remark, { id: req.user.id, role: req.user.role }, toBusiness === true);
   }
 
   // 改草稿（2026-08-11 ZYT：草稿能不能改/删）。只放开非结构性字段——批次与费用行改动

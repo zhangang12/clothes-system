@@ -140,7 +140,21 @@ export class PortalService {
         order: { is_default: 'DESC', id: 'ASC' },
       }),
     ]);
-    return { ...contract, materials, logs, shipments, reconciliations, orderDetail, factory, company };
+    // #178（11-04 老板拍板）：业务复核时可能加了扣款，**主管批完才给供应商看**——批之前金额按扣款前显示、
+    // 不列明细（没定的扣款别先露出去）；批完（已确认/已付款）列出事由和金额，供应商按扣完的金额开票
+    const recIds = reconciliations.map((r) => r.id);
+    const adj: Array<{ reconcile_id: string | number; expense_name: string; amount: string | number }> = recIds.length
+      ? await this.dataSource.query(
+        'SELECT reconcile_id, expense_name, amount FROM reconciliation_expense_item WHERE reconcile_id IN (?) ORDER BY id', [recIds])
+      : [];
+    const recsOut = reconciliations.map((r) => {
+      const mine = adj.filter((a) => Number(a.reconcile_id) === Number(r.id));
+      const settled = r.status === ReconciliationStatus.CONFIRMED || r.status === ReconciliationStatus.PAID;
+      if (settled) return { ...r, deductions: mine.map((a) => ({ reason: a.expense_name, amount: +a.amount })) };
+      const sum = mine.reduce((t, a) => t + +a.amount, 0);
+      return { ...r, total_amount: +(+r.total_amount - sum).toFixed(4), deductions: [] };
+    });
+    return { ...contract, materials, logs, shipments, reconciliations: recsOut, orderDetail, factory, company };
   }
 
   async stamp(id: number, supplierAccount: string, factoryId: number, agreed = false, paperUrl?: string): Promise<Contract> {

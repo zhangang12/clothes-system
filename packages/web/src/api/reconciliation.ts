@@ -20,8 +20,12 @@ export const reconciliationApi = {
     http.patch<unknown, any>(`/reconciliations/${id}/submit`),
   confirm: (id: number, overReason?: string) =>
     http.patch<unknown, any>(`/reconciliations/${id}/confirm`, overReason ? { over_reason: overReason } : {}),
-  reject: (id: number, remark?: string) =>
-    http.patch<unknown, any>(`/reconciliations/${id}/reject`, { remark }),
+  // #178：toBusiness=true 是主管「退回业务」（回到待业务复核，批次不释放）
+  reject: (id: number, remark?: string, toBusiness = false) =>
+    http.patch<unknown, any>(`/reconciliations/${id}/reject`, toBusiness ? { remark, to_business: true } : { remark }),
+  // #178 业务复核：deductions 不传 = 只复核不动扣款；传了就整组替换扣款行
+  review: (id: number, deductions?: Array<Record<string, unknown>>) =>
+    http.patch<unknown, any>(`/reconciliations/${id}/review`, deductions ? { deductions } : {}),
   remove: (id: number) =>
     http.delete(`/reconciliations/${id}`),
 };

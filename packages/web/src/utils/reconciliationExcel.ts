@@ -13,7 +13,7 @@ const subTypeLabel = (s: unknown): string =>
   ({ EXPENSE: '费用', CASH_NO_INVOICE: '现金无票', PREPAY: '预付款' } as Record<string, string>)[String(s)] ?? String(s ?? '');
 
 const statusLabel = (s: unknown): string =>
-  ({ DRAFT: '草稿', PENDING: '待复核', CONFIRMED: '已确认', PAID: '已付款' } as Record<string, string>)[String(s)] ?? String(s ?? '');
+  ({ DRAFT: '草稿', PENDING: '待业务复核', REVIEWED: '待主管审批', CONFIRMED: '已确认', PAID: '已付款' } as Record<string, string>)[String(s)] ?? String(s ?? '');
 
 export function exportReconciliationExcel(detail: any): void {
   const ships: any[] = detail.shipments ?? [];

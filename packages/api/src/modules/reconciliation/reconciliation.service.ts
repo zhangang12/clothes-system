@@ -18,6 +18,7 @@ import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
 import { GenerateLaborDto } from './dto/generate-labor.dto';
 import { QueryReconciliationDto } from './dto/query-reconciliation.dto';
 import { UpdateReconciliationDraftDto } from './dto/update-reconciliation-draft.dto';
+import { CreateDeductionLineDto } from './dto/create-reconciliation.dto';
 import { releasedInvoiceNo, isDupInvoiceNoError } from './invoice-no.util';
 
 // 金额统一四位小数：明细行先各自取整，再对取整后的行求和，表头总额 = 明细合计（B134）
@@ -435,12 +436,22 @@ export class ReconciliationService {
         'SELECT COALESCE(short_name, name) nm FROM factory WHERE id = ?', [reconciliation.factory_id]);
       factory_name = rows?.[0]?.nm ?? null;
     }
-    return { ...reconciliation, shipments, laborItems, expenseItems, contract_no, factory_name };
+    // #178：复核人、审批人显示名字，别给裸 ID
+    const uids = [reconciliation.reviewed_by, reconciliation.confirmed_by].filter((v) => v != null).map(Number);
+    const names = new Map<number, string>();
+    if (uids.length) {
+      const us: Array<{ id: string | number; nm: string }> = await this.dataSource.query(
+        'SELECT id, COALESCE(NULLIF(real_name, \'\'), username) nm FROM sys_user WHERE id IN (?)', [uids]);
+      for (const u of us ?? []) names.set(Number(u.id), u.nm);
+    }
+    const reviewed_by_name = reconciliation.reviewed_by != null ? names.get(Number(reconciliation.reviewed_by)) ?? null : null;
+    const confirmed_by_name = reconciliation.confirmed_by != null ? names.get(Number(reconciliation.confirmed_by)) ?? null : null;
+    return { ...reconciliation, shipments, laborItems, expenseItems, contract_no, factory_name, reviewed_by_name, confirmed_by_name };
   }
 
-  // 业务员初审提交：草稿→待主管复核（设计稿 对账 B1/C1 二级审批）
+  // 业务员提交：草稿→待主管审批（#178 两级：后台业务自建的单，提交即算业务复核，复核人记提交人）
   // 事务化：存量自愈占用（见 ensureBatchesHeld）与状态变更须原子，防并发双提交抢批
-  async submit(id: number): Promise<Reconciliation> {
+  async submit(id: number, user?: { id: number }): Promise<Reconciliation> {
     return this.dataSource.transaction(async (manager) => {
       const rec = await manager.findOne(Reconciliation, {
         where: { id, deleted: 0 },
@@ -448,10 +459,66 @@ export class ReconciliationService {
       });
       if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
       if (rec.status !== ReconciliationStatus.DRAFT) {
-        throw new BadRequestException('只有草稿状态才可提交复核');
+        throw new BadRequestException('只有草稿状态才可提交');
       }
       await this.ensureBatchesHeld(rec, manager);
-      rec.status = ReconciliationStatus.PENDING;
+      rec.status = ReconciliationStatus.REVIEWED;
+      rec.reviewed_by = user?.id ?? rec.created_by;
+      rec.reviewed_at = new Date();
+      return manager.save(Reconciliation, rec);
+    });
+  }
+
+  /**
+   * 业务复核（#178 Grace，11-04 老板拍板）：待业务复核 → 待主管审批。
+   * 归属业务员复核（created_by；门户单记的就是合同建单人），管理员/主管可代复核（代了就不能再自己审批）。
+   * 发完货才知道的扣款在这里加：传 deductions 就整组替换本单的费用/扣款行——与 #74 建单时同一张表、
+   * 同一口径（带符号：扣款为负、运费等加钱为正），对账金额 = 发货金额 + 合计，并重算税额和发票差额。
+   * 不传 deductions 就只复核、不动扣款。只有合同对账能这样改（无合同费用对账的明细就是对账内容本身）。
+   */
+  async review(id: number, user: { id: number; role?: string }, deductions?: CreateDeductionLineDto[]): Promise<Reconciliation> {
+    return this.dataSource.transaction(async (manager) => {
+      const rec = await manager.findOne(Reconciliation, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
+      if (rec.status !== ReconciliationStatus.PENDING) {
+        throw new BadRequestException('只有待业务复核的对账单可以复核');
+      }
+      if (Number(rec.created_by) !== Number(user.id) && !isAdminRole(user.role)) {
+        throw new ForbiddenException('只有这张对账单的归属业务员可以复核（主管/管理员可代复核）');
+      }
+      await this.ensureBatchesHeld(rec, manager);
+      if (deductions !== undefined) {
+        if (rec.type !== ReconcileType.CONTRACT) {
+          throw new BadRequestException('只有合同对账可以在复核时加扣款');
+        }
+        for (const d of deductions) {
+          if (!String(d.reason ?? '').trim()) throw new BadRequestException('扣款要写事由');
+          if (!Number.isFinite(+d.amount) || !+d.amount) throw new BadRequestException(`扣款「${d.reason}」的金额要填非零数字（扣钱填负数）`);
+        }
+        const [{ g } = { g: 0 }] = await manager.query(
+          'SELECT COALESCE(SUM(amount), 0) g FROM reconciliation_shipment WHERE reconcile_id = ?', [rec.id]);
+        const goods = r4(+g);
+        const sum = r4(deductions.reduce((t, d) => t + r4(+d.amount), 0));
+        const total = r4(goods + sum);
+        if (deductions.length && total <= 0) {
+          throw new BadRequestException(
+            `扣款合计 ${Math.abs(sum).toFixed(2)} 已达到或超过发货金额 ${goods.toFixed(2)}，对账金额不能为零或负数，请核对扣款金额`,
+          );
+        }
+        await manager.delete(ReconciliationExpenseItem, { reconcile_id: rec.id });
+        if (deductions.length) {
+          await manager.save(ReconciliationExpenseItem, deductions.map((d) => manager.create(ReconciliationExpenseItem, {
+            reconcile_id: rec.id, expense_name: String(d.reason).trim(), amount: r4(+d.amount),
+            style_no: d.style_no ?? null, attach_url: d.attach_url ?? null,
+          } as any)));
+        }
+        rec.total_amount = total;
+        rec.tax_amount = (rec.tax_rate ? r4(total * +rec.tax_rate / 100) : null) as any;
+        if (rec.invoice_amount != null) rec.invoice_diff = r4(+rec.invoice_amount - total);
+      }
+      rec.status = ReconciliationStatus.REVIEWED;
+      rec.reviewed_by = user.id;
+      rec.reviewed_at = new Date();
       return manager.save(Reconciliation, rec);
     });
   }
@@ -459,12 +526,26 @@ export class ReconciliationService {
   // 主管整单退回：待复核→草稿，记录退回批注（补充确认：可逐批批注、整单退回）。
   // 同时释放被本单占用的发货批次——供应商在门户看到批注后可修正并重新勾选发起（门户B3）；
   // 释放后的批次型对账单不可再提交（防同批次两单重复计费），仅作退回留痕。
-  async reject(id: number, remark?: string): Promise<Reconciliation> {
+  // #178：主管还可以「退回业务」（toBusiness）——待主管审批 → 待业务复核，批次不释放，业务改完扣款再复核；
+  // 整单退回：待业务复核（归属业务员/主管/管理员）或待主管审批（主管/管理员）都可以。锁行防与审批并发
+  async reject(id: number, remark?: string, user?: { id: number; role?: string }, toBusiness = false): Promise<Reconciliation> {
     return this.dataSource.transaction(async (manager) => {
-      const rec = await manager.findOne(Reconciliation, { where: { id, deleted: 0 } });
+      const rec = await manager.findOne(Reconciliation, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
-      if (rec.status !== ReconciliationStatus.PENDING) {
-        throw new BadRequestException('只有待复核状态才可整单退回');
+      if (toBusiness) {
+        if (rec.status !== ReconciliationStatus.REVIEWED) throw new BadRequestException('只有待主管审批的对账单可以退回业务');
+        if (user && user.role !== UserRole.SUPERVISOR) throw new ForbiddenException('只有主管可以退回业务');
+        rec.status = ReconciliationStatus.PENDING;
+        rec.review_remark = remark ?? null as any;
+        return manager.save(Reconciliation, rec);
+      }
+      if (rec.status !== ReconciliationStatus.PENDING && rec.status !== ReconciliationStatus.REVIEWED) {
+        throw new BadRequestException('只有待复核、待审批的对账单才可整单退回');
+      }
+      if (user && !isAdminRole(user.role)
+        && !(rec.status === ReconciliationStatus.PENDING && Number(rec.created_by) === Number(user.id))) {
+        throw new ForbiddenException(rec.status === ReconciliationStatus.PENDING
+          ? '只有归属业务员或主管可以整单退回' : '待主管审批的对账单只有主管可以退回');
       }
       rec.status = ReconciliationStatus.DRAFT;
       rec.review_remark = remark ?? null;
@@ -515,15 +596,23 @@ export class ReconciliationService {
 
   // 主管复核确认：待复核→已确认（二级审批第二级）
   // over_reason:超发放行原因(P2#28/补充B3——超发确认由对账复核时业务填写留痕,不再卡供应商发货侧)
-  async confirm(id: number, overReason?: string): Promise<Reconciliation> {
+  // #178：只有主管能批（老板「领导就是主管」，管理员不行）；复核人和审批人不能是同一个人
+  async confirm(id: number, overReason?: string, user?: { id: number; role?: string }): Promise<Reconciliation> {
     return this.dataSource.transaction(async (manager) => {
       const rec = await manager.findOne(Reconciliation, {
         where: { id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
-      if (rec.status !== ReconciliationStatus.PENDING) {
-        throw new BadRequestException('只有待复核状态才可复核确认（需业务员先提交）');
+      if (rec.status !== ReconciliationStatus.REVIEWED) {
+        throw new BadRequestException(rec.status === ReconciliationStatus.PENDING
+          ? '这张对账单还没经过业务复核，请先由业务员复核' : '只有待主管审批的对账单才可审批');
+      }
+      if (user) {
+        if (user.role !== UserRole.SUPERVISOR) throw new ForbiddenException('只有主管可以审批对账单');
+        if (rec.reviewed_by != null && Number(rec.reviewed_by) === Number(user.id)) {
+          throw new ForbiddenException('复核人和审批人不能是同一个人，请由另一位主管审批');
+        }
       }
       await this.ensureBatchesHeld(rec, manager);
       // 超发闸门(P2#28):累计实发超合同量时须业务填写放行原因留痕
@@ -559,6 +648,7 @@ export class ReconciliationService {
       }
       rec.status = ReconciliationStatus.CONFIRMED;
       rec.confirmed_at = new Date();
+      rec.confirmed_by = user?.id ?? null;
       const saved = await manager.save(Reconciliation, rec);
       // 软锁(P2#22):上游对账确认后,同订单已确认结算单标「待重算」
       const markRecalcSql =
