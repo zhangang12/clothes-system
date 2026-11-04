@@ -15,6 +15,9 @@ export const orderApi = {
   // #176：已生成合同/生产中的订单单独改客户 PO（其余抬头仍锁）
   updateCustomerPo: (id: number, customerPo: string) =>
     http.patch<unknown, { data: { customer_po: string } }>(`/orders/${id}/customer-po`, { customer_po: customerPo }),
+  // #177：已生成合同/生产中的订单调整 PO 分配（每个款·色·码合计不变，后端校验）
+  updatePoAllocation: (id: number, matrixData: Record<string, unknown>) =>
+    http.patch<unknown, { data: { matrix_data: any } }>(`/orders/${id}/po-allocation`, { matrix_data: matrixData }),
   importFromQuote: (id: number, quoteId: number) =>
     http.patch<unknown, { data: any }>(`/orders/${id}/import-quote/${quoteId}`),
   advance: (id: number) =>

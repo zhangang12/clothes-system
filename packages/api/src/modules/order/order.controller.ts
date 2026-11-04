@@ -103,6 +103,14 @@ export class OrderController {
     return this.service.updateOpenMaterials(id, dto.materials);
   }
 
+  // 11-04 #177（老板拍板）：已生成合同/生产中的订单调整 PO 分配（每个款·色·码合计不变）；角色同编辑订单
+  @Patch(':id/po-allocation')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @ApiOperation({ summary: '调整 PO 分配（已生成合同/生产中，款·色·码合计不变）' })
+  updatePoAllocation(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateMatrixDto, @Request() req: any) {
+    return this.service.updatePoAllocation(id, dto.matrix_data, req.user.id);
+  }
+
   // 10-28 #176（老板拍板 A）：已生成合同/生产中的订单单独改客户 PO（其余抬头仍锁）；角色同编辑订单
   @Patch(':id/customer-po')
   @Roles(UserRole.ADMIN, UserRole.BUSINESS)

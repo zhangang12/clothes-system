@@ -143,14 +143,29 @@
           <el-button size="small" type="primary" plain @click="poDialog = true">📥 导入客人 PO</el-button>
           <span class="hint">一个 PO = 一列（目的地/收货人作列头）；TOTAL QTY = 该款·色·码跨 PO 合计</span>
         </div>
+        <!-- #177（11-04 老板拍板）：已生成合同/生产中，客人拆 PO 时调整 PO 分配；款号/颜色/尺码照旧锁，合计不能变 -->
+        <div v-if="matOpen && !poAllocEditing" class="subtable-ops">
+          <el-button size="small" :disabled="false" @click="startPoAlloc">调整 PO 分配</el-button>
+          <span class="hint">客人拆 PO 时用：可加删 PO 列、改 PO 号和目的地、在 PO 之间挪数量、复制行改洗标号；每个款·色·码的合计不能变</span>
+        </div>
+        <div v-if="poAllocEditing" class="subtable-ops">
+          <el-tooltip placement="top" content="复制勾选的行插到各自下方：带上款号、颜色、尺码，改洗标号后把数量挪过去">
+            <el-button size="small" :icon="CopyDocument" :disabled="!selSizes.length" @click="copyMatrixRows">复制行</el-button>
+          </el-tooltip>
+          <el-button size="small" :icon="Minus" :disabled="!selSizes.length" @click="delMatrixRows">删除行</el-button>
+          <el-button size="small" :disabled="false" @click="addPoCol">＋ 加 PO 列</el-button>
+          <el-button size="small" type="primary" :loading="saving" :disabled="poAllocDiffs.length > 0" @click="savePoAlloc">保存 PO 分配</el-button>
+          <el-button size="small" :disabled="false" @click="cancelPoAlloc">取消</el-button>
+          <span v-if="poAllocDiffs.length" class="hint po-alloc-diff">合计对不上：{{ poAllocDiffs.slice(0, 3).join('；') }}{{ poAllocDiffs.length > 3 ? ` 等 ${poAllocDiffs.length} 处` : '' }}</span>
+        </div>
         <div class="table-scroll">
           <el-table :data="form.matrix.rows" size="small" border show-summary v-keynav :summary-method="matrixSummary" @selection-change="(v: any[]) => selSizes = v">
-            <el-table-column v-if="!readonly" type="selection" width="38" />
+            <el-table-column v-if="!readonly || poAllocEditing" type="selection" width="38" />
             <el-table-column label="款号" min-width="120"><template #default="{ row }"><el-input v-model="row.style_no" size="small" :disabled="readonly" /></template></el-table-column>
             <el-table-column label="颜色" width="110"><template #default="{ row }"><DictSelect v-model="row.color" type="color" size="small" placeholder="选或填" :disabled="readonly" /></template></el-table-column>
             <!-- 洗标号/Article：工厂据此区分标类（用户反馈①）。跟着颜色走，同色通常同一洗标号 -->
             <el-table-column label="洗标号/Article" width="130">
-              <template #default="{ row }"><el-input v-model="row.article" size="small" placeholder="洗标号" :disabled="readonly" /></template>
+              <template #default="{ row }"><el-input v-model="row.article" size="small" placeholder="洗标号" :disabled="mxLocked" /></template>
             </el-table-column>
             <el-table-column label="尺码" width="100"><template #default="{ row }"><DictSelect v-model="row.size" type="size" size="small" placeholder="选或填" :disabled="readonly" /></template></el-table-column>
             <el-table-column v-for="(_p, pi) in form.matrix.pos" :key="pi" :min-width="130" align="center">
@@ -160,14 +175,14 @@
                    只有一个 PO 列时尤其（不触发列重排）。经 form.matrix 取值，换矩阵时表头一定跟着重画 -->
               <template #header>
                 <div class="po-head">
-                  <el-input v-model="form.matrix.pos[pi].po_no" size="small" placeholder="PO号" :disabled="readonly" />
-                  <DictSelect v-model="form.matrix.pos[pi].destination" type="destination" size="small" placeholder="目的地·选或填" :disabled="readonly" />
-                  <DictSelect v-model="form.matrix.pos[pi].consignee" type="consignee" size="small" placeholder="收货人·选或填" :disabled="readonly" />
-                  <el-button v-if="!readonly && form.matrix.pos.length > 1" link type="danger" size="small" @click="delPoCol(pi)">删列</el-button>
+                  <el-input v-model="form.matrix.pos[pi].po_no" size="small" placeholder="PO号" :disabled="mxLocked" />
+                  <DictSelect v-model="form.matrix.pos[pi].destination" type="destination" size="small" placeholder="目的地·选或填" :disabled="mxLocked" />
+                  <DictSelect v-model="form.matrix.pos[pi].consignee" type="consignee" size="small" placeholder="收货人·选或填" :disabled="mxLocked" />
+                  <el-button v-if="!mxLocked && form.matrix.pos.length > 1" link type="danger" size="small" :disabled="false" @click="delPoCol(pi)">删列</el-button>
                 </div>
               </template>
               <template #default="{ row }">
-                <el-input v-model="row.qtys[pi]" size="small" type="number" :disabled="readonly" />
+                <el-input v-model="row.qtys[pi]" size="small" type="number" :disabled="mxLocked" />
               </template>
             </el-table-column>
             <el-table-column label="TOTAL QTY" width="100" align="right">
@@ -776,8 +791,51 @@ function copyMatrixRows() {
     .sort((a: number, b: number) => b - a); // 从后往前插，前面的下标不受影响
   for (const i of idxs) {
     const src = form.matrix.rows[i];
-    form.matrix.rows.splice(i + 1, 0, { ...emptyMatrixRow(form.matrix.pos.length), style_no: src.style_no, color: src.color, article: src.article });
+    form.matrix.rows.splice(i + 1, 0, {
+      ...emptyMatrixRow(form.matrix.pos.length), style_no: src.style_no, color: src.color, article: src.article,
+      // 调整 PO 分配时尺码是锁的、复制是为了改洗标号，尺码要跟着带上
+      ...(poAllocEditing.value ? { size: src.size } : {}),
+    });
   }
+}
+// #177（11-04 老板拍板）：已生成合同/生产中的订单「调整 PO 分配」。每个款·色·码的合计必须不变（后端会校验，
+// 这里先算出来给业务看，对不上不让保存）；不动材料、合同、金额
+const poAllocEditing = ref(false);
+const poAllocBase = ref(new Map<string, number>());
+const mxLocked = computed(() => readonly.value && !poAllocEditing.value);
+const mxKey = (r: any) => [r.style_no, r.color, r.size].map((v) => String(v ?? '').trim()).join(' / ');
+function mxTotals(rows: any[]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const r of rows) {
+    const q = rowTotal(r);
+    if (q) m.set(mxKey(r), (m.get(mxKey(r)) ?? 0) + q);
+  }
+  return m;
+}
+const poAllocDiffs = computed<string[]>(() => {
+  if (!poAllocEditing.value) return [];
+  const base = poAllocBase.value;
+  const now = mxTotals(form.matrix.rows);
+  return [...new Set([...base.keys(), ...now.keys()])]
+    .filter((k) => (base.get(k) ?? 0) !== (now.get(k) ?? 0))
+    .map((k) => `${k} 原 ${base.get(k) ?? 0} 件，现在 ${now.get(k) ?? 0} 件`);
+});
+function startPoAlloc() { poAllocBase.value = mxTotals(form.matrix.rows); poAllocEditing.value = true; }
+async function cancelPoAlloc() { poAllocEditing.value = false; await load(); }
+async function savePoAlloc() {
+  if (saving.value || !editId.value) return;
+  if (poAllocDiffs.value.length) { ElMessage.error('每个款·色·码的合计不能变，请先调平'); return; }
+  if (form.matrix.pos.some((p: any) => !String(p.po_no ?? '').trim())) { ElMessage.error('每个 PO 列都要填 PO 号'); return; }
+  saving.value = true;
+  try {
+    await orderApi.updatePoAllocation(editId.value, buildDto().matrix_data);
+    ElMessage.success('PO 分配已保存');
+    poAllocEditing.value = false;
+    await load();
+    draft.markClean();
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '保存失败');
+  } finally { saving.value = false; }
 }
 function delMatrixRows() {
   form.matrix.rows = form.matrix.rows.filter((r: any) => !selSizes.value.includes(r));
@@ -1431,4 +1489,5 @@ onMounted(async () => {
 .excel-errors { margin: 0 0 8px; padding-left: 18px; font-size: 13px; color: #C04042; }
 .subtable-ops .hint, .hint { font-size: 13px; color: var(--el-text-color-secondary); }
 .subtable-ops .hint { margin-left: auto; }
+.subtable-ops .hint.po-alloc-diff { color: var(--el-color-danger); }
 </style>

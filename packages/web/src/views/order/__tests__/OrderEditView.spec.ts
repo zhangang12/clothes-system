@@ -25,6 +25,7 @@ const mockOrderCreate = vi.fn();
 const mockImportFromQuote = vi.fn();
 const mockUpdateMaterials = vi.fn().mockResolvedValue({ data: { saved: 1 } }); // #172
 const mockUpdateCustomerPo = vi.fn(); // #176
+const mockUpdatePoAllocation = vi.fn().mockResolvedValue({ data: {} }); // #177
 const mockErrToast = vi.fn();
 vi.mock('@/api', () => ({ errToast: (...a: any[]) => mockErrToast(...a) }));
 vi.mock('@/api/order', () => ({
@@ -37,6 +38,7 @@ vi.mock('@/api/order', () => ({
     advance: vi.fn(),
     updateMaterials: (...a: any[]) => mockUpdateMaterials(...a),
     updateCustomerPo: (...a: any[]) => mockUpdateCustomerPo(...a),
+    updatePoAllocation: (...a: any[]) => mockUpdatePoAllocation(...a),
   },
 }));
 const mockQuoteGet = vi.fn().mockResolvedValue({ data: {} });
@@ -839,5 +841,90 @@ describe('查看页尺码数量表的 PO 列头', () => {
     expect(w.vm.form.matrix.pos[0].po_no).toBe('4200549853');
     expect(w.vm.$.setupState.buildDto().matrix_data.pos[0].po_no).toBe('4200549853');
     w.unmount();
+  });
+});
+
+// ── 11-04 #177 Nina（老板拍板）：已生成合同/生产中的订单调整 PO 分配 ──
+describe('#177 调整 PO 分配', () => {
+  beforeEach(() => {
+    mockRoute.params = { id: '148' };
+    mockRoute.meta = { readonly: true };
+    mockUpdatePoAllocation.mockClear().mockResolvedValue({ data: {} });
+    localStorage.clear();
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.meta = {}; mockRoute.params = { id: '1' }; });
+  const detail = (status = 'CONTRACTED') => ({
+    id: 148, order_no: 'O-20261021-001', status, customer_po: '4200549853', style_no: 'LM003T', qty_total: 600,
+    matrix: { matrix_data: { pos: [{ po_no: '4200549853', destination: '意大利', consignee: '' }], rows: [
+      { style_no: 'LM003T', color: 'C044', article: '2299928', size: 'S', qtys: [300] },
+      { style_no: 'LM003T', color: 'C044', article: '2299928', size: 'M', qtys: [300] },
+    ] } },
+    materials: [],
+  });
+  const mountAs = (role: UserRole) => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useAuthStore().setAuth({ access_token: 't', role, real_name: '测试' });
+    return mount(OrderEditView, {
+      global: {
+        plugins: [pinia, ElementPlus],
+        stubs: { ...commonStubs, ElDropdown: ElDropdownStub, ElDropdownMenu: ElDropdownMenuStub, ElDropdownItem: ElDropdownItemStub },
+      },
+    });
+  };
+  const btn = (w: any, t: string) => w.findAll('button').filter((b: any) => b.text() === t);
+  const open = async (status = 'CONTRACTED', role = UserRole.BUSINESS) => {
+    mockGet.mockResolvedValue({ data: detail(status) });
+    const w: any = mountAs(role);
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-20261021-001'));
+    await flushPromises();
+    return w;
+  };
+
+  it('已生成合同的查看页有「调整 PO 分配」；点开前数量格锁着，点开后能改，款号/尺码照旧锁', async () => {
+    const w = await open();
+    const qtyInput = () => w.findAll('input').find((i: any) => (i.element as HTMLInputElement).value === '300');
+    expect((qtyInput().element as HTMLInputElement).disabled).toBe(true);
+    await btn(w, '调整 PO 分配')[0].trigger('click');
+    await flushPromises();
+    expect((qtyInput().element as HTMLInputElement).disabled).toBe(false);
+    const styleInput = w.findAll('input').find((i: any) => (i.element as HTMLInputElement).value === 'LM003T');
+    expect((styleInput.element as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it('草稿、已下单的订单没有这个按钮（草稿直接编辑）', async () => {
+    for (const st of ['DRAFT', 'CONFIRMED']) {
+      const w = await open(st);
+      expect(btn(w, '调整 PO 分配')).toHaveLength(0);
+      w.unmount();
+    }
+  });
+
+  it('加一个 PO 列、把 S 码挪 100 件过去：合计对得上才能存，存的是整张矩阵', async () => {
+    const w = await open();
+    await btn(w, '调整 PO 分配')[0].trigger('click');
+    w.vm.addPoCol();
+    w.vm.form.matrix.pos[1].po_no = '4200549989';
+    w.vm.form.matrix.rows[0].qtys = [250, 0];
+    await flushPromises();
+    expect(w.vm.poAllocDiffs).toEqual(['LM003T / C044 / S 原 300 件，现在 250 件']);
+    expect((btn(w, '保存 PO 分配')[0].element as HTMLButtonElement).disabled).toBe(true);
+    w.vm.form.matrix.rows[0].qtys = [200, 100];
+    await flushPromises();
+    expect(w.vm.poAllocDiffs).toEqual([]);
+    await btn(w, '保存 PO 分配')[0].trigger('click');
+    await flushPromises();
+    expect(mockUpdatePoAllocation).toHaveBeenCalledWith(148, expect.objectContaining({
+      pos: [expect.objectContaining({ po_no: '4200549853' }), expect.objectContaining({ po_no: '4200549989' })],
+      rows: [expect.objectContaining({ size: 'S', qtys: [200, 100] }), expect.objectContaining({ size: 'M', qtys: [300, 0] })],
+    }));
+  });
+
+  it('复制行时带上尺码（尺码锁着，复制是为了改洗标号）', async () => {
+    const w = await open();
+    await btn(w, '调整 PO 分配')[0].trigger('click');
+    w.vm.$.setupState.selSizes = [w.vm.form.matrix.rows[0]];
+    w.vm.copyMatrixRows();
+    expect(w.vm.form.matrix.rows[1]).toMatchObject({ style_no: 'LM003T', color: 'C044', size: 'S', article: '2299928' });
   });
 });

@@ -1182,3 +1182,105 @@ describe('OrderService.updateCustomerPo（#176）', () => {
     expect(mockChangeLog.record).not.toHaveBeenCalled();
   });
 });
+
+// ===== 11-04 #177 Nina（老板拍板）：已生成合同/生产中的订单调整 PO 分配（每个款·色·码合计不变）=====
+describe('OrderService.updatePoAllocation（#177）', () => {
+  let svc: OrderService;
+  const ds: any = { transaction: jest.fn(), query: jest.fn() };
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        OrderService,
+        { provide: getRepositoryToken(OrderMain), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(OrderSizeMatrix), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(OrderMaterial), useValue: mockMaterialRepo },
+        { provide: getRepositoryToken(OrderShipment), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(Quotation), useValue: { findOne: jest.fn() } },
+        { provide: getRepositoryToken(QuotationItem), useValue: { find: jest.fn() } },
+        { provide: getRepositoryToken(SampleMaterial), useValue: { find: jest.fn() } },
+        { provide: NumberingService, useValue: { next: jest.fn() } },
+        { provide: REDIS_CLIENT, useValue: {} },
+        { provide: SysConfigService, useValue: { getNumber: jest.fn() } },
+        { provide: CustomerService, useValue: {} },
+        { provide: DataSource, useValue: ds },
+        { provide: ChangeLogService, useValue: mockChangeLog },
+      ],
+    }).compile();
+    svc = module.get(OrderService);
+  });
+  // 订单 148 现状：一个 PO 列，C044 洗标 2299928，S/M 各 300
+  const OLD = {
+    pos: [{ po_no: '4200549853', destination: '意大利', consignee: '' }],
+    rows: [
+      { style_no: 'LM003T', color: 'C044', article: '2299928', size: 'S', qtys: [300] },
+      { style_no: 'LM003T', color: 'C044', article: '2299928', size: 'M', qtys: [300] },
+    ],
+  };
+  const tx = (status: string) => {
+    const mx: any = { order_id: 148, matrix_data: JSON.parse(JSON.stringify(OLD)) };
+    const m: any = {
+      findOne: jest.fn().mockImplementation((e: any) => Promise.resolve(
+        e === OrderMain ? makeOrder({ id: 148, status }) : (e === OrderSizeMatrix ? mx : null))),
+      save: jest.fn().mockImplementation((_: any, v: any) => Promise.resolve(v)),
+      create: jest.fn().mockImplementation((_: any, v: any) => v),
+    };
+    ds.transaction.mockImplementationOnce((cb: any) => cb(m));
+    return m;
+  };
+
+  it('草稿/已下单/已完成不走这里；锁订单行', async () => {
+    for (const st of [OrderStatus.DRAFT, OrderStatus.CONFIRMED, OrderStatus.DONE]) {
+      const m = tx(st);
+      await expect(svc.updatePoAllocation(148, OLD)).rejects.toThrow(/只有已生成合同或生产中/);
+      expect(m.save).not.toHaveBeenCalled();
+    }
+    const m = tx(OrderStatus.CONTRACTED);
+    await svc.updatePoAllocation(148, OLD);
+    expect(m.findOne).toHaveBeenCalledWith(OrderMain, expect.objectContaining({ lock: { mode: 'pessimistic_write' } }));
+  });
+
+  it('拆成两个 PO（同号可占两列）、复制行改洗标号、在 PO 间挪数量：合计不变就存；只存矩阵并留痕', async () => {
+    const m = tx(OrderStatus.CONTRACTED);
+    const res = await svc.updatePoAllocation(148, {
+      pos: [{ po_no: '4200549853', destination: '意大利' }, { po_no: '4200549853', destination: '亚洲JV' }],
+      rows: [
+        { style_no: 'LM003T', color: 'C044', article: '2299928', size: 'S', qtys: [200, 0] },
+        { style_no: 'LM003T', color: 'C044', article: '2299999', size: 'S', qtys: [0, 100] },
+        { style_no: 'LM003T', color: 'C044', article: '2299928', size: 'M', qtys: ['150', 150] },
+      ],
+    }, 15);
+    expect(res.matrix_data.pos.map((p: any) => p.destination)).toEqual(['意大利', '亚洲JV']);
+    expect(res.matrix_data.rows[2].qtys).toEqual([150, 150]);
+    expect(m.save.mock.calls.map((c: any[]) => c[0])).toEqual([OrderSizeMatrix]); // 不碰订单抬头、材料
+    expect(mockChangeLog.record).toHaveBeenCalledWith('ORDER', 148, [expect.objectContaining({
+      field: 'po_allocation', old: '4200549853·意大利 600件', new: '4200549853·意大利 350件；4200549853·亚洲JV 250件',
+    })], 15);
+  });
+
+  it('改了某个款·色·码的合计 → 400 点名，一行都不存', async () => {
+    const m = tx(OrderStatus.PRODUCING);
+    await expect(svc.updatePoAllocation(148, {
+      pos: [{ po_no: 'A' }, { po_no: 'B' }],
+      rows: [
+        { style_no: 'LM003T', color: 'C044', size: 'S', qtys: [300, 10] },
+        { style_no: 'LM003T', color: 'C044', size: 'M', qtys: [300, 0] },
+      ],
+    })).rejects.toThrow(/LM003T \/ C044 \/ S 原 300 件，现在 310 件/);
+    expect(m.save).not.toHaveBeenCalled();
+  });
+
+  it('PO 号空着、数量是负数或小数、数量个数和 PO 列对不上 → 400', async () => {
+    const bad = [
+      { pos: [{ po_no: ' ' }], rows: OLD.rows },
+      { pos: OLD.pos, rows: [{ ...OLD.rows[0], qtys: [-1] }, OLD.rows[1]] },
+      { pos: [{ po_no: 'A' }, { po_no: 'B' }], rows: [{ ...OLD.rows[0], qtys: [150.5, 149.5] }, { ...OLD.rows[1], qtys: [300, 0] }] }, // 合计不变的小数
+      { pos: [{ po_no: 'A' }, { po_no: 'B' }], rows: OLD.rows },
+    ];
+    for (const b of bad) {
+      const m = tx(OrderStatus.CONTRACTED);
+      await expect(svc.updatePoAllocation(148, b)).rejects.toThrow(BadRequestException);
+      expect(m.save).not.toHaveBeenCalled();
+    }
+  });
+});

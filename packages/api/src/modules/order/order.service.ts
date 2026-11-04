@@ -461,6 +461,74 @@ export class OrderService {
     return { customer_po: next };
   }
 
+  /**
+   * 调整 PO 分配（11-04 #177 Nina，老板拍板）：已生成合同/生产中的订单，客人拆 PO 时改尺码数量表。
+   * 可以加删 PO 列、改 PO 号/目的地/收货人、在 PO 之间挪数量、复制行改洗标号；同一 PO 号可以占两列。
+   * 【每个款·色·码的合计必须不变】用料、合同拆行、金额都只认跨 PO 的合计（PO 号/目的地不参与任何算量），
+   * 锁住合计就对它们零影响：不动材料、不清审批、不刷 content_updated_at（别让合同侧误报「源订单已变更」）。
+   * 客人连件数也改了，这里不够用，要另议（会牵涉已签合同的差额）。
+   */
+  async updatePoAllocation(id: number, matrixData: any, operatorId?: number): Promise<{ matrix_data: any }> {
+    return this.dataSource.transaction(async (manager) => {
+      const order = await manager.findOne(OrderMain, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
+      if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
+        throw new BadRequestException('只有已生成合同或生产中的订单在这里调整 PO 分配；草稿订单请直接编辑保存');
+      }
+      const existing = await manager.findOne(OrderSizeMatrix, { where: { order_id: id } });
+      const oldMx: any = existing?.matrix_data ?? { pos: [], rows: [] };
+      const txt = (v: unknown) => (v == null ? '' : String(v).trim());
+      const pos = Array.isArray(matrixData?.pos) ? matrixData.pos : null;
+      const rows = Array.isArray(matrixData?.rows) ? matrixData.rows : null;
+      if (!pos?.length || !rows) throw new BadRequestException('尺码数量表格式不对：至少要有一个 PO 列');
+      const cleanPos = pos.map((p: any, i: number) => {
+        const po_no = txt(p?.po_no);
+        if (!po_no) throw new BadRequestException(`第 ${i + 1} 个 PO 列没填 PO 号`);
+        return { po_no, destination: txt(p?.destination), consignee: txt(p?.consignee) };
+      });
+      const cleanRows = rows.map((r: any, i: number) => {
+        const qtys = Array.isArray(r?.qtys) ? r.qtys.map((q: unknown) => Number(q ?? 0)) : [];
+        if (qtys.length !== cleanPos.length || qtys.some((q: number) => !Number.isInteger(q) || q < 0)) {
+          throw new BadRequestException(`第 ${i + 1} 行的数量要和 PO 列一一对应，且是不小于 0 的整数`);
+        }
+        return { style_no: txt(r?.style_no), color: txt(r?.color), article: txt(r?.article), size: txt(r?.size), qtys };
+      });
+      const totals = (rs: any[]) => {
+        const m = new Map<string, number>();
+        for (const r of rs ?? []) {
+          const sum = (r?.qtys ?? []).reduce((s: number, q: unknown) => s + (Number(q) || 0), 0);
+          if (!sum) continue;
+          const k = [txt(r?.style_no), txt(r?.color), txt(r?.size)].join(' / ');
+          m.set(k, (m.get(k) ?? 0) + sum);
+        }
+        return m;
+      };
+      const before = totals(oldMx.rows);
+      const after = totals(cleanRows);
+      const diffs = [...new Set([...before.keys(), ...after.keys()])]
+        .filter((k) => (before.get(k) ?? 0) !== (after.get(k) ?? 0))
+        .map((k) => `${k} 原 ${before.get(k) ?? 0} 件，现在 ${after.get(k) ?? 0} 件`);
+      if (diffs.length) {
+        throw new BadRequestException(
+          `调整 PO 分配不能改每个款·色·码的合计：${diffs.slice(0, 3).join('；')}${diffs.length > 3 ? ` 等 ${diffs.length} 处` : ''}`,
+        );
+      }
+      const next = { ...oldMx, pos: cleanPos, rows: cleanRows };
+      if (existing) {
+        existing.matrix_data = next;
+        await manager.save(OrderSizeMatrix, existing);
+      } else {
+        await manager.save(OrderSizeMatrix, manager.create(OrderSizeMatrix, { order_id: id, matrix_data: next }));
+      }
+      const brief = (mx: any) => (mx?.pos ?? []).map((p: any, i: number) => {
+        const q = (mx?.rows ?? []).reduce((s: number, r: any) => s + (Number(r?.qtys?.[i]) || 0), 0);
+        return `${txt(p?.po_no) || '（空）'}${txt(p?.destination) ? `·${txt(p.destination)}` : ''} ${q}件`;
+      }).join('；');
+      await this.changeLog.record('ORDER', Number(order.id), [{ field: 'po_allocation', old: brief(oldMx), new: brief(next) }], operatorId);
+      return { matrix_data: next };
+    });
+  }
+
   // 从报价一键导入：带出基础字段 + 复制报价明细到材料明细（单件耗用=报价耗用），快照
   async importFromQuote(id: number, quoteId: number): Promise<OrderMain> {
     const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
