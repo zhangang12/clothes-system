@@ -18,7 +18,7 @@ for a in "$@"; do
   case "$a" in
     --skip-tests)  SKIP_TESTS=true ;;
     --skip-backup) PASS_THRU+=("--skip-backup") ;;
-    *) echo "未知参数：$a（可用 --skip-tests / --skip-backup）"; exit 2 ;;
+    *) echo "未知参数：${a}（可用 --skip-tests / --skip-backup）"; exit 2 ;;
   esac
 done
 
@@ -63,9 +63,9 @@ if ! $SKIP_TESTS; then
   # 事后连跑两遍都绿，查不到是哪条——偶发的更要留证据）
   TEST_LOG=$(mktemp -t i9-test.XXXXXX)
   log "API 单测..."; (cd packages/api && npx jest -c jest.unit.config.js --silent >"$TEST_LOG" 2>&1) \
-    || { grep -E "✕|●|Tests:" "$TEST_LOG" | head -40; die "API 单测未过（完整输出：$TEST_LOG）"; }
+    || { grep -E "✕|●|Tests:" "$TEST_LOG" | head -40; die "API 单测未过（完整输出：${TEST_LOG}）"; }
   log "Web 单测..."; (cd packages/web && npx vitest run --silent >"$TEST_LOG" 2>&1) \
-    || { grep -E "FAIL|×|AssertionError|Error:|timed out|Test Files|Tests  " "$TEST_LOG" | head -40; die "Web 单测未过（完整输出：$TEST_LOG）"; }
+    || { grep -E "FAIL|×|AssertionError|Error:|timed out|Test Files|Tests  " "$TEST_LOG" | head -40; die "Web 单测未过（完整输出：${TEST_LOG}）"; }
   rm -f "$TEST_LOG"
 fi
 
@@ -76,7 +76,7 @@ fi
 SRV_PREV=$(ssh "$REMOTE" "git -C $APP_DIR rev-parse --short HEAD" 2>/dev/null | tr -d '[:space:]' || true)
 [[ "$SRV_PREV" =~ ^[0-9a-f]{6,40}$ ]] || SRV_PREV=""
 if [[ -n "$SRV_PREV" ]]; then
-  log "服务器当前版本：$SRV_PREV（本次失败时的回滚目标）"
+  log "服务器当前版本：${SRV_PREV}（本次失败时的回滚目标）"
 else
   warn "未取到服务器当前版本——deploy.sh 将自行推断回滚目标（上次成功部署记录 / reflog）"
 fi
