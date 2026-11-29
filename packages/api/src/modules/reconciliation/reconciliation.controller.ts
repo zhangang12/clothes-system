@@ -53,6 +53,14 @@ export class ReconciliationController {
     return this.service.listOwners();
   }
 
+  @Get('approval-inbox')
+  @Roles(UserRole.SUPERVISOR)
+  @MenuAccess('reconciliations')
+  @ApiOperation({ summary: '当前主管可审批的对账单' })
+  approvalInbox(@Request() req: any) {
+    return this.service.approvalInbox(req.user.id);
+  }
+
   @Get(':id')
   @MenuAccess('reconciliations')
   @ApiOperation({ summary: '对账单详情（含出货明细）' })

@@ -97,6 +97,30 @@ export function exportSettlementExcel(detail: any): void {
     },
   ];
 
+  const materials = detail.material_costs;
+  if (materials) {
+    const pending = !materials.shipped ? '待出货' : materials.incomplete ? '待核对' : '';
+    blocks.push({
+      kind: 'kv', title: '按款材料成本（当前来源单据，同客户同款全部出货）', pairs: [
+        ['订单数', materials.order_count], ['实际出货件数', materials.shipped],
+        ['已归属对账材料额（元）', n2(materials.confirmed)], ['预计材料额（元）', n2(materials.estimated) || pending],
+        ['已确认单件（元/件）', n4(materials.confirmed_per_piece) || pending],
+        ['预计单件（元/件）', n4(materials.estimated_per_piece) || pending],
+        ['资料状态', materials.incomplete ? '含待分配明细，已确认金额仅列可归属部分' : '已归集'],
+      ],
+    }, {
+      kind: 'table', title: '订单用料与来源单据（人民币）',
+      head: ['订单号','材料','部位','颜色','供应商','进度','已签合同额','确认对账额','预计额','可归属实付','合同号','对账单号'],
+      rows: materials.rows.map((r: any) => [r.order_no,r.name,r.part,r.color,r.supplier,r.status,n2(r.contract_amount),
+        n2(r.confirmed_amount),n2(r.estimated_amount),n2(r.paid_amount),r.contracts.join('、'),r.statements.join('、')]),
+    });
+    if (materials.references.length) blocks.push({
+      kind:'table',title:'费用、扣款及待分配来源（不计入上述材料单价）',
+      head:['类别','来源单号','说明','币种','来源金额'],
+      rows:materials.references.map((r:any) => [r.kind,r.doc,r.description,r.currency,n2(r.amount)]),
+    });
+  }
+
   if (costs.length) {
     blocks.push({
       kind: 'table',

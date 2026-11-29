@@ -11,7 +11,7 @@ set -uo pipefail
 
 BASE_URL=${BASE_URL:-http://127.0.0.1:3000/api/v1}
 PW=${PW:-Admin@123}
-SFX="dt$(date +%s)"
+SFX="dt$(date +%s)_${BASHPID:-$$}"
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
 P=0; F=0
@@ -70,7 +70,9 @@ TOKEN_ADMIN=$(login_user admin)
 [[ -n "$TOKEN_ADMIN" ]] || { echo "admin 登录失败，终止（确认已 reset-db 到最新 init.sql）"; exit 1; }
 TOKEN_BUSINESS=$(login_user business_user)
 TOKEN_FINANCE=$(login_user finance_user)
-TOKEN_PM=$(login_user pm_user)
+api POST /auth/login "{\"username\":\"pm_user\",\"password\":\"$PW\"}"
+TOKEN_PM=$(echo "$RESP" | jval data.access_token)
+PM_ID=$(echo "$TOKEN_PM" | node -e 'let raw="";process.stdin.on("data",c=>raw+=c).on("end",()=>console.log(JSON.parse(Buffer.from(raw.split(".")[1],"base64url")).sub))')
 TOKEN_SUPERVISOR=$(login_user supervisor_user)
 TOKEN_SAMPLE=$(login_user sample_user)
 api POST /auth/portal/login "{\"username\":\"supplier1\",\"password\":\"$PW\"}"
@@ -81,13 +83,45 @@ reconcile_approve() { api PATCH "/reconciliations/$1/submit" '' "$TOKEN_FINANCE"
 
 # ── fixtures（用 admin 建前置数据，返回新 id 到 stdout）───────
 fx_customer() { api POST /customers "{\"name\":\"C_${SFX}_${RANDOM}\",\"type\":\"MIDDLEMAN\",\"grade\":\"A\",\"currency\":\"USD\",\"contacts\":[{\"name\":\"张三\",\"mobile\":\"13900000000\"}]}"; echo "$RESP" | jval data.id; }
-fx_factory()  { api POST /factories "{\"name\":\"F_${SFX}_${RANDOM}\",\"type\":\"FABRIC\",\"portalAccount\":\"sup_${SFX}_${RANDOM}\",\"portalPassword\":\"Sup@123\",\"contacts\":[{\"name\":\"张三\",\"mobile\":\"13900000000\"}]}"; echo "$RESP" | jval data.id; }
-fx_sample()   { api POST /samples "{\"middlemanId\":$1,\"styleNo\":\"S_$SFX\",\"materials\":[{\"itemName\":\"面料\",\"part\":\"主面料\"}]}"; echo "$RESP" | jval data.id; }
+fx_factory() {
+  local tag="${SFX}_${RANDOM}"
+  api POST /factories "{\"name\":\"F_$tag\",\"type\":\"FABRIC\",\"portalAccount\":\"sup_$tag\",\"portalPassword\":\"$PW\",\"contacts\":[{\"name\":\"张三\",\"mobile\":\"13900000000\"}]}"
+  echo "$RESP" | jval data.id
+}
+fx_sample()   { api POST /samples "{\"categories\":\"初样\",\"middlemanId\":$1,\"styleNo\":\"S_$SFX\",\"materials\":[{\"itemName\":\"面料\",\"part\":\"主面料\"}]}"; echo "$RESP" | jval data.id; }
 fx_quote()    { api POST /quotes "{\"middlemanId\":$1,\"styleNo\":\"K_$SFX\",\"currency\":\"USD\",\"exchangeRate\":7,\"profitRate\":10,\"items\":[{\"itemName\":\"面料\",\"unit\":\"米\",\"quoteUsage\":1.5,\"rmbPrice\":8,\"lossRate\":5}]}"; echo "$RESP" | jval data.id; }
 fx_order()    { api POST /orders "{\"customer_id\":$1,\"qty_total\":1000,\"currency\":\"USD\",\"unit_price\":12,\"materials\":[{\"item_name\":\"面料\",\"net_usage\":1.5,\"loss_rate\":5,\"unit_price\":8}]}"; echo "$RESP" | jval data.id; }
-# 订单推进到 PRODUCING（可发货）：DRAFT→已下单→已生成合同→生产中（3次advance）
-fx_order_producing() { local oid; oid=$(fx_order "$1"); api PATCH "/orders/$oid/advance" ''; api PATCH "/orders/$oid/advance" ''; api PATCH "/orders/$oid/advance" ''; echo "$oid"; }
+# 下单并生成材料合同后可登记第一批成衣出货。
+fx_order_ready_to_ship() {
+  local oid
+  oid=$(fx_order "$1")
+  api PATCH "/orders/$oid/advance"
+  fx_contract 1 "$oid" >/dev/null
+  echo "$oid"
+}
 fx_contract() { api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":$1,\"order_id\":$2,\"currency\":\"CNY\",\"materials\":[{\"item_name\":\"面料\",\"unit_price\":8,\"qty\":1500}]}"; echo "$RESP" | jval data.id; }
+
+# 将本次测试的真实合同推送、盖章并发货，返回系统生成的批次号。
+# 工厂 1 复用种子门户登录，其他测试工厂使用 fx_factory 创建的账号。
+fx_shipment_for_contract() {
+  local ct=$1 qty=$2 fid name token="$TOKEN_SUP" mid sid
+  api GET "/contracts/$ct"
+  fid=$(echo "$RESP" | jval data.factory_id)
+  mid=$(echo "$RESP" | jval data.materials.0.id)
+  if [[ "$fid" != 1 ]]; then
+    api GET "/factories/$fid"; name=$(echo "$RESP" | jval data.name)
+    api POST /auth/portal/login "{\"username\":\"sup_${name#F_}\",\"password\":\"$PW\"}"
+    token=$(echo "$RESP" | jval data.access_token)
+  fi
+  api PATCH "/contracts/$ct/push"
+  api PATCH "/portal/contracts/$ct/stamp" '{"agreed":true}' "$token"
+  api PATCH "/portal/contracts/$ct/ship" "{\"items\":[{\"material_id\":$mid,\"qty\":$qty}],\"express_company\":\"顺丰\",\"express_no\":\"SF-${SFX}-$ct\"}" "$token"
+  if [[ ! "$CODE" =~ ^2 ]]; then echo "发货 fixture 失败（合同 ${ct}）${RESP}" >&2; return 1; fi
+  api GET "/contracts/$ct"; sid=$(echo "$RESP" | jval data.shipments.0.id)
+  api PATCH "/contracts/$ct/shipments/$sid/approval" '{"approve":true}'
+  if [[ ! "$CODE" =~ ^2 ]]; then echo "批次审批 fixture 失败（合同 ${ct}）${RESP}" >&2; return 1; fi
+  echo "$sid"
+}
 
 echo "=================================================================="
 echo " I9 深度测试   目标：$BASE_URL"
@@ -109,9 +143,10 @@ test_customer() {
   api POST /customers "{\"name\":\"$nm\",\"type\":\"MIDDLEMAN\",\"grade\":\"Z\",\"currency\":\"USD\",\"contacts\":[{\"name\":\"李\"}]}"
   expect_code 400 "非法 grade=Z(@IsEnum 仅A/B/C)应400"
 
-  # 联动校验：type=最终买家 未选关联中间商应 400（设计稿 D.4）
-  api POST /customers "{\"name\":\"$nm\",\"type\":\"BUYER\",\"currency\":\"USD\",\"contacts\":[{\"name\":\"李\"}]}"
-  expect_code 400 "最终买家未选关联中间商应400(联动校验)"
+  # 直接客户可独立建档，无需选择中间商（2026-07-27 业务调整）
+  api POST /customers "{\"name\":\"${nm}_直接客户\",\"type\":\"BUYER\",\"currency\":\"USD\",\"contacts\":[{\"name\":\"李\"}]}"
+  expect_ok "直接买家无需关联中间商"
+  expect_match data.customer_no "^FE[0-9]+" "直接买家使用 FE 编号"
 
   # 保存前·联系人非空校验：无 contacts 应 400
   api POST /customers "{\"name\":\"$nm\",\"type\":\"MIDDLEMAN\",\"currency\":\"USD\"}"
@@ -237,7 +272,7 @@ test_sample() {
   # 材料明细回读：至少 1 行
   api GET "/samples/${sid:-0}"; expect_eq data.materials.0.item_name "面料" "材料明细首行品名回读"
   # 推送版师（填材料寄出单号）→ 打样中
-  api PATCH "/samples/${sid:-0}/push" '{"patternmakerId":1,"materialShipNo":"SF-'"$SFX"'"}'
+  api PATCH "/samples/${sid:-0}/push" "{\"patternmakerId\":$PM_ID,\"materialShipNo\":\"SF-$SFX\"}"
   expect_ok "推送版师(填材料寄出单号)"
   api GET "/samples/${sid:-0}"; expect_eq data.status SAMPLING "推送后打样中SAMPLING"
   # 版师填件数+工时单价 → 工时金额 + 已对账
@@ -252,7 +287,7 @@ test_sample() {
   api GET "/reconciliations/${lrid:-0}"
   expect_eq data.type LABOR "工时对账类型=LABOR"
   expect_num data.total_amount 150 "工时对账金额=样衣工时合计150"
-  expect_eq data.patternmaker_id 1 "工时对账受款方=版师1"
+  expect_eq data.patternmaker_id "$PM_ID" "工时对账受款方为实际指派版师"
   expect_eq data.currency CNY "工时对账币种默认CNY"
   # 同一样衣重复对账应被拦截
   api POST "/reconciliations/labor" "{\"sampleIds\":[${sid:-0}]}" "$TOKEN_BUSINESS"
@@ -267,10 +302,10 @@ test_sample() {
   api PATCH "/samples/${sid:-0}/complete" ''
   api GET "/samples/${sid:-0}"; expect_eq data.status DONE "完成后DONE(已完成)"
   # 非法中间商建样衣
-  api POST /samples '{"middlemanId":999999,"styleNo":"x","materials":[{"itemName":"面料"}]}'
+  api POST /samples '{"categories":"初样","middlemanId":999999,"styleNo":"x","materials":[{"itemName":"面料"}]}'
   if [[ "$CODE" =~ ^(400|404)$ ]]; then ok "非法中间商建样衣应400/404 [$CODE]"; else bad "非法中间商应400/404 实得$CODE"; fi
   # 材料明细为空应 400
-  api POST /samples "{\"middlemanId\":${cid:-0},\"styleNo\":\"NoMat\",\"materials\":[]}"
+  api POST /samples "{\"categories\":\"初样\",\"middlemanId\":${cid:-0},\"styleNo\":\"NoMat\",\"materials\":[]}"
   expect_code 400 "样衣材料明细为空应400"
 }
 
@@ -314,17 +349,18 @@ test_order() {
   api POST "/orders/${oid:-0}/shipments" '{"shipment_date":"2026-09-01","qty":100}'
   expect_code 400 "DRAFT订单发货应400"
   api PATCH "/orders/${oid:-0}/advance" ''; expect_ok "订单推进1(草稿→已下单)"
-  api PATCH "/orders/${oid:-0}/advance" ''; expect_ok "订单推进2(已下单→已生成合同)"
-  api GET "/orders/${oid:-0}"; expect_eq data.status CONTRACTED "推进两次后已生成合同"
-  api PATCH "/orders/${oid:-0}/advance" ''; expect_ok "订单推进3(已生成合同→生产中)"
-  api GET "/orders/${oid:-0}"; expect_eq data.status PRODUCING "推进三次后生产中"
+  api PATCH "/orders/${oid:-0}/advance"; expect_code 400 "已下单订单不可手动跳到已生成合同"
+  local ct; ct=$(fx_contract 1 "$oid")
+  api GET "/orders/$oid"; expect_eq data.status CONTRACTED "生成合同后状态为已生成合同"
+  api POST "/orders/$oid/shipments" '{"shipment_date":"2026-08-31","qty":100}'; expect_ok "登记首批成衣出货"
+  api GET "/orders/$oid"; expect_eq data.status PRODUCING "首批成衣出货后状态为生产中"
   api POST "/orders/${oid:-0}/shipments" '{"shipment_date":"2026-09-01","qty":500}'
   expect_ok "生产中订单可发货"
 }
 
 test_contract() {
   local cid fid oid ctid oidBare
-  cid=$(fx_customer); fid=$(fx_factory); oid=$(fx_order_producing "$cid")
+  cid=$(fx_customer); fid=$(fx_factory); oid=$(fx_order "$cid")
   # 快照联动（Phase 3）：材料合同不传 materials 时，自动从订单已核算的用料清单带出
   api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":${fid:-0},\"order_id\":${oid:-0}}"
   expect_ok "不传materials时自动从order_material带出(快照联动)"
@@ -357,14 +393,18 @@ test_contract() {
   api PATCH "/contracts/${ctid:-0}/push" ''; expect_ok "改后重推(DRAFT→PUSHED)"
   api GET "/contracts/${ctid:-0}"; expect_num data.revised 1 "重推后revised仍=1(门户提示合同已更新)"
 
-  # ── 推送前校验门户账号：未开通账号的工厂,合同推送应拦截(设计稿 A5 死流程防护) ──
+  # 从未开通过门户的工厂首次收到合同时，系统按工厂编号自动开通账号。
   api POST /factories "{\"name\":\"NoAcc_${SFX}_${RANDOM}\",\"type\":\"FABRIC\",\"contacts\":[{\"name\":\"李\"}]}"
-  local noAccFid noAccCt
+  local noAccFid noAccCt autoAccount
+  autoAccount=$(echo "$RESP" | jval data.factory_no | tr "[:upper:]" "[:lower:]")
   noAccFid=$(echo "$RESP" | jval data.id)
   api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":${noAccFid:-0},\"order_id\":${oid:-0},\"materials\":[{\"item_name\":\"面料\",\"unit_price\":8,\"qty\":100}]}"
   noAccCt=$(echo "$RESP" | jval data.id)
   api PATCH "/contracts/${noAccCt:-0}/push" ''
-  expect_code 400 "未开通门户账号的工厂合同推送应400(A5死流程防护)"
+  expect_ok "首次推送自动开通门户账号"
+  api GET /auth/admin/suppliers
+  local enabled; enabled=$(echo "$RESP" | node -e 'let raw="";process.stdin.on("data",c=>raw+=c).on("end",()=>console.log(JSON.parse(raw).data.filter(s=>String(s.factory_id)===process.argv[1] && s.account===process.argv[2] && +s.status===1).length))' "$noAccFid" "$autoAccount")
+  [[ "$enabled" == 1 ]] && ok "新门户账号已启用并仅绑定本厂" || bad "未找到本厂唯一启用的新门户账号"
 }
 
 test_reconciliation() {
@@ -393,21 +433,32 @@ test_reconciliation() {
   rid=$(echo "$RESP" | jval data.id)
   [[ -n "$rid" ]] && ok "FINANCE创建对账 id=$rid" || bad "创建对账失败 ${RESP:0:120}"
   # ── 一单多合同：无单一合同头,批次各自带来源合同/款号,款号汇总（设计稿 对账·一单多合同）──
-  api POST /reconciliations "{\"type\":\"CONTRACT\",\"factory_id\":${fid:-0},\"shipments\":[{\"shipment_id\":1,\"contract_id\":11,\"style_no\":\"KA\",\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":100},{\"shipment_id\":2,\"contract_id\":22,\"style_no\":\"KB\",\"item_name\":\"辅料\",\"snapshot_unit_price\":5,\"qty\":50}]}" "$TOKEN_FINANCE"
+  local multiCustomer ca cb ba bb
+  multiCustomer=$(fx_customer)
+  for style in KA KB; do
+    local mo price=8 qty=100
+    [[ "$style" == KB ]] && { price=5; qty=50; }
+    api POST /orders "{\"customer_id\":$multiCustomer,\"qty_total\":100,\"style_no\":\"${style}_$SFX\"}"
+    mo=$(echo "$RESP" | jval data.id)
+    api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":1,\"order_id\":$mo,\"materials\":[{\"item_name\":\"面料\",\"unit_price\":$price,\"qty\":$qty}]}"
+    if [[ "$style" == KA ]]; then ca=$(echo "$RESP" | jval data.id); ba=$(fx_shipment_for_contract "$ca" "$qty")
+    else cb=$(echo "$RESP" | jval data.id); bb=$(fx_shipment_for_contract "$cb" "$qty"); fi
+  done
+  api POST /reconciliations "{\"type\":\"CONTRACT\",\"factory_id\":1,\"shipments\":[{\"shipment_id\":$ba,\"contract_id\":$ca,\"style_no\":\"KA_$SFX\",\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":100},{\"shipment_id\":$bb,\"contract_id\":$cb,\"style_no\":\"KB_$SFX\",\"item_name\":\"面料\",\"snapshot_unit_price\":5,\"qty\":50}]}" "$TOKEN_FINANCE"
   expect_ok "一单多合同对账创建(批次带各自来源合同/款号)"
   mrid=$(echo "$RESP" | jval data.id)
   api GET "/reconciliations/${mrid:-0}"
-  expect_eq data.style_no "KA 等2款" "一单多合同款号汇总为「KA 等2款」"
+  expect_eq data.style_no "KA_$SFX 等2款" "一单多合同款号汇总为首款及款数"
   expect_num data.total_amount 1050 "一单多合同金额=8*100+5*50=1050"
   # 二级审批：业务员(财务)提交初审 → 主管复核确认（设计稿 对账 B1/C1）
   api PATCH "/reconciliations/${rid:-0}/submit" '' "$TOKEN_FINANCE"
-  expect_ok "对账提交复核(DRAFT→PENDING)"
+  expect_ok "对账提交主管审批(DRAFT→REVIEWED)"
   api PATCH "/reconciliations/${rid:-0}/confirm" '' "$TOKEN_FINANCE"
-  expect_deny "财务复核对账应拒绝(仅主管/ADMIN)"
+  expect_deny "财务审批对账应拒绝(仅主管)"
   api PATCH "/reconciliations/${rid:-0}/confirm" '' "$TOKEN_SUPERVISOR"
-  expect_ok "主管复核确认(PENDING→CONFIRMED)"
+  expect_ok "主管复核确认(REVIEWED→CONFIRMED)"
   api PATCH "/reconciliations/${rid:-0}/confirm" '' "$TOKEN_SUPERVISOR"
-  expect_code 400 "重复复核应400(非PENDING)"
+  expect_code 400 "重复审批应400(非REVIEWED)"
 }
 
 test_payment() {
@@ -422,10 +473,10 @@ test_payment() {
   expect_code 400 "未提交就审批应400"
   api PATCH "/payments/requests/${pid:-0}/submit" '' "$TOKEN_FINANCE"
   expect_ok "付款申请提交(DRAFT→PENDING)"
+  api PATCH "/payments/requests/${pid:-0}/approve" '' "$TOKEN_BUSINESS"
+  expect_deny "业务员不可审批付款申请"
   api PATCH "/payments/requests/${pid:-0}/approve" '' "$TOKEN_FINANCE"
-  expect_deny "FINANCE审批应拒绝(仅ADMIN)"
-  api PATCH "/payments/requests/${pid:-0}/approve" '' "$TOKEN_ADMIN"
-  expect_ok "ADMIN审批通过(PENDING→APPROVED)"
+  expect_ok "财务批准付款申请(PENDING→APPROVED)"
   api PATCH "/payments/requests/${pid:-0}/approve" '' "$TOKEN_ADMIN"
   expect_code 400 "重复审批应400"
   api PATCH "/payments/requests/${pid:-0}/paid" '{"slip_url":"https://ex.com/s.pdf"}' "$TOKEN_FINANCE"
@@ -448,7 +499,7 @@ test_payment() {
 
 test_settlement() {
   local cid oid sid
-  cid=$(fx_customer); oid=$(fx_order_producing "$cid")
+  cid=$(fx_customer); oid=$(fx_order_ready_to_ship "$cid")
   api POST /settlements "{\"order_id\":${oid:-0}}" "$TOKEN_PM"
   expect_deny "PATTERNMAKER建结算应拒绝"
   api POST /settlements '{"receipt_usd":1000}' "$TOKEN_FINANCE"
@@ -488,7 +539,7 @@ test_settlement() {
 
 test_portal() {
   local cid oid ctid rcid
-  cid=$(fx_customer); oid=$(fx_order_producing "$cid")
+  cid=$(fx_customer); oid=$(fx_order_ready_to_ship "$cid")
   api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":1,\"order_id\":${oid:-0},\"currency\":\"CNY\",\"materials\":[{\"item_name\":\"面料\",\"unit_price\":8,\"qty\":1500}]}"
   ctid=$(echo "$RESP" | jval data.id)
   [[ -n "$ctid" ]] && ok "建门户合同 id=$ctid(工厂1)" || bad "建门户合同失败 ${RESP:0:120}"
@@ -506,19 +557,23 @@ test_portal() {
   expect_code 400 "缺同意条款字段盖章应400"
   api PATCH "/portal/contracts/${ctid:-0}/stamp" '{"agreed":true}' "$TOKEN_SUP"
   expect_ok "供应商盖章(勾选同意条款;PUSHED→STAMPED)"
-  api PATCH "/portal/contracts/${ctid:-0}/ship" '{"remark":"已发货"}' "$TOKEN_SUP"
+  api PATCH "/portal/contracts/${ctid:-0}/ship" "{\"qty\":1500,\"express_company\":\"顺丰\",\"express_no\":\"SF-$SFX-$RANDOM\"}" "$TOKEN_SUP"
   expect_ok "供应商确认发货(STAMPED→SHIPPING)"
   # 四步顺序锁定：未对账直接开票应拦截（设计稿 门户 B2/E4）
-  api PATCH "/portal/contracts/${ctid:-0}/invoice" '{"invoice_no":"INV-EARLY"}' "$TOKEN_SUP"
+  api PATCH "/portal/contracts/${ctid:-0}/invoice" '{"invoice_no":"INV-EARLY","invoice_amount":800}' "$TOKEN_SUP"
   expect_code 400 "未对账直接开票应400(开票须对账后)"
+  api GET "/contracts/$ctid"
+  local batch; batch=$(echo "$RESP" | jval data.shipments.0.id)
+  api PATCH "/contracts/$ctid/shipments/$batch/approval" '{"approve":true}'
+  expect_ok "业务批准本次供应商实发批次"
   # 内部对账（CONTRACT类型）确认 → 合同门户置「已对账」RECONCILED，解锁开票
-  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${ctid:-0},\"factory_id\":1,\"shipments\":[{\"shipment_id\":1,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":1500}]}" "$TOKEN_FINANCE"
+  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${ctid:-0},\"factory_id\":1,\"shipments\":[{\"shipment_id\":$batch,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":1500}]}" "$TOKEN_FINANCE"
   rcid=$(echo "$RESP" | jval data.id)
   reconcile_approve "${rcid:-0}"
   expect_ok "内部对账确认(二级审批)"
   api GET "/portal/contracts/${ctid:-0}" '' "$TOKEN_SUP"
   expect_eq data.portal_status RECONCILED "对账确认后合同门户置「已对账」"
-  api PATCH "/portal/contracts/${ctid:-0}/invoice" '{"invoice_no":"INV-P1","invoice_amount":12000,"invoice_url":"/api/v1/uploads/file?p=misc/2026/01/inv.pdf"}' "$TOKEN_SUP"
+  api PATCH "/portal/contracts/${ctid:-0}/invoice" '{"invoice_no":"INV-P1-'"$SFX"'","invoice_amount":12000,"invoice_url":"/api/v1/uploads/file?p=misc/2026/01/inv.pdf"}' "$TOKEN_SUP"
   expect_ok "供应商开票(对账后放行,含发票号/金额/附件URL)"
   api GET "/portal/contracts/${ctid:-0}" '' "$TOKEN_SUP"
   [[ "$RESP" == *"附件:/api/v1/uploads"* ]] && ok "开票附件URL写入门户流水备注" || bad "开票备注未含附件URL ${RESP:0:160}"
@@ -647,7 +702,7 @@ test_factory_ext() {
   no_a=$(echo "$RESP" | jval data.factory_no)
   api POST /factories "{\"name\":\"NoB_${SFX}_${RANDOM}\",\"type\":\"FABRIC\",\"contacts\":[{\"name\":\"李\"}]}"
   no_b=$(echo "$RESP" | jval data.factory_no)
-  if [[ -n "${no_a:-}" && "${no_a:-}" != "${no_b:-}" ]]; then ok "连建两工厂编号不同($no_a≠$no_b)"; else bad "工厂编号应唯一递增($no_a vs $no_b)"; fi
+  if [[ -n "${no_a:-}" && "${no_a:-}" != "${no_b:-}" ]]; then ok "连建两工厂编号不同(${no_a}≠$no_b)"; else bad "工厂编号应唯一递增($no_a vs $no_b)"; fi
 
   # ---- 列表查询：分页 size=2 结构应含分页字段并回显 ----
   api GET "/factories?page=1&size=2"
@@ -720,7 +775,7 @@ test_sample_ext() {
 
   # ── 修改守卫：SAMPLING 可改，RECONCILED(版师填件数单价后)不可改 ──────
   sid_r=$(fx_sample "$cid")
-  api PATCH "/samples/${sid_r:-0}/push" '{"patternmakerId":1,"materialShipNo":"SF1"}'
+  api PATCH "/samples/${sid_r:-0}/push" "{\"patternmakerId\":$PM_ID,\"materialShipNo\":\"SF1\"}"
   api PUT "/samples/${sid_r:-0}" "{\"styleNo\":\"$newname\"}"
   expect_ok "打样中样衣允许修改基本信息"
   api GET "/samples/${sid_r:-0}"; expect_eq data.style_no "$newname" "更新后GET款号确实变化"
@@ -770,11 +825,11 @@ test_sample_ext() {
 
   # ── 边界：超 MaxLength(100) 的 styleNo ───────────────────────────
   big=$(printf 'x%.0s' {1..101})
-  api POST /samples "{\"middlemanId\":${cid:-0},\"styleNo\":\"$big\",\"materials\":[{\"itemName\":\"面料\"}]}"
+  api POST /samples "{\"categories\":\"初样\",\"middlemanId\":${cid:-0},\"styleNo\":\"$big\",\"materials\":[{\"itemName\":\"面料\"}]}"
   expect_code 400 "styleNo超100字符应400"
 
   # ── 权限矩阵：各写接口换无权角色 ─────────────────────────────────
-  api POST /samples "{\"middlemanId\":${cid:-0},\"styleNo\":\"deny\",\"materials\":[{\"itemName\":\"面料\"}]}" "$TOKEN_FINANCE"
+  api POST /samples "{\"categories\":\"初样\",\"middlemanId\":${cid:-0},\"styleNo\":\"deny\",\"materials\":[{\"itemName\":\"面料\"}]}" "$TOKEN_FINANCE"
   expect_deny "财务创建样衣应拒绝"
   api DELETE "/samples/${sid_cp:-0}" '' "$TOKEN_BUSINESS"
   expect_deny "业务删除样衣应拒绝(仅管理员)"
@@ -891,19 +946,23 @@ test_order_ext() {
   expect_num data.materials.1.total_purchase 124 "对单位默认离散取整(123.5→124)"
   expect_num data.materials.2.total_purchase 123.5 "个单位round_up=0关闭取整(123.5)"
 
-  # ── 一路 advance 到 DONE；DONE 再 advance→400；DONE 发货→400 ──
+  # ── 下单、合同、成衣出货、材料对账驱动订单完成 ──
   doid=$(fx_order "$cid")
-  api PATCH "/orders/${doid:-0}/advance" ''; expect_ok "推进1 草稿→已下单"
-  api PATCH "/orders/${doid:-0}/advance" ''; expect_ok "推进2 已下单→已生成合同"
-  api PATCH "/orders/${doid:-0}/advance" ''; expect_ok "推进3 已生成合同→生产中"
-  api PATCH "/orders/${doid:-0}/advance" ''; expect_ok "推进4 生产中→已完成"
-  api GET "/orders/${doid:-0}"; expect_eq data.status DONE "四次推进后状态=DONE(已完成)"
+  api PATCH "/orders/$doid/advance"; expect_ok "草稿下单"
+  local dct dbatch drc
+  dct=$(fx_contract 1 "$doid")
+  api GET "/orders/$doid"; expect_eq data.status CONTRACTED "材料合同生成后订单状态更新"
+  api POST "/orders/$doid/shipments" '{"shipment_date":"2026-09-01","qty":1000}'; expect_ok "成衣出货进入生产中"
+  dbatch=$(fx_shipment_for_contract "$dct" 1500)
+  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":$dct,\"factory_id\":1,\"shipments\":[{\"shipment_id\":$dbatch,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":1500}]}" "$TOKEN_FINANCE"
+  drc=$(echo "$RESP" | jval data.id); reconcile_approve "$drc"; expect_ok "主管确认最后一张材料对账单"
+  api GET "/orders/$doid"; expect_eq data.status DONE "最后一张合同对账确认后订单已完成"
   api PATCH "/orders/${doid:-0}/advance" ''; expect_code 400 "终态DONE再推进(非法转移)→400"
   api POST "/orders/${doid:-0}/shipments" '{"shipment_date":"2026-09-01","qty":10}'
   expect_code 400 "终态DONE订单发货→400"
 
   # ── 多次发货累计（PRODUCING 连续两单，明细按日期累积）──
-  soid=$(fx_order_producing "$cid")
+  soid=$(fx_order_ready_to_ship "$cid")
   api POST "/orders/${soid:-0}/shipments" '{"shipment_date":"2026-09-01","qty":100}'; expect_ok "首次发货成功"
   api POST "/orders/${soid:-0}/shipments" '{"shipment_date":"2026-09-05","qty":200}'; expect_ok "二次发货成功"
   api GET "/orders/${soid:-0}"
@@ -958,7 +1017,7 @@ test_order_ext() {
 
   # ── 状态联动：下单反写报价「已成单」；生成合同反写订单「已生成合同」(设计稿 订单D2/合同A9) ──
   local wf_fid wf_qid wf_oid
-  wf_fid=$(fx_factory)
+  wf_fid=1
   wf_qid=$(fx_quote "$cid")
   api PATCH "/quotes/${wf_qid:-0}/submit" ''; expect_ok "报价提交(草稿→已报价)"
   wf_oid=$(fx_order "$cid")
@@ -983,7 +1042,8 @@ test_order_ext() {
   api GET "/orders/${wf_oid:-0}"
   expect_eq data.status PRODUCING "发货自动驱动订单「生产中」"
   # 对账确认驱动订单「已完成」
-  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${wf_ct:-0},\"factory_id\":${wf_fid:-0},\"shipments\":[{\"shipment_id\":1,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":100}]}" "$TOKEN_FINANCE"
+  local wf_batch; wf_batch=$(fx_shipment_for_contract "$wf_ct" 100)
+  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${wf_ct:-0},\"factory_id\":${wf_fid:-0},\"shipments\":[{\"shipment_id\":$wf_batch,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":100}]}" "$TOKEN_FINANCE"
   wf_rc=$(echo "$RESP" | jval data.id)
   reconcile_approve "${wf_rc:-0}"
   expect_ok "对账确认(wf,二级审批)"
@@ -1081,7 +1141,8 @@ test_contract_ext() {
   expect_num data.materials.0.qty 1000 "加工合同数量=订单大货数1000"
   expect_eq data.materials.0.qty_source 大货数 "加工合同数量来源标注=大货数"
   # —— MATERIAL类型空数组触发快照自动带出，数量来源=采购量含损耗 ——
-  api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":${fid:-0},\"order_id\":${oid:-0},\"materials\":[]}"
+  local freshOid; freshOid=$(fx_order "$cid")
+  api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":${fid:-0},\"order_id\":$freshOid,\"materials\":[]}"
   expect_ok "MATERIAL类型空数组触发自动带出应2xx"
   matCt=$(echo "$RESP" | jval data.id)
   if [[ "$(echo "$RESP" | jval data.total_amount)" != "0" ]]; then ok "自动带出后合计非0(来自order_material)"; else bad "自动带出后合计不应为0"; fi
@@ -1100,10 +1161,15 @@ test_contract_ext() {
 
 test_reconciliation_ext() {
   local fid cid oid ctid fid2 rid ridok rid2 rid3 knOid knCtid knSfx
-  fid=$(fx_factory); cid=$(fx_customer); oid=$(fx_order_producing "$cid"); ctid=$(fx_contract "$fid" "$oid")
+  fid=1; cid=$(fx_customer); oid=$(fx_order_ready_to_ship "$cid"); ctid=$(fx_contract "$fid" "$oid")
 
   # ── 明细/税额/发票差额 计算校验（FINANCE 建含明细对账）──
-  api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"tax_rate\":10,\"invoice_no\":\"INV-${SFX}\",\"invoice_amount\":100,\"shipments\":[{\"shipment_id\":1,\"item_name\":\"SHIPA\",\"snapshot_unit_price\":10,\"qty\":5},{\"shipment_id\":2,\"item_name\":\"SHIPB\",\"snapshot_unit_price\":20,\"qty\":2}]}" "$TOKEN_FINANCE"
+  local mA mB bA bB
+  api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":1,\"order_id\":$oid,\"materials\":[{\"item_name\":\"SHIPA\",\"unit_price\":10,\"qty\":5}]}"
+  mA=$(echo "$RESP" | jval data.id); bA=$(fx_shipment_for_contract "$mA" 5)
+  api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":1,\"order_id\":$oid,\"materials\":[{\"item_name\":\"SHIPB\",\"unit_price\":20,\"qty\":2}]}"
+  mB=$(echo "$RESP" | jval data.id); bB=$(fx_shipment_for_contract "$mB" 2)
+  api POST /reconciliations "{\"type\":\"CONTRACT\",\"factory_id\":1,\"tax_rate\":10,\"invoice_no\":\"INV-${SFX}\",\"invoice_amount\":100,\"shipments\":[{\"shipment_id\":$bA,\"contract_id\":$mA,\"item_name\":\"SHIPA\",\"snapshot_unit_price\":10,\"qty\":5},{\"shipment_id\":$bB,\"contract_id\":$mB,\"item_name\":\"SHIPB\",\"snapshot_unit_price\":20,\"qty\":2}]}" "$TOKEN_FINANCE"
   expect_ok "FINANCE建对账(含明细/税/发票)"
   rid=$(echo "$RESP" | jval data.id)
   expect_num data.total_amount 90 "总额=Σ单价×数量(10*5+20*2)"
@@ -1121,10 +1187,10 @@ test_reconciliation_ext() {
   api PATCH "/reconciliations/${rid:-0}/confirm" '' "$TOKEN_SUPERVISOR"
   expect_code 400 "发票≠对账金额(差10)复核应400"
   api GET "/reconciliations/${rid:-0}" '' "$TOKEN_FINANCE"
-  expect_eq data.status PENDING "发票不符拦截后仍为待复核PENDING"
+  expect_eq data.status REVIEWED "发票不符拦截后仍待主管审批"
 
   # ── 发票=对账金额(±0.01容差内)→复核放行并复查状态 ──
-  api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"invoice_no\":\"INVOK-${SFX}\",\"invoice_amount\":90.005,\"shipments\":[{\"shipment_id\":1,\"item_name\":\"OK\",\"snapshot_unit_price\":10,\"qty\":9}]}" "$TOKEN_FINANCE"
+  api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"invoice_no\":\"INVOK-${SFX}\",\"invoice_amount\":90.005,\"expenses\":[{\"expense_name\":\"快递费\",\"amount\":90}]}" "$TOKEN_FINANCE"
   ridok=$(echo "$RESP" | jval data.id)
   reconcile_approve "${ridok:-0}"
   expect_ok "发票=对账金额(±0.01容差)复核放行"
@@ -1136,24 +1202,26 @@ test_reconciliation_ext() {
   expect_code 400 "已确认对账删除应400(仅DRAFT可删)"
 
   # ── CONTRACT 类型带合同+明细创建（枚举各合法值可建）──
-  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${ctid:-0},\"factory_id\":${fid:-0},\"shipments\":[{\"shipment_id\":9,\"item_name\":\"C1\",\"snapshot_unit_price\":8,\"qty\":10}]}" "$TOKEN_FINANCE"
+  local ctBatch; ctBatch=$(fx_shipment_for_contract "$ctid" 10)
+  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${ctid:-0},\"factory_id\":${fid:-0},\"shipments\":[{\"shipment_id\":$ctBatch,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":10}]}" "$TOKEN_FINANCE"
   expect_ok "CONTRACT类型带合同+明细创建"
   expect_num data.total_amount 80 "CONTRACT对账总额=8*10"
 
   # ── 款号检索：对账单从合同→订单带出款号，可按款号搜索（设计稿 对账 A2）──
-  knSfx="KN${SFX}${RANDOM}"
+  knSfx="KN$(date +%s)${RANDOM}"
   api POST /orders "{\"customer_id\":${cid:-0},\"qty_total\":100,\"style_no\":\"${knSfx}\",\"materials\":[{\"item_name\":\"面料\",\"net_usage\":1,\"loss_rate\":3,\"unit_price\":8}]}"
   knOid=$(echo "$RESP" | jval data.id)
   api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":${fid:-0},\"order_id\":${knOid:-0},\"materials\":[{\"item_name\":\"面料\",\"unit_price\":8,\"qty\":100}]}"
   knCtid=$(echo "$RESP" | jval data.id)
-  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${knCtid:-0},\"factory_id\":${fid:-0},\"shipments\":[{\"shipment_id\":1,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":100}]}" "$TOKEN_FINANCE"
+  local knBatch; knBatch=$(fx_shipment_for_contract "$knCtid" 100)
+  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${knCtid:-0},\"factory_id\":${fid:-0},\"shipments\":[{\"shipment_id\":$knBatch,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":100}]}" "$TOKEN_FINANCE"
   expect_eq data.style_no "${knSfx}" "对账单从合同→订单带出款号"
   expect_match data.reconcile_no "^DZ-${knSfx}-" "对账单编号=DZ-款号-序号(设计稿A2)"
   api GET "/reconciliations?keyword=${knSfx}" '' "$TOKEN_FINANCE"
   expect_num total 1 "按款号检索对账单命中1条"
 
   # ── 发票号查重：同一发票号不可重复对账（防重复付，设计稿 G3）──
-  api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"invoice_no\":\"DUP-${SFX}\",\"invoice_amount\":50,\"shipments\":[{\"shipment_id\":1,\"item_name\":\"D\",\"snapshot_unit_price\":10,\"qty\":5}]}" "$TOKEN_FINANCE"
+  api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"invoice_no\":\"DUP-${SFX}\",\"invoice_amount\":50,\"expenses\":[{\"expense_name\":\"快递费\",\"amount\":50}]}" "$TOKEN_FINANCE"
   expect_ok "首次用发票号DUP建对账"
   api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"invoice_no\":\"DUP-${SFX}\",\"shipments\":[]}" "$TOKEN_FINANCE"
   expect_code 400 "重复发票号对账应400(防重复付)"
@@ -1206,6 +1274,10 @@ test_reconciliation_ext() {
 test_payment_ext() {
   local fid fid0 pidA pidB pidC slip501 rid_pay
   fid=$(fx_factory); fid0=$(fx_factory)
+  if [[ -z "$fid" || -z "$fid0" || "$fid" == "$fid0" ]]; then
+    bad "未建立两家独立工厂，无法核验预付款余额隔离"
+    return
+  fi
 
   # ——— 预付款：创建 / 零额边界 / 权限 / 按工厂筛选 / 分页 ———
   api POST /payments/prepayments "{\"factory_id\":${fid:-0},\"amount\":1000,\"pay_date\":\"2026-08-01\"}" "$TOKEN_FINANCE"
@@ -1214,9 +1286,11 @@ test_payment_ext() {
   api POST /payments/prepayments "{\"factory_id\":${fid:-0},\"amount\":0,\"pay_date\":\"2026-08-01\"}" "$TOKEN_FINANCE"
   expect_code 400 "预付款金额0应400"
   api POST /payments/prepayments "{\"factory_id\":${fid:-0},\"amount\":500,\"pay_date\":\"2026-08-01\"}" "$TOKEN_BUSINESS"
-  expect_deny "BUSINESS建预付款应拒绝"
-  api GET "/payments/prepayments?factory_id=${fid:-0}"
-  expect_num total 2 "按工厂筛选预付款total=2"
+  expect_ok "业务员可登记工厂预付款"
+  api POST /payments/prepayments "{\"factory_id\":$fid,\"amount\":500,\"pay_date\":\"2026-08-01\"}" "$TOKEN_PM"
+  expect_deny "版师不可登记预付款"
+  api GET "/payments/prepayments?factory_id=$fid"
+  expect_num total 3 "本工厂两笔财务预付、一笔业务预付，共三笔"
   api GET "/payments/prepayments?page=1&size=1"
   expect_num size 1 "预付款分页size=1生效"
 
@@ -1229,13 +1303,17 @@ test_payment_ext() {
   expect_ok "type=CONTRACT建付款申请2xx"
 
   # ——— 分批付款·超付拦截：同一对账单累计申请额≤对账应付（设计稿 G4）———
-  api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"shipments\":[{\"shipment_id\":1,\"item_name\":\"料\",\"snapshot_unit_price\":10,\"qty\":100}]}" "$TOKEN_FINANCE"
-  rid_pay=$(echo "$RESP" | jval data.id)  # 对账应付=10×100=1000
-  api POST /payments/requests "{\"type\":\"CONTRACT\",\"factory_id\":${fid:-0},\"reconcile_id\":${rid_pay:-0},\"amount\":600}" "$TOKEN_FINANCE"
+  api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":$fid,\"expenses\":[{\"expense_name\":\"运费\",\"amount\":1000}]}" "$TOKEN_FINANCE"
+  expect_ok "建立应付1000元的费用对账单"
+  rid_pay=$(echo "$RESP" | jval data.id)
+  [[ -n "$rid_pay" ]] || return
+  reconcile_approve "$rid_pay"
+  expect_ok "付款前费用对账单经复核及主管审批"
+  api POST /payments/requests "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"reconcile_id\":${rid_pay:-0},\"amount\":600}" "$TOKEN_FINANCE"
   expect_ok "分批付款1:申请600(≤应付1000)放行"
-  api POST /payments/requests "{\"type\":\"CONTRACT\",\"factory_id\":${fid:-0},\"reconcile_id\":${rid_pay:-0},\"amount\":500}" "$TOKEN_FINANCE"
+  api POST /payments/requests "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"reconcile_id\":${rid_pay:-0},\"amount\":500}" "$TOKEN_FINANCE"
   expect_code 400 "分批付款超付:累计1100>应付1000应400"
-  api POST /payments/requests "{\"type\":\"CONTRACT\",\"factory_id\":${fid:-0},\"reconcile_id\":${rid_pay:-0},\"amount\":400}" "$TOKEN_FINANCE"
+  api POST /payments/requests "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"reconcile_id\":${rid_pay:-0},\"amount\":400}" "$TOKEN_FINANCE"
   expect_ok "分批付款2:申请400(累计1000=应付)放行"
 
   # ——— 状态机补充：APPROVED→submit / 水单MaxLength500 / 终态PAID→approve ———
@@ -1263,10 +1341,10 @@ test_payment_ext() {
   # ——— 软删除：删除权限 + 删除后再操作失效(404) ———
   api POST /payments/requests "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"amount\":200}" "$TOKEN_FINANCE"
   pidC=$(echo "$RESP" | jval data.id)
+  api DELETE "/payments/requests/${pidC:-0}" '' "$TOKEN_BUSINESS"
+  expect_deny "业务员不可删除他人创建的付款草稿"
   api DELETE "/payments/requests/${pidC:-0}" '' "$TOKEN_FINANCE"
-  expect_deny "FINANCE删除付款申请应拒绝"
-  api DELETE "/payments/requests/${pidC:-0}" '' "$TOKEN_ADMIN"
-  expect_ok "删除草稿付款申请2xx"
+  expect_ok "财务可删除草稿付款申请"
   api PATCH "/payments/requests/${pidC:-0}/submit" '' "$TOKEN_ADMIN"
   expect_code 404 "删除后再提交应404(软删生效)"
 
@@ -1276,9 +1354,9 @@ test_payment_ext() {
 }
 
 test_settlement_ext() {
-  local cid oid sid sid2 sid3 aggFid aggOid aggCt aggRc aggSfx
+  local cid oid sid sid2 sid3 aggFid aggOid aggCt aggShip aggRc aggPr aggSfx
 
-  cid=$(fx_customer); oid=$(fx_order_producing "$cid")
+  cid=$(fx_customer); oid=$(fx_order_ready_to_ship "$cid")
 
   # ── 多明细·无票计税：有票÷1.13进不含税、无票按含税全额进不含税 ──
   api POST /settlements "{\"order_id\":${oid:-0},\"receipt_usd\":3000,\"exchange_rate\":7,\"costs\":[{\"cost_name\":\"面料\",\"amount\":11300,\"has_invoice\":1},{\"cost_name\":\"加工\",\"amount\":3000,\"has_invoice\":0},{\"cost_name\":\"物流\",\"amount\":2260}]}" "$TOKEN_FINANCE"
@@ -1302,13 +1380,13 @@ test_settlement_ext() {
   expect_num size 2 "分页size顶层回显=2(结构含分页)"
   expect_eq data.0.order_id "${oid:-0}" "筛选结果首条order_id匹配"
 
-  # ── 无收汇/汇率(草稿)允许, 结算金额=0、净利可为负 ──
-  oid=$(fx_order_producing "$cid")  # 一订单仅一结算(uk_order)，每个结算换新订单
+  # ── 尚无有效收汇或汇率：成本保留，结算和利润暂为零 ──
+  oid=$(fx_order_ready_to_ship "$cid")  # 一订单仅一结算(uk_order)，每个结算换新订单
   api POST /settlements "{\"order_id\":${oid:-0},\"costs\":[{\"cost_name\":\"样品费\",\"amount\":565}]}" "$TOKEN_FINANCE"
   expect_ok "无收汇/汇率草稿应允许创建"
   expect_num data.settle_amount 0 "无收汇→结算金额=0"
   expect_num data.goods_amount_extax 500 "样品费565÷1.13=500"
-  expect_num data.net_profit_ex_refund -500 "净利=毛利(0-500)-0-0=-500"
+  expect_num data.net_profit_ex_refund 0 "无收汇或汇率时暂不计算利润"
 
   # ── 边界:成本amount=0违反@IsPositive→400 ──
   api POST /settlements "{\"order_id\":${oid:-0},\"costs\":[{\"cost_name\":\"零费\",\"amount\":0}]}" "$TOKEN_FINANCE"
@@ -1321,7 +1399,7 @@ test_settlement_ext() {
   expect_deny "FINANCE删除结算应被拒(DELETE仅ADMIN)"
 
   # ── 次要状态机:确认后的受限/放行操作 ──
-  oid=$(fx_order_producing "$cid")
+  oid=$(fx_order_ready_to_ship "$cid")
   api POST /settlements "{\"order_id\":${oid:-0},\"receipt_usd\":1200,\"exchange_rate\":7,\"costs\":[{\"cost_name\":\"面料\",\"amount\":4000}]}" "$TOKEN_FINANCE"
   sid2=$(echo "$RESP" | jval data.id)
   api PATCH "/settlements/${sid2:-0}/confirm" '' "$TOKEN_FINANCE"
@@ -1332,7 +1410,7 @@ test_settlement_ext() {
   expect_code 400 "确认后登记回款应400(addReceipt仅DRAFT，已修复)"
 
   # ── 软删除DRAFT + 删除后GET详情→404 ──
-  oid=$(fx_order_producing "$cid")
+  oid=$(fx_order_ready_to_ship "$cid")
   api POST /settlements "{\"order_id\":${oid:-0},\"goods_amount_tax\":1130}" "$TOKEN_FINANCE"
   sid3=$(echo "$RESP" | jval data.id)
   api DELETE "/settlements/${sid3:-0}"
@@ -1344,18 +1422,42 @@ test_settlement_ext() {
   api GET "/settlements/99999999"
   expect_code 404 "GET不存在结算(大id)应404"
 
-  # ── 结算成本自动从对账付款按款号汇总(设计稿 D4/D6：成本明细源自对账付款)──
+  # 真实材料发货 → 对账单确认（未付只预览）→ 付款实付 → 结算成本入账。
   aggFid=$(fx_factory); aggSfx="AGG${SFX}${RANDOM}"
-  api POST /orders "{\"customer_id\":${cid:-0},\"qty_total\":100,\"style_no\":\"${aggSfx}\",\"materials\":[{\"item_name\":\"面料\",\"net_usage\":1,\"unit_price\":8}]}"
+  [[ -n "$aggFid" ]] || { bad "结算工厂样例创建失败"; return; }
+  api POST /orders "{\"customer_id\":$cid,\"qty_total\":1130,\"style_no\":\"$aggSfx\",\"materials\":[{\"item_name\":\"面料\",\"net_usage\":1,\"unit_price\":8}]}"
+  expect_ok "创建采购面料1130米的订单"
   aggOid=$(echo "$RESP" | jval data.id)
-  api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":${aggFid:-0},\"order_id\":${aggOid:-0},\"materials\":[{\"item_name\":\"面料\",\"unit_price\":8,\"qty\":1130}]}"
+  [[ -n "$aggOid" ]] || return
+  api PATCH "/orders/$aggOid/advance" ''
+  expect_ok "采购订单下单"
+  api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":$aggFid,\"order_id\":$aggOid,\"materials\":[{\"item_name\":\"面料\",\"unit_price\":8,\"qty\":1130}]}"
+  expect_ok "建立与订单关联的面料合同"
   aggCt=$(echo "$RESP" | jval data.id)
-  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${aggCt:-0},\"factory_id\":${aggFid:-0},\"shipments\":[{\"shipment_id\":1,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":1130}]}" "$TOKEN_FINANCE"
+  [[ -n "$aggCt" ]] || return
+  aggShip=$(fx_shipment_for_contract "$aggCt" 1130)
+  [[ -n "$aggShip" ]] || { bad "合同未取得真实发货批次"; return; }
+  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":$aggCt,\"factory_id\":$aggFid,\"invoice_no\":\"INV-$aggSfx\",\"invoice_amount\":9040,\"tax_rate\":13,\"shipments\":[{\"shipment_id\":$aggShip,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":1130}]}" "$TOKEN_FINANCE"
+  expect_ok "以实际批次建立有票面料对账单"
   aggRc=$(echo "$RESP" | jval data.id)
-  reconcile_approve "${aggRc:-0}"
-  expect_ok "对账确认(款号${aggSfx},含税9040)"
-  api POST /settlements "{\"order_id\":${aggOid:-0}}" "$TOKEN_FINANCE"
-  expect_ok "结算不给成本→自动从对账付款汇总"
+  [[ -n "$aggRc" ]] || return
+  reconcile_approve "$aggRc"
+  expect_ok "主管确认含税9040元的对账单"
+  api GET "/settlements/cost-preview?order_id=$aggOid" '' "$TOKEN_FINANCE"
+  expect_num data.unpaid_tax 9040 "已确认但未付的9040元单列展示"
+  expect_num data.paid_tax 0 "未付款时计入成本为0"
+  api POST /payments/requests "{\"type\":\"CONTRACT\",\"factory_id\":$aggFid,\"reconcile_id\":$aggRc,\"amount\":9040}" "$TOKEN_FINANCE"
+  expect_ok "依据对账单申请全额付款"
+  aggPr=$(echo "$RESP" | jval data.id)
+  [[ -n "$aggPr" ]] || return
+  api PATCH "/payments/requests/$aggPr/submit" '' "$TOKEN_FINANCE"
+  expect_ok "提交全额付款申请"
+  api PATCH "/payments/requests/$aggPr/approve" '' "$TOKEN_ADMIN"
+  expect_ok "全额付款申请批准"
+  api PATCH "/payments/requests/$aggPr/paid" '{"slip_url":"/uploads/settlement-test.pdf"}' "$TOKEN_FINANCE"
+  expect_ok "登记实付后对账单结清"
+  api POST /settlements "{\"order_id\":$aggOid}" "$TOKEN_FINANCE"
+  expect_ok "结算单自动汇总已付对账货款"
   expect_num data.goods_amount_tax 9040 "结算总货款自动汇总(含税8×1130)"
   expect_num data.goods_amount_extax 8000 "总货款不含税=9040/1.13"
 }
@@ -1363,8 +1465,8 @@ test_settlement_ext() {
 test_portal_ext() {
   local cid oidA oidB fidOther ctA ctB rcidB procPortalOid procPortalCt
   cid=$(fx_customer)
-  oidA=$(fx_order_producing "$cid")
-  oidB=$(fx_order_producing "$cid")
+  oidA=$(fx_order_ready_to_ship "$cid")
+  oidB=$(fx_order_ready_to_ship "$cid")
 
   # ── 数据隔离：admin 建“另一个工厂”的合同并 push，supplier1(绑定工厂1)不可见/不可操作 ──
   fidOther=$(fx_factory)
@@ -1381,18 +1483,18 @@ test_portal_ext() {
   ctB=$(echo "$RESP" | jval data.id)
   api PATCH "/contracts/${ctB:-0}/push" ''
   # PUSHED 未盖章 → 直接确认发货应400
-  api PATCH "/portal/contracts/${ctB:-0}/ship" '{"remark":"x"}' "$TOKEN_SUP"
+  api PATCH "/portal/contracts/${ctB:-0}/ship" "{\"qty\":1,\"express_company\":\"顺丰\",\"express_no\":\"SF-$SFX-$RANDOM\"}" "$TOKEN_SUP"
   expect_code 400 "未盖章直接确认发货应400"
   # PUSHED 未盖章 → 直接开票应400(发票状态机不含PUSHED)
-  api PATCH "/portal/contracts/${ctB:-0}/invoice" '{"invoice_no":"INV-EXT-0"}' "$TOKEN_SUP"
+  api PATCH "/portal/contracts/${ctB:-0}/invoice" '{"invoice_no":"INV-EXT-0","invoice_amount":800}' "$TOKEN_SUP"
   expect_code 400 "未盖章直接开票应400"
   # 盖章 → STAMPED(setup)
   api PATCH "/portal/contracts/${ctB:-0}/stamp" '{"agreed":true}' "$TOKEN_SUP"
   # STAMPED 未对账 → 开票应400(开票须对账后)
-  api PATCH "/portal/contracts/${ctB:-0}/invoice" '{"invoice_no":"INV-EXT-1"}' "$TOKEN_SUP"
+  api PATCH "/portal/contracts/${ctB:-0}/invoice" '{"invoice_no":"INV-EXT-1","invoice_amount":800}' "$TOKEN_SUP"
   expect_code 400 "已盖章未对账开票应400(开票须对账后)"
   # 确认发货(首批 qty=60/合同量100) → SHIPPING(setup)
-  api PATCH "/portal/contracts/${ctB:-0}/ship" '{"qty":60,"remark":"首批"}' "$TOKEN_SUP"
+  api PATCH "/portal/contracts/${ctB:-0}/ship" "{\"qty\":60,\"express_company\":\"顺丰\",\"express_no\":\"SF-$SFX-$RANDOM\"}" "$TOKEN_SUP"
   expect_ok "首批发货60(STAMPED→SHIPPING)"
   api GET "/portal/contracts/${ctB:-0}" '' "$TOKEN_SUP"
   [[ "$RESP" == *"发货单:FH-"* ]] && ok "发货生成发货单号FH-(设计稿A2)" || bad "发货未生成FH发货单号"
@@ -1408,30 +1510,32 @@ test_portal_ext() {
   api PATCH "/portal/contracts/${ctB:-0}/stamp" '{"agreed":true}' "$TOKEN_SUP"
   expect_code 400 "已发货后再盖章应400"
   # 续批发货累计(qty=30,累计90/100)应放行(批次累计)
-  api PATCH "/portal/contracts/${ctB:-0}/ship" '{"qty":30}' "$TOKEN_SUP"
+  api PATCH "/portal/contracts/${ctB:-0}/ship" "{\"qty\":30,\"express_company\":\"顺丰\",\"express_no\":\"SF-$SFX-$RANDOM\"}" "$TOKEN_SUP"
   expect_ok "续批发货累计应放行(90/100)"
-  # 超合同量(再30→120>100)未确认应400
-  api PATCH "/portal/contracts/${ctB:-0}/ship" '{"qty":30}' "$TOKEN_SUP"
-  expect_code 400 "超合同量发货未确认应400"
-  # 超发确认 force=true 放行
-  api PATCH "/portal/contracts/${ctB:-0}/ship" '{"qty":30,"force":true}' "$TOKEN_SUP"
-  expect_ok "超发确认(force)放行"
-  # SHIPPING 未对账 → 开票仍应400
-  api PATCH "/portal/contracts/${ctB:-0}/invoice" '{"invoice_no":"INV-EXT-2"}' "$TOKEN_SUP"
-  expect_code 400 "已发货未对账开票应400(开票须对账后)"
-  # 内部对账确认 → RECONCILED，解锁开票
-  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":${ctB:-0},\"factory_id\":1,\"shipments\":[{\"shipment_id\":1,\"item_name\":\"面料\",\"snapshot_unit_price\":8,\"qty\":100}]}" "$TOKEN_FINANCE"
+  # 累计 120 超过合同量 100，供应商仍可登记实际发货，主管审批时须写明原因。
+  api PATCH "/portal/contracts/$ctB/ship" "{\"qty\":30,\"express_company\":\"顺丰\",\"express_no\":\"SF-$SFX-3\"}" "$TOKEN_SUP"
+  expect_ok "超合同量仍按实际发货数登记"
+  api GET "/contracts/$ctB"; expect_num data.qtyStats.shippedQty 120 "超发后实际累计120"
+  local batches
+  batches=$(echo "$RESP" | node -e 'let body="";process.stdin.on("data",c=>body+=c).on("end",()=>console.log(JSON.stringify(JSON.parse(body).data.shipments.map(b=>({shipment_id:+b.id,qty:+b.qty,item_name:"面料",snapshot_unit_price:8})))))')
+  local batchIDs; batchIDs=$(echo "$batches" | node -e 'let body="";process.stdin.on("data",c=>body+=c).on("end",()=>console.log(JSON.parse(body).map(b=>b.shipment_id).join(" ")))')
+  for sid in $batchIDs; do api PATCH "/contracts/$ctB/shipments/$sid/approval" '{"approve":true}'; done
+  api PATCH "/portal/contracts/$ctB/invoice" '{"invoice_no":"INV-EXT-2","invoice_amount":960}' "$TOKEN_SUP"
+  expect_code 400 "已发货未对账不可开票"
+  api POST /reconciliations "{\"type\":\"CONTRACT\",\"contract_id\":$ctB,\"factory_id\":1,\"shipments\":$batches}" "$TOKEN_FINANCE"
   rcidB=$(echo "$RESP" | jval data.id)
-  reconcile_approve "${rcidB:-0}"
-  expect_ok "内部对账确认(ctB→RECONCILED)"
-  # RECONCILED → 开票放行，且可重复开票(仅追加日志)
-  api PATCH "/portal/contracts/${ctB:-0}/invoice" '{"invoice_no":"INV-EXT-3"}' "$TOKEN_SUP"
-  expect_ok "对账后开票放行"
-  api PATCH "/portal/contracts/${ctB:-0}/invoice" '{"invoice_no":"INV-EXT-3"}' "$TOKEN_SUP"
-  expect_ok "重复开票应放行(仅记录日志)"
+  reconcile_approve "$rcidB"
+  expect_code 400 "超发对账未填放行原因不可审批"
+  expect_match msg 'OVER_SHIP' "审批阻止的原因为超发"
+  api PATCH "/reconciliations/$rcidB/confirm" '{"over_reason":"客户同意增加20米，已核实"}' "$TOKEN_SUPERVISOR"
+  expect_ok "填写原因后批准超发对账"
+  api PATCH "/portal/contracts/$ctB/invoice" "{\"invoice_no\":\"INV-EXT-$SFX\",\"invoice_amount\":960}" "$TOKEN_SUP"
+  expect_ok "按120米实发金额960开票"
+  api PATCH "/portal/contracts/$ctB/invoice" "{\"invoice_no\":\"INV-EXT-$SFX\",\"invoice_amount\":960}" "$TOKEN_SUP"
+  expect_code 400 "同一张已开票对账单不可重复开票"
 
   # ── 加工厂可见订单明细（加工合同门户同步，设计稿 门户 A2）──
-  procPortalOid=$(fx_order_producing "$cid")
+  procPortalOid=$(fx_order_ready_to_ship "$cid")
   api POST /contracts "{\"type\":\"PROCESS\",\"factory_id\":1,\"order_id\":${procPortalOid:-0},\"materials\":[]}"
   procPortalCt=$(echo "$RESP" | jval data.id)
   api PATCH "/contracts/${procPortalCt:-0}/push" ''
@@ -1463,12 +1567,12 @@ test_portal_ext() {
 
 test_upload() {
   local origin="${BASE_URL%/api/v1}" code resp url tmpf
-  # 未鉴权上传应 401
-  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE_URL/uploads" -F "file=@/etc/hostname;type=image/png" 2>/dev/null)
+  # 使用完整的 1×1 PNG；上传端按内容校验，文件名随 multipart 一并提交。
+  tmpf=$(mktemp) || { bad "创建上传测试文件失败"; return; }
+  node -e 'require("fs").writeFileSync(process.argv[1], Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgmBDzHwADbAHsmjuZeAAAAABJRU5ErkJggg==", "base64"))' "$tmpf"
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE_URL/uploads" -F "file=@$tmpf;filename=pixel.png;type=image/png")
   [[ "$code" == "401" ]] && ok "未鉴权上传应401 [$code]" || bad "未鉴权上传应401 实得$code"
-  # 鉴权上传临时图片，返回 url
-  tmpf=$(mktemp /tmp/up_XXXXXX.png); printf 'PNGDATA' > "$tmpf"
-  resp=$(curl -s -X POST "$BASE_URL/uploads" -H "Authorization: Bearer $TOKEN_ADMIN" -F "file=@$tmpf;type=image/png" 2>/dev/null)
+  resp=$(curl -s -X POST "$BASE_URL/uploads" -H "Authorization: Bearer $TOKEN_ADMIN" -F "file=@$tmpf;filename=pixel.png;type=image/png")
   url=$(echo "$resp" | jval data.url)
   [[ -n "$url" ]] && ok "鉴权上传返回 url" || bad "上传失败 ${resp:0:120}"
   # 读取已上传文件应 200（能力URL，公开可读）
@@ -1500,8 +1604,11 @@ test_stats() {
 
 test_approval() {
   # 金额阈值审批（设计稿 审批矩阵，阈值可配）：设低阈值→报价超阈值需主管审批
-  local cid qid
-  cid=$(fx_customer); qid=$(fx_quote "$cid")
+  local cid qid previous
+  cid=$(TOKEN_ADMIN="$TOKEN_BUSINESS" fx_customer); qid=$(fx_quote "$cid")
+  api GET /config/thresholds
+  previous=$(echo "$RESP" | jval data.quote)
+  [[ "$CODE" == 200 && "$previous" =~ ^[0-9]+([.][0-9]+)?$ ]] || { bad "无法读取当前报价阈值"; return; }
   api PUT /config/thresholds '{"quote":1}' "$TOKEN_ADMIN"
   expect_ok "管理员设置报价审批阈值=1"
   api PATCH "/quotes/${qid:-0}/submit" '' "$TOKEN_BUSINESS"
@@ -1515,8 +1622,8 @@ test_approval() {
   api PATCH "/quotes/${qid:-0}/submit" '' "$TOKEN_BUSINESS"
   expect_ok "审批后报价可发出"
   api GET "/quotes/${qid:-0}"; expect_eq data.status QUOTED "审批后报价已发出QUOTED"
-  api PUT /config/thresholds '{"quote":0}' "$TOKEN_ADMIN"
-  expect_ok "复位报价阈值为0(不启用)"
+  api PUT /config/thresholds "{\"quote\":$previous}" "$TOKEN_ADMIN"
+  expect_ok "恢复原报价审批阈值 $previous"
   api PUT /config/thresholds '{"quote":5}' "$TOKEN_BUSINESS"
   expect_deny "非管理员改审批阈值应拒绝"
 }
@@ -1538,19 +1645,29 @@ test_company() {
 }
 
 test_masking() {
-  # 字段级角色脱敏（设计稿 F 系列 rec:0）：版师/打样不见对客单价与毛利
-  local cid qid
-  cid=$(fx_customer); qid=$(fx_quote "$cid")
+  local cid qid at fid token
+  cid=$(TOKEN_ADMIN="$TOKEN_BUSINESS" fx_customer); qid=$(fx_quote "$cid")
   api GET "/quotes/${qid:-0}" '' "$TOKEN_ADMIN"
-  local at; at=$(echo "$RESP" | jval data.rmb_total)
+  expect_ok "管理员读取报价"
+  at=$(echo "$RESP" | jval data.rmb_total)
   [[ -n "$at" && "$at" != "0" ]] && ok "管理员可见报价对客合计=$at" || bad "管理员应见报价合计 ${RESP:0:120}"
-  api GET "/quotes/${qid:-0}" '' "$TOKEN_PM"
-  expect_eq data.rmb_total "" "版师看报价对客合计应脱敏为空"
-  api GET "/quotes/${qid:-0}" '' "$TOKEN_SAMPLE"
-  expect_eq data.rmb_total "" "打样看报价对客合计应脱敏为空"
   api GET "/quotes/${qid:-0}" '' "$TOKEN_BUSINESS"
-  local bt; bt=$(echo "$RESP" | jval data.rmb_total)
-  [[ -n "$bt" && "$bt" != "0" ]] && ok "业务(非maker)可见报价对客合计=$bt" || bad "业务应见报价合计 ${RESP:0:120}"
+  expect_ok "有客户权限的业务员读取报价"
+  expect_num data.rmb_total "$at" "业务员可见同一报价的完整金额"
+  # 版师/打样不开放报价。通过其可读的工厂资料检验字段脱敏，先确认响应成功且有同一条记录。
+  api POST /factories "{\"name\":\"FM_${SFX}_${RANDOM}\",\"type\":\"FABRIC\",\"bankAccount\":\"622200000001\",\"contacts\":[{\"name\":\"张三\",\"mobile\":\"13900000000\"}]}"
+  expect_ok "建立含银行账号的测试工厂"
+  fid=$(echo "$RESP" | jval data.id)
+  api GET "/factories/${fid:-0}"
+  expect_eq data.bank_account "622200000001" "管理员可查工厂的原始银行账号"
+  for token in "$TOKEN_PM" "$TOKEN_SAMPLE"; do
+    api GET "/quotes/${qid:-0}" '' "$token"
+    expect_code 403 "制版或打样岗位无报价访问权限"
+    api GET "/factories/${fid:-0}" '' "$token"
+    expect_ok "制版或打样岗位读取测试工厂"
+    expect_eq data.id "$fid" "返回同一测试工厂"
+    expect_eq data.bank_account "" "工厂银行账号已脱敏"
+  done
 }
 
 # ── 执行所有模块（基础 + 扩展）────────────────────────────────

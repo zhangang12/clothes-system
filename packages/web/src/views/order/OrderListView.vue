@@ -73,6 +73,9 @@
               <el-button v-if="row.status === 'DRAFT' && canEdit" link type="primary" size="small" @click="goEdit(row)">编辑</el-button>
               <el-button v-if="row.status === 'CONFIRMED' && canEdit" link type="warning" size="small" :disabled="acting !== null" @click="doRevert(row)">撤回</el-button>
               <el-button link type="primary" size="small" @click="goView(row)">查看</el-button>
+              <el-tooltip v-if="canDeleteDraft(row)" :disabled="!row.delete_blocked_by?.length" :content="'已被合同引用：' + (row.delete_blocked_by || []).join('、')">
+                <span><el-button link type="danger" size="small" :disabled="!!acting || !!row.delete_blocked_by?.length" @click.stop="removeDraft(row)">删除草稿</el-button></span>
+              </el-tooltip>
               <el-button v-if="row.approval_status === 'PENDING' && canReview" link type="success" size="small" :disabled="acting !== null" @click="doApprove(row)">审批</el-button>
               <el-dropdown trigger="click" @command="(cmd: string) => onPrint(cmd, row)">
                 <el-button link type="primary" size="small">打印<el-icon><ArrowDown /></el-icon></el-button>
@@ -292,6 +295,21 @@ async function doRevert(row: any) {
   await runAction(`revert:${row.id}`, async () => {
     try { await orderApi.revert(row.id); ElMessage.success('已撤回为草稿'); load(); }
     catch (e: any) { errToast(e?.response?.data?.msg ?? '撤回失败'); }
+  });
+}
+function canDeleteDraft(row: any) {
+  return row.status === 'DRAFT' && (isAdmin.value || (authStore.role === UserRole.BUSINESS
+    && authStore.userId != null && Number(row.created_by) === Number(authStore.userId)));
+}
+async function removeDraft(row: any) {
+  if (acting.value || !canDeleteDraft(row) || row.delete_blocked_by?.length) return;
+  await runAction('remove:' + row.id, async () => {
+    try {
+      await ElMessageBox.confirm(`确认删除订单草稿「${row.order_no}」？`, '删除订单草稿', { type: 'warning', confirmButtonText: '确认删除' });
+    } catch { return; }
+    try { await orderApi.remove(row.id); ElMessage.success('已删除订单草稿'); }
+    catch (e: any) { errToast(e?.response?.data?.msg ?? '删除失败'); }
+    await load();
   });
 }
 /**

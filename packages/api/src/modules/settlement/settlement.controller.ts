@@ -76,7 +76,7 @@ export class SettlementController {
   @MenuAccess('settlements')
   @ApiOperation({ summary: '结算单详情（含费用/回款；成本/毛利限财务/管理）' })
   async findOne(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
-    return maskSettlement(await this.service.findOne(id), req.user.role);
+    return maskSettlement(await this.service.findOne(id, true), req.user.role);
   }
 
   @Patch(':id')

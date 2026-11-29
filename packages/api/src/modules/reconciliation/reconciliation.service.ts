@@ -1,8 +1,9 @@
+import { userNames } from '../../common/utils/user-names';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, FindOptionsWhere, Like, In, DataSource, EntityManager } from 'typeorm';
+import { Repository, FindOptionsWhere, Like, In, IsNull, Not, DataSource, EntityManager } from 'typeorm';
 import { Reconciliation, ReconciliationStatus } from './reconciliation.entity';
 import { ReconciliationShipment } from './reconciliation-shipment.entity';
 import { ContractShipmentItem } from '../contract/contract-shipment-item.entity';
@@ -34,6 +35,18 @@ export class ReconciliationService {
     private readonly numbering: NumberingService,
     private readonly dataSource: DataSource,
   ) {}
+
+  approvalInbox(userId: number) {
+    const pending = { status: ReconciliationStatus.REVIEWED, deleted: 0 };
+    return this.repo.find({
+      select: { id: true, reconcile_no: true, style_no: true, reviewed_at: true },
+      where: [
+        { ...pending, reviewed_by: Not(userId) },
+        { ...pending, reviewed_by: IsNull() },
+      ],
+      order: { reviewed_at: 'DESC', id: 'DESC' },
+    });
+  }
 
   async create(dto: CreateReconciliationDto, createdBy: number): Promise<Reconciliation> {
     // 发票号全局查重，防止同一发票重复对账/重复付款（设计稿 G3）
@@ -388,7 +401,8 @@ export class ReconciliationService {
       const nameById = new Map(rows.map((x: any) => [+x.id, x.nm]));
       (items as any[]).forEach((r) => { (r as any).factory_name = r.factory_id ? nameById.get(+r.factory_id) ?? null : null; });
     }
-    return { items, total, page, size };
+    const names = await userNames(this.dataSource, items.map(row => row.created_by));
+    return { items: items.map(row => ({ ...row, created_by_name: names.get(Number(row.created_by)) ?? null })), total, page, size };
   }
 
   async findOne(id: number) {
@@ -437,16 +451,11 @@ export class ReconciliationService {
       factory_name = rows?.[0]?.nm ?? null;
     }
     // #178：复核人、审批人显示名字，别给裸 ID
-    const uids = [reconciliation.reviewed_by, reconciliation.confirmed_by].filter((v) => v != null).map(Number);
-    const names = new Map<number, string>();
-    if (uids.length) {
-      const us: Array<{ id: string | number; nm: string }> = await this.dataSource.query(
-        'SELECT id, COALESCE(NULLIF(real_name, \'\'), username) nm FROM sys_user WHERE id IN (?)', [uids]);
-      for (const u of us ?? []) names.set(Number(u.id), u.nm);
-    }
+    const names = await userNames(this.dataSource, [reconciliation.created_by, reconciliation.reviewed_by, reconciliation.confirmed_by]);
+    const created_by_name = names.get(Number(reconciliation.created_by)) ?? null;
     const reviewed_by_name = reconciliation.reviewed_by != null ? names.get(Number(reconciliation.reviewed_by)) ?? null : null;
     const confirmed_by_name = reconciliation.confirmed_by != null ? names.get(Number(reconciliation.confirmed_by)) ?? null : null;
-    return { ...reconciliation, shipments, laborItems, expenseItems, contract_no, factory_name, reviewed_by_name, confirmed_by_name };
+    return { ...reconciliation, shipments, laborItems, expenseItems, contract_no, factory_name, created_by_name, reviewed_by_name, confirmed_by_name };
   }
 
   // 业务员提交：草稿→待主管审批（#178 两级：后台业务自建的单，提交即算业务复核，复核人记提交人）

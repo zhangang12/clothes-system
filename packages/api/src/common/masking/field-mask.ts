@@ -99,5 +99,10 @@ export function maskSettlement(payload: any, role: string): any {
   return eachRecord(payload, (s) => {
     strip(s, SETTLEMENT_SENSITIVE);
     (s.costs ?? []).forEach((c: any) => strip(c, ['unit_price', 'amount']));
+    if (s.material_costs) {
+      strip(s.material_costs, ['confirmed', 'estimated', 'confirmed_per_piece', 'estimated_per_piece']);
+      for (const row of s.material_costs.rows) strip(row, ['contract_amount', 'confirmed_amount', 'estimated_amount', 'paid_amount']);
+      for (const row of s.material_costs.references) strip(row, ['amount']);
+    }
   });
 }

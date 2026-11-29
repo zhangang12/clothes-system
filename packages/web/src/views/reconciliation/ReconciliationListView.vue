@@ -84,6 +84,7 @@
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column prop="created_by_name" label="归属业务员" width="110"><template #default="{ row }">{{ row.created_by_name || '—' }}</template></el-table-column>
         <el-table-column prop="status" label="状态" width="90" fixed="right">
           <template #default="{ row }">
             <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
@@ -189,6 +190,7 @@
         <el-descriptions :column="3" border size="small">
           <el-descriptions-item label="对账单编号">{{ detailData.reconcile_no }}</el-descriptions-item>
           <el-descriptions-item label="款号">{{ detailData.style_no || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="归属业务员">{{ detailData.created_by_name || '—' }}</el-descriptions-item>
           <el-descriptions-item label="类型">{{ typeLabel(detailData.type) }}</el-descriptions-item>
           <el-descriptions-item label="状态">
             <el-tag :type="statusTagType(detailData.status)" size="small">{{ statusLabel(detailData.status) }}</el-tag>
@@ -314,6 +316,11 @@
         </template>
       </template>
       <template #footer>
+        <el-button v-if="detailData && canApproveRow(detailData)" type="success"
+          :loading="busyKey === `confirm:${detailData.id}`" :disabled="!!busyKey"
+          @click="doConfirm(detailData)">主管审批</el-button>
+        <el-button v-if="detailData && canApproveRow(detailData)" :disabled="!!busyKey"
+          @click="doReject(detailData, true)">退回业务</el-button>
         <el-button @click="detailVisible = false">关闭</el-button>
         <el-button type="primary" :disabled="!detailData" @click="exportDetail">导出Excel</el-button>
       </template>
@@ -564,8 +571,9 @@
 
 <script setup lang="ts">
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
+import { OPEN_APPROVAL_DETAIL } from '@/api/reconciliation';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { fmtDateTime } from '@/utils/format';
@@ -740,7 +748,15 @@ function reset() {
   load();
 }
 
+async function reopenApprovalDetail(event: Event) {
+  const id = Number((event as CustomEvent).detail);
+  if (id !== Number(route.params.id)) return;
+  try { await viewDetail({ id }); }
+  catch { /* 接口拦截器显示当前错误 */ }
+}
+onBeforeUnmount(() => window.removeEventListener(OPEN_APPROVAL_DETAIL, reopenApprovalDetail));
 onMounted(async () => {
+  window.addEventListener(OPEN_APPROVAL_DETAIL, reopenApprovalDetail);
   loadOwners();
   await load();
   // 别的单据跳过来(/reconciliations/:id/view):自动打开该对账单详情。
@@ -815,6 +831,18 @@ async function doSubmit(row: any) {
   } finally { busyKey.value = null; }
 }
 
+async function refreshOpenApproval(row: any) {
+  if (!detailVisible.value || detailData.value?.id !== row.id) return;
+  try {
+    const res = await reconciliationApi.get(row.id);
+    if (detailVisible.value && detailData.value?.id === row.id) {
+      detailData.value = { ...detailData.value, ...(res.data ?? res) };
+    }
+  } catch {
+    if (detailData.value?.id === row.id) detailVisible.value = false;
+  }
+}
+
 async function doConfirm(row: any) {
   if (busyKey.value) return;
   busyKey.value = `confirm:${row.id}`;
@@ -838,7 +866,7 @@ async function doConfirm(row: any) {
       return;
     }
     ElMessage.error(msg || '审批失败');
-  } finally { busyKey.value = null; }
+  } finally { await refreshOpenApproval(row); busyKey.value = null; }
 }
 
 // toBusiness：主管「退回业务」——回到待业务复核、批次不释放；否则整单退回（批次释放，门户可见退回原因）
@@ -854,7 +882,7 @@ async function doReject(row: any, toBusiness = false) {
     load();
   } catch (e: any) {
     if (e !== 'cancel') errToast(e?.response?.data?.msg ?? '退回失败');
-  } finally { busyKey.value = null; }
+  } finally { await refreshOpenApproval(row); busyKey.value = null; }
 }
 
 // #178 业务复核弹窗：扣款明细（合同对账）可增删改；没动过就不提交扣款，免得按发货明细重算出零头差

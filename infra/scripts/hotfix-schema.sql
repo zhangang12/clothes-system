@@ -908,6 +908,21 @@ CREATE TABLE IF NOT EXISTS `prepayment` (
   KEY `idx_factory` (`factory_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款';
 
+CREATE TABLE IF NOT EXISTS `prepayment_slip_revision` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `prepayment_id` BIGINT NOT NULL,
+  `slip_key` VARCHAR(50) NOT NULL,
+  `revision` INT NOT NULL,
+  `slip_url` VARCHAR(500) NOT NULL,
+  `receipt_total` DECIMAL(15,4) DEFAULT NULL,
+  `allocated_amount` DECIMAL(15,4) DEFAULT NULL,
+  `remark` VARCHAR(255) DEFAULT NULL,
+  `changed_by` BIGINT DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_prepay_slip_revision` (`prepayment_id`,`slip_key`,`revision`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款水单及修订记录';
+
 CREATE TABLE IF NOT EXISTS `prepayment_contract` (
   `id`             BIGINT   NOT NULL AUTO_INCREMENT,
   `prepayment_id`  BIGINT   NOT NULL,
@@ -2337,6 +2352,26 @@ CALL _i9_sync_col('prepayment','created_at',"DATETIME","DATETIME      NOT NULL D
 CALL _i9_add_col('prepayment','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_sync_col('prepayment','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 
+-- prepayment_slip_revision
+CALL _i9_add_col('prepayment_slip_revision','prepayment_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('prepayment_slip_revision','prepayment_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('prepayment_slip_revision','slip_key',"VARCHAR(50) NOT NULL");
+CALL _i9_sync_col('prepayment_slip_revision','slip_key',"VARCHAR(50)","VARCHAR(50) NOT NULL");
+CALL _i9_add_col('prepayment_slip_revision','revision',"INT NOT NULL");
+CALL _i9_sync_col('prepayment_slip_revision','revision',"INT","INT NOT NULL");
+CALL _i9_add_col('prepayment_slip_revision','slip_url',"VARCHAR(500) NOT NULL");
+CALL _i9_sync_col('prepayment_slip_revision','slip_url',"VARCHAR(500)","VARCHAR(500) NOT NULL");
+CALL _i9_add_col('prepayment_slip_revision','receipt_total',"DECIMAL(15,4) DEFAULT NULL");
+CALL _i9_sync_col('prepayment_slip_revision','receipt_total',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL");
+CALL _i9_add_col('prepayment_slip_revision','allocated_amount',"DECIMAL(15,4) DEFAULT NULL");
+CALL _i9_sync_col('prepayment_slip_revision','allocated_amount',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL");
+CALL _i9_add_col('prepayment_slip_revision','remark',"VARCHAR(255) DEFAULT NULL");
+CALL _i9_sync_col('prepayment_slip_revision','remark',"VARCHAR(255)","VARCHAR(255) DEFAULT NULL");
+CALL _i9_add_col('prepayment_slip_revision','changed_by',"BIGINT DEFAULT NULL");
+CALL _i9_sync_col('prepayment_slip_revision','changed_by',"BIGINT","BIGINT DEFAULT NULL");
+CALL _i9_add_col('prepayment_slip_revision','created_at',"DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('prepayment_slip_revision','created_at',"DATETIME","DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
 -- prepayment_contract
 CALL _i9_add_col('prepayment_contract','prepayment_id',"BIGINT   NOT NULL");
 CALL _i9_sync_col('prepayment_contract','prepayment_id',"BIGINT","BIGINT   NOT NULL");
@@ -2938,6 +2973,9 @@ CALL _i9_add_index('reconciliation_labor_item','idx_sample','`sample_id`');
 
 -- prepayment
 CALL _i9_add_index('prepayment','idx_factory','`factory_id`');
+
+-- prepayment_slip_revision
+CALL _i9_add_unique('prepayment_slip_revision','uk_prepay_slip_revision','`prepayment_id`,`slip_key`,`revision`');
 
 -- prepayment_contract
 CALL _i9_add_unique('prepayment_contract','uk_prepay_contract','`prepayment_id`,`contract_id`');

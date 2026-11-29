@@ -34,6 +34,8 @@ const makeOrder = (overrides = {}): any => ({
 });
 
 const mockOrderRepo = {
+  findOneBy: jest.fn(),
+  update: jest.fn().mockResolvedValue({ affected: 1 }),
   create: jest.fn().mockImplementation((v) => v),
   save: jest.fn().mockImplementation((v) => Promise.resolve({ ...v, id: v.id ?? 1 })),
   findOne: jest.fn(),
@@ -65,6 +67,25 @@ const mockDataSource = {
     save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })),
   })),
 };
+
+const admin = { id: 1, role: 'ADMIN' };
+const draftLookup = () => jest.fn((entity: unknown) => Promise.resolve(entity === OrderMain ? { id: 1 } : null));
+function deletionTx() {
+  let current: OrderMain;
+  mockOrderRepo.findOneBy.mockImplementationOnce(async (where) => {
+    current = await mockOrderRepo.findOne({ where });
+    return current;
+  });
+  const manager = {
+    findOne: jest.fn((entity, opts) => Promise.resolve(entity === OrderMain ? current : null)),
+    save: jest.fn((_entity, row) => mockOrderRepo.save(row)),
+    query: mockDataSource.query,
+    count: jest.fn((_entity, opts) => mockOrderRepo.count(opts)),
+    update: jest.fn((_entity, where, value) => mockQuoteRepo.update(where,value)),
+  };
+  mockDataSource.transaction.mockImplementationOnce(((_isolation: string, cb: Function) => cb(manager)) as any);
+  return manager;
+}
 
 const mockCustomerServiceDep = { visibleCustomerIds: jest.fn().mockResolvedValue(null) };
 
@@ -115,6 +136,20 @@ describe('OrderService', () => {
     mockOrderRepo.save.mockResolvedValue({ ...order, status: OrderStatus.CONFIRMED });
     const result = await service.advanceStatus(1);
     expect(result.status).toBe(OrderStatus.CONFIRMED);
+  });
+
+  it('下单或保存等到并发删除提交后，拒绝旧页面上的写入', async () => {
+    mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DRAFT, approval_status: ApprovalStatus.NONE }));
+    mockOrderRepo.update.mockResolvedValueOnce({ affected: 0 });
+    await expect(service.advanceStatus(1)).rejects.toThrow('已删除或状态已变更');
+    expect(mockOrderRepo.update).toHaveBeenCalledWith(
+      { id: 1, deleted: 0, status: OrderStatus.DRAFT, approval_status: ApprovalStatus.NONE },
+      { status: OrderStatus.CONFIRMED },
+    );
+    const manager = { findOne: jest.fn().mockResolvedValue(null), save: jest.fn() };
+    mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
+    await expect(service.update(1, { qty_total: 77 })).rejects.toThrow('已删除或状态已变更');
+    expect(manager.save).not.toHaveBeenCalled();
   });
 
   // UT-ORD-03: D1——下单后手动推进被拒(已生成合同/生产中/已完成由下游事件自动回写)
@@ -223,7 +258,7 @@ describe('OrderService', () => {
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })),
       delete: jest.fn(),
-      findOne: jest.fn().mockResolvedValue(null),
+      findOne: draftLookup(),
     };
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
     await service.update(1, { unit_price: null } as any);
@@ -240,7 +275,7 @@ describe('OrderService', () => {
         create: jest.fn().mockImplementation((_, v) => v),
         save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })),
         delete: jest.fn(),
-        findOne: jest.fn().mockResolvedValue(null),
+        findOne: draftLookup(),
       };
       mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
       await service.update(1, dto);
@@ -283,6 +318,7 @@ describe('OrderService', () => {
       loss_usage: 1.65, qty: 500, total_purchase: 825, final_purchase: 825, round_up: null, unit_price: 20, budget: 16500,
     };
     const manager = {
+      findOne: draftLookup(),
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: v.id ?? 1 })),
       find: jest.fn().mockResolvedValue([material]),
@@ -309,6 +345,7 @@ describe('OrderService', () => {
     mockOrderRepo.findOne.mockResolvedValue(order);
     mockMatrixRepo.findOne.mockResolvedValue({ id: 9, order_id: 1, matrix_data: md });
     const manager = {
+      findOne: draftLookup(),
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })),
       find: jest.fn().mockResolvedValue([]),
@@ -346,7 +383,8 @@ describe('OrderService', () => {
   it('UT-ORD-19 remove unlocks quote when no other orders reference it', async () => {
     mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DRAFT, quote_id: 7 }));
     mockOrderRepo.count.mockResolvedValue(0);
-    await service.remove(1);
+    deletionTx();
+    await service.remove(1, admin);
     expect(mockQuoteRepo.update).toHaveBeenCalledWith({ id: 7, status: 'ORDERED' }, { status: 'QUOTED' });
   });
 
@@ -354,8 +392,24 @@ describe('OrderService', () => {
   it('UT-ORD-20 remove keeps quote ORDERED when other orders still reference it', async () => {
     mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DRAFT, quote_id: 7 }));
     mockOrderRepo.count.mockResolvedValue(1);
-    await service.remove(1);
+    deletionTx();
+    await service.remove(1, admin);
     expect(mockQuoteRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('本人草稿可删除，业务员不得删除他人或缺少创建人的草稿，其他岗位不可代删', async () => {
+    const owner = { id: 18, role: 'BUSINESS' };
+    for (const [actor, createdBy] of [[owner, 19], [owner, null], [{ id: 18, role: 'SHIPPING' }, 18]] as const) {
+      mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ created_by: createdBy }));
+      const tx = deletionTx();
+      await expect(service.remove(1, actor)).rejects.toThrow('本人创建');
+      expect(tx.save).not.toHaveBeenCalled();
+    }
+    mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ created_by: '18' }));
+    const tx = deletionTx();
+    await service.remove(1, owner);
+    expect(tx.findOne).toHaveBeenCalledWith(OrderMain, { where:{id:1,deleted:0}, lock:{mode:'pessimistic_write'} });
+    expect(tx.save).toHaveBeenCalledWith(OrderMain, expect.objectContaining({deleted:1}));
   });
 
   // UT-ORD-21: 行级「已生成合同」标记（用户反馈 2026-08-03）——有合同行的材料 contracted=true 并带合同号
@@ -412,7 +466,7 @@ describe('OrderService', () => {
       delete: jest.fn().mockResolvedValue({}),
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(v)),
-      findOne: jest.fn().mockResolvedValue(null),
+      findOne: draftLookup(),
       query: jest.fn().mockResolvedValue([]), // 被删的 12 号行没进过合同（B007）
     };
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
@@ -439,7 +493,7 @@ describe('OrderService', () => {
         find: jest.fn().mockResolvedValue([prev]), delete: jest.fn().mockResolvedValue({}),
         create: jest.fn().mockImplementation((_: any, v: any) => v),
         save: jest.fn().mockImplementation((_: any, v: any) => Promise.resolve(v)),
-        findOne: jest.fn().mockResolvedValue(null), query: jest.fn().mockResolvedValue([]),
+        findOne: draftLookup(), query: jest.fn().mockResolvedValue([]),
       };
       mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
       await service.update(1, { ...dto, materials: [{ id: 11, item_name: '面料A', unit: '米', net_usage: 1.2, loss_rate: 3,
@@ -485,7 +539,7 @@ describe('OrderService', () => {
       delete: jest.fn().mockResolvedValue({}),
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(v)),
-      findOne: jest.fn().mockResolvedValue(null),
+      findOne: draftLookup(),
       query: jest.fn().mockResolvedValue([]),
     };
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
@@ -535,7 +589,7 @@ describe('OrderService', () => {
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(v)),
       find: jest.fn().mockResolvedValue([]),
-      findOne: jest.fn().mockResolvedValue(null),
+      findOne: draftLookup(),
       delete: jest.fn(),
     };
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
@@ -555,7 +609,7 @@ describe('OrderService', () => {
     create: jest.fn().mockImplementation((_, v) => v),
     save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })),
     find: jest.fn().mockResolvedValue([]),
-    findOne: jest.fn().mockResolvedValue(null),   // 重导会读一次矩阵（按色单行算该色件数用）
+    findOne: draftLookup(),   // 重导会读一次矩阵（按色单行算该色件数用）
     delete: jest.fn(),
   });
 
@@ -665,7 +719,7 @@ describe('OrderService', () => {
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(v)),
       find: jest.fn().mockResolvedValue([]),
-      findOne: jest.fn().mockImplementation((entity) => Promise.resolve(entity === OrderSizeMatrix ? { order_id: 9, matrix_data: MX } : null)),
+      findOne: jest.fn().mockImplementation((entity) => Promise.resolve(entity === OrderSizeMatrix ? { order_id: 9, matrix_data: MX } : entity === OrderMain ? { id: 9 } : null)),
       delete: jest.fn(),
     };
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(m));
@@ -682,6 +736,7 @@ describe('OrderService', () => {
     const whole = { id: 6, order_id: 1, item_name: '主标', color: '', split_mode: 'NONE', unit: '个',
       net_usage: 1, loss_rate: 0, round_up: 1, qty: 4528, total_purchase: 4528, final_purchase: 4528, unit_price: 1, budget: 4528 };
     const manager = {
+      findOne: draftLookup(),
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: v.id ?? 1 })),
       find: jest.fn().mockResolvedValue([perColor, whole]),
@@ -702,7 +757,7 @@ describe('OrderService', () => {
     create: jest.fn().mockImplementation((_: any, v: any) => v),
     save: jest.fn().mockImplementation((_: any, v: any) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: v.id ?? 1 })),
     find: jest.fn().mockResolvedValue([]),
-    findOne: jest.fn().mockResolvedValue(null),
+    findOne: draftLookup(),
     delete: jest.fn().mockResolvedValue({}),
     query: jest.fn().mockResolvedValue([]),
     ...over,
@@ -814,7 +869,8 @@ describe('OrderService', () => {
     mockDataSource.query
       .mockResolvedValueOnce([])                                       // 名下没有合同
       .mockResolvedValueOnce([{ contract_no: 'HT-20261102-008' }]);    // 但料合进了订单 157 的合同
-    await expect(service.remove(156)).rejects.toThrow(/合进别的订单的合同（HT-20261102-008）.*不能删除/);
+    deletionTx();
+    await expect(service.remove(156, admin)).rejects.toThrow(/合进别的订单的合同（HT-20261102-008）.*不能删除/);
     expect(mockOrderRepo.save).not.toHaveBeenCalled();
     expect(mockQuoteRepo.update).not.toHaveBeenCalled();
     const [sql, params] = mockDataSource.query.mock.calls.at(-1)!;
@@ -839,7 +895,8 @@ describe('OrderService', () => {
   it('B056 草稿订单名下还有未删除合同 → 不能删', async () => {
     mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DRAFT, quote_id: 7 }));
     mockDataSource.query.mockResolvedValueOnce([{ contract_no: 'HT-20260905-001' }, { contract_no: 'HT-20260905-002' }]);
-    await expect(service.remove(1)).rejects.toThrow(/HT-20260905-001、HT-20260905-002.*先删除相关合同/);
+    deletionTx();
+    await expect(service.remove(1, admin)).rejects.toThrow(/HT-20260905-001、HT-20260905-002.*先删除相关合同/);
     expect(mockOrderRepo.save).not.toHaveBeenCalled();
     expect(mockQuoteRepo.update).not.toHaveBeenCalled();
   });

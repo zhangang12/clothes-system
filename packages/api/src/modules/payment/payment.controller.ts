@@ -17,6 +17,7 @@ import { AttachPrepayStatementDto } from './dto/attach-prepay-statement.dto';
 import { AttachPrepayInvoiceDto } from './dto/attach-prepay-invoice.dto';
 import { AttachPrInvoiceDto } from './dto/attach-pr-invoice.dto';
 import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
+import { PrepaymentSlipDto } from './dto/prepayment-slip.dto';
 import { MarkPaidDto } from './dto/mark-paid.dto';
 import { ApprovePaymentRequestDto, PrepayOffsetDto } from './dto/prepay-offset.dto';
 import { QueryPaymentRequestDto } from './dto/query-payment-request.dto';
@@ -59,8 +60,21 @@ export class PaymentController {
   @Patch('prepayments/:id/slip')
   @Roles(...PAYMENT_SLIP_ROLES)
   @ApiOperation({ summary: '给预付款挂/换银行水单（不改金额与余额）' })
-  attachPrepaySlip(@Param('id', ParseIntPipe) id: number, @Body() dto: MarkPaidDto) {
-    return this.service.attachPrepaySlip(id, dto.slip_url);
+  attachPrepaySlip(@Param('id', ParseIntPipe) id: number, @Body() dto: MarkPaidDto, @Request() req: any) {
+    return this.service.attachPrepaySlip(id, dto.slip_url, req.user.id);
+  }
+
+  @Get('prepayments/:id/slips')
+  @MenuAccess('payments')
+  getPrepaymentSlips(@Param('id', ParseIntPipe) id: number) {
+    return this.service.getPrepaymentSlips(id);
+  }
+
+  @Post('prepayments/:id/slips')
+  @MenuAccess('payments')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  savePrepaymentSlipDetail(@Param('id', ParseIntPipe) id: number, @Body() dto: PrepaymentSlipDto, @Request() req: any) {
+    return this.service.savePrepaymentSlipDetail(id, dto, req.user.id);
   }
 
   // #145：预付款挂对账单附件（图片/PDF/Excel，可多份）。与挂水单同一批角色

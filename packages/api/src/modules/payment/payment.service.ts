@@ -11,6 +11,9 @@ import { PrepaymentContract } from './prepayment-contract.entity';
 import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
 import { Reconciliation, ReconciliationStatus } from '../reconciliation/reconciliation.entity';
 import { NumberingService, NUM_PREFIX } from '../../common/services/numbering.service';
+import { readPrepaymentSlips, savePrepaymentSlip } from './prepayment-slips';
+import { attachSupplierInvoices } from './supplier-invoice-view';
+import { PrepaymentSlipDto } from './dto/prepayment-slip.dto';
 import { todayLocal } from '../../common/utils/local-date';
 import { PaymentApprovalStatus, ReconcileType, UserRole, isAdminRole } from '@i9/types';
 import { CreatePrepaymentDto } from './dto/create-prepayment.dto';
@@ -89,14 +92,17 @@ export class PaymentService {
     });
   }
 
-  /** 给已登记的预付款挂/换银行水单（2026-09-11 #134 qiao）。只写 slip_url，金额/余额/日期一律不动 */
-  async attachPrepaySlip(id: number, slipUrl: string): Promise<Prepayment> {
-    const url = String(slipUrl ?? '').trim();
-    if (!url) throw new BadRequestException('请先上传水单');
-    const p = await this.prepayRepo.findOne({ where: { id } });
-    if (!p) throw new NotFoundException(`预付款 #${id} 不存在`);
-    p.slip_url = url;
-    return this.prepayRepo.save(p);
+  /** 兼容旧版单水单入口。更换原件须留痕，已分摊的原件须由水单明细更正。 */
+  async attachPrepaySlip(id: number, slipUrl: string, userId: number | null = null): Promise<Prepayment> {
+    return savePrepaymentSlip(this.dataSource, id, slipUrl, userId);
+  }
+
+  getPrepaymentSlips(id: number) {
+    return readPrepaymentSlips(this.dataSource, id);
+  }
+
+  savePrepaymentSlipDetail(id: number, dto: PrepaymentSlipDto, userId: number) {
+    return savePrepaymentSlip(this.dataSource, id, dto, userId);
   }
 
   /**
@@ -167,6 +173,21 @@ export class PaymentService {
     // #135 一笔预付挂的全部合同（contract_no 仍是第一张，老列与导出照旧）
     const pids = items.map((x) => +x.id);
     if (pids.length) {
+      const summaries: { pid: number; qty: number; has_primary: number; allocated: number }[] = await this.dataSource.query(
+        `SELECT v.prepayment_id pid, COUNT(*) qty, MAX(v.slip_key='primary') has_primary,
+                COALESCE(SUM(v.allocated_amount),0) allocated
+           FROM prepayment_slip_revision v WHERE v.prepayment_id IN (?)
+            AND NOT EXISTS (SELECT 1 FROM prepayment_slip_revision newer
+                             WHERE newer.prepayment_id=v.prepayment_id AND newer.slip_key=v.slip_key AND newer.revision>v.revision)
+         GROUP BY v.prepayment_id`,
+        [pids],
+      );
+      const byId = new Map(summaries.map((r) => [Number(r.pid), r]));
+      for (const p of items as any[]) {
+        const summary = byId.get(+p.id);
+        p.slip_count = Number(summary?.qty ?? 0) + (p.slip_url && !Number(summary?.has_primary) ? 1 : 0);
+        p.slip_allocated = Number(summary?.allocated ?? 0);
+      }
       const links: any[] = await this.dataSource.query(
         'SELECT pc.prepayment_id pid, c.id cid, c.contract_no FROM prepayment_contract pc JOIN contract c ON c.id = pc.contract_id'
         + ' WHERE pc.prepayment_id IN (?) ORDER BY pc.id', [pids]);
@@ -681,6 +702,7 @@ export class PaymentService {
       order: { id: 'DESC' },
     });
     await this.enrichNames(items as any[]);
+    await attachSupplierInvoices(this.dataSource, items);
     return { items, total, page, size };
   }
 
@@ -1285,6 +1307,7 @@ export class PaymentService {
       reconcile_no: l.reconcile_id ? recNo.get(+l.reconcile_id)?.reconcile_no ?? null : null,
       contract_no: l.reconcile_id ? recNo.get(+l.reconcile_id)?.contract_no ?? null : null,
     }));
+    await attachSupplierInvoices(this.dataSource, [pr]);
     pr.closed_by_name = nm(pr.closed_by);
     return pr;
   }

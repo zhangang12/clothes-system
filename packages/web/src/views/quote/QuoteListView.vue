@@ -282,7 +282,7 @@ async function doRevert(row: any) {
   if (row.status === 'ORDERED') {
     try {
       await ElMessageBox.confirm(
-        `报价「${row.quote_no}」已成单。撤回报价将一并删除其关联的草稿订单（已下单/已生成合同的订单会被后端拦截并报出单号），确认撤回？`,
+        `报价「${row.quote_no}」已成单。撤回后将删除关联的订单草稿。若已下单，或订单及其材料已被合同引用，整笔撤回将取消。${canReview.value ? '' : '业务员仅可删除本人创建的草稿。'}确认撤回？`,
         '撤回调整', { type: 'warning' },
       );
     } catch { return; }

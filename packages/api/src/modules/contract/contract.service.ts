@@ -1,3 +1,4 @@
+import { userNames } from '../../common/utils/user-names';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger,
 } from '@nestjs/common';
@@ -286,7 +287,7 @@ export class ContractService {
       r.order_material_id != null && clientSupplied.has(+r.order_material_id);
     const found: Array<{ id: string | number }> = await m.query(
       `SELECT om.id FROM order_material om JOIN order_main o ON o.id = om.order_id
-        WHERE om.id IN (?) AND o.deleted = 0`,
+        WHERE om.id IN (?) AND o.deleted = 0 FOR UPDATE`,
       [[...clientSupplied]],
     );
     const okIds = new Set(found.map((o) => +o.id));
@@ -685,6 +686,11 @@ export class ContractService {
     }
 
     const run = async (m: EntityManager): Promise<Contract> => {
+      // 与订单草稿删除共用行锁。旧单号早于系统建档时仍可按原有规则保存。
+      if (dto.order_id && !manager) {
+        const sourceOrder = await m.findOne(OrderMain, { where: { id: dto.order_id }, lock: { mode: 'pessimistic_write' } });
+        if (sourceOrder?.deleted) throw new BadRequestException('来源订单已删除，请重新选择订单');
+      }
       // 补料合同用「补料-原合同号-序号」独立标识，不占 HT 主序号（设计稿 合同 D1/Q23）。
       // count+1 必须移入事务内（2026-07-19 排查 L11）：配合 contract_no 唯一索引兜底 +
       // 下方冲突重试，并发建补料不再撞号裸 500
@@ -946,7 +952,8 @@ export class ContractService {
       take: size,
       order: { id: 'DESC' },
     });
-    return { items, total, page, size };
+    const names = await userNames(this.dataSource, items.map(row => row.created_by));
+    return { items: items.map(row => ({ ...row, created_by_name: names.get(Number(row.created_by)) ?? null })), total, page, size };
   }
 
   async findOne(id: number) {
@@ -990,7 +997,8 @@ export class ContractService {
       const parent = await this.repo.findOne({ where: { id: +contract.parent_id, deleted: 0 } }); // B122
       parent_contract_no = parent?.contract_no ?? null;
     }
-    return { ...contract, materials, shipments, qtyStats, source_order_changed, order_no, parent_contract_no };
+    const names = await userNames(this.dataSource, [contract.created_by]);
+    return { ...contract, created_by_name: names.get(Number(contract.created_by)) ?? null, materials, shipments, qtyStats, source_order_changed, order_no, parent_contract_no };
   }
 
   // 合同编辑（设计稿 04 v1.3 编辑页 + E5 锁定规则）：

@@ -1,6 +1,23 @@
 import { http } from './index';
 
+export interface ApprovalItem {
+  id: number | string;
+  reconcile_no: string;
+  style_no: string | null;
+  reviewed_at: string | null;
+}
+
+export const OPEN_APPROVAL_DETAIL = 'i9:open-approval-detail';
+export const APPROVAL_CHANGED = 'i9:reconciliation-approval-changed';
+
+function notifyApprovalChanged<T>(response: T): T {
+  window.dispatchEvent(new Event(APPROVAL_CHANGED));
+  return response;
+}
+
 export const reconciliationApi = {
+  approvalInbox: () =>
+    http.get<unknown, { data: ApprovalItem[] }>('/reconciliations/approval-inbox', { silent: true } as any),
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, any>('/reconciliations', { params }),
   // #171 业务下拉选项（建过对账单的业务员）。附加信息：拉不到不弹红字，下拉空着
@@ -17,15 +34,15 @@ export const reconciliationApi = {
   updateDraft: (id: number, dto: Record<string, unknown>) =>
     http.patch(`/reconciliations/${id}`, dto),
   submit: (id: number) =>
-    http.patch<unknown, any>(`/reconciliations/${id}/submit`),
+    http.patch<unknown, any>(`/reconciliations/${id}/submit`).then(notifyApprovalChanged),
   confirm: (id: number, overReason?: string) =>
-    http.patch<unknown, any>(`/reconciliations/${id}/confirm`, overReason ? { over_reason: overReason } : {}),
+    http.patch<unknown, any>(`/reconciliations/${id}/confirm`, overReason ? { over_reason: overReason } : {}).then(notifyApprovalChanged),
   // #178：toBusiness=true 是主管「退回业务」（回到待业务复核，批次不释放）
   reject: (id: number, remark?: string, toBusiness = false) =>
-    http.patch<unknown, any>(`/reconciliations/${id}/reject`, toBusiness ? { remark, to_business: true } : { remark }),
+    http.patch<unknown, any>(`/reconciliations/${id}/reject`, toBusiness ? { remark, to_business: true } : { remark }).then(notifyApprovalChanged),
   // #178 业务复核：deductions 不传 = 只复核不动扣款；传了就整组替换扣款行
   review: (id: number, deductions?: Array<Record<string, unknown>>) =>
-    http.patch<unknown, any>(`/reconciliations/${id}/review`, deductions ? { deductions } : {}),
+    http.patch<unknown, any>(`/reconciliations/${id}/review`, deductions ? { deductions } : {}).then(notifyApprovalChanged),
   remove: (id: number) =>
     http.delete(`/reconciliations/${id}`),
 };

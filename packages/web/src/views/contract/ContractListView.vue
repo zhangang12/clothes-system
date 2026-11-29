@@ -36,6 +36,7 @@
         <el-table-column label="定金/中期/尾款" width="150" align="center"><template #default="{ row }">{{ row.deposit_ratio }}/{{ row.mid_ratio }}/{{ row.final_ratio }}%</template></el-table-column>
         <el-table-column prop="account_period_days" label="账期(天)" width="90" align="right" />
         <el-table-column label="门户状态" width="150"><template #default="{ row }"><el-tag :type="portalTagType(row.portal_status)" size="small">{{ portalLabel(row.portal_status) }}</el-tag><el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag><el-tag v-if="Number(row.revised) === 1 && row.portal_status === 'PUSHED'" type="danger" size="small" style="margin-left:4px">已更新</el-tag></template></el-table-column>
+        <el-table-column prop="created_by_name" label="合同建单人" width="110"><template #default="{ row }">{{ row.created_by_name || '—' }}</template></el-table-column>
         <el-table-column prop="stamped_at" label="盖章时间" width="160"><template #default="{ row }">{{ fmtDateTime(row.stamped_at) }}</template></el-table-column>
         <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ row }">
@@ -68,6 +69,7 @@
     <el-drawer v-model="detailVisible" :title="`合同详情 ${detail?.contract_no || ''}`" size="640px">
       <template v-if="detail">
         <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="合同建单人">{{ detail.created_by_name || '—' }}</el-descriptions-item>
           <el-descriptions-item label="类型">{{ typeLabel(detail.type) }}</el-descriptions-item>
           <el-descriptions-item label="门户状态"><el-tag :type="portalTagType(detail.portal_status)" size="small">{{ portalLabel(detail.portal_status) }}</el-tag></el-descriptions-item>
           <!-- B149：金额 NULL 不能显示成 CNY 0.00，字段缺失更不能显示 NaN -->

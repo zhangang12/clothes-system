@@ -1,3 +1,4 @@
+import { UserRole } from '@i9/types';
 import {
   Injectable, NotFoundException, BadRequestException, Logger,
 } from '@nestjs/common';
@@ -545,11 +546,11 @@ export class QuoteService {
 
   // 撤回调整（用户反馈）：已报价→客户调整；已成单→关联订单全为草稿时随报价一并软删后回客户调整；
   // 有已下单/已生成合同等非草稿订单则报出单号拦截（可先在订单管理中「撤回」回草稿后再来）。重新发出须重走阈值审批。
-  async revert(id: number, user?: { id: number; role?: string }): Promise<Quotation> {
+  async revert(id: number, user: { id: number; role?: string }): Promise<Quotation> {
     const pre = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
     if (!pre) throw new NotFoundException(`报价单 #${id} 不存在`);
     await this.assertVisible(pre, user);
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const quote = await this.lockQuote(manager, id);
       if (quote.status === QuoteStatus.QUOTED) {
         quote.status = QuoteStatus.ADJUSTING;
@@ -559,14 +560,14 @@ export class QuoteService {
       if (quote.status !== QuoteStatus.ORDERED) {
         throw new BadRequestException('只有已报价/已成单状态可撤回调整');
       }
-      const orders = await manager.find(OrderMain, { where: { quote_id: id, deleted: 0 } });
+      const orders = await manager.find(OrderMain, { where: { quote_id: id, deleted: 0 }, order: { id: 'ASC' } });
       const nonDraft = orders.filter((o) => o.status !== OrderStatus.DRAFT);
       if (nonDraft.length) {
         throw new BadRequestException(
           `关联订单 ${nonDraft.map((o) => o.order_no).join('、')} 已下单或已生成合同——请先在订单管理中「撤回」回草稿后再撤回报价`,
         );
       }
-      for (const o of orders) await manager.update(OrderMain, { id: o.id }, { deleted: 1 });
+      for (const order of orders) await this.orderService.removeDraft(manager, order.id, user, id);
       quote.status = QuoteStatus.ADJUSTING;
       quote.approval_status = ApprovalStatus.NONE;
       return manager.save(Quotation, quote);
@@ -617,7 +618,7 @@ export class QuoteService {
     } catch (e) {
       // 补偿:后续步骤失败则删除刚建的草稿订单,报价仍原状态,可整体重试
       // 补偿本身失败要留日志(B133)：原来 .catch(()=>{}) 吞掉，孤儿订单占着报价、业务重试报「已有订单」却查不到原因
-      await this.orderService.remove(order.id).catch((err: any) => this.logger.error(
+      await this.orderService.remove(order.id, { id: userId, role: UserRole.BUSINESS }).catch((err: any) => this.logger.error(
         `转销售合同补偿失败：报价 #${id} 自动建的草稿订单 #${order.id}(${order.order_no}) 未能删除，需人工处理：${err?.message ?? err}`,
       ));
       throw e;

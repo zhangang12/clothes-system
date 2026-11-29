@@ -44,6 +44,7 @@ const mockSampleMaterialRepo = subRepo();
 const mockCustomerService = { visibleCustomerIds: jest.fn() };
 const mockChangeLog = { record: jest.fn().mockResolvedValue(undefined) };
 const mockOrderService = {
+  removeDraft: jest.fn().mockResolvedValue(undefined),
   listByQuote: jest.fn().mockResolvedValue([]),
   create: jest.fn(),
   importFromQuote: jest.fn(),
@@ -63,7 +64,7 @@ const mockTxManager = {
 };
 const txFind = (map: Map<any, any[]>) => mockTxManager.find.mockImplementation((e: any) => Promise.resolve(map.get(e) ?? []));
 const mockDataSource = {
-  transaction: jest.fn((cb: any) => cb(mockTxManager)),
+  transaction: jest.fn((isolationOrRun: any, run?: any) => (run ?? isolationOrRun)(mockTxManager)),
   query: jest.fn(),
   getRepository: jest.fn().mockReturnValue(mockOrderRepo),
 };
@@ -196,9 +197,9 @@ describe('报价机密行级安全 (H4/H6)', () => {
         { id: 22, order_no: 'O-2', status: 'DRAFT' },
       ]]]));
       const r = await service.revert(12, BIZ_USER);
-      expect(mockTxManager.update).toHaveBeenCalledTimes(2);
-      expect(mockTxManager.update).toHaveBeenCalledWith(expect.anything(), { id: 21 }, { deleted: 1 });
-      expect(mockTxManager.update).toHaveBeenCalledWith(expect.anything(), { id: 22 }, { deleted: 1 });
+      expect(mockOrderService.removeDraft).toHaveBeenCalledTimes(2);
+      expect(mockOrderService.removeDraft).toHaveBeenCalledWith(mockTxManager, 21, BIZ_USER, 12);
+      expect(mockOrderService.removeDraft).toHaveBeenCalledWith(mockTxManager, 22, BIZ_USER, 12);
       expect(r.status).toBe(QuoteStatus.ADJUSTING);
     });
 
@@ -252,7 +253,7 @@ describe('报价机密行级安全 (H4/H6)', () => {
       mockTxManager.findOne.mockResolvedValue({ ...quoted(), status: QuoteStatus.ORDERED }); // 另一请求先提交了
       await expect(service.toContract(30, 7, BIZ_USER)).rejects.toThrow('已被转为销售合同');
       expect(mockTxManager.save).not.toHaveBeenCalled();
-      expect(mockOrderService.remove).toHaveBeenCalledWith(501);
+      expect(mockOrderService.remove).toHaveBeenCalledWith(501, expect.objectContaining({ role: 'BUSINESS' }));
     });
 
     it('B133 补偿删除失败不再被吞：留 error 日志，原错误照抛', async () => {

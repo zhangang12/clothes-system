@@ -89,6 +89,21 @@ describe('OrderListView · 复制防连点（2026-08-04 反馈 #09 同型）', (
 describe('OrderListView · 2026-09-20 审查', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
+  it('业务员只可删除本人未被引用的草稿，保留管理员和主管跨创建人权限', async () => {
+    const w: any = await mountView(UserRole.BUSINESS);
+    const auth=useAuthStore();
+    const token='x.'+btoa(JSON.stringify({sub:18}))+'.y';
+    auth.setAuth({ access_token: token, role: UserRole.BUSINESS, real_name:'测试业务员' });
+    expect(w.vm.canDeleteDraft({status:'DRAFT',created_by:'18'})).toBe(true);
+    expect(w.vm.canDeleteDraft({status:'DRAFT',created_by:19})).toBe(false);
+    expect(w.vm.canDeleteDraft({status:'CONFIRMED',created_by:18})).toBe(false);
+    await w.vm.removeDraft({ id:8, status:'DRAFT', created_by:18, delete_blocked_by:['HT-1'] });
+    expect(mockRemove).not.toHaveBeenCalled();
+    await w.vm.removeDraft({ id:9, order_no:'T-009', status:'DRAFT', created_by:18, delete_blocked_by:[] });
+    expect(mockRemove).toHaveBeenCalledWith(9);
+    auth.setAuth({access_token:token,role:UserRole.SUPERVISOR,real_name:'测试主管'});
+    expect(w.vm.canDeleteDraft({status:'DRAFT',created_by:19})).toBe(true);
+  });
   // ── B026：编辑按钮与行双击没有 canEdit 守卫，无权角色进了可编辑表单 ──
   it('B026 无编辑权限时双击行进「查看」而不是编辑表单', async () => {
     const w: any = await mountView(UserRole.SHIPPING);

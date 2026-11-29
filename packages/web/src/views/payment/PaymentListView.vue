@@ -47,7 +47,7 @@
                列名改成冲抵口径，再加一列付款状态：有水单=已付款，没水单=待传水单 -->
           <el-table-column label="付款状态" width="96" align="center">
             <template #default="{ row }">
-              <el-tag v-if="row.slip_url" type="success" size="small">已付款</el-tag>
+              <el-tag v-if="row.slip_count || row.slip_url" type="success" size="small">已付款</el-tag>
               <el-tag v-else type="warning" size="small">待传水单</el-tag>
             </template>
           </el-table-column>
@@ -76,10 +76,9 @@
             <template #default="{ row }">{{ row.created_by_name || '—' }}</template>
           </el-table-column>
           <!-- #134 qiao：预付款也是一笔真实付款，水单要有地方放 -->
-          <el-table-column label="水单" width="64" align="center">
+          <el-table-column label="预付款水单" width="130" align="center">
             <template #default="{ row }">
-              <el-link v-if="row.slip_url" type="primary" @click="preview?.open(row.slip_url, '预付款水单')">查看</el-link>
-              <span v-else class="muted">—</span>
+              <el-link type="primary" @click="slipsDialog?.open(row)">{{ row.slip_count ?? (row.slip_url ? 1 : 0) }} 张 · 明细</el-link>
             </template>
           </el-table-column>
           <!-- #145 daisy：供应商对账单（图片/PDF/Excel，可多份），逐份点开看 -->
@@ -110,7 +109,7 @@
           <el-table-column label="操作" width="190" fixed="right">
             <template #default="{ row }">
               <el-button link size="small" @click="exportPrepayRow(row)">导出Excel</el-button>
-              <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepaySlip(row)">{{ row.slip_url ? '换水单' : '传水单' }}</el-button>
+              <el-button v-if="canUploadSlip" link type="primary" size="small" @click="slipsDialog?.open(row)">维护水单</el-button>
               <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepayStatement(row)">{{ row.statement_url ? '换对账单' : '传对账单' }}</el-button>
               <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepayInvoice(row)">{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
             </template>
@@ -215,6 +214,9 @@
           <el-table-column label="申请人" width="90" show-overflow-tooltip>
             <template #default="{ row }">{{ row.created_by_name || '—' }}</template>
           </el-table-column>
+          <el-table-column label="关联业务" min-width="105" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.related_business_names?.join('、') || '—' }}</template>
+          </el-table-column>
           <el-table-column prop="amount" label="申请金额" width="110" align="right">
             <template #default="{ row }">{{ (+row.amount).toFixed(2) }}</template>
           </el-table-column>
@@ -240,7 +242,14 @@
               {{ (+(row.paid_total ?? 0)).toFixed(2) }} / <b :class="{ 'text-danger': prBalance(row) > 0 && row.approval_status === 'APPROVED' }">{{ prBalance(row).toFixed(2) }}</b>
             </template>
           </el-table-column>
-          <el-table-column label="发票" width="96" align="center">
+          <el-table-column label="供应商发票" min-width="145">
+            <template #default="{ row }">
+              <el-link type="primary" @click="openPRDetail(row)">
+                {{ row.supplier_invoice_status || '尚未登记' }} · {{ row.supplier_file_count || 0 }} 份
+              </el-link>
+            </template>
+          </el-table-column>
+          <el-table-column label="内部补充发票" width="112" align="center">
             <template #default="{ row }">
               <!-- 发票附件可传 3 份，逐份给入口（B153：此前只开第一份，第二、三份从列表里看不到） -->
               <el-tooltip v-if="filesOf(row.invoice_url).length" :content="row.invoice_no || '发票附件'" placement="top">
@@ -463,22 +472,7 @@
       </template>
     </el-dialog>
 
-    <!-- 预付款挂/换水单（#134）：只写附件，不动金额与余额 -->
-    <el-dialog v-model="prepaySlipVisible" title="预付款水单" width="440px" destroy-on-close>
-      <el-descriptions :column="2" border size="small" style="margin-bottom:12px">
-        <el-descriptions-item label="工厂">{{ prepaySlipTarget?.factory_name || ('工厂#' + prepaySlipTarget?.factory_id) }}</el-descriptions-item>
-        <el-descriptions-item label="预付金额">{{ prepaySlipTarget ? (+prepaySlipTarget.amount).toFixed(2) : '—' }}</el-descriptions-item>
-      </el-descriptions>
-      <el-form label-width="90px">
-        <el-form-item label="银行水单">
-          <FileUpload v-model="prepaySlipUrl" :limit="1" accept="image/*,.pdf" list-type="text" sensitive />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="prepaySlipVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" :disabled="!prepaySlipUrl" @click="doAttachPrepaySlip">保存水单</el-button>
-      </template>
-    </el-dialog>
+    <PrepaymentSlipsDialog ref="slipsDialog" :editable="canUploadSlip" @changed="loadPrepay" />
 
     <!-- 创建付款申请弹窗 -->
     <el-dialog v-model="createPRVisible" :title="editingPRId ? '修改付款申请（草稿）' : '新建付款申请'" :width="prForm.type === 'NO_CONTRACT' ? '880px' : '560px'" destroy-on-close @closed="resetPRForm">
@@ -758,15 +752,10 @@
           <el-descriptions-item label="已付 / 余额">{{ money(prDetail.paid_total) }} / <b>{{ prBalance(prDetail).toFixed(2) }}</b></el-descriptions-item>
           <el-descriptions-item label="收款银行">{{ prDetail.bank_name || '—' }}</el-descriptions-item>
           <el-descriptions-item label="收款账号">{{ prDetail.bank_account || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="发票">
-            <span>{{ prDetail.invoice_no || '' }}</span>
-            <el-link v-for="(u, i) in filesOf(prDetail.invoice_url)" :key="u" type="primary" style="margin-left:6px"
-              @click="preview?.open(u, `发票 ${prDetail.invoice_no || ''}`.trim())">{{ filesOf(prDetail.invoice_url).length > 1 ? `第${i + 1}份` : '查看' }}</el-link>
-            <span v-if="!prDetail.invoice_no && !filesOf(prDetail.invoice_url).length">—</span>
-          </el-descriptions-item>
           <el-descriptions-item label="水单">
             <el-link v-if="prDetail.slip_url" type="primary" @click="preview?.open(prDetail.slip_url, '付款水单')">查看</el-link><span v-else>—</span>
           </el-descriptions-item>
+          <el-descriptions-item label="关联业务">{{ prDetail.related_business_names?.join('、') || '—' }}</el-descriptions-item>
           <el-descriptions-item label="申请人">{{ prDetail.created_by_name || '—' }} · {{ fmtDateTime(prDetail.created_at) || '—' }}</el-descriptions-item>
           <el-descriptions-item label="提交">{{ prDetail.submitted_by_name || '—' }}<template v-if="prDetail.submitted_at"> · {{ fmtDateTime(prDetail.submitted_at) }}</template></el-descriptions-item>
           <el-descriptions-item label="审批">{{ prDetail.approved_by_name || '—' }}<template v-if="prDetail.approved_at"> · {{ fmtDateTime(prDetail.approved_at) }}</template></el-descriptions-item>
@@ -775,6 +764,17 @@
           <el-descriptions-item label="说明" :span="2">{{ prDetail.description || '—' }}</el-descriptions-item>
           <el-descriptions-item v-if="prDetail.closed_at" label="已结束" :span="2">{{ prDetail.closed_by_name || '—' }} · {{ fmtDateTime(prDetail.closed_at) }}（不能再追加）</el-descriptions-item>
         </el-descriptions>
+        <template v-if="prDetail">
+          <div class="detail-sub">供应商发票 · {{ prDetail.supplier_file_count || 0 }} 份原件</div>
+          <SupplierPaymentInvoices :payment="prDetail" />
+          <details class="internal-invoice">
+            <summary>内部补充发票</summary>
+            <span>{{ prDetail.invoice_no || '' }}</span>
+            <el-link v-for="(u, k) in filesOf(prDetail.invoice_url)" :key="u" type="primary"
+              style="margin-left: 8px" @click="preview?.open(u, '内部补充发票')">查看原件 {{ k + 1 }}</el-link>
+            <span v-if="!prDetail.invoice_no && !filesOf(prDetail.invoice_url).length">申请表头尚未登记内部补充发票。</span>
+          </details>
+        </template>
         <!-- #157 明细行：非合同付款都显示（可逐行传发票、看追加与审批）；合同付款只有一行时不重复显示 -->
         <template v-if="prDetail?.lines?.length && (prDetail.type === 'NO_CONTRACT' || prDetail.lines.length > 1)">
           <div class="detail-sub">明细（{{ prDetail.lines.length }} 行）</div>
@@ -914,6 +914,8 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { fmtDateTime, todayStr } from '@/utils/format';
 import { Search, Refresh, Plus, UploadFilled, Download } from '@element-plus/icons-vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
+import PrepaymentSlipsDialog from './PrepaymentSlipsDialog.vue';
+import SupplierPaymentInvoices from './SupplierPaymentInvoices.vue';
 import FileUpload from '@/components/FileUpload.vue';
 import type { FormInstance, FormRules } from 'element-plus';
 import { prepaymentApi, paymentRequestApi } from '@/api/payment';
@@ -1045,11 +1047,7 @@ function resetPrepayForm() {
   Object.assign(prepayForm, { factory_id: undefined, contract_ids: [], amount: undefined, pay_date: '', style_no: '', remark: '', slip_url: '', statement_url: '', invoice_no: '', invoice_url: '' });
   prepayPickedTotal.value = 0;
 }
-// #134：给已登记的预付款挂/换水单
-const prepaySlipVisible = ref(false);
-const prepaySlipTarget = ref<any>(null);
-const prepaySlipUrl = ref('');
-function openPrepaySlip(row: any) { prepaySlipTarget.value = row; prepaySlipUrl.value = row.slip_url ?? ''; prepaySlipVisible.value = true; }
+const slipsDialog = ref<InstanceType<typeof PrepaymentSlipsDialog>>();
 // #145：对账单附件（多份逗号分隔）
 const filesOf = (v: unknown): string[] => String(v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const prepayStatementVisible = ref(false);
@@ -1088,17 +1086,6 @@ async function doAttachPrepayInvoice() {
     prepayInvoiceVisible.value = false;
     loadPrepay();
   } catch (e: any) { errToast(e?.response?.data?.msg ?? '保存发票失败'); }
-  finally { saving.value = false; }
-}
-async function doAttachPrepaySlip() {
-  if (!prepaySlipUrl.value) { ElMessage.warning('请先上传水单'); return; }
-  saving.value = true;
-  try {
-    await prepaymentApi.attachSlip(prepaySlipTarget.value.id, prepaySlipUrl.value);
-    ElMessage.success('水单已保存');
-    prepaySlipVisible.value = false;
-    loadPrepay();
-  } catch (e: any) { errToast(e?.response?.data?.msg ?? '保存水单失败'); }
   finally { saving.value = false; }
 }
 async function doCreatePrepay() {

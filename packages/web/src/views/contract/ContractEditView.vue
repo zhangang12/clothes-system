@@ -60,6 +60,7 @@
               </div>
             </el-form-item>
           </el-col>
+          <el-col v-if="contractId" :span="8"><el-form-item label="建单人"><el-input :model-value="creatorName || '—'" disabled /></el-form-item></el-col>
           <el-col :span="8"><el-form-item :label="isProcess ? '签订地址' : '签约地点'"><el-input v-model="form.sign_place" placeholder="默认本司地址" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item :label="isProcess ? '签订日期' : '签约日期'"><el-date-picker v-model="form.sign_date" type="date" value-format="YYYY-MM-DD" style="width:100%" /></el-form-item></el-col>
           <el-col :span="8">
@@ -410,6 +411,7 @@ const PROCESS_TERMS = [
   { key: 'breach_misc', label: '违约 / 变更 / 争议 / 份数', critical: false, def: '不能交货违约金 5%；委托方所在地法院管辖；一式两份各执一份。' },
 ];
 
+const creatorName = ref('');
 const form = reactive<any>({
   contract_no: '', type: (route.query.type as string) || 'MATERIAL', parent_id: route.query.parent_id ? Number(route.query.parent_id) : undefined,
   order_id: route.query.order_id ? Number(route.query.order_id) : undefined,
@@ -947,6 +949,7 @@ function applyDetail(d: any, opts: { asCopy?: boolean; zeroQty?: boolean } = {})
   form.sign_date = opts.asCopy ? todayStr() : (d.sign_date ? String(d.sign_date).slice(0, 10) : form.sign_date);
   form.delivery_deadline = d.delivery_deadline ? String(d.delivery_deadline).slice(0, 10) : form.delivery_deadline;
   if (!opts.asCopy) {
+    creatorName.value = d.created_by_name || '';
     form.contract_no = d.contract_no; form.type = d.type; form.parent_id = d.parent_id ?? undefined;
     form.portal_status = d.portal_status; form.approval_status = d.approval_status;
     form.stamped_at = d.stamped_at; form.stamped_by_supplier = d.stamped_by_supplier;

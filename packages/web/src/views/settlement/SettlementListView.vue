@@ -172,6 +172,7 @@
           </el-descriptions-item>
         </el-descriptions>
 
+        <MaterialCosts v-if="detailData.material_costs" :report="detailData.material_costs" />
         <el-divider content-position="left">成本明细（对账付款汇总）</el-divider>
         <el-descriptions :column="3" border size="small">
           <el-descriptions-item label="总货款(含税)">{{ money(detailData.goods_amount_tax ?? detailData.total_cost) }}</el-descriptions-item>
@@ -601,6 +602,7 @@
 </template>
 
 <script setup lang="ts">
+import MaterialCosts from './MaterialCosts.vue';
 import { errToast } from '@/api';
 import { useRoute } from 'vue-router';
 import { ref, reactive, computed, onMounted, watch } from 'vue';

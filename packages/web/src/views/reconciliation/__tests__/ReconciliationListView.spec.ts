@@ -36,6 +36,7 @@ const mockPRListForLinks = vi.fn().mockResolvedValue({ data: [] });
 vi.mock('@/api/payment', () => ({ paymentRequestApi: { list: (...a: any[]) => mockPRListForLinks(...a) } }));
 
 vi.mock('@/api/reconciliation', () => ({
+  OPEN_APPROVAL_DETAIL: 'i9:open-approval-detail',
   reconciliationApi: {
     list: (...a: any[]) => mockList(...a),
     get: (...a: any[]) => mockGet(...a),

@@ -59,6 +59,7 @@ const mockReconcileRepo = {
 };
 const mockRedis = { eval: jest.fn().mockResolvedValue(1), incr: jest.fn().mockResolvedValue(1) };
 const mockManager = {
+  insert: jest.fn().mockResolvedValue({ identifiers: [] }),
   findOne: jest.fn().mockResolvedValue(null),
   find: jest.fn().mockResolvedValue([]),
   create: jest.fn().mockImplementation((_e, v) => v),
@@ -1173,18 +1174,18 @@ describe('PaymentService', () => {
   });
 
   it('UT-PAY-PRE-SLIP-02 attachPrepaySlip 只写 slip_url，金额/余额/日期不动', async () => {
-    mockPrepayRepo.findOne.mockResolvedValueOnce({ id: 9, factory_id: 5, amount: 100, used_amount: 30, balance: 70, pay_date: '2026-09-01', slip_url: null });
-    mockPrepayRepo.save.mockImplementationOnce(async (v: any) => v);
+    mockManager.findOne.mockResolvedValueOnce({ id: 9, factory_id: 5, amount: 100, used_amount: 30, balance: 70, pay_date: '2026-09-01', slip_url: null });
+    mockManager.find.mockResolvedValueOnce([]);
     const saved: any = await service.attachPrepaySlip(9, '/uploads/pre-new.jpg');
     expect(saved).toMatchObject({ id: 9, amount: 100, used_amount: 30, balance: 70, pay_date: '2026-09-01', slip_url: '/uploads/pre-new.jpg' });
   });
 
   it('UT-PAY-PRE-SLIP-03 attachPrepaySlip 找不到 → 404；空水单 → 400 且不查库', async () => {
-    mockPrepayRepo.findOne.mockResolvedValueOnce(null);
+    mockManager.findOne.mockResolvedValueOnce(null);
     await expect(service.attachPrepaySlip(404, '/uploads/x.jpg')).rejects.toThrow(NotFoundException);
-    mockPrepayRepo.findOne.mockClear();
+    mockManager.findOne.mockClear();
     await expect(service.attachPrepaySlip(9, '  ')).rejects.toThrow(BadRequestException);
-    expect(mockPrepayRepo.findOne).not.toHaveBeenCalled();
+    expect(mockManager.findOne).not.toHaveBeenCalled();
   });
 
   // UT-PAY-PRE-STMT-01～03（#145 daisy：预付款要能传供应商对账单，图片/Excel 都有）

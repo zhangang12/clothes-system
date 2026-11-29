@@ -191,6 +191,8 @@
               </template>
             </el-table-column>
             <el-table-column label="部位" width="90"><template #default="{ row }"><el-input v-model="row.part" size="small" /></template></el-table-column>
+            <el-table-column v-if="!contentDisabled" label="报价耗用" width="100"><template #default="{ row }"><el-input v-model="row.quoteUsage" size="small" /></template></el-table-column>
+            <el-table-column v-if="!contentDisabled" label="人民币单价" width="110"><template #default="{ row }"><el-input v-model="row.rmbPrice" size="small" class="hl-input" /></template></el-table-column>
             <el-table-column label="门幅" width="80"><template #default="{ row }"><el-input v-model="row.width" size="small" /></template></el-table-column>
             <!-- #168 YSM：跟样衣一样按色组一组一格（库里仍是逗号串，从样衣导入/粘贴/保存都不变） -->
             <el-table-column label="颜色（色组）" min-width="180"><template #default="{ row }"><ColorGroupsInput v-model="row.color" :disabled="contentDisabled" /></template></el-table-column>
@@ -202,8 +204,8 @@
                 </el-select>
               </template>
             </el-table-column>
-            <el-table-column label="报价耗用" width="100"><template #default="{ row }"><el-input v-model="row.quoteUsage" size="small" /></template></el-table-column>
-            <el-table-column label="人民币单价" width="110"><template #default="{ row }"><el-input v-model="row.rmbPrice" size="small" class="hl-input" /></template></el-table-column>
+            <el-table-column v-if="contentDisabled" label="报价耗用" width="100"><template #default="{ row }"><el-input v-model="row.quoteUsage" size="small" /></template></el-table-column>
+            <el-table-column v-if="contentDisabled" label="人民币单价" width="110"><template #default="{ row }"><el-input v-model="row.rmbPrice" size="small" class="hl-input" /></template></el-table-column>
             <el-table-column :label="fxLabel" width="100"><template #default="{ row }">{{ usd(row.rmbPrice) }}</template></el-table-column>
             <el-table-column label="损耗%" width="80"><template #default="{ row }"><el-input v-model="row.lossRate" size="small" /></template></el-table-column>
             <el-table-column label="含损金额" width="110"><template #default="{ row }"><span class="calc">{{ lossAmt(row) }}</span></template></el-table-column>

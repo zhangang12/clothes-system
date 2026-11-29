@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Like, In, LessThan, FindOptionsWhere, DataSource, EntityManager } from 'typeorm';
 import { SettlementStatus, ReconcileType } from '@i9/types';
 import { Settlement } from './settlement.entity';
+import { readMaterialCosts } from './material-cost-report';
 import { SettlementCost } from './settlement-cost.entity';
 import { SettlementReceipt } from './settlement-receipt.entity';
 import { OrderMain } from '../order/order-main.entity';
@@ -485,7 +486,7 @@ export class SettlementService {
     return { pending, loss, recalc };
   }
 
-  async findOne(id: number) {
+  async findOne(id: number, withMaterialCosts = false) {
     const settlement = await this.repo.findOne({ where: { id, deleted: 0 } });
     if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
     const costs = await this.costRepo.find({ where: { settlement_id: id }, order: { included: 'DESC', id: 'ASC' } });
@@ -496,7 +497,10 @@ export class SettlementService {
       const order = await this.orderRepo.findOne({ where: { id: settlement.order_id, deleted: 0 } });
       order_no = order?.order_no ?? null;
     }
-    return { ...settlement, costs, receipts, order_no };
+    const material_costs = withMaterialCosts && order_no
+      ? await this.dataSource.transaction('REPEATABLE READ', manager => readMaterialCosts(manager, settlement.order_id))
+      : undefined;
+    return { ...settlement, costs, receipts, order_no, material_costs };
   }
 
   // 结算单编辑（草稿限定）：财务两步走——建单后回头补收汇/汇率/发票金额/费用（结算稿B/D 断链修复）

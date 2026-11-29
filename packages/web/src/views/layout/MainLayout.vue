@@ -43,6 +43,8 @@
           </el-tooltip>
           <div class="crumb"><span class="crumb-home">工作台</span><span v-if="pageTitle" class="crumb-sep">/</span>{{ pageTitle }}</div>
         </div>
+        <ApprovalInbox v-if="auth.role === UserRole.SUPERVISOR && auth.userId && canMenu('reconciliations')"
+          :key="auth.userId" :user-id="auth.userId" />
         <el-dropdown>
           <span class="user-chip">
             <span class="avatar">{{ (auth.realName || 'U').charAt(0) }}</span>
@@ -84,6 +86,8 @@ import { computed, ref } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 import { useTabsStore } from '../../stores/tabs';
+import { UserRole } from '@i9/types';
+import ApprovalInbox from '../../components/ApprovalInbox.vue';
 import FeedbackWidget from '../../components/FeedbackWidget.vue';
 import TabsBar from '../../components/TabsBar.vue';
 import ChangePasswordDialog from '../../components/ChangePasswordDialog.vue';
@@ -149,7 +153,7 @@ function logout() {
   height: 60px; background: #fff; border-bottom: 1px solid var(--gray-1);
   display: flex; align-items: center; justify-content: space-between; padding: 0 20px;
 }
-.top-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.top-left { margin-right: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
 .side-toggle {
   display: flex; align-items: center; justify-content: center;
   width: 32px; height: 32px; border: none; border-radius: var(--r);

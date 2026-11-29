@@ -1,0 +1,82 @@
+import { DataSource } from 'typeorm';
+
+interface InvoiceSource {
+  pid: number;
+  rid: number;
+  reconcile_no: string;
+  total_amount: string;
+  currency: string;
+  invoice_no: string | null;
+  invoice_group: string | null;
+  invoice_url: string | null;
+  owner_id: number | null;
+  owner_name?: string | null;
+}
+
+export async function attachSupplierInvoices(ds: DataSource, requests: any[]): Promise<void> {
+  if (!requests.length) return;
+  const ids = requests.map((p) => +p.id);
+  const sourceRows: InvoiceSource[] = await ds.query(
+    `SELECT ref.pid, r.id rid, r.reconcile_no, r.total_amount, r.currency, r.invoice_no, r.invoice_group,
+            r.invoice_url, r.created_by owner_id
+       FROM (SELECT id pid, reconcile_id rid FROM payment_request WHERE id IN (?) AND reconcile_id IS NOT NULL
+             UNION SELECT pr_id pid, reconcile_id rid FROM payment_request_line
+             WHERE pr_id IN (?) AND deleted = 0 AND line_status <> 'REJECTED' AND reconcile_id IS NOT NULL) ref
+       JOIN reconciliation r ON r.id = ref.rid AND r.deleted = 0
+       ORDER BY ref.pid, r.id`,
+    [ids, ids],
+  );
+  const owners = [...new Set(sourceRows.map((r) => Number(r.owner_id)).filter(Boolean))];
+  const users: { id: number; name: string }[] = owners.length
+    ? await ds.query(
+        "SELECT id, COALESCE(NULLIF(real_name,''),username) name FROM sys_user WHERE id IN (?)",
+        [owners],
+      )
+    : [];
+  const names = new Map(users.map((u) => [+u.id, u.name]));
+  const byRequest = new Map<number, InvoiceSource[]>();
+  for (const row of sourceRows) {
+    const k = +row.pid;
+    if (!byRequest.has(k)) byRequest.set(k, []);
+    row.owner_name = names.get(+row.owner_id) ?? null;
+    byRequest.get(k)!.push(row);
+  }
+  for (const request of requests) {
+    const rows = byRequest.get(+request.id) ?? [];
+    const groups = new Map<
+      string,
+      { invoice_no: string | null; files: string[]; sources: InvoiceSource[] }
+    >();
+    const users = new Map<number, string>();
+    const fileSet = new Set<string>();
+    for (const row of rows) {
+      if (row.owner_name) users.set(+row.owner_id, row.owner_name);
+      const no = row.invoice_no?.trim() || null;
+      const key = row.invoice_group
+        ? 'group:' + row.invoice_group
+        : no
+          ? 'number:' + no
+          : 'source:' + row.rid;
+      if (!groups.has(key)) groups.set(key, { invoice_no: no, files: [], sources: [] });
+      const g = groups.get(key)!;
+      g.sources.push(row);
+      for (const url of (row.invoice_url ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)) {
+        fileSet.add(url);
+        if (!g.files.includes(url)) g.files.push(url);
+      }
+    }
+    request.supplier_invoices = [...groups.values()];
+    request.supplier_file_count = fileSet.size;
+    request.supplier_invoice_status = fileSet.size
+      ? '有原件'
+      : rows.some((r) => r.invoice_no?.trim())
+        ? '仅登记票号'
+        : !rows.length && request.type === 'NO_CONTRACT'
+          ? '不适用'
+          : '尚未登记';
+    request.related_business_names = [...users.values()];
+  }
+}

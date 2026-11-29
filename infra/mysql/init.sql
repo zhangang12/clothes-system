@@ -804,6 +804,22 @@ CREATE TABLE IF NOT EXISTS `prepayment` (
   KEY `idx_factory` (`factory_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款';
 
+-- 每次水单更正保留原版本。历史单附件迁入明细前金额未核实。
+CREATE TABLE IF NOT EXISTS `prepayment_slip_revision` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `prepayment_id` BIGINT NOT NULL,
+  `slip_key` VARCHAR(50) NOT NULL,
+  `revision` INT NOT NULL,
+  `slip_url` VARCHAR(500) NOT NULL,
+  `receipt_total` DECIMAL(15,4) DEFAULT NULL,
+  `allocated_amount` DECIMAL(15,4) DEFAULT NULL,
+  `remark` VARCHAR(255) DEFAULT NULL,
+  `changed_by` BIGINT DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_prepay_slip_revision` (`prepayment_id`,`slip_key`,`revision`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款水单及修订记录';
+
 -- 预付款涉及的合同（2026-10 二期，#135 daisy「申请预付款需要同时能搜不同订单号…几十款一起付」）。
 -- 一笔预付可以挂多张合同；只记「这笔钱涉及哪些合同」，不按合同分金额（老板 10-07 按方案推荐项）：
 -- 冲抵本来就按供应商余额走。prepayment.contract_id 保留为第一张，老页面与导出照旧可读。

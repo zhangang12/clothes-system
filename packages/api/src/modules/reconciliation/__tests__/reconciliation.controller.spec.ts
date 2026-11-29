@@ -6,6 +6,8 @@ import { ReconciliationController } from '../reconciliation.controller';
 import { UpdateReconciliationDraftDto } from '../dto/update-reconciliation-draft.dto';
 import { CreateReconciliationDto } from '../dto/create-reconciliation.dto';
 import { QueryReconciliationDto } from '../dto/query-reconciliation.dto';
+import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
+import { UserRole } from '@i9/types';
 import { MenuGuard, MENU_ACCESS_KEY } from '../../../common/guards/menu.guard';
 
 // 与 main.ts 全局 ValidationPipe 同一口径
@@ -31,6 +33,15 @@ describe('ReconciliationController 审查回归', () => {
   it('B068 建单 DTO 税率同样封顶 100', async () => {
     const errs = await check(CreateReconciliationDto, { type: 'CONTRACT', factory_id: 1, tax_rate: 1000 });
     expect(errs.map((e) => e.property)).toContain('tax_rate');
+  });
+
+  it('#187 待办必须同时有主管角色和对账菜单，依据登录账号查询', async () => {
+    const service = { approvalInbox: jest.fn().mockResolvedValue([]) };
+    const c = new ReconciliationController(service as any);
+    expect(Reflect.getMetadata(ROLES_KEY, c.approvalInbox)).toEqual([UserRole.SUPERVISOR]);
+    expect(Reflect.getMetadata(MENU_ACCESS_KEY, c.approvalInbox)).toEqual(['reconciliations']);
+    await c.approvalInbox({ user: { id: 35 } });
+    expect(service.approvalInbox).toHaveBeenCalledWith(35);
   });
 
   // B079：只读接口按「对账管理」菜单授权

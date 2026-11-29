@@ -99,6 +99,21 @@ describe('QuoteEditView 下拉截断回显(L24)', () => {
     mockRoute.meta = {};
   });
 
+  it.each([false, true])('报价耗用与单价在编辑页前移，查看页保留原位置：只读 %s', async (readonly) => {
+    mockRoute.meta = { readonly };
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, items: [{ item_name: '棉布', quote_usage: 2, rmb_price: 3 }] } });
+    const w = mountView();
+    await vi.waitFor(() => {
+      const cols = w.findAllComponents({ name: 'ElTableColumn' }).map(c => c.props('label'));
+      const at = cols.indexOf('部位');
+      expect(at).toBeGreaterThan(-1);
+      if (readonly) {
+        expect(cols[at + 1]).toBe('门幅');
+        expect(cols.indexOf('报价耗用')).toBeGreaterThan(cols.indexOf('单位'));
+      } else expect(cols.slice(at + 1, at + 3)).toEqual(['报价耗用', '人民币单价']);
+    });
+    w.unmount();
+  });
   it('当前值不在前 100 条选项时按 id 补拉并入选项，不回显裸 ID', async () => {
     const wrapper = mountView();
     // 买家补拉是本修复独有：修复前没有任何代码按 buyer_id 拉详情
