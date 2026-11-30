@@ -186,6 +186,7 @@
     <!-- 详情弹窗 -->
     <el-dialog v-model="detailVisible" title="对账单详情" width="800px">
       <template v-if="detailData">
+        <CompanyAssignmentHistory kind="reconciliation" :doc-id="detailData.id" />
         <DocLinks :links="detailLinks" style="margin-bottom:12px" />
         <el-descriptions :column="3" border size="small">
           <el-descriptions-item label="对账单编号">{{ detailData.reconcile_no }}</el-descriptions-item>
@@ -570,6 +571,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';

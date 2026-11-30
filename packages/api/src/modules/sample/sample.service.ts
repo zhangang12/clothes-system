@@ -1,3 +1,4 @@
+import { companyWhere } from '../../common/company-scope';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
 } from '@nestjs/common';
@@ -142,6 +143,7 @@ export class SampleService {
     const sum = this.summarizeRounds(rounds0);
     const saved = await this.dataSource.transaction(async (manager) => {
       const created = await manager.save(SampleGarment, manager.create(SampleGarment, {
+        ...companyWhere(),
         sample_no, categories: dto.categories, customer_id: middlemanId, middleman_name: middleman.name,
         style_no: dto.styleNo, sample_size: dto.sampleSize, sample_qty: dto.sampleQty,
         buyer_id: dto.buyerId, buyer_name: buyerName, buyer_no: buyerNo,
@@ -176,6 +178,7 @@ export class SampleService {
     const makeDateCond = dateRange(make_start, make_end);
     const shipDateCond = dateRange(ship_start, ship_end);
     const base: FindOptionsWhere<SampleGarment> = {
+      ...companyWhere(),
       deleted: 0,
       ...(status !== undefined && { status }),
       ...(customer_id !== undefined && { customer_id }),
@@ -224,7 +227,7 @@ export class SampleService {
   }
 
   async findOne(id: number, user?: { id: number; role?: string }) {
-    const entity = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const entity = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!entity) throw new NotFoundException(`样衣 #${id} 不存在`);
     const materials = await this.materialRepo.find({ where: { sample_id: id }, order: { sort_order: 'ASC' } });
     let shipRounds = await this.shipRoundRepo.find({ where: { sample_id: id }, order: { sort_order: 'ASC' } });
@@ -248,7 +251,7 @@ export class SampleService {
   }
 
   async update(id: number, dto: UpdateSampleDto, operatorId?: number): Promise<SampleGarment> {
-    const entity = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const entity = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!entity) throw new NotFoundException(`样衣 #${id} 不存在`);
     // 允许状态与前端 SampleEditView 共用 @i9/types.SAMPLE_EDITABLE_STATUSES（页面在其它状态直接只读）
     if (!SAMPLE_EDITABLE_STATUSES.includes(entity.status)) {
@@ -330,7 +333,7 @@ export class SampleService {
   // 行级「生成材料订单」(样衣稿🟠按钮,B方案落地):为该材料行生成一张【无合同费用对账单】(打样材料),
   // 金额=数量×参考价格,供应商带入,直接进对账→付款链(打样采购小额零星,不走合同/门户全套)
   async purchaseMaterial(sampleId: number, materialId: number, userId: number) {
-    const sample = await this.repo.findOne({ where: { id: sampleId, deleted: 0 } });
+    const sample = await this.repo.findOne({ where: { ...companyWhere(), id: sampleId, deleted: 0 } });
     if (!sample) throw new NotFoundException(`样衣 #${sampleId} 不存在`);
     const material = await this.materialRepo.findOne({ where: { id: materialId, sample_id: sampleId } });
     if (!material) throw new NotFoundException(`材料行 #${materialId} 不属于该样衣`);
@@ -363,6 +366,7 @@ export class SampleService {
     const rowTag = `[行#${materialId}]`;
     const dup = await this.dataSource.getRepository(Reconciliation).findOne({
       where: {
+        ...companyWhere(),
         type: ReconcileType.NO_CONTRACT,
         sub_type: 'EXPENSE',
         style_no: sample.style_no ?? IsNull(),
@@ -381,6 +385,7 @@ export class SampleService {
     const reconcile_no = await this.numbering.nextWithSegment(NUM_PREFIX.RECONCILIATION, sample.style_no || sample.sample_no || 'YY');
     const rec = await this.dataSource.transaction(async (manager) => {
       const saved = await manager.save(Reconciliation, manager.create(Reconciliation, {
+        ...companyWhere(),
         reconcile_no,
         type: ReconcileType.NO_CONTRACT,
         sub_type: 'EXPENSE',
@@ -408,7 +413,7 @@ export class SampleService {
 
   // 废弃(P2#25/qc B4):不删改废弃——下游(报价/订单)引用留快照;已成单不可废弃;废弃后不可编辑(状态守卫天然拦截)
   async abandon(id: number, operatorId: number): Promise<SampleGarment> {
-    const entity = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const entity = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!entity) throw new NotFoundException(`样衣 #${id} 不存在`);
     if (entity.status === SampleStatus.ORDERED) throw new BadRequestException('已成单样衣不可废弃');
     if (entity.status === SampleStatus.ABANDONED) throw new BadRequestException('该样衣已是废弃状态');
@@ -420,7 +425,7 @@ export class SampleService {
 
   // 推送版师：填材料寄出单号 / 指派制版师 → 打样中（设计稿页面事件）
   async pushPatternmaker(id: number, dto: PushPatternmakerDto, operatorId: number): Promise<SampleGarment> {
-    const entity = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const entity = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!entity) throw new NotFoundException(`样衣 #${id} 不存在`);
     if (![SampleStatus.PENDING, SampleStatus.SAMPLING].includes(entity.status)) {
       throw new BadRequestException('当前状态不允许推送版师(仅待派单/打样中)');
@@ -441,7 +446,7 @@ export class SampleService {
 
   // 版师视图保存：实际耗用/拉链长度 + 寄回单号 + 件数 + 工时单价（工时金额自动）
   async patternmakerSave(id: number, dto: PatternmakerSaveDto, operatorId: number): Promise<SampleGarment> {
-    const entity = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const entity = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!entity) throw new NotFoundException(`样衣 #${id} 不存在`);
     // 指派归属校验(L2):版师仅能写自己名下的样衣(实耗/工价直接驱动对账金额);管理员等角色按既有惯例放行
     // controller 仅传 operatorId,角色经 sys_user 回查(同 purchaseMaterial 跨模块取 Factory 的 dataSource 惯例)
@@ -527,7 +532,7 @@ export class SampleService {
   async markShipped(id: number, dto: ShipSampleDto, operatorId?: number): Promise<SampleGarment> {
     // 事务内锁行再判状态(B065，同 payment.service markPaid 范式)：原来先查后 save 无锁，两人同时点后写的盖掉先写的
     const saved = await this.dataSource.transaction(async (manager: EntityManager) => {
-      const entity = await manager.findOne(SampleGarment, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      const entity = await manager.findOne(SampleGarment, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!entity) throw new NotFoundException(`样衣 #${id} 不存在`);
       if (![SampleStatus.SAMPLING, SampleStatus.SHIPPED].includes(entity.status)) {
         throw new BadRequestException('当前状态不允许标记寄出');
@@ -552,7 +557,7 @@ export class SampleService {
    * 不能一键抹掉；那种情况仍然走人工。寄出日期一并清掉，否则退回后还挂着个假日期。
    */
   async undoShipped(id: number, operatorId?: number): Promise<SampleGarment> {
-    const entity = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const entity = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!entity) throw new NotFoundException(`样衣 #${id} 不存在`);
     if (entity.status !== SampleStatus.SHIPPED) {
       throw new BadRequestException(
@@ -568,7 +573,7 @@ export class SampleService {
   }
 
   async complete(id: number, operatorId?: number): Promise<SampleGarment> {
-    const entity = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const entity = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!entity) throw new NotFoundException(`样衣 #${id} 不存在`);
     if (![SampleStatus.RECONCILED, SampleStatus.DONE].includes(entity.status)) {
       throw new BadRequestException('当前状态不允许标记完成(需先对账)');
@@ -581,17 +586,18 @@ export class SampleService {
 
   // 被客户报价转销售合同后自动置已成单（B1，供报价/合同模块调用）
   async markOrdered(id: number): Promise<void> {
-    await this.repo.update({ id, deleted: 0 }, { status: SampleStatus.ORDERED });
+    await this.repo.update({ ...companyWhere(), id, deleted: 0 }, { status: SampleStatus.ORDERED });
   }
 
   // 复制：基本信息+材料明细复制；寄样跟踪/状态/制单日期不复制；新单待派单（设计稿加强复制）
   async copy(id: number, createdBy: number): Promise<SampleGarment> {
-    const src = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const src = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!src) throw new NotFoundException(`样衣 #${id} 不存在`);
     const srcMaterials = await this.materialRepo.find({ where: { sample_id: id }, order: { sort_order: 'ASC' } });
     const sample_no = await this.numbering.next(NUM_PREFIX.SAMPLE);
     const newSample = await this.dataSource.transaction(async (manager) => {
       const saved = await manager.save(SampleGarment, manager.create(SampleGarment, {
+        ...companyWhere(),
         sample_no, categories: src.categories, customer_id: src.customer_id, middleman_name: src.middleman_name,
         style_no: src.style_no, sample_size: src.sample_size, sample_qty: src.sample_qty,
         buyer_id: src.buyer_id, buyer_name: src.buyer_name, buyer_no: src.buyer_no,
@@ -647,7 +653,7 @@ export class SampleService {
 
   // ★ v1.3 删除规则（A6）：仅待派单可删；被客户报价单引用则阻止删除
   async remove(id: number): Promise<void> {
-    const entity = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const entity = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!entity) throw new NotFoundException(`样衣 #${id} 不存在`);
     if (entity.status !== SampleStatus.PENDING) {
       throw new BadRequestException('仅「待派单」状态的样衣可删除');

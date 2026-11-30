@@ -1,10 +1,15 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn } from 'typeorm';
+import { Index, Entity, PrimaryGeneratedColumn, Column, CreateDateColumn } from 'typeorm';
 
 // #76 第四期 D：清关单据存档——箱单 / 发票 / 装柜计划三份文件 + 生成时的抬头参数快照，能回看
 @Entity('customs_doc')
+@Index('idx_company_id', ['company_id'])
 export class CustomsDoc {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: number;
+
+  @Column({ type: 'bigint', nullable: true })
+  company_id?: number | null;
+
 
   @Column({ length: 100 })
   title: string;

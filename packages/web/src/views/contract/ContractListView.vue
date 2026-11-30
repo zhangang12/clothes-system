@@ -68,6 +68,7 @@
     <!-- 详情 -->
     <el-drawer v-model="detailVisible" :title="`合同详情 ${detail?.contract_no || ''}`" size="640px">
       <template v-if="detail">
+        <CompanyAssignmentHistory kind="contract" :doc-id="detail.id" />
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="合同建单人">{{ detail.created_by_name || '—' }}</el-descriptions-item>
           <el-descriptions-item label="类型">{{ typeLabel(detail.type) }}</el-descriptions-item>
@@ -233,6 +234,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
@@ -411,17 +413,14 @@ async function doApproveShipment(row: any, approve: boolean) {
     } catch (e: any) { errToast(e?.response?.data?.msg ?? '操作失败'); }
   });
 }
-let cachedCompany: any = null;
 async function printRow(row: any) {
   try {
     if (!factories.value.length) await loadRefs();
     const res: any = await contractApi.get(row.id);
     const detail = res.data ?? res;
     const factory = factories.value.find((f: any) => f.id === detail.factory_id);
-    if (cachedCompany === null) {
-      try { cachedCompany = (await companyApi.getDefault() as any)?.data ?? null; } catch { cachedCompany = undefined; }
-    }
-    printContract(detail, factory, cachedCompany || undefined);
+    const { data: company } = await companyApi.currentPrint();
+    printContract(detail, factory, company);
   } catch (e: any) { errToast(e?.message ?? e?.response?.data?.msg ?? '打印失败'); }
 }
 // 导出 Excel(取详情含材料明细/发货批次;.xls)

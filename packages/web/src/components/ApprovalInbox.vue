@@ -22,6 +22,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import { companyStorageSuffix } from '@/utils/companyScope';
 import { ElMessage } from 'element-plus';
 import { APPROVAL_CHANGED, OPEN_APPROVAL_DETAIL, reconciliationApi, type ApprovalItem } from '../api/reconciliation';
 
@@ -35,7 +36,7 @@ let loading = false;
 let requested = false;
 let timer: number;
 let previous: Set<string> | null = null;
-const storageKey = () => `i9:approval-inbox:${props.userId}`;
+const storageKey = () => `i9:approval-inbox:${props.userId}${companyStorageSuffix()}`;
 
 function selectItem(item: ApprovalItem) {
   open.value = false;

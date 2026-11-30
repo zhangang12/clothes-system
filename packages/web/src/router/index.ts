@@ -19,6 +19,7 @@ const routes: RouteRecordRaw[] = [
       // meta.title 是页签栏与面包屑的唯一标题来源（原先布局里另有一份 titleMap，已收口到这里）
       // meta.menu 是账号级菜单权限的拦截依据（与侧栏 canMenu 同一口径，手输 URL 也拦）
       { path: 'dashboard', name: 'Dashboard', component: () => import('../views/DashboardView.vue'), meta: { title: '工作台' } },
+      { path: 'history-classification', name: 'PendingCompanyDocs', component: () => import('../views/company/PendingCompanyDocs.vue'), meta: { title: '历史单据待归类' } },
       { path: 'factories', name: 'Factories', component: () => import('../views/factory/FactoryListView.vue'), meta: { title: '工厂管理', menu: 'factories' } },
       { path: 'factories/new', name: 'FactoryCreate', component: () => import('../views/factory/FactoryEditView.vue'), meta: { title: '新建工厂', menu: 'factories' } },
       { path: 'factories/:id/edit', name: 'FactoryEdit', component: () => import('../views/factory/FactoryEditView.vue'), meta: { title: '编辑工厂', menu: 'factories' } },

@@ -1,3 +1,4 @@
+import { companyWhere, currentCompanyId, companySql } from '../../common/company-scope';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
 } from '@nestjs/common';
@@ -127,6 +128,9 @@ export class OrderService {
   }
 
   async create(dto: CreateOrderDto, createdBy: number): Promise<OrderMain> {
+    if (currentCompanyId() && dto.quote_id && !await this.quoteRepo.countBy({ id: dto.quote_id, deleted: 0, ...companyWhere() })) {
+      throw new BadRequestException('请选择当前公司的报价单');
+    }
     const order_no = await this.numbering.next(NUM_PREFIX.ORDER);
     const today = todayLocal(); // B061：toISOString 是 UTC 日期，北京时间 0–8 点建单会写成昨天（单号却是今天）
     // 中间商默认佣金率带出(P3#36/ORD B8):未显式给佣金时取客户档案默认值
@@ -139,6 +143,7 @@ export class OrderService {
 
     return this.dataSource.transaction(async (manager) => {
       const order = await manager.save(OrderMain, manager.create(OrderMain, {
+        ...companyWhere(),
         order_no, customer_id: dto.customer_id, customer_po: dto.customer_po, quote_id: dto.quote_id,
         style_name: dto.style_name, style_no: dto.style_no, buyer_id: dto.buyer_id,
         delivery_date: dto.delivery_date as any, qty_total: dto.qty_total, currency: dto.currency ?? 'USD',
@@ -178,6 +183,7 @@ export class OrderService {
   async findAll(query: QueryOrderDto, user?: { id: number; role?: string }) {
     const { page = 1, size = 20, keyword, status, customer_id, quote_id } = query;
     const base: FindOptionsWhere<OrderMain> = {
+      ...companyWhere(),
       deleted: 0,
       ...(status !== undefined && { status }),
       ...(customer_id !== undefined && { customer_id }),
@@ -197,10 +203,10 @@ export class OrderService {
     if (deletableDrafts.length) {
       const ids = deletableDrafts.map(o => o.id);
       const refs: Array<{ order_id: number; contract_no: string }> = await this.dataSource.query(
-        `SELECT order_id, contract_no FROM contract WHERE deleted = 0 AND order_id IN (?)
+        `SELECT order_id, contract_no FROM contract WHERE deleted = 0${companySql()} AND order_id IN (?)
          UNION SELECT om.order_id, c.contract_no FROM order_material om
            JOIN contract_material cm ON cm.order_material_id = om.id JOIN contract c ON c.id = cm.contract_id
-          WHERE c.deleted = 0 AND om.order_id IN (?)`, [ids, ids]);
+          WHERE c.deleted = 0${companySql('c')} AND om.order_id IN (?)`, [ids, ids]);
       const blocked = new Map<number, string[]>();
       for (const ref of refs) {
         const id = Number(ref.order_id);
@@ -217,7 +223,7 @@ export class OrderService {
   // 报价被哪些订单引用(P2#20/#23):报价详情显示关联订单号/状态,草稿引用=「占用中」软标记
   async listByQuote(quoteId: number): Promise<Array<{ id: number; order_no: string; status: string }>> {
     const orders = await this.orderRepo.find({
-      where: { quote_id: quoteId, deleted: 0 },
+      where: { ...companyWhere(), quote_id: quoteId, deleted: 0 },
       select: ['id', 'order_no', 'status'],
       order: { id: 'DESC' },
     });
@@ -225,7 +231,7 @@ export class OrderService {
   }
 
   async findOne(id: number, user?: { id: number; role?: string }) {
-    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     await this.maskConfidentialNames([order], user);
     const [matrix, materials, shipments] = await Promise.all([
@@ -238,13 +244,13 @@ export class OrderService {
     let usage_estimated = false;
     let quote_no: string | null = null; // 上游单据号（关联单据 chip 显示单据号而非裸 ID）；报价已删→null
     if (order.quote_id) {
-      const quote = await this.quoteRepo.findOne({ where: { id: order.quote_id, deleted: 0 } }); // B122：已删报价不再被带出
+      const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id: order.quote_id, deleted: 0 } }); // B122：已删报价不再被带出
       quote_no = quote?.quote_no ?? null;
       if (quote?.content_updated_at) {
         const baseline = order.quote_synced_at ?? order.created_at;
         source_quote_changed = baseline != null && new Date(quote.content_updated_at) > new Date(baseline);
       }
-      if (quote?.sample_id) {
+      if (quote?.sample_id && (!currentCompanyId() || await this.dataSource.getRepository('sample_garment').countBy({ id: quote.sample_id, ...companyWhere() }))) {
         const mats = await this.sampleMaterialRepo.find({ where: { sample_id: quote.sample_id } });
         usage_estimated = mats.length > 0 && mats.some((m) => m.actual_usage == null);
       }
@@ -264,8 +270,8 @@ export class OrderService {
                 c.order_id AS order_id, o.order_no AS order_no
            FROM contract_material cm
            JOIN contract c ON c.id = cm.contract_id
-           LEFT JOIN order_main o ON o.id = c.order_id
-          WHERE cm.order_material_id IN (?) AND c.deleted = 0
+           LEFT JOIN order_main o ON o.id = c.order_id${companySql('o')}
+          WHERE cm.order_material_id IN (?) AND c.deleted = 0${companySql('c')}
           GROUP BY cm.order_material_id, c.id, c.contract_no, c.order_id, o.order_no`,
         [materials.map((m) => m.id)],
       )
@@ -291,7 +297,7 @@ export class OrderService {
   }
 
   async update(id: number, dto: UpdateOrderDto): Promise<OrderMain> {
-    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     if (order.status !== OrderStatus.DRAFT) {
       throw new BadRequestException('只有草稿状态的订单可以编辑');
@@ -395,7 +401,7 @@ export class OrderService {
   async updateOpenMaterials(id: number, materials: CreateOrderMaterialDto[]): Promise<{ saved: number }> {
     return this.dataSource.transaction(async (manager) => {
       // 锁订单行：与「生成合同」并发时，别一边按旧行生成合同、一边把这些行改掉或删掉
-      const order = await manager.findOne(OrderMain, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
       if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
         throw new BadRequestException('只有已生成合同或生产中的订单在这里改材料；草稿订单请直接编辑保存');
@@ -467,7 +473,7 @@ export class OrderService {
    * 不动其它抬头、不清审批、不刷 content_updated_at（刷了合同侧会误报「源订单已变更」）；改值留痕到 change_log
    */
   async updateCustomerPo(id: number, customerPo: string, operatorId?: number): Promise<{ customer_po: string }> {
-    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
       throw new BadRequestException('只有已生成合同或生产中的订单在这里单独改客户PO；草稿订单请直接编辑保存');
@@ -476,7 +482,7 @@ export class OrderService {
     if (!next) throw new BadRequestException('客户PO号不能为空');
     const old = order.customer_po ?? null;
     if (old === next) return { customer_po: next };
-    await this.orderRepo.update({ id: order.id }, { customer_po: next });
+    await this.orderRepo.update({ ...companyWhere(), id: order.id }, { customer_po: next });
     await this.changeLog.record('ORDER', Number(order.id), [{ field: 'customer_po', old, new: next }], operatorId);
     return { customer_po: next };
   }
@@ -490,7 +496,7 @@ export class OrderService {
    */
   async updatePoAllocation(id: number, matrixData: any, operatorId?: number): Promise<{ matrix_data: any }> {
     return this.dataSource.transaction(async (manager) => {
-      const order = await manager.findOne(OrderMain, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
       if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
         throw new BadRequestException('只有已生成合同或生产中的订单在这里调整 PO 分配；草稿订单请直接编辑保存');
@@ -551,10 +557,10 @@ export class OrderService {
 
   // 从报价一键导入：带出基础字段 + 复制报价明细到材料明细（单件耗用=报价耗用），快照
   async importFromQuote(id: number, quoteId: number): Promise<OrderMain> {
-    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     if (order.status !== OrderStatus.DRAFT) throw new BadRequestException('只有草稿状态可从报价导入');
-    const quote = await this.quoteRepo.findOne({ where: { id: quoteId, deleted: 0 } });
+    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id: quoteId, deleted: 0 } });
     if (!quote) throw new BadRequestException(`报价单 #${quoteId} 不存在`);
     // A7:仅「已报价」及之后状态的报价可建单;草稿报价禁止
     if (![QuoteStatus.QUOTED, QuoteStatus.ADJUSTING, QuoteStatus.ORDERED].includes(quote.status)) {
@@ -660,6 +666,7 @@ export class OrderService {
         const qty = +r.qty_total || 0;
         const price = r.unit_price != null && r.unit_price !== '' ? +r.unit_price : null;
         await this.orderRepo.save(this.orderRepo.create({
+          ...companyWhere(),
           order_no,
           external_no: r.external_no ? String(r.external_no).slice(0, 50) : null,
           customer_id: +cust.id,
@@ -688,7 +695,7 @@ export class OrderService {
 
   // 订单复制(P3#34/qc I5):同客户复购/同款改单——复制主表+用料+尺码矩阵为新草稿
   async copy(id: number, createdBy: number): Promise<OrderMain> {
-    const src = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const src = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!src) throw new NotFoundException(`订单 #${id} 不存在`);
     const order_no = await this.numbering.next(NUM_PREFIX.ORDER);
     return this.dataSource.transaction(async (manager) => {
@@ -696,6 +703,7 @@ export class OrderService {
       // 报价详情靠它列出关联订单，清掉属于口径变化，未拍板不动）
       const { id: _id, created_at, updated_at, external_no: _ext, make_date: _md, ...rest } = src as any;
       const copy = manager.create(OrderMain, {
+        ...companyWhere(),
         ...rest,
         order_no,
         make_date: todayLocal(),
@@ -722,7 +730,7 @@ export class OrderService {
   }
 
   async advanceStatus(id: number): Promise<OrderMain> {
-    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     // D1:仅「下单」(草稿→已下单)为手动动作;已生成合同/生产中/已完成均由下游事件自动回写,不可手改
     if (order.status !== OrderStatus.DRAFT) {
@@ -743,39 +751,39 @@ export class OrderService {
       if (usdRequired > 0 && order.currency === 'USD') reasons.push('美金订单须审批');
       if (reasons.length) {
         if (order.approval_status !== ApprovalStatus.PENDING) {
-          const updated = await this.orderRepo.update({ id, deleted: 0, status: OrderStatus.DRAFT, approval_status: ApprovalStatus.NONE },
+          const updated = await this.orderRepo.update({ ...companyWhere(), id, deleted: 0, status: OrderStatus.DRAFT, approval_status: ApprovalStatus.NONE },
             { approval_status: ApprovalStatus.PENDING });
           if (!updated.affected) throw new BadRequestException('订单草稿已删除或审批状态已变更，请刷新后重试');
         }
         throw new BadRequestException(`${reasons.join('；')}，需主管审批后方可下单`);
       }
     }
-    const updated = await this.orderRepo.update({ id, deleted: 0, status: OrderStatus.DRAFT, approval_status: order.approval_status }, { status: next });
+    const updated = await this.orderRepo.update({ ...companyWhere(), id, deleted: 0, status: OrderStatus.DRAFT, approval_status: order.approval_status }, { status: next });
     if (!updated.affected) throw new BadRequestException('订单草稿已删除或状态已变更，请刷新后重试');
     order.status = next;
     // 下单（→已下单）时反写关联报价「已成单」（设计稿 订单 D2/A8）
     if (next === OrderStatus.CONFIRMED && order.quote_id) {
-      await this.quoteRepo.update({ id: order.quote_id }, { status: QuoteStatus.ORDERED });
+      await this.quoteRepo.update({ ...companyWhere(), id: order.quote_id }, { status: QuoteStatus.ORDERED });
     }
     return order;
   }
 
   // 主管审批（超阈值订单）：待审批 → 已审批，放行下单
   async approveOrder(id: number, approverId: number): Promise<OrderMain> {
-    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     if (order.approval_status !== ApprovalStatus.PENDING) {
       throw new BadRequestException('该订单无待审批项（未超阈值或已审批）');
     }
     const approval = { approval_status: ApprovalStatus.APPROVED, approved_by: approverId, approved_at: new Date() };
-    const updated = await this.orderRepo.update({ id, deleted: 0, status: OrderStatus.DRAFT, approval_status: ApprovalStatus.PENDING }, approval);
+    const updated = await this.orderRepo.update({ ...companyWhere(), id, deleted: 0, status: OrderStatus.DRAFT, approval_status: ApprovalStatus.PENDING }, approval);
     if (!updated.affected) throw new BadRequestException('订单草稿已删除或审批状态已变更，请刷新后重试');
     return Object.assign(order, approval);
   }
 
   // 已下单撤回（用户反馈：已下单订单需要能改）——已下单→草稿，可再编辑；已生成合同起不可撤回
   async revertToDraft(id: number): Promise<OrderMain> {
-    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     if (order.status === OrderStatus.DRAFT) throw new BadRequestException('订单本就是草稿，可直接编辑');
     if (order.status === OrderStatus.CONTRACTED) {
@@ -797,17 +805,17 @@ export class OrderService {
     // 没有别的非草稿订单还挂在这张报价上时放回「已报价」（只改 ORDERED，客户调整中等状态不动，与 remove 同口径）
     if (order.quote_id) {
       const others = await this.orderRepo.count({
-        where: { quote_id: order.quote_id, deleted: 0, id: Not(id), status: Not(OrderStatus.DRAFT) },
+        where: { ...companyWhere(), quote_id: order.quote_id, deleted: 0, id: Not(id), status: Not(OrderStatus.DRAFT) },
       });
       if (!others) {
-        await this.quoteRepo.update({ id: order.quote_id, status: QuoteStatus.ORDERED }, { status: QuoteStatus.QUOTED });
+        await this.quoteRepo.update({ ...companyWhere(), id: order.quote_id, status: QuoteStatus.ORDERED }, { status: QuoteStatus.QUOTED });
       }
     }
     return saved;
   }
 
   async addShipment(id: number, dto: AddShipmentDto, createdBy: number): Promise<OrderShipment> {
-    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     // 发货可在「已生成合同/生产中」进行；已完成为终态不可再发货（设计稿 订单 D1）
     if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
@@ -827,7 +835,7 @@ export class OrderService {
 
   // 尺码数量搭配矩阵独立更新(M9):终态守卫 + 回填 qty_total + 重算材料,保证矩阵/主表/材料三线一致
   async updateMatrix(id: number, matrix_data: Record<string, unknown>): Promise<OrderSizeMatrix> {
-    const order = await this.orderRepo.findOne({ where: { id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     // 状态守卫：只认草稿（2026-11-03 收紧，原来只拦已完成）。
     // 这个接口会按新矩阵改大货总数和金额、清审批，还会把本订单全部材料行重算写库——已下单的单
@@ -905,22 +913,22 @@ export class OrderService {
   // 防止携带旧 deleted/status 的实体在后一次保存中恢复已删除的单据。
   private async lockLiveDraft(manager: EntityManager, id: number): Promise<void> {
     const draft = await manager.findOne(OrderMain, {
-      where: { id, deleted: 0, status: OrderStatus.DRAFT }, select: ['id'], lock: { mode: 'pessimistic_write' },
+      where: { ...companyWhere(), id, deleted: 0, status: OrderStatus.DRAFT }, select: ['id'], lock: { mode: 'pessimistic_write' },
     });
     if (!draft) throw new BadRequestException('订单草稿已删除或状态已变更，请刷新后重试');
   }
 
   async remove(id: number, user: { id: number; role: string }): Promise<void> {
-    const source = await this.orderRepo.findOneBy({ id, deleted: 0 });
+    const source = await this.orderRepo.findOneBy({ ...companyWhere(), id, deleted: 0 });
     if (!source) throw new NotFoundException(`订单 #${id} 不存在`);
     await this.dataSource.transaction('READ COMMITTED', async (manager) => {
       // 直接删单与撤回报价统一先锁报价，再锁订单。关联报价有变时须重新检查。
-      if (source.quote_id) await manager.findOne(Quotation, { where: { id: source.quote_id }, lock: { mode: 'pessimistic_write' } });
+      if (source.quote_id) await manager.findOne(Quotation, { where: { ...companyWhere(), id: source.quote_id }, lock: { mode: 'pessimistic_write' } });
       await this.removeDraft(manager, id, user, source.quote_id);
       if (source.quote_id) {
-        const others = await manager.count(OrderMain, { where: { quote_id: source.quote_id, deleted: 0 } });
+        const others = await manager.count(OrderMain, { where: { ...companyWhere(), quote_id: source.quote_id, deleted: 0 } });
         if (!others) {
-          await manager.update(Quotation, { id: source.quote_id, status: QuoteStatus.ORDERED }, { status: QuoteStatus.QUOTED });
+          await manager.update(Quotation, { ...companyWhere(), id: source.quote_id, status: QuoteStatus.ORDERED }, { status: QuoteStatus.QUOTED });
         }
       }
     });
@@ -928,7 +936,7 @@ export class OrderService {
 
   /** 入口共用同一草稿校验。上层事务负责锁定报价及处理报价状态。 */
   async removeDraft(manager: EntityManager, id: number, user: { id: number; role?: string }, quoteId: number | null): Promise<void> {
-    const order = await manager.findOne(OrderMain, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+    const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     if (Number(order.quote_id ?? 0) !== Number(quoteId ?? 0)) {
       throw new BadRequestException('订单关联报价已变更，请刷新后重试');

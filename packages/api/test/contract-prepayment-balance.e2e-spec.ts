@@ -1,3 +1,4 @@
+import { withCompany } from '../src/common/company-scope';
 import { DataSource, QueryRunner } from 'typeorm';
 import { readContractPrepaymentBalances } from '../src/modules/payment/contract-prepayment-balance';
 
@@ -43,6 +44,38 @@ describe('#189 合同未付金额（MySQL 回滚事务）', () => {
   });
   afterEach(async () => { await tx.rollbackTransaction(); await tx.release(); });
   afterAll(() => db.isInitialized && db.destroy());
+
+  it('#188 同厂分公司：已付的待归类货款只冻结相关合同余额，归类后才计入所属公司', async () => {
+    const companyA = await insert('company_profile', { name: ref() });
+    const companyB = await insert('company_profile', { name: ref() });
+    const a = await contract(6000, { company_id: companyA });
+    const otherA = await contract(100, { company_id: companyA });
+    const b = await contract(3200, { company_id: companyB });
+    const pending = await contract(200);
+    await advance(b, 200, { company_id: companyB });
+    const rid = await rec(a, 4000, { company_id: companyA });
+    const pr = await payment(3000, { paid_total: 3000, approval_status: 'PAID' });
+    await line(pr, rid, 3000);
+    await withCompany(companyA, async () => {
+      await expect(read(b)).rejects.toThrow();
+      await expect(read(pending)).rejects.toThrow();
+      const account = await read(a, otherA);
+      expect(account.contracts.map(r => r.remaining)).toEqual([null, 100]);
+      expect(account.contracts[0].cash_paid_amount).toBe(0);
+      expect(account.group_remaining).toBeNull();
+    });
+    await withCompany(companyB, async () => {
+      expect((await read(b)).group_remaining).toBe(3000);
+      await expect(read(a)).rejects.toThrow();
+    });
+    await tx.query('UPDATE payment_request SET company_id=? WHERE id=?', [companyA, pr]);
+    // 单头有付款凭证，但关联对账仍待核对时，同样不能把已经转出的 3,000 元再次作为可预付余额。
+    await tx.query('UPDATE reconciliation SET company_id=NULL WHERE id=?', [rid]);
+    expect((await withCompany(companyA, () => read(a))).group_remaining).toBeNull();
+    await tx.query('UPDATE reconciliation SET company_id=? WHERE id=?', [companyA, rid]);
+    expect((await withCompany(companyA, () => read(a))).contracts[0])
+      .toMatchObject({ cash_paid_amount: 3000, prepaid_amount: 0, remaining: 3000 });
+  });
 
   it('1 万元合同预付 3 千，另转 2 千后余 5 千；仅审批、预付冲抵和未关联货款均不重复扣除', async () => {
     const c = await contract(10000);

@@ -37,6 +37,7 @@ function rangeText(range: { start_date?: string | null; end_date?: string | null
 }
 
 export interface FactoryStatement {
+  company_name?: string;
   factory: { id: number; name: string; short_name?: string | null };
   range: { start_date: string | null; end_date: string | null };
   summary: Record<string, number>;
@@ -54,6 +55,7 @@ export async function exportFactoryStatementExcel(st: FactoryStatement, exported
       kind: 'kv',
       title: '账单信息',
       pairs: [
+        ['我方主体', st.company_name],
         ['工厂全称', st.factory.name],
         ['工厂简称', st.factory.short_name || ''],
         ['账单区间', rangeText(st.range)],

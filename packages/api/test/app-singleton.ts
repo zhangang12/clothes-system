@@ -90,3 +90,11 @@ export async function getTestApp() {
   }
   return appPromise;
 }
+
+// A rollback-only database spec never starts Nest. Teardown must not start the app or synchronize its database.
+export async function closeTestApp(): Promise<void> {
+  if (!appPromise) return;
+  const { app } = await appPromise;
+  await app.close();
+  appPromise = null;
+}

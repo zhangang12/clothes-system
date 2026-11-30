@@ -1,3 +1,4 @@
+import { companySql, currentCompanyId } from '../../common/company-scope';
 import { BadRequestException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 
@@ -48,7 +49,7 @@ export async function readContractPrepaymentBalances(db: EntityManager, factoryI
   }
   const ids = distinct(contractIds);
   const contracts: {id: number; contract_no: string; currency: string; total_amount: RawAmount}[] = await db.query(
-    'SELECT id,contract_no,currency,total_amount FROM contract WHERE factory_id=? AND deleted=0 AND id IN (?)',
+    'SELECT id,contract_no,currency,total_amount FROM contract WHERE factory_id=? AND deleted=0 AND id IN (?)' + companySql(),
     [factoryId, ids],
   );
   if (contracts.length !== ids.length) throw new BadRequestException('所选合同不存在、已删除或不属于该工厂');
@@ -78,7 +79,7 @@ export async function readContractPrepaymentBalances(db: EntityManager, factoryI
 
   const prepays: {id: number; contract_id: number; amount: RawAmount; link_id: number; allocated_amount: RawAmount}[] = await db.query(
     `SELECT p.id,p.contract_id,p.amount,l.contract_id link_id,l.allocated_amount FROM prepayment p
-       LEFT JOIN prepayment_contract l ON l.prepayment_id=p.id WHERE p.factory_id=?
+       LEFT JOIN prepayment_contract l ON l.prepayment_id=p.id WHERE p.factory_id=?${companySql('p')}
        AND (p.contract_id IN (?) OR EXISTS (SELECT 1 FROM prepayment_contract x
          WHERE x.prepayment_id=p.id AND x.contract_id IN (?)))`, [factoryId, ids, ids]);
   for (const rows of byId(prepays).values()) {
@@ -98,7 +99,7 @@ export async function readContractPrepaymentBalances(db: EntityManager, factoryI
        FROM (SELECT p.id,p.pr_no,p.contract_id,p.reconcile_id,p.amount,p.prepay_offset,
          COALESCE((SELECT SUM(t.amount) FROM payment_record t WHERE t.pr_id=p.id),NULLIF(p.paid_total,0),
            CASE WHEN p.approval_status='PAID' THEN COALESCE(p.actual_pay,p.amount-p.prepay_offset) ELSE 0 END) cash
-         FROM payment_request p WHERE p.factory_id=? AND p.deleted=0 AND p.type='CONTRACT') h
+         FROM payment_request p WHERE p.factory_id=?${companySql('p')} AND p.deleted=0 AND p.type='CONTRACT') h
        LEFT JOIN payment_request_line l ON l.pr_id=h.id AND l.deleted=0 AND l.line_status<>'REJECTED'
          AND (l.added_after_approval=0 OR l.line_status='APPROVED') WHERE h.cash>0`, [factoryId]);
   const recIds = distinct(requests.flatMap(p => [+p.line_rec, +p.reconcile_id]));
@@ -150,6 +151,43 @@ export async function readContractPrepaymentBalances(db: EntityManager, factoryI
     }
   }
 
+  // A paid legacy document can reference an owned contract while its own company is still disputed.
+  // Never expose its amount in a company's ledger or present the missing amount as available to pay again.
+  if (currentCompanyId()) {
+    const disputed: { id: number }[] = await db.query(
+      `WITH selected AS (SELECT id, company_id FROM contract WHERE id IN (?)),
+        rec_links AS (
+          SELECT r.id AS rid, c.id AS cid FROM selected c JOIN reconciliation r ON r.contract_id = c.id
+          UNION
+          SELECT l.reconcile_id, c.id FROM selected c JOIN reconciliation_shipment l ON l.contract_id = c.id
+          UNION
+          SELECT l.reconcile_id, c.id FROM selected c JOIN contract_shipment b ON b.contract_id = c.id
+            JOIN reconciliation_shipment l ON l.shipment_id = b.id
+        ), payment_links AS (
+          SELECT p.id AS pid, c.id AS cid, 0 AS disputed_rec FROM selected c JOIN payment_request p ON p.contract_id = c.id
+          UNION
+          SELECT p.id, r.cid, NOT (h.company_id <=> c.company_id)
+            FROM rec_links r JOIN selected c ON c.id=r.cid JOIN reconciliation h ON h.id=r.rid
+            JOIN payment_request p ON p.reconcile_id = r.rid
+          UNION
+          SELECT l.pr_id, r.cid, NOT (h.company_id <=> c.company_id)
+            FROM rec_links r JOIN selected c ON c.id=r.cid JOIN reconciliation h ON h.id=r.rid
+            JOIN payment_request_line l ON l.reconcile_id = r.rid
+            WHERE l.deleted=0 AND l.line_status <> 'REJECTED'
+        )
+        SELECT c.id FROM selected c JOIN prepayment p ON p.contract_id = c.id
+          WHERE NOT (p.company_id <=> c.company_id)
+        UNION SELECT c.id FROM selected c JOIN prepayment_contract l ON l.contract_id=c.id
+          JOIN prepayment p ON p.id=l.prepayment_id WHERE NOT (p.company_id <=> c.company_id)
+        UNION SELECT c.id FROM selected c JOIN payment_links l ON l.cid=c.id
+          JOIN payment_request p ON p.id=l.pid WHERE p.deleted=0 AND (l.disputed_rec OR NOT (p.company_id <=> c.company_id))
+          AND (p.approval_status='PAID' OR p.paid_total>0 OR EXISTS (SELECT 1 FROM payment_record t WHERE t.pr_id=p.id))`,
+      [ids],
+    );
+    for (const row of disputed) reasons.set(+row.id, '关联的历史款项所属公司待核实');
+    if (disputed.length) groupKnown = false;
+  }
+
   const byContract = new Map(contracts.map(c => [+c.id, c]));
   const remaining = new Map<number, bigint>();
   const result = ids.map(id => {
@@ -190,9 +228,9 @@ async function reconciliationSources(db: EntityManager, factoryId: number, ids: 
        CASE WHEN c.type='SUPPLEMENT' THEN c.parent_id END parent_id
        FROM reconciliation r LEFT JOIN reconciliation_shipment l ON l.reconcile_id=r.id
        LEFT JOIN contract_shipment s ON s.id=l.shipment_id
-       LEFT JOIN contract c ON c.id=COALESCE(s.contract_id,l.contract_id) AND c.factory_id=?
-       LEFT JOIN contract h ON h.id=r.contract_id AND h.factory_id=?
-       WHERE (r.factory_id=? OR r.factory_id IS NULL) AND r.id IN (?)`, [factoryId, factoryId, factoryId, ids]);
+       LEFT JOIN contract c ON c.id=COALESCE(s.contract_id,l.contract_id) AND c.factory_id=?${companySql('c')}
+       LEFT JOIN contract h ON h.id=r.contract_id AND h.factory_id=?${companySql('h')}
+       WHERE (r.factory_id=? OR r.factory_id IS NULL) AND r.id IN (?)${companySql('r')}`, [factoryId, factoryId, factoryId, ids]);
   for (const batch of byId(rows).values()) {
     const r = batch[0];
     const goods = r.type === 'CONTRACT';

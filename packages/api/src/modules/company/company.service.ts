@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Not, DataSource, EntityManager } from 'typeorm';
+import { kinds } from './company-document';
 import { CompanyProfile } from './company-profile.entity';
 import { CreateCompanyProfileDto } from './dto/create-company-profile.dto';
 
@@ -58,9 +59,16 @@ export class CompanyService {
   }
 
   async remove(id: number): Promise<void> {
-    const entity = await this.findOne(id);
-    entity.deleted = 1;
-    await this.repo.save(entity);
+    await this.dataSource.transaction(async manager => {
+      const entity = await manager.findOne(CompanyProfile, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      if (!entity) throw new NotFoundException(`本司主体 #${id} 不存在`);
+      // 已作废的单据和曾记载该主体的冲突签章也要保留可追溯的公司档案。
+      const refs = kinds.map(kind => `SELECT 1 FROM ${kind} WHERE company_id = ?`).concat(
+        "SELECT 1 FROM change_log WHERE field = 'company_review_pending' AND old_value = ?");
+      const used = await manager.query('SELECT 1 WHERE ' + refs.map(sql => `EXISTS (${sql})`).join(' OR '), refs.map(() => id));
+      if (used.length) throw new ConflictException('该公司已被业务单据引用，须保留主体档案');
+      await manager.update(CompanyProfile, { id }, { deleted: 1 });
+    });
   }
 
   async setDefault(id: number): Promise<CompanyProfile> {

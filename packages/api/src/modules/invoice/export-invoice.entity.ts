@@ -1,10 +1,15 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Index, Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 
 // 出口发票（收入侧留痕，结算Q12 推荐项）：订单→出口发票→收汇逐笔留痕，结算按订单份额拉取
 @Entity('export_invoice')
+@Index('idx_company_id', ['company_id'])
 export class ExportInvoice {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: number;
+
+  @Column({ type: 'bigint', nullable: true })
+  company_id?: number | null;
+
 
   @Column({ length: 50, unique: true })
   invoice_no: string;

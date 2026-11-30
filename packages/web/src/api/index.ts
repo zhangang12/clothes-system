@@ -2,6 +2,7 @@ import axios, { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { ElMessage } from 'element-plus';
 import { UPLOAD_413_MSG } from '@i9/types';
 import { progressStart, progressDone } from '../utils/progress';
+import { COMPANY_HEADER, currentCompany } from '../utils/companyScope';
 import { useTabsStore } from '../stores/tabs';
 
 // 错误提示去重:全局拦截器与各视图 catch 可能对同一错误各弹一次,800ms 内相同文案只显示一次
@@ -45,7 +46,12 @@ http.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     progressStart(); // 顶部进度条：请求在途计数 +1
     const token = localStorage.getItem('token');
-    if (token) config.headers.Authorization = `Bearer ${token}`;
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+      if (currentCompany.value && !config.url?.startsWith('/company-scope/')) {
+        config.headers.set(COMPANY_HEADER, String(currentCompany.value.id));
+      }
+    }
     return config;
   },
   (err) => {

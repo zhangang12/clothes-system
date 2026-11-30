@@ -33,11 +33,13 @@
         <div v-for="c in invoiceCandidates" :key="c.contract_id" class="merge-row">
           <van-checkbox
             :model-value="invoiceSelected.includes(c.contract_id)"
-            :disabled="!c.selectable"
+            :disabled="!c.selectable || differentInvoiceCompany(c)"
             shape="square" icon-size="16px"
-            @click="c.selectable && toggleInvoice(c.contract_id)"
+            @click="c.selectable && !differentInvoiceCompany(c) && toggleInvoice(c.contract_id)"
           >
             <span class="merge-label">{{ c.contract_no }}<span v-if="c.style_nos" class="merge-sub"> {{ c.style_nos }}</span></span>
+            <span class="merge-sub">{{ c.company_name }}</span>
+            <span v-if="differentInvoiceCompany(c)" class="merge-sub">（须按公司分别开票）</span>
             <span v-if="!c.selectable" class="merge-sub">（{{ c.reason }}）</span>
           </van-checkbox>
           <span v-if="c.amount != null" class="merge-amt">¥{{ Number(c.amount).toFixed(2) }}</span>
@@ -205,6 +207,10 @@ async function openMergeInvoice() {
   invoiceFiles.value = [];
   invoiceForm.value = { invoice_no: '', invoice_amount: '', invoice_url: '', remark: '' };
   showInvoiceDialog.value = true;
+}
+function differentInvoiceCompany(contract: InvoiceableContract) {
+  const first = invoiceCandidates.value.find(c => c.contract_id === invoiceSelected.value[0]);
+  return !!first && first.company_id !== contract.company_id;
 }
 function toggleInvoice(id: number) {
   const i = invoiceSelected.value.indexOf(id);

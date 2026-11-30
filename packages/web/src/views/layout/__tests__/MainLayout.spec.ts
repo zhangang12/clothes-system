@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { mount, flushPromises } from '@vue/test-utils';
 import { defineComponent, h, nextTick, onMounted, onUnmounted } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { createRouter, createMemoryHistory, useRoute } from 'vue-router';
 import MainLayout from '../MainLayout.vue';
+vi.mock('@/api/companyScope', () => ({ companyScopeApi: { options: async () => ({ data: [{ id: 1, name: '达泰' }] }) } }));
 
 // ── H2 回归：同一路由换 :id 必须重建组件 ─────────────────────────────────────
 // MainLayout 的 <component :is="Component" :key="$route.fullPath" /> 是根因修复：
@@ -50,7 +51,7 @@ describe('MainLayout 路由视图', () => {
         stubs: { TabsBar: true, FeedbackWidget: true, ChangePasswordDialog: true },
       },
     });
-    await nextTick();
+    await flushPromises();
 
     expect(wrapper.text()).toContain('edit-5');
     expect(mountedCount).toBe(1);

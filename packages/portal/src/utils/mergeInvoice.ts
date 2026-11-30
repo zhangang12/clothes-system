@@ -4,6 +4,8 @@
  */
 export interface InvoiceableContract {
   contract_id: number;
+  company_id?: number;
+  company_name?: string;
   contract_no: string;
   style_nos?: string | null;
   reconcile_no?: string | null;

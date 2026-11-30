@@ -43,7 +43,15 @@
           </el-tooltip>
           <div class="crumb"><span class="crumb-home">工作台</span><span v-if="pageTitle" class="crumb-sep">/</span>{{ pageTitle }}</div>
         </div>
-        <ApprovalInbox v-if="auth.role === UserRole.SUPERVISOR && auth.userId && canMenu('reconciliations')"
+        <label v-if="!inPending" class="company-picker">
+          <span>当前主体</span>
+          <select aria-label="切换当前主体" :value="currentCompany?.id || ''" :disabled="!optionsLoaded || !companyOptions.length" @change="switchCompany">
+            <option v-if="!currentCompany" value="">{{ scopeLoading ? '加载中…' : '未选择公司' }}</option>
+            <option v-for="company in companyOptions" :key="company.id" :value="company.id">{{ company.name }}</option>
+          </select>
+        </label>
+        <span v-else class="shared-label">两家公司共用</span>
+        <ApprovalInbox v-if="currentCompany && !inPending && auth.role === UserRole.SUPERVISOR && auth.userId && canMenu('reconciliations')"
           :key="auth.userId" :user-id="auth.userId" />
         <el-dropdown>
           <span class="user-chip">
@@ -60,8 +68,16 @@
         </el-dropdown>
       </el-header>
       <TabsBar />
-      <el-main class="main">
-        <router-view v-slot="{ Component }">
+      <el-main class="main" @input.capture="markEdited" @change.capture="markEdited">
+        <div v-if="!ready && route.name !== 'CompanyProfiles'" class="scope-status" role="status">
+          <span v-if="scopeLoading">正在加载本司主体…</span>
+          <template v-else>
+            <p>{{ optionsLoaded ? '尚未设置本司主体。请先在基础资料中维护公司。' : '本司主体加载失败。' }}</p>
+            <el-button @click="loadCompanies">重新加载</el-button>
+            <el-button v-if="optionsLoaded && canMenu('company-profiles')" type="primary" @click="router.push('/company-profiles')">本司主体</el-button>
+          </template>
+        </div>
+        <router-view v-else v-slot="{ Component }">
           <!-- 【别再包 <transition mode="out-in">】(2026-08-12 白屏)
                原来这里是 `<transition name="page" mode="out-in">`：旧页先淡出 180ms、再淡入新页。
                问题是**在这 180ms 内再点一次菜单**，Vue 会把待入场的那个组件丢掉——
@@ -82,7 +98,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue';
+import { ElMessageBox } from 'element-plus';
+import { companyScopeApi } from '@/api/companyScope';
+import { currentCompany, companyOptions, COMPANY_OPTIONS_CHANGED, initializeCompany, rememberCompany } from '@/utils/companyScope';
+import { hasUnsavedForm, discardUnsavedForms } from '@/utils/formDraft';
 import { useRouter, useRoute } from 'vue-router';
 import { useAuthStore } from '../../stores/auth';
 import { useTabsStore } from '../../stores/tabs';
@@ -96,6 +116,58 @@ const auth = useAuthStore();
 const router = useRouter();
 const route = useRoute();
 const pwdDialog = ref(false);
+const scopeLoading = ref(true);
+const optionsLoaded = ref(false);
+const ready = computed(() => optionsLoaded.value && !!currentCompany.value);
+const inPending = computed(() => route.name === 'PendingCompanyDocs');
+let active = true;
+async function loadCompanies() {
+  scopeLoading.value = true;
+  const token = auth.token;
+  try {
+    const {data} = await companyScopeApi.options();
+    if (!active || token !== auth.token) return;
+    initializeCompany(data, auth.userId);
+    optionsLoaded.value = true;
+  } catch {
+    if (active) optionsLoaded.value = false;
+  } finally {
+    if (active) scopeLoading.value = false;
+  }
+}
+onMounted(() => {
+  void loadCompanies();
+  window.addEventListener(COMPANY_OPTIONS_CHANGED, loadCompanies);
+});
+onBeforeUnmount(() => {
+  active = false;
+  window.removeEventListener(COMPANY_OPTIONS_CHANGED, loadCompanies);
+});
+const otherEdits = ref(false);
+watch(() => route.fullPath, () => { otherEdits.value = false; });
+function markEdited() {
+  if (['FactoryCreate', 'FactoryEdit', 'CustomerCreate', 'CustomerEdit', 'AiCustomsDocs'].includes(String(route.name))) {
+    otherEdits.value = true;
+  }
+}
+async function switchCompany(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const next = companyOptions.value.find(company => company.id === Number(select.value));
+  select.value = String(currentCompany.value?.id ?? '');
+  if (!next || !auth.userId || next.id === currentCompany.value?.id) return;
+  if (hasUnsavedForm() || otherEdits.value) {
+    try {
+      await ElMessageBox.confirm('当前单据有未保存的修改。可返回保存，或放弃修改后切换主体。', '切换至' + next.name,
+        {type: 'warning', confirmButtonText: '放弃修改并切换', cancelButtonText: '返回保存'});
+    } catch { return; }
+    discardUnsavedForms();
+  }
+  rememberCompany(auth.userId, next.id);
+  useTabsStore().reset();
+  // 旧页面未完成的请求仍属于旧主体。重新进入模块列表时才启用新主体，并移除旧单号与筛选参数。
+  const modulePath = '/' + route.path.split('/')[1];
+  window.location.replace(router.resolve(modulePath).href);
+}
 // 侧栏可见性统一走账号级菜单权限（未配置按角色默认，ADMIN 恒全量）——auth store 单一口径
 const canMenu = auth.canMenu;
 
@@ -153,6 +225,10 @@ function logout() {
   height: 60px; background: #fff; border-bottom: 1px solid var(--gray-1);
   display: flex; align-items: center; justify-content: space-between; padding: 0 20px;
 }
+.company-picker, .shared-label { display: inline-flex; align-items: center; gap: 8px; margin: 0 12px; font-size: 13px; color: var(--gray-7); white-space: nowrap; }
+.company-picker select { color: var(--indigo); border: 1px solid var(--gray-1); border-radius: var(--r); padding: 5px; max-width: min(260px, 37vw); background: #fff; font: inherit; }
+.scope-status { padding: 30px; text-align: center; color: var(--gray-7); }
+@media (max-width: 720px) { .company-picker span { display: none; } .company-picker { margin: 0 4px; } }
 .top-left { margin-right: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
 .side-toggle {
   display: flex; align-items: center; justify-content: center;

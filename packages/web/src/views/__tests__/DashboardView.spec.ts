@@ -33,11 +33,12 @@ function mountView(role: UserRole, menuKeys?: string[] | null) {
 describe('DashboardView 按菜单权限出卡片（后端只读接口已挂 @MenuAccess，无权限会 403）', () => {
   beforeEach(() => { for (const f of Object.values(api)) f.mockClear(); });
 
-  it('管理员看到全部卡片，请求也打全（9 张统计 + 4 条待办）', async () => {
+  it('管理员看到全部卡片，请求也打全（9 张统计 + 4 条公司待办 + 共用入口）', async () => {
     const w = mountView(UserRole.ADMIN);
     await flushPromises();
     expect(w.findAll('.stat-card')).toHaveLength(9);
-    expect(w.findAll('.todo-card')).toHaveLength(4);
+    expect(w.findAll('.todo-card')).toHaveLength(5);
+    expect(w.get('.history-card').text()).toBe('历史单据待归类两家公司共用');
     expect(api.payment).toHaveBeenCalledTimes(2); // 付款单卡片 + 待审批付款待办
   });
 

@@ -6,6 +6,7 @@
           money(data.allocated)
         }}　待补 ¥{{ money(data.pending) }}
       </p>
+      <CompanyAssignmentHistory v-if="target" kind="prepayment" :doc-id="target.id" />
       <el-table :data="data.items" size="small" border empty-text="尚未登记水单">
         <el-table-column label="水单原件" width="90">
           <template #default="{ row }">
@@ -98,6 +99,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import FileUpload from '@/components/FileUpload.vue';

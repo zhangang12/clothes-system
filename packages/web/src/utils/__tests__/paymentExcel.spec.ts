@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { payableOf, exportPrepaymentExcel } from '../paymentExcel';
+import { payableOf, exportPrepaymentExcel, printPaymentRequest } from '../paymentExcel';
 
 /**
  * B146：未付余额回退口径。后端建单时 actual_pay = amount − prepay_offset，
@@ -54,5 +54,22 @@ describe('预付款导出 · 发票（#170）', () => {
 
   it('没发票：发票一栏写「未上传」', () => {
     expect(html(base)).toMatch(/>发票<\/t[dh]>\s*<td[^>]*>未上传</);
+  });
+});
+
+describe('付款申请的打印抬头', () => {
+  it('打印申请使用已保存单据的公司全称及实际余额', () => {
+    let html = '';
+    const popup = { document: { open() {}, write(text: string) { html = text; }, close() {} }, focus() {}, print: vi.fn() };
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+    try {
+      printPaymentRequest({ company_name: '江苏乙公司', pr_no: 'PR-02', amount: 4800, prepay_offset: 1000, paid_total: 700 });
+      expect(html).toContain('江苏乙公司　付款申请 · PR-02');
+      expect(html).toContain('我方抬头（付款主体）');
+      expect(html).toContain('3100.00');
+      expect(popup.print).toHaveBeenCalled();
+      expect(() => printPaymentRequest({pr_no: '历史单'})).toThrow('缺少付款主体');
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally { open.mockRestore(); }
   });
 });

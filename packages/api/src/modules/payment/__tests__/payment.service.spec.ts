@@ -12,6 +12,9 @@ import { PrepaymentContract } from '../prepayment-contract.entity';
 import { NumberingService, REDIS_CLIENT } from '../../../common/services/numbering.service';
 import { PaymentApprovalStatus, ReconcileType, UserRole } from '@i9/types';
 
+// TypeORM 支持 transaction(work) 和 transaction(isolation, work)。
+const runTransactionWith = (manager: any) => (isolationOrWork: any, work?: any) => (work ?? isolationOrWork)(manager);
+
 const makePR = (overrides = {}) => ({
   id: 1,
   pr_no: 'PR2024010100001',
@@ -76,7 +79,7 @@ const mockLineRepo = {
 };
 const mockDataSource = {
   query: jest.fn().mockResolvedValue([]),
-  transaction: jest.fn().mockImplementation((cb) => cb(mockManager)),
+  transaction: jest.fn().mockImplementation(runTransactionWith(mockManager)),
 };
 
 /** 付清联动先读对账单核状态与应付（11-04 分次付款）：默认已确认、应付 = 这张申请的金额，即一次付清 */
@@ -96,7 +99,7 @@ describe('PaymentService', () => {
     mockManager.count.mockResolvedValue(1);
     mockManager.query.mockImplementation(async (sql, args) => sql.includes('SELECT id FROM factory WHERE id = ? FOR UPDATE') ? [{ id: args[0] }] : []);
     mockLineRepo.find.mockResolvedValue([]);
-    mockDataSource.transaction.mockImplementation((isolationOrWork, work) => (work ?? isolationOrWork)(mockManager));
+    mockDataSource.transaction.mockImplementation(runTransactionWith(mockManager));
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentService,
@@ -432,7 +435,7 @@ describe('PaymentService', () => {
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(v)),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
-    mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
 
     const result = await service.approvePaymentRequest(1, 1);
     expect(result.approval_status).toBe(PaymentApprovalStatus.APPROVED);
@@ -448,7 +451,7 @@ describe('PaymentService', () => {
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(v)),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
-    mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
 
     await service.approvePaymentRequest(1, 1);
     // Should save prepayment with balance = 500-300 = 200
@@ -471,7 +474,7 @@ describe('PaymentService', () => {
     it('全额冲抵：直接已付，已付 0、记付款人，预付余额照扣，关联对账单一起转已付', async () => {
       const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 1645.41, prepay_offset: 1645.41, actual_pay: 0, reconcile_id: 77 });
       const m = mgr(pr, [makePrepayment({ balance: 2000, used_amount: 0 })]);
-      mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
+      mockDataSource.transaction.mockImplementationOnce(runTransactionWith(m));
       const out = await service.approvePaymentRequest(1, 9);
       expect(out.approval_status).toBe(PaymentApprovalStatus.PAID);
       expect(out).toMatchObject({ approved_by: 9, paid_by: 9, paid_total: 0 });
@@ -485,14 +488,14 @@ describe('PaymentService', () => {
       const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 500, prepay_offset: 500, actual_pay: 0, reconcile_id: 78 });
       const m = mgr(pr, [makePrepayment({ balance: 500, used_amount: 0 })]);
       m.update.mockResolvedValue({ affected: 0 });
-      mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
+      mockDataSource.transaction.mockImplementationOnce(runTransactionWith(m));
       await expect(service.approvePaymentRequest(1, 9)).rejects.toThrow(BadRequestException);
     });
 
     it('老数据 actual_pay 为空：按 申请金额 − 冲抵 判断', async () => {
       const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 300, prepay_offset: 300, actual_pay: null, reconcile_id: undefined });
       const m = mgr(pr, [makePrepayment({ balance: 300, used_amount: 0 })]);
-      mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
+      mockDataSource.transaction.mockImplementationOnce(runTransactionWith(m));
       expect((await service.approvePaymentRequest(1, 9)).approval_status).toBe(PaymentApprovalStatus.PAID);
       expect(m.update).not.toHaveBeenCalledWith(Reconciliation, expect.anything(), expect.anything()); // 无对账单（非合同）不碰对账单
     });
@@ -500,7 +503,7 @@ describe('PaymentService', () => {
     it('部分冲抵（还有钱要付）：照旧只到已批准，不碰对账单、不记付款人', async () => {
       const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 8450, prepay_offset: 10, actual_pay: 8440, reconcile_id: 79 });
       const m = mgr(pr, [makePrepayment({ balance: 10, used_amount: 0 })]);
-      mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(m));
+      mockDataSource.transaction.mockImplementationOnce(runTransactionWith(m));
       const out: any = await service.approvePaymentRequest(1, 9);
       expect(out.approval_status).toBe(PaymentApprovalStatus.APPROVED);
       expect(out.paid_by).toBeUndefined();
@@ -528,7 +531,7 @@ describe('PaymentService', () => {
   it('UT-PAY-10 markPaid transitions APPROVED→PAID', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
 
     const result = await service.markPaid(1, 'http://example.com/slip.jpg', 99);
     expect(result.approval_status).toBe(PaymentApprovalStatus.PAID);
@@ -538,7 +541,7 @@ describe('PaymentService', () => {
   it('UT-PAY-11 markPaid throws BadRequest if status is not APPROVED', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     await expect(service.markPaid(1, 'url', 99)).rejects.toThrow(BadRequestException);
   });
 
@@ -546,7 +549,7 @@ describe('PaymentService', () => {
   it('UT-PAY-13 markPaid advances linked reconciliation to PAID', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, reconcile_id: 77 });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
 
     await service.markPaid(1, 'http://example.com/slip.jpg', 99);
     expect(manager.update).toHaveBeenCalledWith(
@@ -560,7 +563,7 @@ describe('PaymentService', () => {
   it('UT-PAY-14 markPaid does not touch reconciliation when reconcile_id is absent', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, reconcile_id: undefined });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
 
     await service.markPaid(1, 'http://example.com/slip.jpg', 99);
     expect(manager.update).not.toHaveBeenCalled();
@@ -712,7 +715,7 @@ describe('PaymentService', () => {
   it('UT-PAY-REC-01 partial payment accumulates paid_total, stays APPROVED', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, actual_pay: 5000, paid_total: 0 });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     const res: any = await service.addPaymentRecord(1, { slip_url: '/uploads/slip.jpg', pay_date: '2026-07-09', amount: 2000, pay_method: 'BANK' }, 3);
     expect(res.paid_total).toBe(2000);
     expect(res.balance).toBe(3000);
@@ -723,7 +726,7 @@ describe('PaymentService', () => {
   it('UT-PAY-REC-02 final payment flips to PAID and marks reconciliation PAID', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, actual_pay: 5000, paid_total: 3000, reconcile_id: 7 });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     const res: any = await service.addPaymentRecord(1, { pay_date: '2026-07-09', amount: 2000, slip_url: '/u/slip.png' }, 3);
     expect(res.request.approval_status).toBe(PaymentApprovalStatus.PAID);
     expect(res.balance).toBe(0);
@@ -777,7 +780,7 @@ describe('PaymentService', () => {
   it('UT-PAY-REC-03 over-payment across records is rejected', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, actual_pay: 5000, paid_total: 4500 });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     await expect(service.addPaymentRecord(1, { slip_url: '/uploads/slip.jpg', pay_date: '2026-07-09', amount: 1000 }, 3))
       .rejects.toThrow(/超过应付总额/);
   });
@@ -785,11 +788,11 @@ describe('PaymentService', () => {
   // UT-PAY-REC-04: 未审批/已付清不可登记付款
   it('UT-PAY-REC-04 rejects when not APPROVED or already PAID', async () => {
     const manager1 = makeRecordManager(makePR({ approval_status: PaymentApprovalStatus.PENDING }));
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager1));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager1));
     await expect(service.addPaymentRecord(1, { slip_url: '/uploads/slip.jpg', pay_date: '2026-07-09', amount: 100 }, 3))
       .rejects.toThrow(/只有已审批/);
     const manager2 = makeRecordManager(makePR({ approval_status: PaymentApprovalStatus.PAID }));
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager2));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager2));
     await expect(service.addPaymentRecord(1, { slip_url: '/uploads/slip.jpg', pay_date: '2026-07-09', amount: 100 }, 3))
       .rejects.toThrow(/已付清/);
   });
@@ -838,7 +841,7 @@ describe('PaymentService', () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, actual_pay: 5000, paid_total: 3000, reconcile_id: 7 });
     const manager = makeRecordManager(pr);
     manager.update.mockResolvedValue({ affected: 0 });
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     await expect(service.addPaymentRecord(1, { pay_date: '2026-07-09', amount: 2000, slip_url: '/u/slip.png' }, 3))
       .rejects.toThrow(/非已确认状态/);
   });
@@ -848,7 +851,7 @@ describe('PaymentService', () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, reconcile_id: 7 });
     const manager = makeRecordManager(pr);
     manager.update.mockResolvedValue({ affected: 0 });
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     await expect(service.markPaid(1, 'http://example.com/slip.jpg', 99)).rejects.toThrow(/非已确认状态/);
   });
 
@@ -856,7 +859,7 @@ describe('PaymentService', () => {
   it('UT-L10-01 markPaid reads request with pessimistic_write lock inside transaction', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     await service.markPaid(1, 'http://example.com/slip.jpg', 99);
     expect(mockDataSource.transaction).toHaveBeenCalled();
     expect(manager.findOne).toHaveBeenCalledWith(PaymentRequest, expect.objectContaining({
@@ -868,7 +871,7 @@ describe('PaymentService', () => {
   it('B008 markPaid 同步生成一条付款记录：金额=应付−已付、日期=本地今天、水单同申请、备注说明来源', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, actual_pay: 5000, paid_total: 0 });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     await service.markPaid(1, 'http://example.com/slip.jpg', 99);
     const recSave = manager.save.mock.calls.find((c: any[]) => c[0] === PaymentRecord);
     expect(recSave).toBeDefined();
@@ -885,7 +888,7 @@ describe('PaymentService', () => {
   it('B008 已分批付过 3000 再一次性付清：流水只补差额 2000，不是全额', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, actual_pay: 5000, paid_total: 3000 });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     const res = await service.markPaid(1, '/u/slip.png', 99);
     const recSave = manager.save.mock.calls.find((c: any[]) => c[0] === PaymentRecord);
     expect(recSave[1].amount).toBe(2000);
@@ -895,7 +898,7 @@ describe('PaymentService', () => {
   it('B008 差额为 0（分批已付满）时不补空流水', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, actual_pay: 5000, paid_total: 5000 });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     await service.markPaid(1, '/u/slip.png', 99);
     expect(manager.save.mock.calls.find((c: any[]) => c[0] === PaymentRecord)).toBeUndefined();
   });
@@ -904,7 +907,7 @@ describe('PaymentService', () => {
   it('B057 amount 以字符串进来也按数字累计，不做字符串拼接', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.APPROVED, actual_pay: 5000, paid_total: 1000 });
     const manager = makeRecordManager(pr);
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     const res: any = await service.addPaymentRecord(1, { slip_url: '/u/s.png', pay_date: '2026-09-20', amount: '2000' as any }, 3);
     expect(res.paid_total).toBe(3000);          // 而不是 '10002000'
     expect(res.request.paid_total).toBe(3000);
@@ -926,7 +929,7 @@ describe('PaymentService', () => {
     const ncRec = makeRec({ type: ReconcileType.NO_CONTRACT, style_no: 'ST001', total_amount: 5000 });
     const manager = makeRecordManager(pr);
     manager.findOne.mockImplementation((e: any) => Promise.resolve(e === Reconciliation ? ncRec : pr));
-    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
     await service.addPaymentRecord(1, { pay_date: '2026-07-09', amount: 2000, slip_url: '/u/slip.png' }, 3);
     const recalcCall = manager.query.mock.calls.find((c: any[]) => String(c[0]).includes('order_main'));
     expect(recalcCall).toBeDefined();
@@ -1333,7 +1336,7 @@ describe('付款申请列表补出申请人（#119）', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    mockDataSource.transaction.mockImplementation((cb: any) => cb(mockManager));
+    mockDataSource.transaction.mockImplementation(runTransactionWith(mockManager));
     const m: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentService,

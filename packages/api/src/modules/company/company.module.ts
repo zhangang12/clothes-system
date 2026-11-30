@@ -1,13 +1,16 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { CompanyScopeController, CompanyAssignmentController } from './company-scope.controller';
+import { CompanyQueueService } from './company-queue.service';
+import { CustomerModule } from '../customer/customer.module';
 import { CompanyController } from './company.controller';
 import { CompanyService } from './company.service';
 import { CompanyProfile } from './company-profile.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([CompanyProfile])],
-  controllers: [CompanyController],
-  providers: [CompanyService],
+  imports: [CustomerModule, TypeOrmModule.forFeature([CompanyProfile])],
+  controllers: [CompanyController, CompanyScopeController, CompanyAssignmentController],
+  providers: [CompanyService, CompanyQueueService],
   exports: [CompanyService],
 })
 export class CompanyModule {}

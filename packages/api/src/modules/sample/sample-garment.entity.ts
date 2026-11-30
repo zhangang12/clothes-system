@@ -1,10 +1,15 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Index, Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 import { SampleStatus } from '@i9/types';
 
 @Entity('sample_garment')
+@Index('idx_company_id', ['company_id'])
 export class SampleGarment {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: number;
+
+  @Column({ type: 'bigint', nullable: true })
+  company_id?: number | null;
+
 
   @Column({ length: 30, unique: true })
   sample_no: string;

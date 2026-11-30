@@ -1,3 +1,4 @@
+import { companyWhere, currentCompanyId } from '../../common/company-scope';
 import { UserRole } from '@i9/types';
 import {
   Injectable, NotFoundException, BadRequestException, Logger,
@@ -105,10 +106,17 @@ export class QuoteService {
     }
   }
 
+  private async checkSampleCompany(sampleId?: number): Promise<void> {
+    if (currentCompanyId() && sampleId && !await this.sampleRepo.existsBy({ id: sampleId, deleted: 0, ...companyWhere() })) {
+      throw new BadRequestException('请选择当前公司的样衣');
+    }
+  }
+
   async create(dto: CreateQuoteDto, createdBy: number, user?: { id: number; role?: string }): Promise<Quotation> {
     // 中间商可空（2026-08-04 反馈，同客户资料 #05）：直接客户没有中间商。
     // 但 quotation.customer_id 是 NOT NULL，单子总得挂客户 → 按 中间商 → 客户 → 最终买家 依次兜底
     // （与 2026-07-27 订单/样衣「中间商全链可空」同口径）。三者全无才拒绝。
+    await this.checkSampleCompany(dto.sampleId);
     const middlemanId = dto.middlemanId ?? dto.customerId ?? dto.buyerId;
     if (!middlemanId) throw new BadRequestException('中间商与最终买家至少填一个');
     const middleman = await this.customerRepo.findOne({ where: { id: middlemanId, deleted: 0 } });
@@ -133,6 +141,7 @@ export class QuoteService {
 
     return this.dataSource.transaction(async (manager) => {
       const quote = await manager.save(Quotation, manager.create(Quotation, {
+        ...companyWhere(),
         quote_no, inquiry_date: dto.inquiryDate ?? today(), sample_id: dto.sampleId,
         customer_id: middlemanId, middleman_name: middlemanName,
         buyer_id: dto.buyerId, buyer_name: buyerName, buyer_no: buyerNo,
@@ -182,6 +191,7 @@ export class QuoteService {
       : undefined;
     // 高级筛选条件必须进 base：keyword 时 where 是 OR 数组，每个分支都要 AND 上这些条件
     const base: FindOptionsWhere<Quotation> = {
+      ...companyWhere(),
       deleted: 0,
       ...secretCond,
       ...(status !== undefined && { status }),
@@ -212,7 +222,7 @@ export class QuoteService {
   }
 
   async findOne(id: number, user?: { id: number; role?: string }) {
-    const quote = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     // 机密守卫：报价关联客户不可见 → 与不存在同响应（防探测）
     if (quote) {
       const visibleIds = await this.customerService.visibleCustomerIds(user);
@@ -233,7 +243,7 @@ export class QuoteService {
     const occupied_by_draft = relatedOrders.some((o) => o.status === 'DRAFT');
     // 行级标记(P2#20):耗用偏离样衣实测「已偏离样衣」/样衣未实测「单耗为预估」
     let outItems: any[] = items;
-    if (quote.sample_id) {
+    if (quote.sample_id && (!currentCompanyId() || await this.sampleRepo.countBy({ id: quote.sample_id, ...companyWhere() }))) {
       const mats = await this.sampleMaterialRepo.find({
         where: { sample_id: quote.sample_id }, order: { sort_order: 'ASC', id: 'ASC' },
       });
@@ -280,9 +290,10 @@ export class QuoteService {
   }
 
   async update(id: number, dto: UpdateQuoteDto, user?: { id: number; role?: string }): Promise<Quotation> {
-    const quote = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
     await this.assertVisible(quote, user);
+    await this.checkSampleCompany(dto.sampleId);
     // 允许状态与前端 QuoteEditView 共用 @i9/types.QUOTE_EDITABLE_STATUSES（页面在其它状态直接只读）
     if (!QUOTE_EDITABLE_STATUSES.includes(quote.status)) {
       throw new BadRequestException('只有草稿/客户调整状态的报价单可以编辑');
@@ -362,13 +373,13 @@ export class QuoteService {
 
   // 从样衣导入：材料明细 → 报价明细（部位/品名/门幅/颜色/供应商/耗用），独立快照
   async importFromSample(id: number, sampleId: number, user?: { id: number; role?: string }): Promise<Quotation> {
-    const quote = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
     await this.assertVisible(quote, user);
     if (![QuoteStatus.DRAFT, QuoteStatus.ADJUSTING].includes(quote.status)) {
       throw new BadRequestException('只有草稿/客户调整状态可从样衣导入');
     }
-    const sample = await this.sampleRepo.findOne({ where: { id: sampleId, deleted: 0 } });
+    const sample = await this.sampleRepo.findOne({ where: { ...companyWhere(), id: sampleId, deleted: 0 } });
     if (!sample) throw new BadRequestException(`样衣 #${sampleId} 不存在`);
     const materials = await this.sampleMaterialRepo.find({ where: { sample_id: sampleId }, order: { sort_order: 'ASC' } });
     const rate = +quote.exchange_rate;
@@ -405,8 +416,8 @@ export class QuoteService {
   // 传入 manager 时在调用方的事务里跑(B075)：样衣保存与报价同步同生共死，不再出现「样衣已改、报价改了一半、接口 500」
   async syncFromSample(sampleId: number, manager?: EntityManager): Promise<number> {
     const quotes = manager
-      ? await manager.find(Quotation, { where: { sample_id: sampleId, deleted: 0 } })
-      : await this.quoteRepo.find({ where: { sample_id: sampleId, deleted: 0 } });
+      ? await manager.find(Quotation, { where: { ...companyWhere(), sample_id: sampleId, deleted: 0 } })
+      : await this.quoteRepo.find({ where: { ...companyWhere(), sample_id: sampleId, deleted: 0 } });
     const targets = quotes.filter((q) => q.status !== QuoteStatus.ORDERED);
     if (!targets.length) return 0;
     const matOpts = { where: { sample_id: sampleId }, order: { sort_order: 'ASC' as const, id: 'ASC' as const } };
@@ -479,7 +490,7 @@ export class QuoteService {
 
   // 保存/发出报价：草稿 → 已报价
   async submitQuote(id: number, user?: { id: number; role?: string }): Promise<Quotation> {
-    const quote = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
     await this.assertVisible(quote, user);
     if (![QuoteStatus.DRAFT, QuoteStatus.ADJUSTING].includes(quote.status)) {
@@ -509,7 +520,7 @@ export class QuoteService {
 
   // 主管审批（超阈值报价）：待审批 → 已审批，放行报价
   async approveQuote(id: number, approverId: number, user?: { id: number; role?: string }): Promise<Quotation> {
-    const quote = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
     await this.assertVisible(quote, user); // 同为写操作，与 H6 其他端点同一防线
     if (quote.approval_status !== ApprovalStatus.PENDING) {
@@ -524,14 +535,14 @@ export class QuoteService {
   // 状态流转统一在事务内加行锁后再判断再写(B065，同 payment.service markPaid 范式)：
   // 原来「先查后 save」无锁，两人(或双击)同时操作同一张单都能过状态判断，后写的把先写的字段(含 approval_status)盖回去
   private async lockQuote(manager: EntityManager, id: number): Promise<Quotation> {
-    const quote = await manager.findOne(Quotation, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+    const quote = await manager.findOne(Quotation, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
     if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
     return quote;
   }
 
   // 客户调整：已报价 → 客户调整
   async adjust(id: number, user?: { id: number; role?: string }): Promise<Quotation> {
-    const pre = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    const pre = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!pre) throw new NotFoundException(`报价单 #${id} 不存在`);
     await this.assertVisible(pre, user); // 可见性走事务外(查的是客户授权表)，事务里只留锁行+改状态
     return this.dataSource.transaction(async (manager) => {
@@ -547,7 +558,7 @@ export class QuoteService {
   // 撤回调整（用户反馈）：已报价→客户调整；已成单→关联订单全为草稿时随报价一并软删后回客户调整；
   // 有已下单/已生成合同等非草稿订单则报出单号拦截（可先在订单管理中「撤回」回草稿后再来）。重新发出须重走阈值审批。
   async revert(id: number, user: { id: number; role?: string }): Promise<Quotation> {
-    const pre = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    const pre = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!pre) throw new NotFoundException(`报价单 #${id} 不存在`);
     await this.assertVisible(pre, user);
     return this.dataSource.transaction('READ COMMITTED', async (manager) => {
@@ -560,7 +571,7 @@ export class QuoteService {
       if (quote.status !== QuoteStatus.ORDERED) {
         throw new BadRequestException('只有已报价/已成单状态可撤回调整');
       }
-      const orders = await manager.find(OrderMain, { where: { quote_id: id, deleted: 0 }, order: { id: 'ASC' } });
+      const orders = await manager.find(OrderMain, { where: { ...companyWhere(), quote_id: id, deleted: 0 }, order: { id: 'ASC' } });
       const nonDraft = orders.filter((o) => o.status !== OrderStatus.DRAFT);
       if (nonDraft.length) {
         throw new BadRequestException(
@@ -576,7 +587,7 @@ export class QuoteService {
 
   // 转销售合同：已报价/客户调整 → 已成单；关联样衣自动置已成单（B1）；并自动生成订单草稿（含报价明细导入）
   async toContract(id: number, userId: number, user?: { id: number; role?: string }) {
-    const quote = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
     await this.assertVisible(quote, user);
     if (![QuoteStatus.QUOTED, QuoteStatus.ADJUSTING].includes(quote.status)) {
@@ -610,7 +621,7 @@ export class QuoteService {
         fresh.status = QuoteStatus.ORDERED;
         const s = await manager.save(Quotation, fresh);
         if (fresh.sample_id) {
-          await manager.update(SampleGarment, { id: fresh.sample_id, deleted: 0 }, { status: SampleStatus.ORDERED });
+          await manager.update(SampleGarment, { ...companyWhere(), id: fresh.sample_id, deleted: 0 }, { status: SampleStatus.ORDERED });
         }
         return s;
       });
@@ -644,6 +655,7 @@ export class QuoteService {
         if (!Number.isFinite(rate) || rate <= 0) throw new Error(`汇率「${rateRaw}」不是有效的正数`);
         const quote_no = await this.numbering.next(NUM_PREFIX.QUOTATION);
         await this.quoteRepo.save(this.quoteRepo.create({
+          ...companyWhere(),
           quote_no,
           customer_id: +cust.id,
           middleman_name: cust.name,
@@ -675,6 +687,7 @@ export class QuoteService {
     const rate = +src.exchange_rate;
     return this.dataSource.transaction(async (manager) => {
       const quote = await manager.save(Quotation, manager.create(Quotation, {
+        ...companyWhere(),
         quote_no, inquiry_date: today(), sample_id: src.sample_id, sample_no: src.sample_no,
         customer_id: src.customer_id, middleman_name: src.middleman_name, buyer_id: src.buyer_id,
         buyer_name: src.buyer_name, buyer_no: src.buyer_no, style_no: src.style_no,
@@ -704,7 +717,7 @@ export class QuoteService {
   }
 
   async remove(id: number, user?: { id: number; role?: string }): Promise<void> {
-    const quote = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
     await this.assertVisible(quote, user);
     if (quote.status !== QuoteStatus.DRAFT) {

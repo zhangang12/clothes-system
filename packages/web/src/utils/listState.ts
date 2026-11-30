@@ -7,6 +7,7 @@
 //   - 筛选条件、页码 → sessionStorage（跟页签同寿命：浏览器标签页关了就清，不会串到明天）
 //   - 列宽 → localStorage（个人偏好，长期有效；只存拖过的列）
 import { watch, isRef, ref, onMounted, nextTick, type Ref } from 'vue';
+import { companyStorageSuffix } from './companyScope';
 import { useRoute } from 'vue-router';
 
 type Persistable = Record<string, any> | Ref<any>;
@@ -47,7 +48,7 @@ export function clearListState(): void {
  * - 路由带了查询参数（从别的单据跳过来）时不还原：那是明确要看某个范围，以跳转为准
  */
 export function useListState(key: string, states: Record<string, Persistable>, opts: { omit?: string[] } = {}): void {
-  const storeKey = LIST_PREFIX + key;
+  const storeKey = LIST_PREFIX + key + companyStorageSuffix();
   const omit = new Set(opts.omit ?? []);
   let deepLinked = false;
   try { deepLinked = Object.keys(useRoute()?.query ?? {}).length > 0; } catch { /* 无路由上下文（单测）按未跳转处理 */ }

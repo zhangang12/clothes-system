@@ -1,3 +1,4 @@
+import { companyWhere } from '../../common/company-scope';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Like, In, LessThan, FindOptionsWhere, DataSource, EntityManager } from 'typeorm';
@@ -139,7 +140,7 @@ export class SettlementService {
    * 这里把同一份聚合结果提前给出来，界面照原样列出来即可，**不改变任何计算口径**。
    */
   async previewCosts(orderId: number) {
-    const order = await this.orderRepo.findOne({ where: { id: orderId, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: orderId, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${orderId} 不存在`);
     const vatRate = await this.config.getNumber('vat_rate', 13);
     const agg = await this.aggregateGoods(order, vatRate);
@@ -162,15 +163,15 @@ export class SettlementService {
   private async aggregateGoods(order: OrderMain, vatRate: number, manager?: EntityManager): Promise<GoodsAgg> {
     const goodsType = ReconcileType.CONTRACT; // 无合同费用走期间费用，样衣工时(LABOR)排除
     const statuses = In([ReconciliationStatus.CONFIRMED, ReconciliationStatus.PAID]);
-    const contracts = await this.find(manager, Contract, this.contractRepo, { where: { order_id: order.id, deleted: 0 } });
+    const contracts = await this.find(manager, Contract, this.contractRepo, { where: { ...companyWhere(), order_id: order.id, deleted: 0 } });
     let recons: Reconciliation[] = [];
     if (contracts.length) {
       recons = await this.find(manager, Reconciliation, this.reconcileRepo, {
-        where: { contract_id: In(contracts.map((c) => c.id)), type: goodsType, status: statuses as any, deleted: 0 },
+        where: { ...companyWhere(), contract_id: In(contracts.map((c) => c.id)), type: goodsType, status: statuses as any, deleted: 0 },
       });
     } else if (order.style_no) {
       recons = await this.find(manager, Reconciliation, this.reconcileRepo, {
-        where: { style_no: order.style_no, type: goodsType, status: statuses as any, deleted: 0 },
+        where: { ...companyWhere(), style_no: order.style_no, type: goodsType, status: statuses as any, deleted: 0 },
       });
     }
     if (!recons.length) return { ...EMPTY_AGG, autoRows: [] };
@@ -233,8 +234,8 @@ export class SettlementService {
     if (!styleNo) return empty;
     const recons = await this.find(manager, Reconciliation, this.reconcileRepo, {
       where: [
-        { style_no: styleNo, type: ReconcileType.NO_CONTRACT, status: ReconciliationStatus.CONFIRMED, deleted: 0 },
-        { style_no: styleNo, type: ReconcileType.NO_CONTRACT, status: ReconciliationStatus.PAID, deleted: 0 },
+        { ...companyWhere(), style_no: styleNo, type: ReconcileType.NO_CONTRACT, status: ReconciliationStatus.CONFIRMED, deleted: 0 },
+        { ...companyWhere(), style_no: styleNo, type: ReconcileType.NO_CONTRACT, status: ReconciliationStatus.PAID, deleted: 0 },
       ],
     });
     const classify = (name: string | undefined | null): keyof typeof empty => {
@@ -266,7 +267,7 @@ export class SettlementService {
     if (!total) return empty;
 
     let share = 1;
-    const siblings = await this.find(manager, OrderMain, this.orderRepo, { where: { style_no: styleNo, deleted: 0 } });
+    const siblings = await this.find(manager, OrderMain, this.orderRepo, { where: { ...companyWhere(), style_no: styleNo, deleted: 0 } });
     if (siblings.length > 1) {
       const ships = await this.find(manager, OrderShipment, this.shipmentRepo, { where: { order_id: In(siblings.map((o) => o.id)) } });
       const totalQty = ships.reduce((s, x) => s + x.qty, 0);
@@ -337,7 +338,7 @@ export class SettlementService {
   }
 
   async create(dto: CreateSettlementDto, createdBy: number): Promise<Settlement> {
-    const order = await this.orderRepo.findOne({ where: { id: dto.order_id, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: dto.order_id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${dto.order_id} 不存在`);
 
     // 结算单编号 JS-款号-序号（结算串流程 rec：按款号，便于按款检索）
@@ -387,6 +388,7 @@ export class SettlementService {
       const taxRefund = dto.tax_refund != null ? +dto.tax_refund : r4(refundableExtax * refundRate / 100);
 
       const draft = manager.create(Settlement, {
+        ...companyWhere(),
         settlement_no,
         order_id: dto.order_id,
         style_no: order.style_no ?? null,
@@ -452,6 +454,7 @@ export class SettlementService {
   async findAll(query: QuerySettlementDto) {
     const { page = 1, size = 20, keyword, status, order_id } = query;
     const base: FindOptionsWhere<Settlement> = {
+      ...companyWhere(),
       deleted: 0,
       ...(status !== undefined && { status: status as SettlementStatus }),
       ...(order_id !== undefined && { order_id }),
@@ -479,22 +482,22 @@ export class SettlementService {
   // 列表徽标(P2#26):待收汇N/亏损预警N/待重算N
   async stats() {
     const [pending, loss, recalc] = await Promise.all([
-      this.repo.count({ where: { deleted: 0, status: SettlementStatus.DRAFT } }),
-      this.repo.count({ where: { deleted: 0, profit_ready: 1, net_profit: LessThan(0) as any } }),
-      this.repo.count({ where: { deleted: 0, needs_recalc: 1 } }),
+      this.repo.count({ where: { ...companyWhere(), deleted: 0, status: SettlementStatus.DRAFT } }),
+      this.repo.count({ where: { ...companyWhere(), deleted: 0, profit_ready: 1, net_profit: LessThan(0) as any } }),
+      this.repo.count({ where: { ...companyWhere(), deleted: 0, needs_recalc: 1 } }),
     ]);
     return { pending, loss, recalc };
   }
 
   async findOne(id: number, withMaterialCosts = false) {
-    const settlement = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const settlement = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
     const costs = await this.costRepo.find({ where: { settlement_id: id }, order: { included: 'DESC', id: 'ASC' } });
     const receipts = await this.receiptRepo.find({ where: { settlement_id: id }, order: { receipt_date: 'ASC' } });
     // 上游单据号（关联单据 chip 显示单据号而非裸 ID）：源订单号；订单已删→降级 null（B122 同类：回查要带 deleted:0）
     let order_no: string | null = null;
     if (settlement.order_id) {
-      const order = await this.orderRepo.findOne({ where: { id: settlement.order_id, deleted: 0 } });
+      const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: settlement.order_id, deleted: 0 } });
       order_no = order?.order_no ?? null;
     }
     const material_costs = withMaterialCosts && order_no
@@ -509,7 +512,7 @@ export class SettlementService {
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -565,7 +568,7 @@ export class SettlementService {
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -621,7 +624,7 @@ export class SettlementService {
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -645,7 +648,7 @@ export class SettlementService {
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -682,7 +685,7 @@ export class SettlementService {
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -712,7 +715,7 @@ export class SettlementService {
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -725,7 +728,7 @@ export class SettlementService {
       const scoped = scopeIds.length ? shipments.filter((x) => scopeIds.includes(+x.id)) : shipments;
       settlement.shipped_qty = scoped.reduce((sum, s) => sum + s.qty, 0);
 
-      const order = await manager.findOne(OrderMain, { where: { id: settlement.order_id, deleted: 0 } });
+      const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id: settlement.order_id, deleted: 0 } });
       // B084：聚合查询一律走 manager——这段代码持着结算单的行锁，再用 this.xxxRepo 就是去池里借第二条连接
       const agg = order ? await this.aggregateGoods(order, vatRate, manager) : { ...EMPTY_AGG, autoRows: [] };
       // 期间费用分列同步重聚合（与 create 同口径），否则软删/作废对账单的费用长期滞留(L7-③)
@@ -777,7 +780,7 @@ export class SettlementService {
   async reopen(id: number, userId?: number): Promise<Settlement> {
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -803,7 +806,7 @@ export class SettlementService {
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -829,7 +832,7 @@ export class SettlementService {
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -869,6 +872,7 @@ export class SettlementService {
   async aggregate(styleNo?: string, orderId?: number) {
     if (!styleNo && !orderId) throw new BadRequestException('请给出 style_no 或 order_id');
     const where: FindOptionsWhere<Settlement> = {
+      ...companyWhere(),
       deleted: 0,
       ...(styleNo ? { style_no: styleNo } : {}),
       ...(orderId ? { order_id: orderId } : {}),
@@ -893,7 +897,7 @@ export class SettlementService {
   async confirm(id: number): Promise<Settlement> {
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
@@ -913,7 +917,7 @@ export class SettlementService {
   }
 
   async remove(id: number): Promise<void> {
-    const settlement = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const settlement = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
     if (settlement.status !== SettlementStatus.DRAFT) {
       throw new BadRequestException('只有草稿状态的结算单可以删除');

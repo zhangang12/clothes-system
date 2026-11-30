@@ -1,3 +1,4 @@
+import { currentCompanyId } from '../company-scope';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -28,6 +29,11 @@ export class ChangeLogService {
   }
 
   async list(bizType: string, bizId: number): Promise<ChangeLog[]> {
+    const companyId = currentCompanyId();
+    if (companyId !== undefined) {
+      const table = new Map([['ORDER', 'order_main'], ['QUOTE', 'quotation'], ['CONTRACT', 'contract'], ['SETTLEMENT', 'settlement']]).get(bizType);
+      if (!table || !await this.repo.manager.getRepository(table).countBy({ id: bizId, company_id: companyId, deleted: 0 })) return [];
+    }
     return this.repo.find({ where: { biz_type: bizType, biz_id: bizId }, order: { id: 'DESC' }, take: 100 });
   }
 }

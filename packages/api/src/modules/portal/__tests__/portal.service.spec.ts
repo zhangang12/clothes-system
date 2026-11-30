@@ -24,6 +24,7 @@ const mockDsQuery = jest.fn().mockResolvedValue([]);
 const makeContract = (overrides = {}) => ({
   id: 1,
   contract_no: 'HT-20240101-001',
+  company_id: 1,
   type: 'MATERIAL',
   factory_id: 10,
   order_id: 100,
@@ -224,6 +225,7 @@ describe('PortalService', () => {
     expect(result.portal_status).toBe(ContractPortalStatus.STAMPED);
     expect((contract as any).snapshot_json).toMatchObject({
       contract_no: 'HT-20240101-001',
+  company_id: 1,
       materials: [expect.objectContaining({ item_name: '面料A' })],
     });
     expect(logRepo.create).toHaveBeenCalledWith(expect.objectContaining({ action: 'STAMP', remark: '已阅读并同意合同条款' }));
@@ -272,7 +274,7 @@ describe('PortalService', () => {
   it('UT-PORTAL-11 uploadInvoice validates amount and persists invoice to reconciliation', async () => {
     contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
     reconcileRepo.find.mockResolvedValue([
-      { id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null },
+      { id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null, company_id: 1 },
     ]);
     await service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-001', invoice_amount: 5000 });
     expect(reconcileRepo.save).toHaveBeenCalledWith(
@@ -285,7 +287,7 @@ describe('PortalService', () => {
   it('UT-PORTAL-11b uploadInvoice rejects when invoice amount != reconciliation amount', async () => {
     contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
     reconcileRepo.find.mockResolvedValue([
-      { id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null },
+      { id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null, company_id: 1 },
     ]);
     await expect(
       service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-001', invoice_amount: 4000 }),
@@ -468,7 +470,7 @@ describe('PortalService', () => {
     const invoiceSetup = (recOver: any = {}, prs: any[] = []) => {
       contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
       reconcileRepo.find.mockResolvedValue([
-        { id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7, ...recOver },
+        { id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null, company_id: 1, factory_id: 10, created_by: 7, ...recOver },
       ]);
       prRepo.find.mockResolvedValue(prs);
     };
@@ -531,8 +533,8 @@ describe('PortalService', () => {
     beforeEach(() => {
       contracts[1] = makeContract({ id: 1, contract_no: 'HT-1', portal_status: ContractPortalStatus.RECONCILED, due_date: '2026-12-01' });
       contracts[2] = makeContract({ id: 2, contract_no: 'HT-2', portal_status: ContractPortalStatus.RECONCILED, due_date: '2026-11-01', ship_done_at: new Date() });
-      recsBy[1] = [{ id: 7, reconcile_no: 'DZ-7', total_amount: 3000, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7, style_no: 'S1' }];
-      recsBy[2] = [{ id: 9, reconcile_no: 'DZ-9', total_amount: 2000, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7, style_no: 'S2' }];
+      recsBy[1] = [{ id: 7, reconcile_no: 'DZ-7', total_amount: 3000, status: 'CONFIRMED', invoice_no: null, company_id: 1, factory_id: 10, created_by: 7, style_no: 'S1' }];
+      recsBy[2] = [{ id: 9, reconcile_no: 'DZ-9', total_amount: 2000, status: 'CONFIRMED', invoice_no: null, company_id: 1, factory_id: 10, created_by: 7, style_no: 'S2' }];
       forUpdate = []; existing = {};
       contractRepo.findOne.mockImplementation(async (o: any) => {
         const c = contracts[o.where.id];
@@ -547,6 +549,13 @@ describe('PortalService', () => {
     });
     const dto = (over: any = {}) => ({ contract_ids: [2, 1], invoice_no: ' INV-9 ', invoice_amount: 5000, invoice_url: '/u/i.pdf', ...over });
     const recSaves = () => mockManager.save.mock.calls.filter((c: any[]) => c[0] === Reconciliation).map((c: any[]) => c[1]);
+
+    it('同一工厂、不同签约公司的合同须分别开票', async () => {
+      contracts[2].company_id = 2;
+      recsBy[2][0].company_id = 2;
+      await expect(service.mergeInvoice('supplier_A', 10, dto())).rejects.toThrow('须分别开票');
+      expect(recSaves()).toHaveLength(0);
+    });
 
     it('两张合同一张发票：发票记到每张对账单（各自金额、同一组号），合成一张待审批付款申请、每张对账单一行，合同各自闭环', async () => {
       const out: any = await service.mergeInvoice('supplier_A', 10, dto() as any);
@@ -611,7 +620,7 @@ describe('PortalService', () => {
 
     it('单张开票：这张对账单已在一张合并付款申请里（单头不挂、明细行挂）→ 不再自动建付款申请', async () => {
       contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
-      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7 }]);
+      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null, company_id: 1, factory_id: 10, created_by: 7 }]);
       prRepo.find.mockResolvedValue([]);
       mockManager.query = jest.fn(async (sql: string) => (sql.includes('COUNT(*) n') ? [{ n: 1 }] : []));
       await service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-001', invoice_amount: 5000 });
@@ -623,7 +632,7 @@ describe('PortalService', () => {
     // 2026-10-09 s160：一张发票开了两张合同在逐张上传，被拦后把发票号末位改了一位（error_log #51/#52）——报错要指到「合并开票」
     it('单张开票：发票比这张合同的对账金额多 → 说清楚用「合并开票」；比它少照旧说不一致', async () => {
       contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
-      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 24200, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7 }]);
+      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 24200, status: 'CONFIRMED', invoice_no: null, company_id: 1, factory_id: 10, created_by: 7 }]);
       await expect(service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'X', invoice_amount: 107906 }))
         .rejects.toThrow('发票金额 ¥107906 比这张合同的对账金额 ¥24200.00 多。一张发票开了几张合同的，请回到合同列表，点「合并开票（一张发票）」');
       await expect(service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'X', invoice_amount: 20000 }))
@@ -633,7 +642,7 @@ describe('PortalService', () => {
 
     it('单张开票：发票号已登记在本厂另一张合同上 → 指明是哪张合同、用「合并开票」、单独交过的找业务；别的工厂撞号照旧只说重复', async () => {
       contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
-      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 83706, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7 }]);
+      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 83706, status: 'CONFIRMED', invoice_no: null, company_id: 1, factory_id: 10, created_by: 7 }]);
       forUpdate = [{ id: 36, reconcile_no: 'DZ-WR02AQM2280-001', factory_id: '10', contract_id: '314' }];
       const q0 = mockManager.query;
       mockManager.query = jest.fn(async (sql: string, params: any[]) => (sql.includes('SELECT contract_no FROM contract') ? [{ contract_no: 'HT-20261008-002' }] : q0(sql, params)));
@@ -653,7 +662,7 @@ describe('PortalService', () => {
 
     it('单张开票：发票号被别的对账单用过 → 拒绝；是自己这张（重复提交前已写）不算', async () => {
       contractRepo.findOne.mockResolvedValue(makeContract({ portal_status: ContractPortalStatus.RECONCILED }));
-      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null, factory_id: 10, created_by: 7 }]);
+      reconcileRepo.find.mockResolvedValue([{ id: 7, reconcile_no: 'DZ-1', total_amount: 5000, status: 'CONFIRMED', invoice_no: null, company_id: 1, factory_id: 10, created_by: 7 }]);
       forUpdate = [{ id: 55, reconcile_no: 'DZ-55' }];
       await expect(service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-001', invoice_amount: 5000 })).rejects.toThrow('已被对账单 DZ-55');
       forUpdate = [{ id: 7, reconcile_no: 'DZ-1' }];

@@ -74,9 +74,7 @@
           <el-col :span="8"><el-form-item :label="isProcess ? '受托方代表/电话' : '甲方代表/电话'"><el-input :model-value="factoryContact" disabled /></el-form-item></el-col>
           <el-col :span="8">
             <el-form-item :label="isProcess ? '委托方(本司)' : '乙方(需方)'">
-              <el-select v-model="form.company_id" placeholder="本司主体（多抬头）" style="width:100%">
-                <el-option v-for="c in companies" :key="c.id" :label="c.name + (c.is_default ? '（默认）' : '')" :value="c.id" />
-              </el-select>
+              <el-input :model-value="currentCompany?.name" readonly aria-label="合同所属公司" />
             </el-form-item>
           </el-col>
           <el-col :span="8"><el-form-item :label="isProcess ? '委托方代表' : '乙方代表'"><el-input v-model="form.company_rep" placeholder="默认当前业务（登录人），可改" /></el-form-item></el-col>
@@ -371,6 +369,7 @@ import { factoryApi } from '@/api/factory';
 import { orderApi } from '@/api/order';
 import { reconciliationApi } from '@/api/reconciliation';
 import type { DocLink } from '@/components/DocLinks.vue';
+import { currentCompany } from '@/utils/companyScope';
 import { companyApi } from '@/api/company';
 import { uploadApi, uploadErrMsg } from '@/api/upload';
 import { signedUrl } from '@/utils/secureFile';
@@ -456,9 +455,6 @@ const termDefs = computed(() => (isProcess.value ? PROCESS_TERMS : MATERIAL_TERM
 
 // 引用数据
 const factories = ref<any[]>([]);
-const companies = ref<any[]>([]);
-// 本司主体列表拉失败要记下来（B155 同类）：静默回 [] 会让合同不带本司抬头就存进去
-const companiesFailed = ref(false);
 // 订单下拉走远程搜索（B096）：主下拉与「选订单款号带入」弹窗共用同一份 orders。
 // 直接用 useRemoteOptions 的 options 当 orders，不另存一份——另存的那份绕过它的请求序号守卫（B147）
 const { options: orders, loading: orderSearching, search: searchOrders } = useRemoteOptions<any>({
@@ -784,7 +780,7 @@ function buildDto(): Record<string, unknown> {
     deposit_ratio: +form.deposit_ratio, mid_ratio: +form.mid_ratio, final_ratio: +form.final_ratio,
     account_period_days: form.account_period_days,
     sign_place: txt(form.sign_place), sign_date: dateOrNull(form.sign_date),
-    company_id: form.company_id || undefined, company_rep: txt(form.company_rep),
+    company_id: currentCompany.value?.id, company_rep: txt(form.company_rep),
     guarantor: txt(form.guarantor), guarantor_id_photo: txt(form.guarantor_id_photo),
     delivery_deadline: dateOrNull(form.delivery_deadline),
     ship_to_address: txt(form.ship_to_address),
@@ -819,8 +815,8 @@ function validateForm(): string | null {
   const goodsErr = checkGoodsLines(form.materials);
   if (goodsErr) return goodsErr;
   if (ratioSum.value !== 100) return '定金+中期+尾款须等于 100%';
-  // 本司主体列表没拉到就别存（B155 同类）：静默存下去的合同没有乙方抬头，PDF/Excel 都少一头
-  if (companiesFailed.value && !form.company_id) return '本司主体列表加载失败，请刷新页面后再保存';
+  // 新单的签约单位由顶栏主体确定。
+  if (!currentCompany.value) return '请先选择本司主体，再保存合同';
   return null;
 }
 async function save() {
@@ -891,8 +887,7 @@ async function doPrint() {
   try {
     const res: any = await contractApi.get(contractId.value);
     const detail = res.data ?? res;
-    let company: any = companies.value.find((c: any) => c.id === detail.company_id)
-      ?? companies.value.find((c: any) => c.is_default) ?? null;
+    const { data: company } = await companyApi.currentPrint();
     printContract(detail, selectedFactory.value ?? factories.value.find((f: any) => f.id === detail.factory_id), company ?? undefined);
   } catch (e: any) { ElMessage.error(e?.message ?? '生成失败'); }
 }
@@ -913,14 +908,11 @@ function goBack() { router.push('/contracts'); }
 
 // 装载
 async function loadRefs() {
-  const [fs, , cs] = await Promise.all([
+  const [fs] = await Promise.all([
     factoryApi.select(),
     searchOrders(''),   // 订单下拉走远程搜索，这里只先摆最近一批（B096）
-    companyApi.list().catch(() => { companiesFailed.value = true; return { data: [] }; }),
   ]);
   factories.value = (((fs as any).data ?? fs) as any[]) ?? [];
-  companies.value = ((cs as any).data ?? []) as any[];
-  if (!form.company_id) form.company_id = companies.value.find((c: any) => c.is_default)?.id ?? companies.value[0]?.id;
 }
 // 订单下拉是远程搜索、每次只装一批:当前选中订单可能不在其中 → 回显裸 ID。
 // 选中值缺选项时按 id 单拉一条补进选项,保证回显正常(工厂/公司接口是全量不分页,无此问题)

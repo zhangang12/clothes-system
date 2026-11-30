@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Index, Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 import { ContractType, ContractPortalStatus, ApprovalStatus } from '@i9/types';
 
 export enum ContractStatus {
@@ -8,6 +8,7 @@ export enum ContractStatus {
 }
 
 @Entity('contract')
+@Index('idx_company_id', ['company_id'])
 export class Contract {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: number;

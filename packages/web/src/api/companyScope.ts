@@ -1,0 +1,50 @@
+import { http } from './index';
+import type { CompanyOption } from '@/utils/companyScope';
+
+export const pendingKinds = {
+  sample_garment: { label: '样衣', menu: 'samples' },
+  quotation: { label: '报价单', menu: 'quotes' },
+  order_main: { label: '订单', menu: 'orders' },
+  contract: { label: '合同', menu: 'contracts' },
+  reconciliation: { label: '对账单', menu: 'reconciliations' },
+  payment_request: { label: '付款申请', menu: 'payments' },
+  prepayment: { label: '预付款', menu: 'payments' },
+  settlement: { label: '结算单', menu: 'settlements' },
+  export_invoice: { label: '出口发票', menu: 'export-invoices' },
+  customs_doc: { label: '清关单据', menu: 'ai-tools' },
+} as const;
+export type PendingKind = keyof typeof pendingKinds;
+export interface PendingDoc {
+  kind: PendingKind;
+  id: number | string;
+  no: string;
+  label: string;
+  party?: string | null;
+  amount?: string | number | null;
+  status?: string | null;
+}
+interface LinkedDoc extends Pick<PendingDoc, 'kind' | 'id' | 'no' | 'label'> {
+  companyId: number | string | null;
+  companyName?: string | null;
+}
+export interface PendingDetail extends PendingDoc {
+  sources: LinkedDoc[];
+  related: LinkedDoc[];
+  files: { name: string; url: string }[];
+  canAssign: boolean;
+  reason?: string;
+  evidence?: string;
+  needsNote?: boolean;
+}
+export interface AssignmentEntry { operator: string; time: string; description: string }
+export const companyScopeApi = {
+  history: (kind: PendingKind, id: number | string) =>
+    http.get<unknown, {data: AssignmentEntry[]}>(`/company-assignments/${kind}/${id}`),
+  options: () => http.get<unknown, {data: CompanyOption[]}>('/company-scope/options'),
+  pending: (params: {page: number; size: number; kind?: PendingKind; keyword?: string}) =>
+    http.get<unknown, {data: PendingDoc[]; total: number}>('/company-scope/pending', {params}),
+  detail: ({kind, id}: Pick<PendingDoc, 'kind' | 'id'>) =>
+    http.get<unknown, {data: PendingDetail}>(`/company-scope/pending/${kind}/${id}`),
+  assign: ({kind, id}: PendingDoc, companyId: number, note?: string) =>
+    http.post<unknown, {data: {assignedCount: number}}>(`/company-scope/pending/${kind}/${id}/assign`, {companyId, note}),
+};

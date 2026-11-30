@@ -135,6 +135,7 @@
     <!-- 详情弹窗 -->
     <el-dialog v-model="detailVisible" title="结算单详情" width="900px" destroy-on-close>
       <template v-if="detailData">
+        <CompanyAssignmentHistory kind="settlement" :doc-id="detailData.id" />
         <div class="detail-toolbar" v-if="detailData.status === 'DRAFT' && canEdit">
           <el-button size="small" type="primary" @click="openEdit">编辑（补收汇/汇率/费用）</el-button>
           <el-button size="small" :loading="refreshing" @click="doRefreshCost">刷新付款汇总</el-button>
@@ -602,6 +603,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import MaterialCosts from './MaterialCosts.vue';
 import { errToast } from '@/api';
 import { useRoute } from 'vue-router';

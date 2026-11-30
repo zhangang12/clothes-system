@@ -284,7 +284,7 @@ import { useAuthStore } from '@/stores/auth';
 import { customerApi } from '@/api/customer';
 import { sampleApi } from '@/api/sample';
 import { useRemoteOptions, listParams } from '@/utils/remoteOptions';
-import { companyApi } from '@/api/company';
+import { currentCompany } from '@/utils/companyScope';
 import GlobalDictSelect from '@/components/DictSelect.vue';
 import { pasteRowsFromClipboard } from '@/utils/pasteRows';
 import { parseSheetFile, guessMapping, rowsToMaterials, QUOTE_ITEM_FIELDS } from '@/utils/sheetImport';
@@ -621,7 +621,7 @@ async function pasteItems() {
   }
 }
 
-// 编辑页直接打印当前报价单（取详情 + 默认公司抬头）
+// 编辑页直接打印当前报价单（取详情及当前主体抬头）
 const printDialog = ref(false);
 const printOpts = reactive({ internal: false, withImages: true, withFees: true });
 async function printCurrent() {
@@ -629,9 +629,7 @@ async function printCurrent() {
   printDialog.value = false;
   try {
     const res: any = await quoteApi.get(editId.value);
-    let company: any;
-    try { company = (await companyApi.getDefault() as any)?.data ?? undefined; } catch { company = undefined; }
-    printQuote(res.data ?? res, company || undefined, { ...printOpts });
+    printQuote(res.data ?? res, currentCompany.value ?? undefined, { ...printOpts });
   } catch (e: any) { errToast(e?.message ?? e?.response?.data?.msg ?? '打印失败'); }
 }
 

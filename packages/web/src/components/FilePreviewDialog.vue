@@ -78,7 +78,7 @@ const emptyText = computed(() => (sheetFailed.value
   ? '这个 Excel 文件在页面里解析不了，请下载后用本机 Excel 打开'
   : `这种文件（${extLabel.value}）没法在页面里预览，请下载后打开`));
 
-async function open(raw: string, label?: string) {
+async function open(raw: string, label?: string, signedByServer = false) {
   if (!raw) { ElMessage.warning('没有可预览的文件'); return; }
   const mine = ++seq;
   name.value = label || '';
@@ -91,7 +91,7 @@ async function open(raw: string, label?: string) {
   loading.value = true;
   try {
     // 敏感附件（发票/水单等落 private/）要换短时签名链接，裸 URL 必 403
-    const signed = await signedUrl(raw);
+    const signed = signedByServer ? raw : await signedUrl(raw);
     if (mine !== seq) return;
     url.value = signed;
   } catch {

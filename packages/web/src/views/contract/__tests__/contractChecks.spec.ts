@@ -96,10 +96,11 @@ describe('合同页守卫（2026-09-20 审查）', () => {
     expect(s).toMatch(/:sortable="sortableLocal"/);
   });
 
-  it('B155：本司主体列表拉失败时不让保存（别存出没有乙方抬头的合同）', () => {
+  it('B155/#188：未选择主体时禁止保存，合同由顶栏主体确定', () => {
     const s = src('ContractEditView.vue');
-    expect(s).toMatch(/companiesFailed\.value = true/);
-    expect(s).toMatch(/if \(companiesFailed\.value && !form\.company_id\) return '本司主体列表加载失败/);
+    expect(s).toContain("if (!currentCompany.value) return '请先选择本司主体");
+    expect(s).toContain('company_id: currentCompany.value?.id');
+    expect(s).not.toContain('v-model="form.company_id"');
   });
 });
 

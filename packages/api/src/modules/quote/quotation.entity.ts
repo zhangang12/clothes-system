@@ -1,10 +1,15 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Index, Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 import { QuoteStatus, ApprovalStatus } from '@i9/types';
 
 @Entity('quotation')
+@Index('idx_company_id', ['company_id'])
 export class Quotation {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: number;
+
+  @Column({ type: 'bigint', nullable: true })
+  company_id?: number | null;
+
 
   @Column({ length: 20, unique: true })
   quote_no: string;

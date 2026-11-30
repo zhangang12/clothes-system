@@ -34,6 +34,10 @@
         <div class="todo-label">{{ t.label }}<span v-if="t.count === 0" class="todo-clear-txt">已清</span></div>
         <el-icon class="todo-arrow"><ArrowRight /></el-icon>
       </div>
+      <button v-if="canClassify" type="button" class="todo-card history-card" @click="go('PendingCompanyDocs')">
+        <div><strong>历史单据待归类</strong><small>两家公司共用</small></div>
+        <el-icon class="todo-arrow"><ArrowRight /></el-icon>
+      </button>
     </div>
   </div>
 </template>
@@ -46,6 +50,7 @@ import {
 } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
+import { pendingKinds } from '@/api/companyScope';
 import { factoryApi } from '@/api/factory';
 import { customerApi } from '@/api/customer';
 import { sampleApi } from '@/api/sample';
@@ -60,6 +65,7 @@ const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.hasRole(UserRole.ADMIN) || auth.hasRole(UserRole.BUSINESS));
 const loading = ref(true);
+const canClassify = computed(() => Object.values(pendingKinds).some(k => auth.canMenu(k.menu)));
 
 // 按时段问候 + 今天的日期，让工作台像「今天的台面」而不是静态门牌
 const hour = new Date().getHours();
@@ -131,6 +137,10 @@ onMounted(async () => {
 <style scoped>
 .dashboard { padding: 18px; display: flex; flex-direction: column; gap: 8px; }
 
+.history-card { font: inherit; text-align: left; justify-content: space-between; }
+.history-card strong, .history-card small { display: block; }
+.history-card strong { color: var(--indigo); font-size: 14px; }
+.history-card small { margin-top: 4px; color: var(--gray-5); }
 /* Hero：靛蓝渐变 + 斜纹织物质感 + 右下铁锈橙一抹暖光 */
 .hero {
   display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;

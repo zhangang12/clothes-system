@@ -1,9 +1,14 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Index, Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 
 @Entity('prepayment')
+@Index('idx_company_id', ['company_id'])
 export class Prepayment {
   @PrimaryGeneratedColumn({ type: 'bigint' })
   id: number;
+
+  @Column({ type: 'bigint', nullable: true })
+  company_id?: number | null;
+
 
   @Column({ type: 'bigint' })
   factory_id: number;

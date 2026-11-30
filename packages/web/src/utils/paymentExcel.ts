@@ -6,7 +6,8 @@
 // 没挂就不出这张表(而不是出一张空表,避免「明明付过款却显示无记录」的误导)。
 // 业务已确认:全量导出,不脱敏(收款银行/账号照导)。
 
-import { exportDocExcel, d10, n2, sum, sensitiveMark, type Block } from './docExcel';
+import { withPrintToolbar } from './printToolbar';
+import { buildDocXls, exportDocExcel, d10, n2, sum, sensitiveMark, type Block } from './docExcel';
 
 // 付款申请复用 ReconcileType(CONTRACT/NO_CONTRACT/LABOR),列表页只区分「合同/非合同」,这里按枚举全列。
 const typeLabel = (t: unknown): string =>
@@ -28,7 +29,7 @@ const uid = (v: unknown): string => (v ? `#${v}` : '');
 export const payableOf = (r: any): number =>
   (r?.actual_pay != null ? +r.actual_pay : (+(r?.amount ?? 0) - +(r?.prepay_offset ?? 0)));
 
-export function exportPaymentRequestExcel(detail: any): void {
+function paymentRequestDocument(detail: any) {
   // 调用方从 GET /payments/requests/:id/records 拉来挂上;列表页里这份数据叫 payRecords
   const records: any[] = detail.records ?? detail.payRecords ?? [];
 
@@ -40,6 +41,7 @@ export function exportPaymentRequestExcel(detail: any): void {
 
   const pairs: Array<[string, unknown]> = [
     ['付款申请单号', no],
+    ['我方抬头（付款主体）', detail.company_name],
     ['类型', typeLabel(detail.type)],
     ['审批状态', statusLabel(detail.approval_status)],
     ['工厂', factory],
@@ -102,12 +104,30 @@ export function exportPaymentRequestExcel(detail: any): void {
     });
   }
 
-  exportDocExcel({
+  return {
     sheetName: `付款${no}`,
     title: `付款申请 · ${no}`,
     filename: `付款申请-${no || 'export'}.xls`,
     blocks,
-  });
+  };
+}
+
+export function exportPaymentRequestExcel(detail: any): void {
+  exportDocExcel(paymentRequestDocument(detail));
+}
+
+export function printPaymentRequest(detail: any) {
+  if (!detail.company_name) throw new Error('缺少付款主体，暂无法打印');
+  const win = window.open('', '_blank', 'width=900,height=1000');
+  if (!win) throw new Error('请允许打开打印窗口');
+  const doc = paymentRequestDocument(detail);
+  const html = buildDocXls({ ...doc, title: detail.company_name + '　' + doc.title });
+  win.opener = null;
+  win.document.open();
+  win.document.write(withPrintToolbar(html));
+  win.document.close();
+  win.focus();
+  win.print();
 }
 
 export function exportPrepaymentExcel(detail: any): void {
@@ -120,6 +140,7 @@ export function exportPrepaymentExcel(detail: any): void {
 
   const pairs: Array<[string, unknown]> = [
     ['预付单号', no ? `#${no}` : ''],
+    ['我方抬头（付款主体）', detail.company_name],
     ['工厂', factory],
     ['关联合同', contract],
     ['相关款号', detail.style_no],

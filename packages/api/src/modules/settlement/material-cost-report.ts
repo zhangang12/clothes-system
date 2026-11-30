@@ -1,3 +1,4 @@
+import { companySql } from '../../common/company-scope';
 import { EntityManager } from 'typeorm';
 
 const round = (n: number) => +n.toFixed(4);
@@ -102,7 +103,7 @@ async function paymentAmounts(db: EntityManager, recIds: string[]) {
     `SELECT p.id pr_id,p.pr_no,p.reconcile_id header_rec,p.paid_total cash,p.prepay_offset offset_amount,
        p.amount request_amount,l.id line_id,l.reconcile_id rid,l.amount,l.line_status status
      FROM payment_request p LEFT JOIN payment_request_line l ON l.pr_id=p.id AND l.deleted=0 AND l.line_status <> 'REJECTED'
-     WHERE p.deleted=0 AND p.paid_total>0 AND (p.reconcile_id IN (?) OR EXISTS
+     WHERE p.deleted=0${companySql('p')} AND p.paid_total>0 AND (p.reconcile_id IN (?) OR EXISTS
        (SELECT 1 FROM payment_request_line x WHERE x.pr_id=p.id AND x.deleted=0 AND x.reconcile_id IN (?)))`,
     [recIds, recIds],
   );
@@ -135,9 +136,9 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
   const orders: { id: string; order_no: string; style_no: string; customer_id: string; shipped: number }[] = await db.query(
     `SELECT o.id,o.order_no,o.style_no,o.customer_id,
         (SELECT COALESCE(SUM(s.qty),0) FROM order_shipment s WHERE s.order_id=o.id) shipped
-     FROM order_main base JOIN order_main o ON o.deleted=0 AND
+     FROM order_main base JOIN order_main o ON o.deleted=0${companySql('o')} AND
        (o.id=base.id OR (base.style_no<>'' AND o.style_no=base.style_no AND o.customer_id=base.customer_id))
-     WHERE base.id=? AND base.deleted=0 ORDER BY o.id`,
+     WHERE base.id=? AND base.deleted=0${companySql('base')} ORDER BY o.id`,
     [orderId],
   );
   if (!orders.length) return null;
@@ -175,14 +176,14 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
        (c.stamped_at IS NOT NULL OR c.portal_status IN ('STAMPED','SHIPPING','RECONCILED','COMPLETED')) signed,
        cm.id line_id,cm.order_material_id material_id,src.id source_order,src.customer_id source_customer,head.customer_id owner_customer,
        COALESCE(TRIM(cm.style_no),'')<>'' has_line_style,TRIM(cm.style_no)=? matches_style,cm.item_name,cm.qty,cm.unit_price price,cm.amount
-     FROM contract c LEFT JOIN contract parent ON parent.id=c.parent_id
-       LEFT JOIN order_main head ON head.id=c.order_id AND head.deleted=0
+     FROM contract c LEFT JOIN contract parent ON parent.id=c.parent_id${companySql('parent')}
+       LEFT JOIN order_main head ON head.id=c.order_id AND head.deleted=0${companySql('head')}
        LEFT JOIN contract_material cm ON cm.contract_id=c.id
        LEFT JOIN order_material origin ON origin.id=cm.order_material_id
-       LEFT JOIN order_main src ON src.id=origin.order_id AND src.deleted=0
-     WHERE c.deleted=0 AND c.status<>'CANCELLED' AND (c.order_id IN (?) OR EXISTS
+       LEFT JOIN order_main src ON src.id=origin.order_id AND src.deleted=0${companySql('src')}
+     WHERE c.deleted=0${companySql('c')} AND c.status<>'CANCELLED' AND (c.order_id IN (?) OR EXISTS
        (SELECT 1 FROM contract_material x LEFT JOIN order_material om ON om.id=x.order_material_id
-        LEFT JOIN order_main xo ON xo.id=om.order_id AND xo.deleted=0
+        LEFT JOIN order_main xo ON xo.id=om.order_id AND xo.deleted=0${companySql('xo')}
         WHERE x.contract_id=c.id AND (xo.id IN (?) OR (xo.id IS NULL AND ?<>'' AND TRIM(x.style_no)=?))))
      ORDER BY c.id,cm.sort_order,cm.id`,
     [style, orderIds, orderIds, style, style],
@@ -237,7 +238,7 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
   }
   const recs: Rec[] = await db.query(
     `SELECT r.id,r.reconcile_no,r.type,r.status,r.contract_id header_contract,r.style_no,r.currency,r.total_amount
-     FROM reconciliation r WHERE r.deleted=0 AND r.status IN ('CONFIRMED','PAID') AND (
+     FROM reconciliation r WHERE r.deleted=0${companySql('r')} AND r.status IN ('CONFIRMED','PAID') AND (
        r.type IN ('CONTRACT','NO_CONTRACT') AND (r.contract_id IN (?) OR EXISTS
        (SELECT 1 FROM reconciliation_shipment x LEFT JOIN contract_shipment s ON s.id=x.shipment_id
         WHERE x.reconcile_id=r.id AND COALESCE(s.contract_id,x.contract_id) IN (?)))) ORDER BY r.id`,

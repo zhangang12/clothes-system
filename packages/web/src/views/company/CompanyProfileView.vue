@@ -66,6 +66,7 @@ import { ref, reactive, computed, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
 import type { FormInstance, FormRules } from 'element-plus';
+import { COMPANY_OPTIONS_CHANGED } from '@/utils/companyScope';
 import { companyApi } from '@/api/company';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
@@ -114,17 +115,20 @@ async function doSave() {
     if (form.id) await companyApi.update(form.id, dto);
     else await companyApi.create(dto);
     ElMessage.success('保存成功');
+    window.dispatchEvent(new Event(COMPANY_OPTIONS_CHANGED));
     dlgVisible.value = false;
     load();
   } finally { saving.value = false; }
 }
 async function doSetDefault(row: any) {
   await companyApi.setDefault(row.id);
+  window.dispatchEvent(new Event(COMPANY_OPTIONS_CHANGED));
   ElMessage.success('已设为默认主体');
   load();
 }
 async function doRemove(id: number) {
   await companyApi.remove(id);
+  window.dispatchEvent(new Event(COMPANY_OPTIONS_CHANGED));
   ElMessage.success('删除成功');
   load();
 }

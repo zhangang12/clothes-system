@@ -429,6 +429,8 @@ CREATE TABLE IF NOT EXISTS `sample_garment` (
   `created_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`          TINYINT       NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_sample_no` (`sample_no`),
   KEY `idx_customer` (`customer_id`),
@@ -531,6 +533,8 @@ CREATE TABLE IF NOT EXISTS `quotation` (
   `created_at`       DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`       DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`          TINYINT        NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_quote_no` (`quote_no`),
   KEY `idx_customer` (`customer_id`),
@@ -612,6 +616,8 @@ CREATE TABLE IF NOT EXISTS `order_main` (
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`        TINYINT       NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_order_no` (`order_no`),
   KEY `idx_customer` (`customer_id`),
@@ -720,6 +726,7 @@ CREATE TABLE IF NOT EXISTS `contract` (
   `created_at`          DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`          DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`             TINYINT        NOT NULL DEFAULT 0,
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_contract_no` (`contract_no`),
   KEY `idx_factory` (`factory_id`),
@@ -834,6 +841,8 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `created_at`       DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`       DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`          TINYINT        NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_reconcile_no` (`reconcile_no`),
   -- 发票号原为唯一键；2026-10 #135 合并开票（一张发票对多张合同）后改普通索引，
@@ -907,6 +916,8 @@ CREATE TABLE IF NOT EXISTS `prepayment` (
   `invoice_url`   VARCHAR(1000) DEFAULT NULL COMMENT '发票附件(2026-10-19 #170 图片/PDF,逗号分隔多份)',
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   KEY `idx_factory` (`factory_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款';
@@ -972,6 +983,8 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   `created_at`        DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`        DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`           TINYINT        NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_pr_no` (`pr_no`),
   KEY `idx_reconcile` (`reconcile_id`),
@@ -1068,6 +1081,8 @@ CREATE TABLE IF NOT EXISTS `settlement` (
   `deleted`              TINYINT        NOT NULL DEFAULT 0,
   `created_at`           DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`           DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_settlement_no` (`settlement_no`),
   KEY `idx_order` (`order_id`),
@@ -1122,6 +1137,8 @@ CREATE TABLE IF NOT EXISTS `export_invoice` (
   `deleted`        TINYINT       NOT NULL DEFAULT 0,
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_invoice_no` (`invoice_no`),
   KEY `idx_customer` (`customer_id`)
@@ -1188,6 +1205,8 @@ CREATE TABLE IF NOT EXISTS `customs_doc` (
   `created_by`   BIGINT        DEFAULT NULL,
   `deleted`      TINYINT       NOT NULL DEFAULT 0,
   `created_at`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   KEY `idx_customer` (`customer_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='清关单据存档(#76)';
@@ -1653,6 +1672,8 @@ CALL _i9_add_col('sample_garment','updated_at',"DATETIME      NOT NULL DEFAULT C
 CALL _i9_sync_col('sample_garment','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_add_col('sample_garment','deleted',"TINYINT       NOT NULL DEFAULT 0");
 CALL _i9_sync_col('sample_garment','deleted',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_add_col('sample_garment','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_sync_col('sample_garment','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
 -- sample_material
 CALL _i9_add_col('sample_material','sample_id',"BIGINT        NOT NULL");
@@ -1811,6 +1832,8 @@ CALL _i9_add_col('quotation','updated_at',"DATETIME       NOT NULL DEFAULT CURRE
 CALL _i9_sync_col('quotation','updated_at',"DATETIME","DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_add_col('quotation','deleted',"TINYINT        NOT NULL DEFAULT 0");
 CALL _i9_sync_col('quotation','deleted',"TINYINT","TINYINT        NOT NULL DEFAULT 0");
+CALL _i9_add_col('quotation','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_sync_col('quotation','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
 -- quotation_item
 CALL _i9_add_col('quotation_item','quote_id',"BIGINT         NOT NULL");
@@ -1939,6 +1962,8 @@ CALL _i9_add_col('order_main','updated_at',"DATETIME      NOT NULL DEFAULT CURRE
 CALL _i9_sync_col('order_main','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_add_col('order_main','deleted',"TINYINT       NOT NULL DEFAULT 0");
 CALL _i9_sync_col('order_main','deleted',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_add_col('order_main','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_sync_col('order_main','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
 -- order_size_matrix
 CALL _i9_add_col('order_size_matrix','order_id',"BIGINT   NOT NULL");
@@ -2277,6 +2302,8 @@ CALL _i9_add_col('reconciliation','updated_at',"DATETIME       NOT NULL DEFAULT 
 CALL _i9_sync_col('reconciliation','updated_at',"DATETIME","DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_add_col('reconciliation','deleted',"TINYINT        NOT NULL DEFAULT 0");
 CALL _i9_sync_col('reconciliation','deleted',"TINYINT","TINYINT        NOT NULL DEFAULT 0");
+CALL _i9_add_col('reconciliation','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_sync_col('reconciliation','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
 -- reconciliation_shipment
 CALL _i9_add_col('reconciliation_shipment','reconcile_id',"BIGINT         NOT NULL");
@@ -2363,6 +2390,8 @@ CALL _i9_add_col('prepayment','created_at',"DATETIME      NOT NULL DEFAULT CURRE
 CALL _i9_sync_col('prepayment','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_add_col('prepayment','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_sync_col('prepayment','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_add_col('prepayment','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_sync_col('prepayment','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
 -- prepayment_slip_revision
 CALL _i9_add_col('prepayment_slip_revision','prepayment_id',"BIGINT NOT NULL");
@@ -2461,6 +2490,8 @@ CALL _i9_add_col('payment_request','updated_at',"DATETIME       NOT NULL DEFAULT
 CALL _i9_sync_col('payment_request','updated_at',"DATETIME","DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_add_col('payment_request','deleted',"TINYINT        NOT NULL DEFAULT 0");
 CALL _i9_sync_col('payment_request','deleted',"TINYINT","TINYINT        NOT NULL DEFAULT 0");
+CALL _i9_add_col('payment_request','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_sync_col('payment_request','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
 -- payment_record
 CALL _i9_add_col('payment_record','pr_id',"BIGINT        NOT NULL COMMENT '所属付款申请'");
@@ -2613,6 +2644,8 @@ CALL _i9_add_col('settlement','created_at',"DATETIME       NOT NULL DEFAULT CURR
 CALL _i9_sync_col('settlement','created_at',"DATETIME","DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_add_col('settlement','updated_at',"DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_sync_col('settlement','updated_at',"DATETIME","DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_add_col('settlement','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_sync_col('settlement','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
 -- settlement_cost
 CALL _i9_add_col('settlement_cost','settlement_id',"BIGINT         NOT NULL");
@@ -2685,6 +2718,8 @@ CALL _i9_add_col('export_invoice','created_at',"DATETIME      NOT NULL DEFAULT C
 CALL _i9_sync_col('export_invoice','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_add_col('export_invoice','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_sync_col('export_invoice','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_add_col('export_invoice','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_sync_col('export_invoice','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
 -- export_invoice_item
 CALL _i9_add_col('export_invoice_item','invoice_id',"BIGINT        NOT NULL");
@@ -2763,6 +2798,8 @@ CALL _i9_add_col('customs_doc','deleted',"TINYINT       NOT NULL DEFAULT 0");
 CALL _i9_sync_col('customs_doc','deleted',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
 CALL _i9_add_col('customs_doc','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_sync_col('customs_doc','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('customs_doc','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_sync_col('customs_doc','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
 -- customs_doc_order
 CALL _i9_add_col('customs_doc_order','doc_id',"BIGINT        NOT NULL");
@@ -2909,6 +2946,7 @@ CALL _i9_add_unique('customer_grant','uk_cust_user','`customer_id`,`user_id`');
 CALL _i9_add_index('customer_grant','idx_user','`user_id`');
 
 -- sample_garment
+CALL _i9_add_index('sample_garment','idx_company_id','`company_id`');
 CALL _i9_add_unique('sample_garment','uk_sample_no','`sample_no`');
 CALL _i9_add_index('sample_garment','idx_customer','`customer_id`');
 CALL _i9_add_index('sample_garment','idx_patternmaker','`patternmaker_id`');
@@ -2924,6 +2962,7 @@ CALL _i9_add_index('sample_ship_round','idx_sample','`sample_id`');
 CALL _i9_add_index('sample_version','idx_sample_version','`sample_id`,`version`');
 
 -- quotation
+CALL _i9_add_index('quotation','idx_company_id','`company_id`');
 CALL _i9_add_unique('quotation','uk_quote_no','`quote_no`');
 CALL _i9_add_index('quotation','idx_customer','`customer_id`');
 CALL _i9_add_index('quotation','idx_status','`status`,`deleted`');
@@ -2935,6 +2974,7 @@ CALL _i9_add_index('quotation_item','idx_quote','`quote_id`');
 CALL _i9_add_index('quotation_fee','idx_quote','`quote_id`');
 
 -- order_main
+CALL _i9_add_index('order_main','idx_company_id','`company_id`');
 CALL _i9_add_unique('order_main','uk_order_no','`order_no`');
 CALL _i9_add_index('order_main','idx_customer','`customer_id`');
 CALL _i9_add_index('order_main','idx_status','`status`,`deleted`');
@@ -2949,6 +2989,7 @@ CALL _i9_add_index('order_material','idx_order','`order_id`');
 CALL _i9_add_index('order_shipment','idx_order','`order_id`');
 
 -- contract
+CALL _i9_add_index('contract','idx_company_id','`company_id`');
 CALL _i9_add_unique('contract','uk_contract_no','`contract_no`');
 CALL _i9_add_index('contract','idx_factory','`factory_id`');
 CALL _i9_add_index('contract','idx_order','`order_id`');
@@ -2968,6 +3009,7 @@ CALL _i9_add_index('contract_shipment_item','idx_shipment','`shipment_id`');
 CALL _i9_add_index('contract_portal_log','idx_contract','`contract_id`');
 
 -- reconciliation
+CALL _i9_add_index('reconciliation','idx_company_id','`company_id`');
 CALL _i9_add_unique('reconciliation','uk_reconcile_no','`reconcile_no`');
 CALL _i9_add_index('reconciliation','idx_invoice_no','`invoice_no`');
 CALL _i9_add_index('reconciliation','idx_invoice_group','`invoice_group`');
@@ -2988,6 +3030,7 @@ CALL _i9_add_index('reconciliation_labor_item','idx_reconcile','`reconcile_id`')
 CALL _i9_add_index('reconciliation_labor_item','idx_sample','`sample_id`');
 
 -- prepayment
+CALL _i9_add_index('prepayment','idx_company_id','`company_id`');
 CALL _i9_add_index('prepayment','idx_factory','`factory_id`');
 
 -- prepayment_slip_revision
@@ -2998,6 +3041,7 @@ CALL _i9_add_unique('prepayment_contract','uk_prepay_contract','`prepayment_id`,
 CALL _i9_add_index('prepayment_contract','idx_contract','`contract_id`');
 
 -- payment_request
+CALL _i9_add_index('payment_request','idx_company_id','`company_id`');
 CALL _i9_add_unique('payment_request','uk_pr_no','`pr_no`');
 CALL _i9_add_index('payment_request','idx_reconcile','`reconcile_id`');
 CALL _i9_add_index('payment_request','idx_pr_contract','`contract_id`');
@@ -3012,6 +3056,7 @@ CALL _i9_add_index('payment_request_line','idx_pr','`pr_id`,`deleted`');
 CALL _i9_add_index('payment_request_line','idx_invoice_no','`invoice_no`');
 
 -- settlement
+CALL _i9_add_index('settlement','idx_company_id','`company_id`');
 CALL _i9_add_unique('settlement','uk_settlement_no','`settlement_no`');
 CALL _i9_add_index('settlement','idx_order','`order_id`');
 CALL _i9_add_index('settlement','idx_status','`status`,`deleted`');
@@ -3024,6 +3069,7 @@ CALL _i9_add_index('settlement_cost','idx_settlement','`settlement_id`');
 CALL _i9_add_index('settlement_receipt','idx_settlement','`settlement_id`');
 
 -- export_invoice
+CALL _i9_add_index('export_invoice','idx_company_id','`company_id`');
 CALL _i9_add_unique('export_invoice','uk_invoice_no','`invoice_no`');
 CALL _i9_add_index('export_invoice','idx_customer','`customer_id`');
 
@@ -3041,6 +3087,7 @@ CALL _i9_add_index('change_log','idx_biz','`biz_type`,`biz_id`');
 CALL _i9_add_unique('sys_config','uk_cfg_key','`cfg_key`');
 
 -- customs_doc
+CALL _i9_add_index('customs_doc','idx_company_id','`company_id`');
 CALL _i9_add_index('customs_doc','idx_customer','`customer_id`');
 
 -- customs_doc_order
@@ -3384,6 +3431,303 @@ UPDATE reconciliation
  WHERE status = 'PENDING' AND reviewed_at IS NULL AND deleted = 0
    AND (description IS NULL
         OR description NOT LIKE CONCAT(CONVERT(UNHEX('E4BE9BE5BA94E59586E997A8E688B7E58F91E8B5B7') USING utf8mb4), '%'));
+
+
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW company_document_source (kind, doc_id, source_kind, source_id) AS
+SELECT 'quotation',id,'sample_garment',sample_id FROM quotation WHERE sample_id IS NOT NULL
+UNION ALL SELECT 'order_main',id,'quotation',quote_id FROM order_main WHERE quote_id IS NOT NULL
+UNION ALL SELECT 'contract',id,'contract',parent_id FROM contract WHERE parent_id IS NOT NULL
+UNION ALL SELECT 'contract',id,'order_main',order_id FROM contract WHERE order_id IS NOT NULL
+UNION ALL SELECT 'contract',m.contract_id,'order_main',o.order_id FROM contract_material m JOIN order_material o ON o.id=m.order_material_id
+UNION ALL SELECT 'reconciliation',id,'contract',contract_id FROM reconciliation WHERE contract_id IS NOT NULL
+UNION ALL SELECT 'reconciliation',reconcile_id,'contract',contract_id FROM reconciliation_shipment WHERE contract_id IS NOT NULL
+UNION ALL SELECT 'reconciliation',r.reconcile_id,'contract',s.contract_id FROM reconciliation_shipment r JOIN contract_shipment s ON s.id=r.shipment_id
+UNION ALL SELECT 'reconciliation',reconcile_id,'sample_garment',sample_id FROM reconciliation_labor_item
+UNION ALL SELECT 'prepayment',id,'contract',contract_id FROM prepayment WHERE contract_id IS NOT NULL
+UNION ALL SELECT 'prepayment',prepayment_id,'contract',contract_id FROM prepayment_contract
+UNION ALL SELECT 'payment_request',id,'contract',contract_id FROM payment_request WHERE contract_id IS NOT NULL
+UNION ALL SELECT 'payment_request',id,'reconciliation',reconcile_id FROM payment_request WHERE reconcile_id IS NOT NULL
+UNION ALL SELECT 'payment_request',pr_id,'reconciliation',reconcile_id FROM payment_request_line WHERE deleted=0 AND reconcile_id IS NOT NULL
+UNION ALL SELECT 'settlement',id,'order_main',order_id FROM settlement WHERE order_id IS NOT NULL
+UNION ALL SELECT 'export_invoice',invoice_id,'order_main',order_id FROM export_invoice_item WHERE order_id IS NOT NULL
+UNION ALL SELECT 'customs_doc',doc_id,'order_main',order_id FROM customs_doc_order;
+
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW company_document_owner (kind, doc_id, company_id) AS
+SELECT 'sample_garment',id,company_id FROM sample_garment WHERE deleted=0
+UNION ALL SELECT 'quotation',id,company_id FROM quotation WHERE deleted=0
+UNION ALL SELECT 'order_main',id,company_id FROM order_main WHERE deleted=0
+UNION ALL SELECT 'contract',id,company_id FROM contract WHERE deleted=0
+UNION ALL SELECT 'reconciliation',id,company_id FROM reconciliation WHERE deleted=0
+UNION ALL SELECT 'payment_request',id,company_id FROM payment_request WHERE deleted=0
+UNION ALL SELECT 'prepayment',id,company_id FROM prepayment
+UNION ALL SELECT 'settlement',id,company_id FROM settlement WHERE deleted=0
+UNION ALL SELECT 'export_invoice',id,company_id FROM export_invoice WHERE deleted=0
+UNION ALL SELECT 'customs_doc',id,company_id FROM customs_doc WHERE deleted=0;
+
+-- #188 一次性归类。依据来自原签章或支付单据核对快照；须同时匹配公司档案、原单与凭证指纹。
+-- 快照不包含供应商名称、账户或文件地址。重新发版不覆盖经办人的选择。
+DROP TEMPORARY TABLE IF EXISTS _i9_reviewed_owner;
+CREATE TEMPORARY TABLE _i9_reviewed_owner(kind VARCHAR(20),doc_id BIGINT, fingerprint CHAR(64), action VARCHAR(24), company_id BIGINT, old_company BIGINT, PRIMARY KEY(kind,doc_id));
+INSERT INTO _i9_reviewed_owner VALUES
+('contract',29,'f33a77d1c2d09949c341f13d9beeae1a169e94de76b4eed27cf30dfd13986a1f','CHECK_TITLE',0,1),
+('contract',30,'8912517e65a09fd023f06951cc32c450da6c9b7e1f1d94c762f214c8dd1f5519','CHECK_TITLE',0,1),
+('contract',185,'5a1e2ed52abd0ee0cf14913229a0a908fc9f16c22c3eebcaafdc2c857f3bb83b','SIGNED',1,0),
+('contract',241,'b777c7ddeae28504a023b45e9c5e24b67b36a0fb3d1ad67b3d453499ee0df2b9','SIGNED',1,0),
+('contract',389,'58b357f19ae2c76ce49a290d4c61ad0d26dbe60b0e96b3cbaa061122373c3869','CHECK_TITLE',0,3),
+('contract',453,'92c81b67bb9d3becbc60df70b1a1d8c3de9f79c59713b24949c9a485515542a2','CHECK_TITLE',0,3),
+('payment_request',11,'ad351d6a67a0c426befd3eb92743de946e944196f42f82e978e8e4c31e0b5e6f','VOUCHER',1,0),
+('payment_request',12,'ca0331712d3b39fa56eebe9edf6f1ff97c80f7212fc71932c3ca7034cf500f26','VOUCHER',1,0),
+('payment_request',14,'5b8584d1e714f60649e6a2209c6063b45dcaca4ce1aeffc0b0b406f208766c28','VOUCHER',1,0),
+('payment_request',27,'8318c8c3f6d33bf470092b319b3aabf3899dd07e2a1ecca7533f338029126c10','INVOICE',1,0),
+('payment_request',29,'daeb52467307f3fa5d899244f86121d328784c2627d7e80f36785c358f4b4eb4','VOUCHER',1,0),
+('payment_request',31,'3a36d087e87d44fd2fd24f256578209c771525135376889e5990c84874b62d3c','VOUCHER',1,0),
+('payment_request',33,'dfb0ac119dfed465968e18249b70915ec4372f7d9c15ace0d02188b7fd97d9aa','INVOICE',1,0),
+('payment_request',34,'382e65e498e6156a391298c3b330006466dd9c5690f486725c839e191e639ab8','VOUCHER',1,0),
+('payment_request',35,'c1e3db374d51462aca089f0bc409798a50dcd8e360f167fc4bbab50eead58ddd','VOUCHER',1,0),
+('payment_request',37,'a8c13615e673e8225c528c4213fbcf2107f1539aa5a30dd48a9c067850244924','CHECK_RECEIPT',0,0),
+('payment_request',39,'9eecb944ea2604d6f9434dc0f897b66a29b0aae29c9c6b6f21d1d06f15f1c00c','VOUCHER',1,0),
+('payment_request',41,'7b314233fdedadaf7c8c036f2323817f5e2cddc605a03b715589f619a0e25a1b','VOUCHER',1,0),
+('payment_request',44,'2568f9c78a4ae635e2b545deed62194010ecfe04321208bba9ba6ffa0b0003b6','CHECK_RECEIPT',0,0),
+('payment_request',45,'52f0f107fa954a1565a16c8a81aa1c018fa607e210a65c7c734c2de20d00e241','VOUCHER',1,0),
+('payment_request',46,'d1797b8f828de774a52f161189fa0af7682a96c42c0e491a7767886c884ee1cc','VOUCHER',1,0),
+('payment_request',47,'9baf80b508d3ddf752539bb504c8b64af79886eb8b6831914b7ef12fd6d2598e','VOUCHER',1,0),
+('payment_request',49,'4b0670981cc85ce407461f3b75a95d3aefaf2581b67d8ab99aa554e35caafc3a','INVOICE',1,0),
+('payment_request',50,'80f4bcdf395058e8a10a7e6525016312c7733868764b0997faa2274905bb84b1','VOUCHER',1,0),
+('payment_request',51,'01fb80a84ff140c034e1abda2d7a980672d795be9c083d33132f810a3e45da5e','VOUCHER',1,0),
+('payment_request',52,'27be7be61b720dd1f4236494f5cae9b2578876d2ebf01cda5c294997c9118543','VOUCHER',1,0),
+('payment_request',55,'1887f9fa76d49325c251f79ee2ff16815f2da23f781830e41643565d8ff80a7c','INVOICE',1,0),
+('payment_request',60,'8dd026c9e705dbaf644f1ef815fcacb9b091be19ea7c0c8d929b065c654d3ffb','VOUCHER',1,0),
+('payment_request',64,'b3d31669f792882ccfa5c59b1aa7b15dd7dbe4b2d15e8b89a3178d0dfaa92ec0','VOUCHER',1,0),
+('payment_request',66,'262ef7f5b7133ab2585999f1f83aa157e7ba9c44dc5c5ab138fa1a59ffe8f5c9','INVOICE',1,0),
+('payment_request',69,'ec0846fe6382d1b6739430187c734fba9f576e2c32255cda97a946c66a530976','VOUCHER',1,0),
+('payment_request',72,'3d89e918a3c47a14c291030a0125d295b2ddb2b385851ebb0b17ee3694f644e2','VOUCHER',1,0),
+('payment_request',73,'f05e0de29574ed55d534b82e2ed1bcfaef66cf61b40e505b374444d01750614f','VOUCHER',1,0),
+('payment_request',75,'cf736d2d7c1cbe779cd4b8489d8a8ae9c0dd5c440faa14f4565a8c47bc3bb72e','VOUCHER',1,0),
+('payment_request',77,'83bb15ad3d377f40c086669ed4642299f82c47689705093ae655551ff459eabe','VOUCHER',1,0),
+('payment_request',78,'6d070aedeb7ee1933f7906eaed3bea7852bbaba29260069475acef62e2dbe70d','VOUCHER',1,0),
+('payment_request',84,'7c61108d0a44af11ff8bd715c3475e257d0d5dbdcff55183f0c1ce95c47e3ce2','INVOICE',1,0),
+('payment_request',85,'244a40839f1d04e7477641b26c23732a4be5029283170767165b9d52e967f94d','INVOICE',1,0),
+('payment_request',86,'b726cb74176ba1baacc85cc92470ad543d736e602a597aec96d6a4fceaf236e8','VOUCHER',1,0),
+('payment_request',87,'213608236ca0243d2eb87bbf7a5386be21ba88c79941c78e88e226a9d252bffa','VOUCHER',1,0),
+('payment_request',88,'ee35bb36580c5c7d61ca5809edcf5ae88ece4da83c99885dbcb16ad2703e2dc4','INVOICE',1,0),
+('payment_request',99,'641e2070ede9ff11001e0c3205a6c7cace848aba7be988fff38156a4ba8d73c9','INVOICE',3,0),
+('prepayment',4,'5818188f8160e22637a6aa97a3cffcea6993a20d7e151164e514303fc6a8660a','VOUCHER',1,0),
+('prepayment',5,'9d893804815f3b980c3eb5f798aaec1462e98f18838b9001ae4b2ccafd8b6b48','VOUCHER',1,0),
+('prepayment',6,'caf509f33b059e980d474c48ac4a22a7ac501a8f465f3da718856a96a0683417','VOUCHER',1,0),
+('prepayment',7,'adb5636f8a3107c95008b5f90c9d24e9efd2ea4af3cda2d53813076bd2a06365','VOUCHER',1,0),
+('prepayment',8,'55bbec6c6e69233438731404ad15fe2ffd66321276d270d98260c5a27008ab5f','VOUCHER',1,0),
+('prepayment',10,'1d966aae93b95f828b9adddab0d146a785fcd79742170b1a7e6e0df034c639e4','VOUCHER',1,0),
+('prepayment',12,'80780ac9b20eff864dc33eca86fc1c97ca1ae7e5cdaf9e2656765ef044128ff6','VOUCHER',1,0),
+('prepayment',13,'e0309288c0fcbf130e24386a5d6da972f40073b155150901c8f5e29928fb42b7','VOUCHER',1,0),
+('prepayment',17,'7d422d71f74168f93da88da31f571e9a5026e81b130554737144be7994fd348d','VOUCHER',1,0),
+('prepayment',18,'38a0e623f9aa10e3eaea596e715be4bb701da3d8071aaaa8dd2396e2ea4f698f','VOUCHER',1,0),
+('prepayment',19,'c14d6fda80aea829752d116066f0d67f0cb102fa23380ec3d3765ab8bb232af7','VOUCHER',1,0),
+('prepayment',21,'0d92d39a7c779cb7faa457451fbbc0e69a2986ced77b22582a1ebefa0f45ef16','VOUCHER',1,0),
+('prepayment',22,'cd31ca3a9a2777cf063bb8dc72e959d9c57b87f29069ee00f7a1c10a54cfa42c','VOUCHER',1,0),
+('prepayment',23,'65c26f03ac9fff3a1bc00befdda48e2a9925018f14a7a56c3cd706048550b4f2','VOUCHER',1,0),
+('prepayment',24,'bdba96d7c78e17fb754c3142d79b94b06e83f3ea6595cf3dd0a8ba5b3abc7863','CHECK_RECEIPT',0,0),
+('prepayment',25,'bb81eeabfbd82781b3b82e36a1a7528f8367f5191c68109b2c1b53714e76cd52','VOUCHER',1,0),
+('prepayment',26,'4c7cc13cf0a74e3dcad60d65a2dbdd08b8c4b530f1b54d11cf7fdcbc7a6b86f1','VOUCHER',1,0),
+('prepayment',27,'bb86982204fb732a121c73ae8b531b61e6213a399c5d7317c0ad67026e64cb00','VOUCHER',1,0),
+('prepayment',30,'fbb79712871fc0ceef2dfbf6923742f563a1d4fc6c814e6713f595569fabf40d','VOUCHER',1,0),
+('prepayment',31,'344a61af2789dd33bec90e85d8a46cc89f4e6e9cec96c905a3d389d5fd4e3751','CHECK_RECEIPT',0,0),
+('prepayment',32,'c17d5e03defe14e191e30a033c9c184620e9696cb0113d74be145c50dd9bd476','VOUCHER',1,0),
+('prepayment',34,'270f663bad9d9bb977e4f2111121e290e4a936930ae923163227e0c67eb8d619','CHECK_RECEIPT',0,0),
+('prepayment',37,'464ed6b92b0ba975b909e875d4f101d869bf42aeb50035651cbb53ed039ab785','CHECK_RECEIPT',0,0),
+('prepayment',38,'a7872f03a172ccc7acb5ebfebec402764d214c957dcaad6f31da558e3c913403','VOUCHER',1,0),
+('prepayment',39,'6ee5b9e8dbe9531009cad2e13df4d56c3613b0b8f2159c6f941fa82ad7617f9e','CHECK_RECEIPT',0,0),
+('prepayment',40,'fb727aa5fb2059107da67c962fa434023371c0ded87f5ce580a4533daf9c5602','VOUCHER',1,0),
+('prepayment',41,'9af45e626942c39a4c3a51636dbb16086b1a101c5caba23f7024249783fa47ec','VOUCHER',1,0),
+('prepayment',42,'3eee7a33eb874c39eaa72d20260844f5c2ecf110331457d312a1099420fc393b','VOUCHER',1,0),
+('prepayment',43,'4da8ca13c1dd85e93f2209d8323ae4ea9214b804c9b1a2ef9256173cf5a74748','CHECK_RECEIPT',0,0),
+('prepayment',44,'863e42c764b848057f1bc3177ba03572ee4ec60ae157fc741c9012c2e0255569','VOUCHER',1,0),
+('prepayment',48,'3e32518ef0899d0c21aaa4e0bda67acff107819a2f34e9f5f4bdae90bf38c1dc','VOUCHER',1,0),
+('prepayment',50,'b3d43363e7023bd635c8db10007c49dfd2eb5ed87014e75a53d371d6656723c2','VOUCHER',1,0),
+('prepayment',53,'40cb68e5696e823da08f26faa02f46f1dbeb62ef2330c0c260f75162229d0907','CHECK_RECEIPT',0,0),
+('prepayment',55,'3d532c03f72e9a9af271a3d244381ab2f4ffa06a62fc6708d467fd031affe5f2','VOUCHER',1,0),
+('prepayment',58,'d2b83972bac2b56b3c778d9ee99ad8ed7cbebd68a8a99d40c60bf3e5b3eda737','VOUCHER',1,0),
+('prepayment',59,'eb4bc635a639a3002f88af423f8b6315a0149c1c3709596cd7933df4c7798a84','VOUCHER',1,0),
+('prepayment',61,'ceb6646f83e21d17d0b303036141dcc57d482cfb322265b384e3807d345e0369','VOUCHER',1,0),
+('prepayment',62,'1dce6ff5edccec089ee5760bc666556842e7c8c6e932ec6630556c9ff4002d50','VOUCHER',1,0),
+('prepayment',63,'a364ccdd4f224616de5a5f641c36367930b7970c13028e60684fb85784a873f6','VOUCHER',1,0),
+('prepayment',65,'446b7aed20291a5f52d3c4e058663ac4d5468e65a06db3d849c5fc99095478bb','VOUCHER',1,0),
+('prepayment',67,'01b73a2f298c876f64823c0d0b3803a0407d9221c5ced9c41e021ef8d5ca7f90','VOUCHER',1,0),
+('prepayment',70,'3db82ff986c0e019d7bfdc2c04402de409a6f6e486f723badf9c28e2a220067e','VOUCHER',1,0),
+('prepayment',71,'d89e1801034ff2c1847e133498a9aeb4aea5e9ae93f3c4cda7d16fafab87030b','VOUCHER',1,0),
+('prepayment',72,'86daabcef991e72ed1f87d57ba478ff4c664499a1e62e9e540c4df77e9b5c9d1','VOUCHER',1,0),
+('prepayment',73,'5e474ead905afd5e637ce91dae3117342f450cdf81e2f7b110cd6c0658694478','CHECK_RECEIPT',0,0),
+('prepayment',75,'f656456285392503182ea02f5e620ca15725894eec7530d395315c0373118709','VOUCHER',1,0),
+('prepayment',76,'ec35c4563cce6c2b6123d2475a82d3e0b4928b582c6244d0a028da2c2901c2b3','VOUCHER',1,0),
+('prepayment',77,'69e2f26766e1ad5919ecf5cc121b32fc886ccf6316506db95ed1d99ea8ed2403','VOUCHER',1,0),
+('prepayment',78,'57cfab89ce98599dbfeabb2a0660524991ac561714e125013ae37175ea39b353','VOUCHER',1,0),
+('prepayment',79,'caa29b34d462a1da7f4dfda31bbbee66d927519874ee0fd16a583f74c115a2d5','VOUCHER',1,0),
+('prepayment',80,'476b1375c7f6d5df02b10f85d05c0d9b68c474b68dbcd02a06958c822e58e7b8','VOUCHER',1,0),
+('prepayment',84,'20d8e257f86bdb1a24c5d28e9f2ab306b311573dfb4147cce3441f93e96b276f','VOUCHER',1,0),
+('prepayment',86,'b93020c58344c1cbf1b0d443d5b0ee9154696e12a6e479d211078519f921e931','VOUCHER',1,0),
+('prepayment',87,'d35149e30daa8420cb741b5948254c7496c7f3636cff9e6d7b1be47886b31bad','CHECK_RECEIPT',0,0),
+('prepayment',88,'07f908fc6549136287c291f773b00c989fbfda1dfee0ca905a920ea9df9a2c1b','VOUCHER',1,0),
+('prepayment',89,'fdcf44b00651d664fa10cab4c457dbccce0f41ce3df62e896af901134c3572ba','VOUCHER',1,0),
+('prepayment',91,'19b57f9804f8b010da61c239c95a4f8f30fe3f8ceb0ccca86c4ffdd8f830a039','VOUCHER',1,0),
+('prepayment',94,'83f9fb6906c8767601c2e88187d30ae76d2051ff62dd1a88a190343eaeb3b8c4','VOUCHER',1,0),
+('prepayment',95,'fb0266fd9cb813eccbea9ea905c537a113de6e3c4e2c8174069feb1a95e98531','VOUCHER',1,0),
+('prepayment',100,'ea4ee6f548cd33d4bbcf56d103ce3a7d9d43522fdf4deca7d863dd3e1e65a420','VOUCHER',1,0),
+('prepayment',104,'7f40d2a38acb144fc65fc192dad0c90bd20ee8a73914667b7e2e9df52d66e233','VOUCHER',1,0),
+('prepayment',106,'4aa8a74e0d825b9999889e247de87c59336d28db1c08e97c096c51c48a3a4617','VOUCHER',1,0),
+('prepayment',107,'46408c7e57408ddc27f9ec5afaa3e9dc4032db9e73e696ec59b1dc19b3e60299','VOUCHER',1,0),
+('prepayment',108,'814ed4ed2bf9eeb3214d531f6510b966804202d0652b2c97fc2a669e738ed798','VOUCHER',1,0),
+('prepayment',109,'f46e937eb23a4dd35759e7a5b332319d42e665183d79b828787069a79e554626','VOUCHER',1,0),
+('prepayment',110,'cd0c4bd3b883858c1b082ad0dc5073857e4594c7e7503ad8a6385dda05e2c591','VOUCHER',1,0),
+('prepayment',115,'c4a149430cfaa2d4903d5bf137315892bc5bcf6334e3818e014beb6c15a290b2','VOUCHER',1,0);
+
+SET @i9_saved_concat_len = @@SESSION.group_concat_max_len;
+SET SESSION group_concat_max_len = 1048576;
+START TRANSACTION;
+INSERT IGNORE INTO sys_config(cfg_key,cfg_value) VALUES ('company_scope_v1_backfill','done');
+SET @i9_first_owner_upgrade = ROW_COUNT();
+SET @i9_review_installation = EXISTS (SELECT 1 FROM company_profile WHERE id=1 AND deleted=0 AND SHA2(name,256)='a424527a731fb5ba8adcaa1e81081dc0366be7f580738130d1d072576c1f2e21') AND EXISTS (SELECT 1 FROM company_profile WHERE id=3 AND deleted=0 AND SHA2(name,256)='bc9a05fa44cdf04e32c037bc1a5b20a8885d775868d58bd56968578c3876c873');
+
+INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value)
+SELECT UPPER(r.kind),d.id,IF(r.action LIKE 'CHECK_%','company_review_pending','company_review_evidence'),
+       d.company_id,CONCAT(r.action,':',r.company_id)
+FROM _i9_reviewed_owner r JOIN contract d ON d.id=r.doc_id
+WHERE @i9_first_owner_upgrade=1 AND @i9_review_installation AND r.kind='contract' AND d.deleted=0
+  AND COALESCE(d.company_id,0)=r.old_company AND r.fingerprint=SHA2(CONCAT_WS('|',d.id,d.contract_no,d.factory_id,CAST(d.total_amount AS CHAR),d.stamp_paper_url),256);
+
+UPDATE contract d JOIN _i9_reviewed_owner r ON r.kind='contract' AND r.doc_id=d.id
+JOIN change_log l ON BINARY l.biz_type=UPPER(r.kind) AND l.biz_id=d.id
+ AND l.field IN ('company_review_pending','company_review_evidence') AND BINARY l.new_value=CONCAT(r.action,':',r.company_id)
+SET d.company_id=NULLIF(r.company_id,0), d.updated_at=d.updated_at
+WHERE @i9_first_owner_upgrade=1 AND @i9_review_installation;
+
+INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value)
+SELECT UPPER(r.kind),d.id,IF(r.action LIKE 'CHECK_%','company_review_pending','company_review_evidence'),
+       d.company_id,CONCAT(r.action,':',r.company_id)
+FROM _i9_reviewed_owner r JOIN prepayment d ON d.id=r.doc_id
+WHERE @i9_first_owner_upgrade=1 AND @i9_review_installation AND r.kind='prepayment'
+  AND COALESCE(d.company_id,0)=r.old_company AND r.fingerprint=SHA2(CONCAT_WS('|',d.id,d.factory_id,CAST(d.amount AS CHAR),d.pay_date,COALESCE(d.contract_id,0),COALESCE(d.slip_url,''),COALESCE(d.statement_url,''),COALESCE(d.invoice_url,''),COALESCE((SELECT GROUP_CONCAT(CONCAT_WS(':',k.contract_id,COALESCE(k.allocated_amount,'-')) ORDER BY k.contract_id) FROM prepayment_contract k WHERE k.prepayment_id=d.id),''), COALESCE((SELECT GROUP_CONCAT(SHA2(CONCAT_WS(':',k.slip_url,k.receipt_total,k.allocated_amount),256) ORDER BY k.id) FROM prepayment_slip_revision k WHERE k.prepayment_id=d.id),'')),256);
+
+UPDATE prepayment d JOIN _i9_reviewed_owner r ON r.kind='prepayment' AND r.doc_id=d.id
+JOIN change_log l ON BINARY l.biz_type=UPPER(r.kind) AND l.biz_id=d.id
+ AND l.field IN ('company_review_pending','company_review_evidence') AND BINARY l.new_value=CONCAT(r.action,':',r.company_id)
+SET d.company_id=NULLIF(r.company_id,0), d.updated_at=d.updated_at
+WHERE @i9_first_owner_upgrade=1 AND @i9_review_installation;
+
+INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value)
+SELECT UPPER(r.kind),d.id,IF(r.action LIKE 'CHECK_%','company_review_pending','company_review_evidence'),
+       d.company_id,CONCAT(r.action,':',r.company_id)
+FROM _i9_reviewed_owner r JOIN payment_request d ON d.id=r.doc_id
+WHERE @i9_first_owner_upgrade=1 AND @i9_review_installation AND r.kind='payment_request' AND d.deleted=0
+  AND COALESCE(d.company_id,0)=r.old_company AND r.fingerprint=SHA2(CONCAT_WS('|',d.id,d.pr_no,d.factory_id,CAST(d.amount AS CHAR),COALESCE(d.contract_id,0),COALESCE(d.reconcile_id,0),COALESCE(d.slip_url,''),COALESCE(d.invoice_url,''),COALESCE((SELECT GROUP_CONCAT(SHA2(CONCAT_WS(':',k.line_no,k.reconcile_id,k.amount,k.invoice_url,k.deleted),256) ORDER BY k.id) FROM payment_request_line k WHERE k.pr_id=d.id),''), COALESCE((SELECT GROUP_CONCAT(SHA2(CONCAT_WS(':',k.amount,k.pay_date,k.slip_url),256) ORDER BY k.id) FROM payment_record k WHERE k.pr_id=d.id),'')),256);
+
+UPDATE payment_request d JOIN _i9_reviewed_owner r ON r.kind='payment_request' AND r.doc_id=d.id
+JOIN change_log l ON BINARY l.biz_type=UPPER(r.kind) AND l.biz_id=d.id
+ AND l.field IN ('company_review_pending','company_review_evidence') AND BINARY l.new_value=CONCAT(r.action,':',r.company_id)
+SET d.company_id=NULLIF(r.company_id,0), d.updated_at=d.updated_at
+WHERE @i9_first_owner_upgrade=1 AND @i9_review_installation;
+
+INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value)
+SELECT 'CONTRACT',d.id,'company_review_pending',d.company_id,'INACTIVE_COMPANY' FROM contract d
+LEFT JOIN company_profile cp ON cp.id=d.company_id AND cp.deleted=0
+WHERE @i9_first_owner_upgrade=1 AND d.deleted=0 AND d.company_id IS NOT NULL AND cp.id IS NULL;
+UPDATE contract d LEFT JOIN company_profile cp ON cp.id=d.company_id AND cp.deleted=0
+SET d.company_id=NULL,d.updated_at=d.updated_at
+WHERE @i9_first_owner_upgrade=1 AND d.deleted=0 AND d.company_id IS NOT NULL AND cp.id IS NULL;
+
+-- 历史合同以实际登记或签约原件为准，不从订单、款号、默认抬头反推。
+-- 只继承所有直接来源均已明确且属于同一公司的单据。任何未知或冲突均保留待归类。
+
+DROP TEMPORARY TABLE IF EXISTS _i9_unique_owner;
+CREATE TEMPORARY TABLE _i9_unique_owner AS
+SELECT e.doc_id, MIN(p.company_id) AS company_id
+FROM company_document_source e
+LEFT JOIN company_document_owner p ON p.kind=e.source_kind AND p.doc_id=e.source_id
+WHERE @i9_first_owner_upgrade=1 AND e.kind='reconciliation'
+GROUP BY e.doc_id HAVING COUNT(*)=COUNT(p.company_id) AND COUNT(DISTINCT p.company_id)=1;
+UPDATE reconciliation d JOIN _i9_unique_owner u ON u.doc_id=d.id
+LEFT JOIN change_log l ON l.biz_type=UPPER('reconciliation') AND l.biz_id=d.id AND l.field='company_review_pending'
+SET d.company_id=u.company_id, d.updated_at=d.updated_at
+WHERE d.company_id IS NULL AND l.id IS NULL AND d.deleted=0;
+
+DROP TEMPORARY TABLE IF EXISTS _i9_unique_owner;
+CREATE TEMPORARY TABLE _i9_unique_owner AS
+SELECT e.doc_id, MIN(p.company_id) AS company_id
+FROM company_document_source e
+LEFT JOIN company_document_owner p ON p.kind=e.source_kind AND p.doc_id=e.source_id
+WHERE @i9_first_owner_upgrade=1 AND e.kind='prepayment'
+GROUP BY e.doc_id HAVING COUNT(*)=COUNT(p.company_id) AND COUNT(DISTINCT p.company_id)=1;
+
+INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value)
+SELECT UPPER('prepayment'),d.id,'company_review_pending',d.company_id,'SOURCE_CONFLICT'
+FROM prepayment d WHERE @i9_first_owner_upgrade=1 AND d.company_id IS NOT NULL AND EXISTS
+ (SELECT 1 FROM company_document_source e JOIN company_document_owner p ON p.kind=e.source_kind AND p.doc_id=e.source_id
+  WHERE e.kind='prepayment' AND e.doc_id=d.id AND p.company_id<>d.company_id);
+UPDATE prepayment d JOIN change_log l ON l.biz_type=UPPER('prepayment') AND l.biz_id=d.id AND l.field='company_review_pending'
+SET d.company_id=NULL,d.updated_at=d.updated_at WHERE @i9_first_owner_upgrade=1 AND l.new_value='SOURCE_CONFLICT';
+UPDATE prepayment d JOIN _i9_unique_owner u ON u.doc_id=d.id
+LEFT JOIN change_log l ON l.biz_type=UPPER('prepayment') AND l.biz_id=d.id AND l.field='company_review_pending'
+SET d.company_id=u.company_id, d.updated_at=d.updated_at
+WHERE d.company_id IS NULL AND l.id IS NULL;
+
+DROP TEMPORARY TABLE IF EXISTS _i9_unique_owner;
+CREATE TEMPORARY TABLE _i9_unique_owner AS
+SELECT e.doc_id, MIN(p.company_id) AS company_id
+FROM company_document_source e
+LEFT JOIN company_document_owner p ON p.kind=e.source_kind AND p.doc_id=e.source_id
+WHERE @i9_first_owner_upgrade=1 AND e.kind='payment_request'
+GROUP BY e.doc_id HAVING COUNT(*)=COUNT(p.company_id) AND COUNT(DISTINCT p.company_id)=1;
+
+INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value)
+SELECT UPPER('payment_request'),d.id,'company_review_pending',d.company_id,'SOURCE_CONFLICT'
+FROM payment_request d WHERE @i9_first_owner_upgrade=1 AND d.company_id IS NOT NULL AND EXISTS
+ (SELECT 1 FROM company_document_source e JOIN company_document_owner p ON p.kind=e.source_kind AND p.doc_id=e.source_id
+  WHERE e.kind='payment_request' AND e.doc_id=d.id AND p.company_id<>d.company_id);
+UPDATE payment_request d JOIN change_log l ON l.biz_type=UPPER('payment_request') AND l.biz_id=d.id AND l.field='company_review_pending'
+SET d.company_id=NULL,d.updated_at=d.updated_at WHERE @i9_first_owner_upgrade=1 AND l.new_value='SOURCE_CONFLICT';
+UPDATE payment_request d JOIN _i9_unique_owner u ON u.doc_id=d.id
+LEFT JOIN change_log l ON l.biz_type=UPPER('payment_request') AND l.biz_id=d.id AND l.field='company_review_pending'
+SET d.company_id=u.company_id, d.updated_at=d.updated_at
+WHERE d.company_id IS NULL AND l.id IS NULL AND d.deleted=0;
+
+DROP TEMPORARY TABLE IF EXISTS _i9_unique_owner;
+CREATE TEMPORARY TABLE _i9_unique_owner AS
+SELECT e.doc_id, MIN(p.company_id) AS company_id
+FROM company_document_source e
+LEFT JOIN company_document_owner p ON p.kind=e.source_kind AND p.doc_id=e.source_id
+WHERE @i9_first_owner_upgrade=1 AND e.kind='settlement'
+GROUP BY e.doc_id HAVING COUNT(*)=COUNT(p.company_id) AND COUNT(DISTINCT p.company_id)=1;
+UPDATE settlement d JOIN _i9_unique_owner u ON u.doc_id=d.id
+LEFT JOIN change_log l ON l.biz_type=UPPER('settlement') AND l.biz_id=d.id AND l.field='company_review_pending'
+SET d.company_id=u.company_id, d.updated_at=d.updated_at
+WHERE d.company_id IS NULL AND l.id IS NULL AND d.deleted=0;
+
+DROP TEMPORARY TABLE IF EXISTS _i9_unique_owner;
+CREATE TEMPORARY TABLE _i9_unique_owner AS
+SELECT e.doc_id, MIN(p.company_id) AS company_id
+FROM company_document_source e
+LEFT JOIN company_document_owner p ON p.kind=e.source_kind AND p.doc_id=e.source_id
+WHERE @i9_first_owner_upgrade=1 AND e.kind='export_invoice'
+GROUP BY e.doc_id HAVING COUNT(*)=COUNT(p.company_id) AND COUNT(DISTINCT p.company_id)=1;
+UPDATE export_invoice d JOIN _i9_unique_owner u ON u.doc_id=d.id
+LEFT JOIN change_log l ON l.biz_type=UPPER('export_invoice') AND l.biz_id=d.id AND l.field='company_review_pending'
+SET d.company_id=u.company_id, d.updated_at=d.updated_at
+WHERE d.company_id IS NULL AND l.id IS NULL AND d.deleted=0;
+
+DROP TEMPORARY TABLE IF EXISTS _i9_unique_owner;
+CREATE TEMPORARY TABLE _i9_unique_owner AS
+SELECT e.doc_id, MIN(p.company_id) AS company_id
+FROM company_document_source e
+LEFT JOIN company_document_owner p ON p.kind=e.source_kind AND p.doc_id=e.source_id
+WHERE @i9_first_owner_upgrade=1 AND e.kind='customs_doc'
+GROUP BY e.doc_id HAVING COUNT(*)=COUNT(p.company_id) AND COUNT(DISTINCT p.company_id)=1;
+UPDATE customs_doc d JOIN _i9_unique_owner u ON u.doc_id=d.id
+LEFT JOIN change_log l ON l.biz_type=UPPER('customs_doc') AND l.biz_id=d.id AND l.field='company_review_pending'
+SET d.company_id=u.company_id
+WHERE d.company_id IS NULL AND l.id IS NULL AND d.deleted=0;
+
+COMMIT;
+DROP TEMPORARY TABLE IF EXISTS _i9_unique_owner;
+DROP TEMPORARY TABLE IF EXISTS _i9_reviewed_owner;
+SET SESSION group_concat_max_len = @i9_saved_concat_len;
 
 -- ── 清理助手 ─────────────────────────────────────────────────────
 DROP PROCEDURE IF EXISTS _i9_add_col;

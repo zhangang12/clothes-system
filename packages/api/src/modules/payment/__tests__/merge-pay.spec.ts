@@ -83,7 +83,7 @@ async function build(manager: any, dsQuery?: jest.Mock) {
       { provide: getRepositoryToken(PaymentRequestLine), useValue: repo() },
       { provide: getRepositoryToken(Reconciliation), useValue: repo() },
       { provide: NumberingService, useValue: new NumberingService(redis as any) },
-      { provide: DataSource, useValue: { query: dsQuery ?? jest.fn().mockResolvedValue([]), transaction: jest.fn((cb: any) => cb(manager)) } },
+      { provide: DataSource, useValue: { query: dsQuery ?? jest.fn().mockResolvedValue([]), transaction: jest.fn((isolationOrWork: any, work?: any) => (work ?? isolationOrWork)(manager)) } },
       { provide: REDIS_CLIENT, useValue: redis },
     ],
   }).compile();

@@ -1,10 +1,15 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Index, Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 import { SettlementStatus } from '@i9/types';
 
 @Entity('settlement')
+@Index('idx_company_id', ['company_id'])
 export class Settlement {
   @PrimaryGeneratedColumn()
   id: number;
+
+  @Column({ type: 'bigint', nullable: true })
+  company_id?: number | null;
+
 
   @Column({ length: 30, unique: true })
   settlement_no: string;

@@ -306,6 +306,8 @@ CREATE TABLE IF NOT EXISTS `sample_garment` (
   `created_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`          TINYINT       NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_sample_no` (`sample_no`),
   KEY `idx_customer` (`customer_id`),
@@ -413,6 +415,8 @@ CREATE TABLE IF NOT EXISTS `quotation` (
   `created_at`       DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`       DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`          TINYINT        NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_quote_no` (`quote_no`),
   KEY `idx_customer` (`customer_id`),
@@ -499,6 +503,8 @@ CREATE TABLE IF NOT EXISTS `order_main` (
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`        TINYINT       NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_order_no` (`order_no`),
   KEY `idx_customer` (`customer_id`),
@@ -610,6 +616,7 @@ CREATE TABLE IF NOT EXISTS `contract` (
   `created_at`          DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`          DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`             TINYINT        NOT NULL DEFAULT 0,
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_contract_no` (`contract_no`),
   KEY `idx_factory` (`factory_id`),
@@ -727,6 +734,8 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `created_at`       DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`       DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`          TINYINT        NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_reconcile_no` (`reconcile_no`),
   -- 发票号原为唯一键；2026-10 #135 合并开票（一张发票对多张合同）后改普通索引，
@@ -803,6 +812,8 @@ CREATE TABLE IF NOT EXISTS `prepayment` (
   `invoice_url`   VARCHAR(1000) DEFAULT NULL COMMENT '发票附件(2026-10-19 #170 图片/PDF,逗号分隔多份)',
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   KEY `idx_factory` (`factory_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款';
@@ -875,6 +886,8 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   `created_at`        DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`        DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`           TINYINT        NOT NULL DEFAULT 0,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_pr_no` (`pr_no`),
   KEY `idx_reconcile` (`reconcile_id`),
@@ -977,6 +990,8 @@ CREATE TABLE IF NOT EXISTS `settlement` (
   `deleted`              TINYINT        NOT NULL DEFAULT 0,
   `created_at`           DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`           DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_settlement_no` (`settlement_no`),
   KEY `idx_order` (`order_id`),
@@ -1031,6 +1046,8 @@ CREATE TABLE IF NOT EXISTS `export_invoice` (
   `deleted`        TINYINT       NOT NULL DEFAULT 0,
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_invoice_no` (`invoice_no`),
   KEY `idx_customer` (`customer_id`)
@@ -1116,6 +1133,8 @@ CREATE TABLE IF NOT EXISTS `customs_doc` (
   `created_by`   BIGINT        DEFAULT NULL,
   `deleted`      TINYINT       NOT NULL DEFAULT 0,
   `created_at`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   KEY `idx_customer` (`customer_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='清关单据存档(#76)';
@@ -1202,3 +1221,36 @@ CREATE TABLE IF NOT EXISTS `error_log` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统报错记录';
 
 SET FOREIGN_KEY_CHECKS = 1;
+
+-- #188 历史归类共用的真实来源和归属索引
+
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW company_document_source (kind, doc_id, source_kind, source_id) AS
+SELECT 'quotation',id,'sample_garment',sample_id FROM quotation WHERE sample_id IS NOT NULL
+UNION ALL SELECT 'order_main',id,'quotation',quote_id FROM order_main WHERE quote_id IS NOT NULL
+UNION ALL SELECT 'contract',id,'contract',parent_id FROM contract WHERE parent_id IS NOT NULL
+UNION ALL SELECT 'contract',id,'order_main',order_id FROM contract WHERE order_id IS NOT NULL
+UNION ALL SELECT 'contract',m.contract_id,'order_main',o.order_id FROM contract_material m JOIN order_material o ON o.id=m.order_material_id
+UNION ALL SELECT 'reconciliation',id,'contract',contract_id FROM reconciliation WHERE contract_id IS NOT NULL
+UNION ALL SELECT 'reconciliation',reconcile_id,'contract',contract_id FROM reconciliation_shipment WHERE contract_id IS NOT NULL
+UNION ALL SELECT 'reconciliation',r.reconcile_id,'contract',s.contract_id FROM reconciliation_shipment r JOIN contract_shipment s ON s.id=r.shipment_id
+UNION ALL SELECT 'reconciliation',reconcile_id,'sample_garment',sample_id FROM reconciliation_labor_item
+UNION ALL SELECT 'prepayment',id,'contract',contract_id FROM prepayment WHERE contract_id IS NOT NULL
+UNION ALL SELECT 'prepayment',prepayment_id,'contract',contract_id FROM prepayment_contract
+UNION ALL SELECT 'payment_request',id,'contract',contract_id FROM payment_request WHERE contract_id IS NOT NULL
+UNION ALL SELECT 'payment_request',id,'reconciliation',reconcile_id FROM payment_request WHERE reconcile_id IS NOT NULL
+UNION ALL SELECT 'payment_request',pr_id,'reconciliation',reconcile_id FROM payment_request_line WHERE deleted=0 AND reconcile_id IS NOT NULL
+UNION ALL SELECT 'settlement',id,'order_main',order_id FROM settlement WHERE order_id IS NOT NULL
+UNION ALL SELECT 'export_invoice',invoice_id,'order_main',order_id FROM export_invoice_item WHERE order_id IS NOT NULL
+UNION ALL SELECT 'customs_doc',doc_id,'order_main',order_id FROM customs_doc_order;
+
+CREATE OR REPLACE SQL SECURITY INVOKER VIEW company_document_owner (kind, doc_id, company_id) AS
+SELECT 'sample_garment',id,company_id FROM sample_garment WHERE deleted=0
+UNION ALL SELECT 'quotation',id,company_id FROM quotation WHERE deleted=0
+UNION ALL SELECT 'order_main',id,company_id FROM order_main WHERE deleted=0
+UNION ALL SELECT 'contract',id,company_id FROM contract WHERE deleted=0
+UNION ALL SELECT 'reconciliation',id,company_id FROM reconciliation WHERE deleted=0
+UNION ALL SELECT 'payment_request',id,company_id FROM payment_request WHERE deleted=0
+UNION ALL SELECT 'prepayment',id,company_id FROM prepayment
+UNION ALL SELECT 'settlement',id,company_id FROM settlement WHERE deleted=0
+UNION ALL SELECT 'export_invoice',id,company_id FROM export_invoice WHERE deleted=0
+UNION ALL SELECT 'customs_doc',id,company_id FROM customs_doc WHERE deleted=0;

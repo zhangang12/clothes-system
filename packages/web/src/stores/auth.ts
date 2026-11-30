@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { UserRole, resolveMenuKeys, isAdminRole } from '@i9/types';
+import { resetCompany } from '@/utils/companyScope';
 import { clearListState } from '@/utils/listState';
 import { clearAllDrafts } from '@/utils/formDraft';
 
@@ -17,6 +18,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function setAuth(data: { access_token: string; role: UserRole; real_name: string; menu_keys?: string[] | null }) {
+    resetCompany();
     token.value = data.access_token;
     role.value = data.role;
     realName.value = data.real_name;
@@ -29,6 +31,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function clearAuth() {
+    resetCompany();
     token.value = null;
     role.value = null;
     realName.value = null;

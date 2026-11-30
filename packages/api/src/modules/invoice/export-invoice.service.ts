@@ -1,3 +1,4 @@
+import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
 import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, Like, DataSource, EntityManager } from 'typeorm';
@@ -41,9 +42,15 @@ export class ExportInvoiceService {
     const total = r4(dto.items.reduce((s, it) => s + r4(+it.amount), 0));
     const { customerId, customerName } = await this.resolveCustomer(dto);
     return this.dataSource.transaction(async (manager) => {
+      const ids = [...new Set(dto.items.map(item => Number(item.order_id)).filter(Boolean))];
+      if (currentCompanyId() && ids.length) {
+        const orders = await manager.query(`SELECT id FROM order_main WHERE id IN (?) AND deleted=0${companySql()} FOR SHARE`, [ids]);
+        if (orders.length !== ids.length) throw new BadRequestException('发票只能关联当前公司已归类的订单');
+      }
       let inv: ExportInvoice;
       try {
         inv = await manager.save(ExportInvoice, manager.create(ExportInvoice, {
+          ...companyWhere(),
           invoice_no: dto.invoice_no,
           invoice_date: dto.invoice_date || null, // '' 须归 NULL：'' 写 DATE 列 500（举一反三 B2）
           currency: dto.currency ?? 'USD',
@@ -84,7 +91,7 @@ export class ExportInvoiceService {
       const orderIds = [...new Set(dto.items.map((it) => Number(it.order_id)).filter((x) => x > 0))];
       if (orderIds.length) {
         const rows: any[] = (await this.dataSource.query(
-          `SELECT DISTINCT customer_id FROM order_main WHERE deleted = 0 AND id IN (${orderIds.map(() => '?').join(',')})`, orderIds)) ?? [];
+          `SELECT DISTINCT customer_id FROM order_main WHERE deleted = 0${companySql()} AND id IN (${orderIds.map(() => '?').join(',')})`, orderIds)) ?? [];
         if (rows.length === 1 && rows[0].customer_id != null) customerId = Number(rows[0].customer_id);
       }
     }
@@ -99,7 +106,7 @@ export class ExportInvoiceService {
 
   async findAll(page = 1, size = 20, keyword?: string, orderId?: number, customerId?: number) {
     size = Math.min(Math.max(+size || 20, 1), 100); page = Math.max(+page || 1, 1);
-    const base = { deleted: 0 } as any;
+    const base = { ...companyWhere(), deleted: 0 } as any;
     if (customerId !== undefined) base.customer_id = customerId; // #76 E：从「按客户应收」点进来看这家的发票
     // 订单→出口发票反查（关联单据 chip）：order_id 挂在款项行(export_invoice_item)上而非发票主表
     // （一票多款），故先取命中该订单的发票 id 再过滤；无命中直接空页，避免 In([]) 全表扫。
@@ -133,7 +140,7 @@ export class ExportInvoiceService {
   }
 
   async findOne(id: number) {
-    const inv = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const inv = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!inv) throw new NotFoundException(`出口发票 #${id} 不存在`);
     const [items, receipts] = await Promise.all([
       this.itemRepo.find({ where: { invoice_id: id } }),
@@ -150,7 +157,7 @@ export class ExportInvoiceService {
       `UPDATE settlement s
          JOIN export_invoice_item i ON i.order_id = s.order_id
           SET s.needs_recalc = 1
-        WHERE i.invoice_id = ? AND s.status = 'CONFIRMED' AND s.deleted = 0`,
+        WHERE i.invoice_id = ? AND s.status = 'CONFIRMED' AND s.deleted = 0${companySql('s')}`,
       [invoiceId],
     );
   }
@@ -164,7 +171,7 @@ export class ExportInvoiceService {
       // B048：锁发票行、事务内累计——同一水单登记两次 / 并发双击都拦在「累计收汇 ≤ 发票金额」闸门，
       // 与付款侧超付闸门同口径；此前收汇 2 倍照收，结算同步后金额与毛利跟着虚高
       const inv = await manager.findOne(ExportInvoice, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!inv) throw new NotFoundException(`出口发票 #${id} 不存在`);
@@ -192,6 +199,9 @@ export class ExportInvoiceService {
 
   async removeReceipt(id: number, receiptId: number) {
     await this.dataSource.transaction(async (manager) => {
+      if (currentCompanyId() && !await manager.exists(ExportInvoice, { where: { ...companyWhere(), id, deleted: 0 } })) {
+        throw new NotFoundException('当前公司下未找到该出口发票');
+      }
       const row = await manager.findOne(InvoiceReceipt, { where: { id: receiptId, invoice_id: id } });
       if (!row) throw new NotFoundException(`收汇记录 #${receiptId} 不存在`);
       await manager.delete(InvoiceReceipt, { id: receiptId });
@@ -201,7 +211,7 @@ export class ExportInvoiceService {
   }
 
   async remove(id: number) {
-    const inv = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const inv = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!inv) throw new NotFoundException(`出口发票 #${id} 不存在`);
     const n = await this.receiptRepo.count({ where: { invoice_id: id } });
     if (n > 0) throw new BadRequestException('已有收汇记录的发票不可删除(先删收汇)');
@@ -224,7 +234,7 @@ export class ExportInvoiceService {
               COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received
          FROM export_invoice e
          LEFT JOIN customer c ON c.id = e.customer_id
-        WHERE e.deleted = 0`)) ?? [];
+        WHERE e.deleted = 0${companySql('e')}`)) ?? [];
     const by = new Map<string, any>();
     for (const r of rows) {
       const cid = r.customer_id != null ? Number(r.customer_id) : null;
@@ -261,7 +271,7 @@ export class ExportInvoiceService {
     if (!lines.length) return [];
     const invIds = [...new Set(lines.map((l) => +l.invoice_id))];
     const [invoices, receipts] = await Promise.all([
-      this.repo.find({ where: { id: In(invIds), deleted: 0 } }),
+      this.repo.find({ where: { ...companyWhere(), id: In(invIds), deleted: 0 } }),
       this.receiptRepo.find({ where: { invoice_id: In(invIds) }, order: { receipt_date: 'ASC' } }),
     ]);
     const invById = new Map(invoices.map((i) => [+i.id, i]));

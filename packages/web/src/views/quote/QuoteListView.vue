@@ -153,7 +153,7 @@ import { parseTableText, rowsPositional } from '@/utils/parseTable';
 import { printQuote, printQuoteBatch } from '@/utils/quotePrint';
 import { exportQuoteExcel } from '@/utils/quoteExcel';
 import { exportAll } from '@/utils/exportAll';
-import { companyApi } from '@/api/company';
+import { currentCompany } from '@/utils/companyScope';
 import { customerApi } from '@/api/customer';
 import { quoteApi } from '@/api/quote';
 import { sampleApi } from '@/api/sample';
@@ -302,14 +302,10 @@ async function doApprove(row: any) {
     catch (e: any) { errToast(e?.response?.data?.msg ?? '审批失败'); }
   });
 }
-let cachedCompany: any = null;
 async function printRow(row: any) {
   try {
     const res: any = await quoteApi.get(row.id);
-    if (cachedCompany === null) {
-      try { cachedCompany = (await companyApi.getDefault() as any)?.data ?? null; } catch { cachedCompany = undefined; }
-    }
-    printQuote(res.data ?? res, cachedCompany || undefined, { withImages: true });
+    printQuote(res.data ?? res, currentCompany.value ?? undefined, { withImages: true });
   } catch (e: any) { errToast(e?.message ?? e?.response?.data?.msg ?? '打印失败'); }
 }
 // 导出 Excel(取详情含报价/费用明细;.xls)。与打印不同,导出按业务要求全量不脱敏
@@ -322,15 +318,12 @@ function copyOne() { copyRow(selected.value[0]); }
 async function batchPrint() {
   if (!selected.value.length) return;
   try {
-    if (cachedCompany === null) {
-      try { cachedCompany = (await companyApi.getDefault() as any)?.data ?? null; } catch { cachedCompany = undefined; }
-    }
     const details: any[] = [];
     for (const row of selected.value) {
       const res: any = await quoteApi.get(row.id);
       details.push(res.data ?? res);
     }
-    printQuoteBatch(details, cachedCompany || undefined, { withImages: true });
+    printQuoteBatch(details, currentCompany.value ?? undefined, { withImages: true });
   } catch (e: any) { errToast(e?.message ?? e?.response?.data?.msg ?? '批量打印失败'); }
 }
 

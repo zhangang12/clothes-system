@@ -1,3 +1,4 @@
+import { companySql, companyWhere } from '../../common/company-scope';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { readContractPrepaymentBalances } from './contract-prepayment-balance';
@@ -15,7 +16,7 @@ export async function lockPaymentFactory(manager: EntityManager, factoryId: numb
 async function lockContracts(manager: EntityManager, factoryId: number, ids: number[]) {
   const sortedIds = [...ids].sort((a, b) => a - b);
   const rows: {id: number; factory_id: number; contract_no: string; currency: string}[] = await manager.query(
-    'SELECT id, factory_id, contract_no, currency FROM contract WHERE id IN (?) AND deleted = 0 ORDER BY id FOR UPDATE',
+    'SELECT id, factory_id, contract_no, currency FROM contract WHERE id IN (?) AND deleted = 0' + companySql() + ' ORDER BY id FOR UPDATE',
     [sortedIds],
   );
   const found = new Set(rows.map((r) => Number(r.id)));
@@ -85,10 +86,10 @@ export async function confirmPrepaymentContractAllocations(
   const note = dto.note?.trim();
   if (!note || note.length > 255) throw new BadRequestException('请填写核实依据，最多 255 字');
   return dataSource.transaction('READ COMMITTED', async (manager) => {
-    const first = await manager.findOneBy(Prepayment, { id });
+    const first = await manager.findOneBy(Prepayment, { ...companyWhere(), id });
     if (!first) throw new NotFoundException(`预付款 #${id} 不存在`);
     await lockPaymentFactory(manager, Number(first.factory_id));
-    const original = await manager.findOne(Prepayment, { where: { id }, lock: { mode: 'pessimistic_write' } });
+    const original = await manager.findOne(Prepayment, { where: { ...companyWhere(), id }, lock: { mode: 'pessimistic_write' } });
     if (!original || original.factory_id !== first.factory_id) throw new BadRequestException('预付款已变更，请刷新后核实');
     const links = await manager.find(PrepaymentContract, {
       where: { prepayment_id: id }, order: { contract_id: 'ASC' }, lock: { mode: 'pessimistic_write' },

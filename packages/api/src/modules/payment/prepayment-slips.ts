@@ -1,3 +1,4 @@
+import { companyWhere } from '../../common/company-scope';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { Prepayment } from './prepayment.entity';
@@ -12,7 +13,7 @@ function latest(history: PrepaymentSlipRevision[]) {
 }
 
 export async function readPrepaymentSlips(ds: DataSource, id: number) {
-  const prepay = await ds.manager.findOneBy(Prepayment, { id });
+  const prepay = await ds.manager.findOneBy(Prepayment, { ...companyWhere(), id });
   if (!prepay) throw new NotFoundException('预付款不存在');
   const history = await ds.manager.find(PrepaymentSlipRevision, {
     where: { prepayment_id: id },
@@ -154,7 +155,7 @@ export async function savePrepaymentSlip(
 ) {
   if (typeof input === 'string' && !input.trim()) throw new BadRequestException('请先上传水单');
   return ds.transaction(async (m) => {
-    const p = await m.findOne(Prepayment, { where: { id }, lock: { mode: 'pessimistic_write' } });
+    const p = await m.findOne(Prepayment, { where: { ...companyWhere(), id }, lock: { mode: 'pessimistic_write' } });
     if (!p) throw new NotFoundException('预付款不存在');
     const dto =
       typeof input === 'string'

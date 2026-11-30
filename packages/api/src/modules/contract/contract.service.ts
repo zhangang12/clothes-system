@@ -1,3 +1,4 @@
+import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
 import { userNames } from '../../common/utils/user-names';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException, Logger,
@@ -287,7 +288,7 @@ export class ContractService {
       r.order_material_id != null && clientSupplied.has(+r.order_material_id);
     const found: Array<{ id: string | number }> = await m.query(
       `SELECT om.id FROM order_material om JOIN order_main o ON o.id = om.order_id
-        WHERE om.id IN (?) AND o.deleted = 0 FOR UPDATE`,
+        WHERE om.id IN (?) AND o.deleted = 0${companySql('o')} FOR UPDATE`,
       [[...clientSupplied]],
     );
     const okIds = new Set(found.map((o) => +o.id));
@@ -412,7 +413,7 @@ export class ContractService {
     // 款号才是这两类合同真正的共同点。
     const keys = String(styleNos ?? '').split(',').map((x) => x.trim()).filter(Boolean);
     if (!keys.length && orderId) {
-      const order = await m.findOne(OrderMain, { where: { id: orderId, deleted: 0 } });
+      const order = await m.findOne(OrderMain, { where: { ...companyWhere(), id: orderId, deleted: 0 } });
       if (order?.style_no) keys.push(String(order.style_no).trim());
     }
     if (!keys.length) return null;
@@ -421,7 +422,7 @@ export class ContractService {
       `SELECT DISTINCT c.style_nos style_nos, f.address address
          FROM contract c
          JOIN factory f ON f.id = c.factory_id AND f.deleted = 0
-        WHERE c.type = ? AND c.deleted = 0
+        WHERE c.type = ? AND c.deleted = 0${companySql('c')}
           AND f.address IS NOT NULL AND f.address <> ''
           AND (${keys.map(() => 'FIND_IN_SET(?, c.style_nos)').join(' OR ')})`,
       [ContractType.PROCESS, ...keys],
@@ -452,7 +453,7 @@ export class ContractService {
    * - 只认本订单的行：别的订单的 id 混进来一律无视（越权/误传都不该有副作用）。
    */
   async generateFromOrder(orderId: number, createdBy: number, materialIds?: number[]) {
-    const order = await this.orderRepo.findOne({ where: { id: orderId, deleted: 0 } });
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: orderId, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${orderId} 不存在`);
     const allRows = await this.orderMaterialRepo.find({ where: { order_id: orderId }, order: { sort_order: 'ASC' } });
     if (!allRows.length) throw new BadRequestException('订单无用料核算记录，无法生成合同');
@@ -496,7 +497,7 @@ export class ContractService {
       // 同一批材料行生成两套合同、金额翻倍。锁住订单行后，第二个请求要等第一个提交才能查，
       // 查到的就是已带 order_material_id 的新合同行 → 全部跳过 → 报错，不重复建单（范式同 payment.markPaid）
       const lockedOrder = await manager.findOne(OrderMain, {
-        where: { id: orderId, deleted: 0 },
+        where: { ...companyWhere(), id: orderId, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!lockedOrder) throw new NotFoundException(`订单 #${orderId} 不存在`);
@@ -615,8 +616,12 @@ export class ContractService {
 
     // 关联订单（编辑页默认值来源：款号/交期偏移；订单不存在不阻断——历史数据兼容）
     const order = dto.order_id
-      ? await this.orderRepo.findOne({ where: { id: dto.order_id, deleted: 0 } })
+      ? await this.orderRepo.findOne({ where: { ...companyWhere(), id: dto.order_id, deleted: 0 } })
       : null;
+    if (currentCompanyId() && dto.order_id && !order) throw new BadRequestException('请选择当前公司的订单');
+    if (currentCompanyId() && dto.company_id != null && +dto.company_id !== currentCompanyId()) {
+      throw new BadRequestException('合同签约公司与当前主体不一致，请切换公司后办理');
+    }
     // 交货期限默认（设计稿 合同 A7）：加工=订单交期−10天 / 材料·补料=−45天。
     // 偏移天数可在系统参数配置（sys_config: contract.delivery_offset_material / _process），逐单仍可改
     const offsetKey = dto.type === ContractType.PROCESS
@@ -688,8 +693,8 @@ export class ContractService {
     const run = async (m: EntityManager): Promise<Contract> => {
       // 与订单草稿删除共用行锁。旧单号早于系统建档时仍可按原有规则保存。
       if (dto.order_id && !manager) {
-        const sourceOrder = await m.findOne(OrderMain, { where: { id: dto.order_id }, lock: { mode: 'pessimistic_write' } });
-        if (sourceOrder?.deleted) throw new BadRequestException('来源订单已删除，请重新选择订单');
+        const sourceOrder = await m.findOne(OrderMain, { where: { ...companyWhere(), id: dto.order_id }, lock: { mode: 'pessimistic_write' } });
+        if ((currentCompanyId() && !sourceOrder) || sourceOrder?.deleted) throw new BadRequestException('来源订单已删除，请重新选择订单');
       }
       // 补料合同用「补料-原合同号-序号」独立标识，不占 HT 主序号（设计稿 合同 D1/Q23）。
       // count+1 必须移入事务内（2026-07-19 排查 L11）：配合 contract_no 唯一索引兜底 +
@@ -697,7 +702,7 @@ export class ContractService {
       let no = contract_no;
       if (dto.type === ContractType.SUPPLEMENT) {
         if (!dto.parent_id) throw new BadRequestException('补料合同必须指定原合同（parent_id）');
-        const parent = await m.findOne(Contract, { where: { id: dto.parent_id, deleted: 0 } });
+        const parent = await m.findOne(Contract, { where: { ...companyWhere(), id: dto.parent_id, deleted: 0 } });
         if (!parent) throw new NotFoundException(`原合同 #${dto.parent_id} 不存在`);
         const seq = await m.count(Contract, { where: { parent_id: dto.parent_id, type: ContractType.SUPPLEMENT } });
         no = `补料-${parent.contract_no}-${String(seq + 1).padStart(2, '0')}`;
@@ -725,7 +730,7 @@ export class ContractService {
         // 编辑页扩展字段（设计稿 04 v1.3）
         sign_place: dto.sign_place,
         sign_date: (dto.sign_date ?? todayLocal()) as any, // B061：本地日历日，不是 UTC
-        company_id: dto.company_id,
+        company_id: currentCompanyId() ?? dto.company_id,
         company_rep: dto.company_rep,
         guarantor: dto.guarantor,
         guarantor_id_photo: dto.guarantor_id_photo,
@@ -795,7 +800,7 @@ export class ContractService {
           try {
             const cands: Array<{ id: string | number; style_nos: string | null }> = await m.query(
               `SELECT id, style_nos FROM contract
-                WHERE type = ? AND deleted = 0 AND portal_status = ?
+                WHERE type = ? AND deleted = 0${companySql()} AND portal_status = ?
                   AND (ship_to_address IS NULL OR ship_to_address = '')
                   AND (${keys.map(() => 'FIND_IN_SET(?, style_nos)').join(' OR ')})`,
               [ContractType.MATERIAL, ContractPortalStatus.DRAFT, ...keys],
@@ -816,7 +821,7 @@ export class ContractService {
 
       // 生成合同后订单自动置「已生成合同」（设计稿 合同 A9）：仅从「已下单」推进，补料合同不改订单态
       if (dto.order_id && dto.type !== ContractType.SUPPLEMENT) {
-        const linkedOrder = await m.findOne(OrderMain, { where: { id: dto.order_id, deleted: 0 } });
+        const linkedOrder = await m.findOne(OrderMain, { where: { ...companyWhere(), id: dto.order_id, deleted: 0 } });
         if (linkedOrder && linkedOrder.status === OrderStatus.CONFIRMED) {
           linkedOrder.status = OrderStatus.CONTRACTED;
           await m.save(OrderMain, linkedOrder);
@@ -852,7 +857,7 @@ export class ContractService {
     const s = (styleNo ?? '').trim();
     if (!s) throw new BadRequestException('style_no 为必填参数');
     const qb = this.materialRepo.createQueryBuilder('m')
-      .innerJoin(Contract, 'c', 'c.id = m.contract_id AND c.deleted = 0')
+      .innerJoin(Contract, 'c', 'c.id = m.contract_id AND c.deleted = 0' + companySql('c'))
       .select(['m.item_name AS item_name', 'm.unit_price AS unit_price', 'c.contract_no AS contract_no', 'c.type AS type'])
       .where('(m.style_no = :styleNo OR c.style_nos LIKE :like)', { styleNo: s, like: `%${s}%` })
       .orderBy('m.id', 'DESC')
@@ -875,7 +880,7 @@ export class ContractService {
         'c.total_amount AS total_amount', 'c.style_nos AS style_nos',
       ])
       .distinct(true)
-      .where('c.deleted = 0')
+      .where('c.deleted = 0' + companySql('c'))
       .andWhere('(c.style_nos LIKE :like OR m.style_no = :s)', { like: `%${s}%`, s })
       .orderBy('c.id', 'DESC')
       .limit(50)
@@ -893,7 +898,7 @@ export class ContractService {
     const qb = this.repo.createQueryBuilder('c')
       .leftJoin(Factory, 'f', 'f.id = c.factory_id')
       .leftJoin(ContractMaterial, 'm', 'm.contract_id = c.id')
-      .leftJoin(OrderMain, 'o', 'o.id = c.order_id')
+      .leftJoin(OrderMain, 'o', 'o.id = c.order_id' + companySql('o'))
       .select([
         'c.id AS id', 'c.contract_no AS contract_no', 'c.type AS type', 'c.status AS status',
         'c.factory_id AS factory_id', 'f.name AS factory_name',
@@ -901,7 +906,7 @@ export class ContractService {
         'o.order_no AS order_no', 'o.customer_po AS customer_po',
       ])
       .distinct(true)
-      .where('c.deleted = 0')
+      .where('c.deleted = 0' + companySql('c'))
       .andWhere("c.status <> 'CANCELLED'");
     if (factoryId) qb.andWhere('c.factory_id = :fid', { fid: factoryId });
     const ors: string[] = [];
@@ -918,6 +923,7 @@ export class ContractService {
   async findAll(query: QueryContractDto) {
     const { page = 1, size = 20, keyword, type, portal_status, factory_id, order_id } = query;
     const base: FindOptionsWhere<Contract> = {
+      ...companyWhere(),
       deleted: 0,
       ...(type !== undefined && { type }),
       ...(portal_status !== undefined && { portal_status }),
@@ -957,7 +963,7 @@ export class ContractService {
   }
 
   async findOne(id: number) {
-    const contract = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const contract = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
     const materials = await this.materialRepo.find({
       where: { contract_id: id },
@@ -985,7 +991,7 @@ export class ContractService {
     // 上游单据号（关联单据 chip 显示单据号而非裸 ID）：源订单号；关联单据已删→降级 null，不影响详情
     let order_no: string | null = null;
     if (contract.order_id) {
-      const order = await this.orderRepo.findOne({ where: { id: contract.order_id, deleted: 0 } }); // B122：已删订单不带出
+      const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: contract.order_id, deleted: 0 } }); // B122：已删订单不带出
       order_no = order?.order_no ?? null;
       if (order?.content_updated_at) {
         source_order_changed = new Date(order.content_updated_at) > new Date(contract.created_at);
@@ -994,7 +1000,7 @@ export class ContractService {
     // 补料合同 → 母合同号
     let parent_contract_no: string | null = null;
     if (contract.parent_id) {
-      const parent = await this.repo.findOne({ where: { id: +contract.parent_id, deleted: 0 } }); // B122
+      const parent = await this.repo.findOne({ where: { ...companyWhere(), id: +contract.parent_id, deleted: 0 } }); // B122
       parent_contract_no = parent?.contract_no ?? null;
     }
     const names = await userNames(this.dataSource, [contract.created_by]);
@@ -1004,9 +1010,12 @@ export class ContractService {
   // 合同编辑（设计稿 04 v1.3 编辑页 + E5 锁定规则）：
   // 草稿可全改；推送/盖章后锁定关键字段，仅备注可改（要改需先撤销推送回草稿）
   async update(id: number, dto: UpdateContractDto): Promise<Contract> {
-    const contract = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const contract = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
 
+    if (currentCompanyId() && dto.company_id !== undefined && Number(dto.company_id) !== currentCompanyId()) {
+      throw new BadRequestException('合同所属公司不能通过修改合同变更');
+    }
     if (contract.portal_status !== ContractPortalStatus.DRAFT) {
       const locked = Object.keys(dto).filter(
         (k) => (dto as any)[k] !== undefined && k !== 'remark',
@@ -1134,7 +1143,7 @@ export class ContractService {
 
   // 推送给供应商门户 (DRAFT → PUSHED)
   async push(id: number, operatorUsername: string): Promise<Contract> {
-    const contract = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const contract = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
     if (contract.portal_status !== ContractPortalStatus.DRAFT) {
       throw new BadRequestException('只有草稿状态才可推送');
@@ -1203,7 +1212,7 @@ export class ContractService {
 
   // 撤销推送（PUSHED → DRAFT）：供应商尚未盖章前可撤回修改，修改后重推门户提示「合同已更新」
   async recall(id: number, operatorUsername: string): Promise<Contract> {
-    const contract = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const contract = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
     if (contract.portal_status !== ContractPortalStatus.PUSHED) {
       throw new BadRequestException('只有已推送（供应商未盖章）状态才可撤销推送');
@@ -1224,7 +1233,7 @@ export class ContractService {
 
   // 主管审批（超阈值合同）：待审批 → 已审批，放行推送
   async approveContract(id: number, approverId: number): Promise<Contract> {
-    const contract = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const contract = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
     if (contract.approval_status !== ApprovalStatus.PENDING) {
       throw new BadRequestException('该合同无待审批项（未超阈值或已审批）');
@@ -1237,7 +1246,7 @@ export class ContractService {
 
   // 供应商盖章 — 创建快照快照锁定 (PUSHED → STAMPED)
   async stamp(id: number, supplierAccount: string): Promise<Contract> {
-    const contract = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const contract = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
     if (contract.portal_status !== ContractPortalStatus.PUSHED) {
       throw new ForbiddenException('合同状态不允许盖章');
@@ -1296,7 +1305,7 @@ export class ContractService {
   };
 
   async updateStatus(id: number, status: ContractStatus): Promise<Contract> {
-    const contract = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const contract = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
     // 兜底校验（正常由 UpdateContractStatusDto 在入口 400）：非法值不落到 MySQL enum 报 500
     if (!Object.values(ContractStatus).includes(status)) {
@@ -1332,7 +1341,7 @@ export class ContractService {
 
   async remove(id: number, user: { id: number; role: string }): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
-      const contract = await manager.findOne(Contract, { where: { id, deleted: 0 } });
+      const contract = await manager.findOne(Contract, { where: { ...companyWhere(), id, deleted: 0 } });
       if (!contract) throw new NotFoundException(`合同 #${id} 不存在`);
       // #174：管理员不限；其余（业务）只能删自己建的。从订单生成的合同 created_by 是点「生成合同」的人。
       // 管理员按 isAdminRole 判：主管视同管理员（RolesGuard、前端 hasRole(ADMIN) 同一口径）。原来直接比 ADMIN，
@@ -1351,7 +1360,7 @@ export class ContractService {
       // 提示「先处理下游合同」但已无合同可处理，只能改库。锁订单行，避免与并发生成合同交错
       if (contract.order_id) {
         const order = await manager.findOne(OrderMain, {
-          where: { id: contract.order_id, deleted: 0 },
+          where: { ...companyWhere(), id: contract.order_id, deleted: 0 },
           lock: { mode: 'pessimistic_write' },
         });
         if (order && order.status === OrderStatus.CONTRACTED) {
@@ -1381,6 +1390,7 @@ export class ContractService {
 
   // 发货批次业务审批（设计稿 门户 B2：每次发货提交走业务审批；对账只可勾选已审批批次）
   async approveShipment(contractId: number, shipmentId: number, approverId: number, approve: boolean): Promise<ContractShipment> {
+    await this.requireScopedContract(contractId);
     const shipment = await this.shipmentRepo.findOne({ where: { id: shipmentId, contract_id: contractId } });
     if (!shipment) throw new NotFoundException(`发货批次 #${shipmentId} 不存在`);
     if (shipment.reconcile_id) throw new BadRequestException('该批次已被对账单引用，不可改审批状态');
@@ -1404,7 +1414,14 @@ export class ContractService {
     return saved;
   }
 
+  private async requireScopedContract(id: number): Promise<void> {
+    if (currentCompanyId() && !await this.repo.existsBy({ ...companyWhere(), id, deleted: 0 })) {
+      throw new NotFoundException('当前公司下未找到该合同');
+    }
+  }
+
   async getLogs(id: number): Promise<ContractPortalLog[]> {
+    await this.requireScopedContract(id);
     return this.logRepo.find({
       where: { contract_id: id },
       order: { created_at: 'ASC' },
@@ -1413,7 +1430,7 @@ export class ContractService {
 
   // 从快照获取单价（对账时使用，快照锁定后不允许变化）
   async getSnapshotUnitPrice(contractId: number, itemName: string): Promise<number | null> {
-    const contract = await this.repo.findOne({ where: { id: contractId, deleted: 0 } });
+    const contract = await this.repo.findOne({ where: { ...companyWhere(), id: contractId, deleted: 0 } });
     if (!contract?.snapshot_json) return null;
     const snap = contract.snapshot_json as any;
     const item = (snap.materials ?? []).find((m: any) => m.item_name === itemName);

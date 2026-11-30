@@ -1,3 +1,4 @@
+import { companySql } from '../../common/company-scope';
 import { DataSource } from 'typeorm';
 
 interface InvoiceSource {
@@ -22,7 +23,7 @@ export async function attachSupplierInvoices(ds: DataSource, requests: any[]): P
        FROM (SELECT id pid, reconcile_id rid FROM payment_request WHERE id IN (?) AND reconcile_id IS NOT NULL
              UNION SELECT pr_id pid, reconcile_id rid FROM payment_request_line
              WHERE pr_id IN (?) AND deleted = 0 AND line_status <> 'REJECTED' AND reconcile_id IS NOT NULL) ref
-       JOIN reconciliation r ON r.id = ref.rid AND r.deleted = 0
+       JOIN reconciliation r ON r.id = ref.rid AND r.deleted = 0${companySql('r')}
        ORDER BY ref.pid, r.id`,
     [ids, ids],
   );

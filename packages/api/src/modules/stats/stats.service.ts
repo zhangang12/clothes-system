@@ -1,3 +1,4 @@
+import { companyWhere, companySql } from '../../common/company-scope';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -30,7 +31,7 @@ export class StatsService {
       .addSelect('COUNT(*)', 'cnt')
       .addSelect('COALESCE(SUM(o.qty_total),0)', 'qty')
       .addSelect('COALESCE(SUM(o.total_amount),0)', 'amount')
-      .where('o.deleted = 0')
+      .where(`o.deleted = 0${companySql('o')}`)
       .groupBy(col)
       .orderBy('amount', 'DESC')
       .getRawMany();
@@ -51,10 +52,10 @@ export class StatsService {
 
   async funnel() {
     const [samples, quotes, orders, wonQuotes] = await Promise.all([
-      this.sampleRepo.count({ where: { deleted: 0 } }),
-      this.quoteRepo.count({ where: { deleted: 0 } }),
-      this.orderRepo.count({ where: { deleted: 0 } }),
-      this.quoteRepo.count({ where: { deleted: 0, status: QuoteStatus.ORDERED } }),
+      this.sampleRepo.count({ where: { ...companyWhere(), deleted: 0 } }),
+      this.quoteRepo.count({ where: { ...companyWhere(), deleted: 0 } }),
+      this.orderRepo.count({ where: { ...companyWhere(), deleted: 0 } }),
+      this.quoteRepo.count({ where: { ...companyWhere(), deleted: 0, status: QuoteStatus.ORDERED } }),
     ]);
     return {
       samples,
@@ -69,7 +70,7 @@ export class StatsService {
 
   // 成单率：按业务员 或 按客户（成单 = 报价状态已成单 ORDERED）
   async winRate(dimension: 'salesperson' | 'customer') {
-    const quotes = await this.quoteRepo.find({ where: { deleted: 0 } });
+    const quotes = await this.quoteRepo.find({ where: { ...companyWhere(), deleted: 0 } });
     const map = new Map<string, { name: string; total: number; won: number }>();
     for (const q of quotes) {
       const key = dimension === 'customer'
@@ -91,7 +92,7 @@ export class StatsService {
     // gross_profit 为 0，会把毛利率稀释（结算模块的亏损筛选/亏损计数同样只认 profit_ready=1）；
     // 只取聚合用到的列，不再整表整行读进内存。
     const settlements = await this.settlementRepo.find({
-      where: { deleted: 0, profit_ready: 1 },
+      where: { ...companyWhere(), deleted: 0, profit_ready: 1 },
       select: ['id', 'style_no', 'customer_name', 'created_at', 'settle_amount', 'gross_profit', 'net_profit', 'net_profit_ex_refund'],
     });
     const map = new Map<string, {

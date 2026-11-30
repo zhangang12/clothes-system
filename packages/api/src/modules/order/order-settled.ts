@@ -1,3 +1,5 @@
+import { companySql } from '../../common/company-scope';
+
 /**
  * #76 订单「已结清」（qiao 第 7 步：「收款齐全，核算成本后此订单完结」；方案 F，老板 10-07 开工）。
  *
@@ -20,11 +22,11 @@ export async function recomputeOrderSettled(db: QueryRunnerLike, orderIds: Array
     `SELECT i.order_id, e.id AS invoice_id, e.total_amount,
             COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received
        FROM export_invoice_item i
-       JOIN export_invoice e ON e.id = i.invoice_id AND e.deleted = 0
+       JOIN export_invoice e ON e.id = i.invoice_id AND e.deleted = 0${companySql('e')}
       WHERE i.order_id IN (${ph})`, ids)) ?? [];
   const stRows: any[] = (await db.query(
     `SELECT order_id, COUNT(*) AS n, SUM(status = 'CONFIRMED') AS confirmed
-       FROM settlement WHERE deleted = 0 AND order_id IN (${ph}) GROUP BY order_id`, ids)) ?? [];
+       FROM settlement WHERE deleted = 0${companySql()} AND order_id IN (${ph}) GROUP BY order_id`, ids)) ?? [];
 
   const out: SettledState[] = ids.map((id) => {
     const invs = invRows.filter((r) => Number(r.order_id) === id);
@@ -36,10 +38,10 @@ export async function recomputeOrderSettled(db: QueryRunnerLike, orderIds: Array
   const on = out.filter((s) => s.settled).map((s) => s.orderId);
   const off = out.filter((s) => !s.settled).map((s) => s.orderId);
   if (on.length) {
-    await db.query(`UPDATE order_main SET settled_at = NOW() WHERE settled_at IS NULL AND id IN (${on.map(() => '?').join(',')})`, on);
+    await db.query(`UPDATE order_main SET settled_at = NOW() WHERE settled_at IS NULL${companySql()} AND id IN (${on.map(() => '?').join(',')})`, on);
   }
   if (off.length) {
-    await db.query(`UPDATE order_main SET settled_at = NULL WHERE settled_at IS NOT NULL AND id IN (${off.map(() => '?').join(',')})`, off);
+    await db.query(`UPDATE order_main SET settled_at = NULL WHERE settled_at IS NOT NULL${companySql()} AND id IN (${off.map(() => '?').join(',')})`, off);
   }
   return out;
 }

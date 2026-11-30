@@ -2,12 +2,18 @@
 // 思路：输入即自动防抖写入 localStorage（按路由区分 key），打开页面检测到草稿时询问恢复；
 // 保存成功清除。纯浏览器侧——保存 500、网络断、误刷新、浏览器崩溃都能把数据找回来。
 import { watch, onBeforeUnmount, type WatchStopHandle } from 'vue';
+import { companyStorageSuffix } from './companyScope';
 import { ElMessageBox } from 'element-plus';
 
 export interface DraftEntry { t: number; data: Record<string, unknown> }
 
 const DEBOUNCE_MS = 800;
 const DRAFT_PREFIX = 'i9.draft.';
+const currentForms = new Set<{ dirty: () => boolean; clear: () => void }>();
+export const hasUnsavedForm = () => [...currentForms].some(form => form.dirty());
+export function discardUnsavedForms() {
+  for (const form of currentForms) if (form.dirty()) form.clear();
+}
 
 /** 登出时清掉本机所有草稿：同一浏览器换账号登录，不该弹出上一个人的「未保存草稿」（B144） */
 export function clearAllDrafts(): void {
@@ -31,7 +37,7 @@ export function useFormDraft(
   form: Record<string, any>,
   hooks?: { snapshot?: () => Record<string, unknown>; restore?: (data: any) => void },
 ) {
-  const storeKey = `${DRAFT_PREFIX}${key}`;
+  const storeKey = `${DRAFT_PREFIX}${key}${companyStorageSuffix()}`;
   let stop: WatchStopHandle | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false; // clear() 后不再写（保存成功后离开页面不写回草稿）
@@ -114,7 +120,10 @@ export function useFormDraft(
   // 深监听表单，防抖落盘（多对象表单走 snapshot getter，terms 等副对象的改动同样触发）
   const source: any = hooks?.snapshot ? () => hooks.snapshot!() : form;
   stop = watch(source, scheduleWrite, { deep: true });
+  const entry = { dirty: () => !stopped && isDirty(), clear };
+  currentForms.add(entry);
   onBeforeUnmount(() => {
+    currentForms.delete(entry);
     stop?.();
     if (stopped) return; // 已保存成功，不写回
     // watch 回调是异步的，卸载时可能有改动尚未落盘——兜底写一次（没改过时 write 内部会跳过）

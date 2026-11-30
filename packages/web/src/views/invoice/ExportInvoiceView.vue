@@ -167,6 +167,7 @@
     <!-- 详情/收汇 -->
     <el-dialog v-model="detailVisible" title="发票详情 · 逐笔收汇" width="760px" destroy-on-close>
       <template v-if="detail">
+        <CompanyAssignmentHistory kind="export_invoice" :doc-id="detail.id" />
         <el-descriptions :column="3" border size="small">
           <el-descriptions-item label="发票号">{{ detail.invoice_no }}</el-descriptions-item>
           <el-descriptions-item label="总额$">{{ (+detail.total_amount).toFixed(2) }}</el-descriptions-item>
@@ -247,6 +248,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { useRoute } from 'vue-router';
 import { ref, reactive, computed, onMounted } from 'vue';

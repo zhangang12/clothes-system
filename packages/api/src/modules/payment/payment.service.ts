@@ -1,3 +1,4 @@
+import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
 import { readContractPrepaymentBalances } from './contract-prepayment-balance';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
@@ -58,6 +59,7 @@ export class PaymentService {
     return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const contracts = await preparePrepaymentContracts(manager, dto);
       const saved = await manager.save(Prepayment, manager.create(Prepayment, {
+        ...companyWhere(),
         factory_id: dto.factory_id,
         contract_id: contracts[0]?.contract_id ?? null,
         amount: dto.amount,
@@ -102,7 +104,7 @@ export class PaymentService {
    * 金额/余额/日期不动；传空串表示清掉附件（业务传错了要能撤）。
    */
   async attachPrepayStatement(id: number, statementUrl: string): Promise<Prepayment> {
-    const p = await this.prepayRepo.findOne({ where: { id } });
+    const p = await this.prepayRepo.findOne({ where: { ...companyWhere(), id } });
     if (!p) throw new NotFoundException(`预付款 #${id} 不存在`);
     const patch = { statement_url: String(statementUrl ?? '').trim() || null };
     await this.prepayRepo.update(id, patch);
@@ -114,7 +116,7 @@ export class PaymentService {
    * 不传=不改，传空串=清除。不做发票号查重（预付的票常与后续对账单上的是同一张）
    */
   async attachPrepayInvoice(id: number, dto: { invoice_no?: string; invoice_url?: string }): Promise<Prepayment> {
-    const p = await this.prepayRepo.findOne({ where: { id } });
+    const p = await this.prepayRepo.findOne({ where: { ...companyWhere(), id } });
     if (!p) throw new NotFoundException(`预付款 #${id} 不存在`);
     const patch: Partial<Pick<Prepayment, 'invoice_no' | 'invoice_url'>> = {};
     if (dto.invoice_no !== undefined) patch.invoice_no = String(dto.invoice_no ?? '').trim() || null;
@@ -134,7 +136,7 @@ export class PaymentService {
     }
     const cids = [...new Set(items.map((r) => +r.contract_id).filter(Boolean))];
     if (cids.length) {
-      const rows = await this.dataSource.query('SELECT id, contract_no FROM contract WHERE id IN (?)', [cids]);
+      const rows = await this.dataSource.query('SELECT id, contract_no FROM contract WHERE id IN (?)' + companySql(), [cids]);
       const m = new Map(rows.map((x: any) => [+x.id, x.contract_no]));
       items.forEach((r) => { r.contract_no = r.contract_id ? m.get(+r.contract_id) ?? null : null; });
     }
@@ -158,7 +160,7 @@ export class PaymentService {
 
   async findPrepayments(factoryId?: number, page = 1, size = 20) {
     size = Math.min(Math.max(Number(size) || 20, 1), 100); page = Math.max(Number(page) || 1, 1); // 分页钳制,防超大 LIMIT / 负 OFFSET
-    const where: any = factoryId ? { factory_id: factoryId } : {};
+    const where: any = { ...companyWhere(), ...(factoryId && { factory_id: factoryId }) };
     const [items, total] = await this.prepayRepo.findAndCount({
       where,
       skip: (page - 1) * size,
@@ -186,7 +188,7 @@ export class PaymentService {
       }
       const links: any[] = await this.dataSource.query(
         'SELECT pc.prepayment_id pid, pc.contract_id cid, c.contract_no, pc.allocated_amount FROM prepayment_contract pc LEFT JOIN contract c ON c.id = pc.contract_id'
-        + ' WHERE pc.prepayment_id IN (?) ORDER BY pc.id', [pids]);
+        + ' WHERE pc.prepayment_id IN (?)' + companySql('c') + ' ORDER BY pc.id', [pids]);
       const by = new Map<number, any[]>();
       for (const l of links) { const k = +l.pid; if (!by.has(k)) by.set(k, []); by.get(k)!.push(l); }
       (items as any[]).forEach((x) => {
@@ -212,7 +214,7 @@ export class PaymentService {
   }
 
   async getAvailablePrepayBalance(factoryId: number, manager?: EntityManager): Promise<number> {
-    const where = { factory_id: factoryId };
+    const where = { ...companyWhere(), factory_id: factoryId };
     const rows = manager
       ? await manager.find(Prepayment, { where })
       : await this.prepayRepo.find({ where });
@@ -245,6 +247,26 @@ export class PaymentService {
     }
   }
 
+  /** 已有回单只能证明付款方。直接来源仍待核对或属于别家公司时，不能据此再次支付。 */
+  private async assertSourceCompany(manager: EntityManager, kind: 'reconciliation' | 'payment_request', id: number) {
+    const company = currentCompanyId();
+    if (!company) return;
+    const outside = await manager.query(
+      `WITH sources AS (
+         SELECT source_kind,source_id FROM company_document_source WHERE BINARY kind=? AND doc_id=?
+       ), required_sources AS (
+         SELECT source_kind,source_id FROM sources
+         UNION ALL
+         SELECT e.source_kind,e.source_id FROM sources s
+           JOIN company_document_source e ON BINARY e.kind='reconciliation' AND e.doc_id=s.source_id
+           WHERE BINARY s.source_kind='reconciliation'
+       )
+       SELECT 1 FROM required_sources s LEFT JOIN company_document_owner o
+         ON BINARY o.kind=s.source_kind AND o.doc_id=s.source_id
+       WHERE NOT (o.company_id <=> ?) LIMIT 1`, [kind, id, company]);
+    if (outside.length) throw new BadRequestException('关联单据的所属公司尚未一致，请先在工作台核实归属');
+  }
+
   /**
    * 挂对账单的付款申请三道闸（事务内锁对账单行，串行化同一对账单的并发建单/改单）：
    *  ① 状态闸门(H8)：仅「已确认」对账单可申请付款——DRAFT/PENDING 未完成二级审批，直接付款会架空超发闸门/发票校验，且付清联动无法落地；
@@ -257,10 +279,11 @@ export class PaymentService {
     args: { reconcileId: number; factoryId: number; amount: number; excludePrId?: number },
   ): Promise<Reconciliation> {
     const rec = await manager.findOne(Reconciliation, {
-      where: { id: args.reconcileId, deleted: 0 },
+      where: { ...companyWhere(), id: args.reconcileId, deleted: 0 },
       lock: { mode: 'pessimistic_write' },
     });
     if (!rec) throw new NotFoundException(`对账单 #${args.reconcileId} 不存在`);
+    await this.assertSourceCompany(manager, 'reconciliation', args.reconcileId);
     if (rec.status !== ReconciliationStatus.CONFIRMED) {
       throw new BadRequestException(
         `对账单 #${args.reconcileId} 未复核确认（当前状态 ${rec.status}），不可申请付款`,
@@ -271,8 +294,18 @@ export class PaymentService {
         `付款工厂 #${args.factoryId} 与对账单 #${args.reconcileId} 归属工厂 #${rec.factory_id} 不一致`,
       );
     }
+    if (currentCompanyId()) {
+      const linked = await manager.query(
+        `SELECT p.id FROM payment_request p WHERE p.deleted=0 AND p.approval_status<>'REJECTED'
+           AND NOT (p.company_id <=> ?)
+           AND (p.reconcile_id=? OR EXISTS (SELECT 1 FROM payment_request_line l WHERE l.pr_id=p.id
+                 AND l.reconcile_id=? AND l.deleted=0 AND l.line_status<>'REJECTED')) LIMIT 1`,
+        [currentCompanyId(), args.reconcileId, args.reconcileId],
+      );
+      if (linked.length) throw new BadRequestException('已有付款申请关联该对账单，请先核实历史付款的所属公司');
+    }
     const existing = await manager.find(PaymentRequest, {
-      where: { reconcile_id: args.reconcileId, deleted: 0 },
+      where: { ...companyWhere(), reconcile_id: args.reconcileId, deleted: 0 },
     });
     const headerRequested = existing
       .filter((p) => p.approval_status !== PaymentApprovalStatus.REJECTED)
@@ -282,7 +315,7 @@ export class PaymentService {
     const merged: any[] = await manager.query(
       'SELECT COALESCE(SUM(l.amount), 0) s FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
       + ' WHERE l.reconcile_id = ? AND l.deleted = 0 AND l.line_status <> \'REJECTED\' AND p.deleted = 0'
-      + ' AND p.approval_status <> \'REJECTED\' AND p.reconcile_id IS NULL AND p.id <> ?',
+      + ' AND p.approval_status <> \'REJECTED\' AND p.reconcile_id IS NULL AND p.id <> ?' + companySql('p'),
       [args.reconcileId, args.excludePrId ?? 0]);
     const requested = r4(headerRequested + Number(merged?.[0]?.s ?? 0));
     if (requested + args.amount > +rec.total_amount + 0.01) {
@@ -303,7 +336,7 @@ export class PaymentService {
       throw new BadRequestException('仅未选对账单的合同付款可以直接指定合同');
     }
     const rows = await manager.query(
-      'SELECT id FROM contract WHERE id = ? AND factory_id = ? AND deleted = 0 FOR SHARE', [contractId, factoryId]);
+      'SELECT id FROM contract WHERE id = ? AND factory_id = ? AND deleted = 0' + companySql() + ' FOR SHARE', [contractId, factoryId]);
     if (!rows.length) throw new BadRequestException('所选合同不存在或不属于当前工厂');
     return Number(contractId);
   }
@@ -325,7 +358,7 @@ export class PaymentService {
       : NUM_PREFIX.PAYMENT;
     const pr_no = await this.numbering.next(prefix); // Redis 发号,置于事务外
 
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const directContractId = await this.directPaymentContract(manager, dto.contract_id, dto.factory_id,
         dto.type, !!singleRecId || !!multiRec);
       // 分批付款·超付拦截（设计稿 G4）：锁定对账单行,串行化同一对账单的并发付款申请,
@@ -345,7 +378,7 @@ export class PaymentService {
         const cids = [...new Set(multiRecs.map((r) => Number(r.contract_id)).filter(Boolean))];
         if (cids.length) {
           const rows: any[] = await manager.query(
-            'SELECT account_period_days, due_date FROM contract WHERE id IN (?) AND deleted = 0 ORDER BY due_date IS NULL, due_date', [cids]);
+            'SELECT account_period_days, due_date FROM contract WHERE id IN (?) AND deleted = 0' + companySql() + ' ORDER BY due_date IS NULL, due_date', [cids]);
           contractRow = rows?.[0] ?? null;
         }
         recStyleNo = [...new Set(multiRecs.map((r) => r.style_no).filter(Boolean))].join('、').slice(0, 200) || null;
@@ -358,13 +391,14 @@ export class PaymentService {
         // 账期/到期日从合同带入（设计稿 06：账期取合同结算条款；到期日=出货日+账期，可人工改）
         if (rec.contract_id) {
           const rows = await manager.query(
-            'SELECT account_period_days, due_date FROM contract WHERE id = ? AND deleted = 0', [rec.contract_id],
+            'SELECT account_period_days, due_date FROM contract WHERE id = ? AND deleted = 0' + companySql(), [rec.contract_id],
           );
           contractRow = rows?.[0] ?? null;
         }
       }
 
       const pr = manager.create(PaymentRequest, {
+        ...companyWhere(),
         pr_no,
         type: dto.type,
         reconcile_id: multiRec ? null : singleRecId,
@@ -437,12 +471,12 @@ export class PaymentService {
     const rows: any[] = await this.dataSource.query(
       `SELECT r.id, r.reconcile_no, r.style_no, r.total_amount, r.invoice_no, r.created_at, c.contract_no,
               COALESCE((SELECT SUM(p.amount) FROM payment_request p
-                         WHERE p.reconcile_id = r.id AND p.deleted = 0 AND p.approval_status <> 'REJECTED'), 0)
+                         WHERE p.reconcile_id = r.id AND p.deleted = 0 AND p.approval_status <> 'REJECTED'${companySql('p')}), 0)
             + COALESCE((SELECT SUM(l.amount) FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id
                          WHERE l.reconcile_id = r.id AND l.deleted = 0 AND l.line_status <> 'REJECTED'
-                           AND p.deleted = 0 AND p.approval_status <> 'REJECTED' AND p.reconcile_id IS NULL), 0) AS requested
-         FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id
-        WHERE r.factory_id = ? AND r.status = 'CONFIRMED' AND r.deleted = 0
+                           AND p.deleted = 0 AND p.approval_status <> 'REJECTED' AND p.reconcile_id IS NULL${companySql('p')}), 0) AS requested
+         FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id${companySql('c')}
+        WHERE r.factory_id = ?${companySql('r')} AND r.status = 'CONFIRMED' AND r.deleted = 0
         ORDER BY r.id DESC LIMIT 300`, [factoryId]);
     return rows
       .map((r) => {
@@ -495,19 +529,21 @@ export class PaymentService {
     const no = String(invoiceNo ?? '').trim();
     if (!no) return;
     const other = await manager.query(
-      'SELECT p.pr_no FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
+      'SELECT p.pr_no,p.company_id FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
       + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND l.pr_id <> ? LIMIT 1', [no, prId]);
+    if (other?.length && currentCompanyId() && Number(other[0].company_id) !== currentCompanyId()) throw new BadRequestException('该发票已登记在其他付款申请，请核对');
     if (other?.length) throw new BadRequestException(`发票号 ${no} 已登记在付款申请 ${other[0].pr_no}（防重复付款）`);
     const rec = await manager.query(
-      'SELECT reconcile_no FROM reconciliation WHERE invoice_no = ? AND deleted = 0 AND id NOT IN'
+      'SELECT reconcile_no,company_id FROM reconciliation WHERE invoice_no = ? AND deleted = 0 AND id NOT IN'
       + ' (SELECT reconcile_id FROM payment_request_line WHERE pr_id = ? AND reconcile_id IS NOT NULL AND deleted = 0) LIMIT 1',
       [no, prId]);
+    if (rec?.length && currentCompanyId() && Number(rec[0].company_id) !== currentCompanyId()) throw new BadRequestException('该发票已登记在其他对账单，请核对');
     if (rec?.length) throw new BadRequestException(`发票号 ${no} 已登记在对账单 ${rec[0].reconcile_no}（防重复付款）`);
   }
 
   /** 锁住单头再操作行（追加/撤回/审批/驳回共用） */
   private async _lockPr(manager: EntityManager, id: number): Promise<PaymentRequest> {
-    const pr = await manager.findOne(PaymentRequest, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+    const pr = await manager.findOne(PaymentRequest, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
     if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
     return pr;
   }
@@ -608,9 +644,9 @@ export class PaymentService {
     if (!(amount > 0)) throw new BadRequestException('本次付款金额须大于 0');
     if (!dto.pay_date) throw new BadRequestException('请选择付款日期'); // '' 写 DATE NOT NULL 列必 500，前置拦截（举一反三 B8）
     if (!isRealYmd(dto.pay_date)) throw new BadRequestException('付款日期格式不正确（应为 YYYY-MM-DD）'); // B127
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' }, // 串行化同一申请的并发付款，防累计超付
       });
       if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
@@ -621,6 +657,7 @@ export class PaymentService {
             : '只有已审批状态才可登记付款',
         );
       }
+      await this.assertSourceCompany(manager, 'payment_request', +pr.id);
       const payable = +(pr.actual_pay ?? pr.amount); // 应付总额
       const paidTotal = +(pr.paid_total ?? 0);
       if (paidTotal + amount > payable + 0.01) {
@@ -655,6 +692,9 @@ export class PaymentService {
   }
 
   async getPaymentRecords(id: number) {
+    if (currentCompanyId() && !await this.prRepo.existsBy({ ...companyWhere(), id, deleted: 0 })) {
+      throw new NotFoundException('当前公司下未找到该付款申请');
+    }
     return this.recordRepo.find({ where: { pr_id: id }, order: { id: 'ASC' } });
   }
 
@@ -665,7 +705,7 @@ export class PaymentService {
     const rows: any[] = (await this.dataSource.query(
       `SELECT DISTINCT p.created_by AS id, COALESCE(NULLIF(u.real_name, ''), u.username) AS name
          FROM payment_request p LEFT JOIN sys_user u ON u.id = p.created_by
-        WHERE p.deleted = 0 AND p.created_by IS NOT NULL`)) ?? [];
+        WHERE p.deleted = 0 AND p.created_by IS NOT NULL${companySql('p')}`)) ?? [];
     return rows
       .map((r) => ({ id: Number(r.id), name: String(r.name ?? `#${r.id}`) }))
       .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
@@ -678,7 +718,7 @@ export class PaymentService {
       paid_start: paidStart, paid_end: paidEnd, created_by: createdBy,
     } = query;
     let { page = 1, size = 20 } = query;
-    const where: any = { deleted: 0 };
+    const where: any = { ...companyWhere(), deleted: 0 };
     if (factoryId) where.factory_id = factoryId;
     if (createdBy) where.created_by = createdBy; // #167 按申请人筛
     if (approvalStatus) where.approval_status = approvalStatus;
@@ -767,17 +807,17 @@ export class PaymentService {
       return undefined;
     };
 
-    const prWhere: any = { factory_id: factoryId, deleted: 0 };
+    const prWhere: any = { ...companyWhere(), factory_id: factoryId, deleted: 0 };
     const dt = dtRange();
     if (dt) prWhere.created_at = dt;
     const requests: any[] = await this.prRepo.find({ where: prWhere, order: { id: 'ASC' } });
 
-    const prepayWhere: any = { factory_id: factoryId };
+    const prepayWhere: any = { ...companyWhere(), factory_id: factoryId };
     const d = dRange();
     if (d) prepayWhere.pay_date = d;
     const prepayments: any[] = await this.prepayRepo.find({ where: prepayWhere, order: { id: 'ASC' } });
 
-    const recWhere: any = { factory_id: factoryId, deleted: 0 };
+    const recWhere: any = { ...companyWhere(), factory_id: factoryId, deleted: 0 };
     if (dt) recWhere.created_at = dt;
     const reconciliations: any[] = await this.reconcileRepo.find({ where: recWhere, order: { id: 'ASC' } });
 
@@ -799,7 +839,7 @@ export class PaymentService {
     if (recIds.length) {
       const rows = await this.dataSource.query(
         'SELECT r.id, r.reconcile_no, r.style_no, c.contract_no FROM reconciliation r'
-        + ' LEFT JOIN contract c ON c.id = r.contract_id WHERE r.id IN (?)', [recIds],
+        + ' LEFT JOIN contract c ON c.id = r.contract_id' + companySql('c') + ' WHERE r.id IN (?)' + companySql('r'), [recIds],
       );
       rows.forEach((x: any) => recMeta.set(+x.id, x));
     }
@@ -809,7 +849,7 @@ export class PaymentService {
     if (mergedPrIds.length) {
       const rows: any[] = await this.dataSource.query(
         'SELECT l.pr_id, r.reconcile_no, c.contract_no FROM payment_request_line l JOIN reconciliation r ON r.id = l.reconcile_id'
-        + ' LEFT JOIN contract c ON c.id = r.contract_id WHERE l.pr_id IN (?) AND l.deleted = 0 AND l.reconcile_id IS NOT NULL ORDER BY l.line_no',
+        + ' LEFT JOIN contract c ON c.id = r.contract_id' + companySql('c') + ' WHERE l.pr_id IN (?) AND l.deleted = 0 AND l.reconcile_id IS NOT NULL' + companySql('r') + ' ORDER BY l.line_no',
         [mergedPrIds]);
       for (const x of rows ?? []) {
         const k = +x.pr_id;
@@ -839,7 +879,7 @@ export class PaymentService {
     const withContract = [...prepayments, ...reconciliations, ...requests.filter((r) => r.contract_id)];
     const cIds = [...new Set(withContract.map((r) => +r.contract_id).filter(Boolean))];
     if (cIds.length) {
-      const rows = await this.dataSource.query('SELECT id, contract_no FROM contract WHERE id IN (?)', [cIds]);
+      const rows = await this.dataSource.query('SELECT id, contract_no FROM contract WHERE id IN (?)' + companySql(), [cIds]);
       const m = new Map(rows.map((x: any) => [+x.id, x.contract_no]));
       withContract.forEach((r) => {
         r.contract_no = r.contract_id ? m.get(+r.contract_id) ?? null : null;
@@ -882,15 +922,16 @@ export class PaymentService {
   // B065 同类：状态流转「先查后存」改为事务内锁行再判断——与 approve/markPaid 同一范式，
   // 否则「提交」与「改草稿」并发时，改单读到的还是草稿、写回去就把已进审批的金额换掉了
   async submitPaymentRequest(id: number, userId: number): Promise<PaymentRequest> {
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
       if (pr.approval_status !== PaymentApprovalStatus.DRAFT) {
         throw new BadRequestException('只有草稿状态才可提交');
       }
+      await this.assertSourceCompany(manager, 'payment_request', +pr.id);
       pr.approval_status = PaymentApprovalStatus.PENDING;
       pr.submitted_by = userId;
       pr.submitted_at = new Date();
@@ -908,12 +949,13 @@ export class PaymentService {
    *   不传 = 沿用建单时的。门户自动建的申请建单时都是 0，只能在这一步冲。
    */
   async approvePaymentRequest(id: number, userId: number, prepayOffset?: number): Promise<PaymentRequest> {
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
+      await this.assertSourceCompany(manager, 'payment_request', +pr.id);
       // #157：已批准/已付款的单上有批准后追加的行 → 只审这些行，已批准的部分不动
       if ([PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)
         && Number(pr.pending_line_count ?? 0) > 0) {
@@ -971,13 +1013,14 @@ export class PaymentService {
     const amt = r4(Number(amount));
     if (!(amt > 0)) throw new BadRequestException('冲抵金额须大于 0');
     const w = (v: number) => Math.round(v * 10000); // 与 _assertPrepayOffset 同口径，按万分位整数比
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await this._lockPr(manager, id);
       if (pr.approval_status !== PaymentApprovalStatus.APPROVED) {
         throw new BadRequestException(pr.approval_status === PaymentApprovalStatus.PAID
           ? '这张申请已付清，不用再冲抵'
           : '只有已批准、还没付清的申请才能用预付冲抵（待审批的请在批准时填冲抵）');
       }
+      await this.assertSourceCompany(manager, 'payment_request', +pr.id);
       const payable = pr.actual_pay != null ? +pr.actual_pay : +pr.amount - +(pr.prepay_offset ?? 0);
       const paidTotal = +(pr.paid_total ?? 0);
       const unpaid = r4(payable - paidTotal);
@@ -1066,7 +1109,7 @@ export class PaymentService {
   async attachSlip(id: number, slipUrl: string, userId: number): Promise<PaymentRequest> {
     const url = String(slipUrl ?? '').trim();
     if (!url) throw new BadRequestException('请先上传水单');
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await this._lockPr(manager, id);
       if (![PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)) {
         throw new BadRequestException('付款申请批准后才能传水单（草稿/待审批的请先走审批）');
@@ -1074,6 +1117,7 @@ export class PaymentService {
       pr.slip_url = url;
       if (pr.approval_status === PaymentApprovalStatus.PAID) return manager.save(PaymentRequest, pr);
 
+      await this.assertSourceCompany(manager, 'payment_request', +pr.id);
       const payable = +(pr.actual_pay ?? pr.amount);
       const paidBefore = +(pr.paid_total ?? 0);
       if (pr.type === ReconcileType.CONTRACT) await lockPaymentFactory(manager, Number(pr.factory_id));
@@ -1102,15 +1146,16 @@ export class PaymentService {
 
   async markPaid(id: number, slipUrl: string, paidBy: number): Promise<PaymentRequest> {
     if (!slipUrl) throw new BadRequestException('请上传银行水单后再标记付款');
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' }, // 与 addPaymentRecord 互斥,防并发覆盖 paid_total
       });
       if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
       if (pr.approval_status !== PaymentApprovalStatus.APPROVED) {
         throw new BadRequestException('只有已审批状态才可标记付款');
       }
+      await this.assertSourceCompany(manager, 'payment_request', +pr.id);
       const payable = +(pr.actual_pay ?? pr.amount);
       const paidBefore = +(pr.paid_total ?? 0);
       if (pr.type === ReconcileType.CONTRACT) await lockPaymentFactory(manager, Number(pr.factory_id));
@@ -1162,9 +1207,9 @@ export class PaymentService {
     // B009/B010/B011（2026-09-20 审查）：改草稿此前一道闸都不过——1 元草稿建成后 PATCH 成全额可双倍付款、
     // 改 factory_id 能把钱付给别的厂、prepay_offset 传负数实付反而比申请额多。
     // 现在与 create 共用同一组闸门，并在事务内锁申请行 + 对账单行（B065 同类：先查后存无锁）。
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
@@ -1251,7 +1296,7 @@ export class PaymentService {
   }
 
   async removePaymentRequest(id: number, user: { id: number; role?: string }): Promise<void> {
-    const pr = await this.prRepo.findOne({ where: { id, deleted: 0 } });
+    const pr = await this.prRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
     if (pr.approval_status !== PaymentApprovalStatus.DRAFT) {
       throw new BadRequestException('只有草稿状态才可删除');
@@ -1273,7 +1318,7 @@ export class PaymentService {
    * 用 update 只写这两列：save 会把整行按读出时的值写回，与同时进行的付款登记互相覆盖。
    */
   async attachInvoice(id: number, dto: AttachPrInvoiceDto): Promise<PaymentRequest> {
-    const pr = await this.prRepo.findOne({ where: { id, deleted: 0 } });
+    const pr = await this.prRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
     // 10-01 #163 qiao「货款是批准以后才能上传发票吗」→ 老板拍板待审批也开放：发票只是凭证，不动金额与状态，
     // 审批人还能先看到票。草稿走「编辑」（表单里本来就有发票两栏）；已驳回的要改要先退回草稿，这里仍不收。
@@ -1293,7 +1338,7 @@ export class PaymentService {
    * 详情再补对账单号/合同号、提交/审批/付款经办人姓名与分批付款流水。
    */
   async getPaymentRequestDetail(id: number): Promise<any> {
-    const pr: any = await this.prRepo.findOne({ where: { id, deleted: 0 } });
+    const pr: any = await this.prRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
     await this.enrichNames([pr]); // factory_name / created_by_name
     const uids = [...new Set([pr.submitted_by, pr.approved_by, pr.paid_by].map(Number).filter(Boolean))];
@@ -1311,7 +1356,7 @@ export class PaymentService {
     pr.contract_no ??= null;
     if (pr.reconcile_id) {
       const [rec] = await this.dataSource.query(
-        'SELECT r.reconcile_no, c.contract_no FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id WHERE r.id = ?',
+        'SELECT r.reconcile_no, c.contract_no FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id' + companySql('c') + ' WHERE r.id = ?' + companySql('r'),
         [pr.reconcile_id]);
       pr.reconcile_no = rec?.reconcile_no ?? null;
       pr.contract_no = rec?.contract_no ?? null;
@@ -1330,7 +1375,7 @@ export class PaymentService {
     const recNo = new Map<number, any>();
     if (recIds.length) {
       const rows = await this.dataSource.query(
-        'SELECT r.id, r.reconcile_no, c.contract_no FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id WHERE r.id IN (?)', [recIds]);
+        'SELECT r.id, r.reconcile_no, c.contract_no FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id' + companySql('c') + ' WHERE r.id IN (?)' + companySql('r'), [recIds]);
       for (const x of rows) recNo.set(+x.id, x);
     }
     pr.lines = lines.map((l) => ({
@@ -1366,21 +1411,23 @@ export class PaymentService {
   // 原来任何一张付清就整张翻 PAID——剩下的再也申请不了，已建好的第二张付清时联动 0 行、整笔回滚，永远付不掉；
   // 结算还把整张当已付。现在「本单这次付的 + 其它已付清申请」累计够应付才翻；不够时只核对仍是已确认（漂移照旧回滚）
   private async _syncReconcilePaid(manager: any, reconcileId: number, prId: number, mine: number): Promise<void> {
-    const recon = await manager.findOne(Reconciliation, { where: { id: reconcileId } });
+    const recon = await manager.findOne(Reconciliation, {
+      where: { ...companyWhere(), id: reconcileId }, lock: { mode: 'pessimistic_write' },
+    });
     if (!recon || recon.status !== ReconciliationStatus.CONFIRMED) {
       throw new BadRequestException(`对账单 #${reconcileId} 非已确认状态，无法联动已付款`);
     }
     const [row] = await manager.query(
       `SELECT (SELECT COALESCE(SUM(p.amount), 0) FROM payment_request p
-                WHERE p.reconcile_id = ? AND p.deleted = 0 AND p.approval_status = 'PAID' AND p.id <> ?)
+                WHERE p.reconcile_id = ? AND p.deleted = 0 AND p.approval_status = 'PAID' AND p.id <> ?${companySql('p')})
             + (SELECT COALESCE(SUM(l.amount), 0) FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id
                 WHERE l.reconcile_id = ? AND l.deleted = 0 AND l.line_status = 'APPROVED'
-                  AND p.deleted = 0 AND p.approval_status = 'PAID' AND p.reconcile_id IS NULL AND p.id <> ?) AS s`,
+                  AND p.deleted = 0 AND p.approval_status = 'PAID' AND p.reconcile_id IS NULL AND p.id <> ?${companySql('p')}) AS s`,
       [reconcileId, prId, reconcileId, prId],
     );
     if (r4(Number(row?.s ?? 0) + mine) < +recon.total_amount - 0.01) return;
     const upd = await manager.update(Reconciliation,
-      { id: reconcileId, status: ReconciliationStatus.CONFIRMED },
+      { ...companyWhere(), id: reconcileId, status: ReconciliationStatus.CONFIRMED },
       { status: ReconciliationStatus.PAID });
     if (!upd?.affected) {
       throw new BadRequestException(`对账单 #${reconcileId} 非已确认状态，无法联动已付款`);
@@ -1391,17 +1438,17 @@ export class PaymentService {
          JOIN contract c ON c.order_id = s.order_id
          JOIN reconciliation r ON r.contract_id = c.id
           SET s.needs_recalc = 1
-        WHERE r.id = ? AND s.status = 'CONFIRMED' AND s.deleted = 0`,
+        WHERE r.id = ?${companySql('c')}${companySql('r')}${companySql('s')} AND s.status = 'CONFIRMED' AND s.deleted = 0`,
       [reconcileId],
     );
     // 软锁(L7-①):无合同费用对账按款号归入结算期间费用,合同链路 join 不到,按款号补标
-    const rec = await manager.findOne(Reconciliation, { where: { id: reconcileId } });
+    const rec = await manager.findOne(Reconciliation, { where: { ...companyWhere(), id: reconcileId } });
     if (rec?.type === ReconcileType.NO_CONTRACT && rec.style_no) {
       await manager.query(
         `UPDATE settlement s
            JOIN order_main o ON o.id = s.order_id
             SET s.needs_recalc = 1
-          WHERE o.style_no = ? AND o.deleted = 0 AND s.status = 'CONFIRMED' AND s.deleted = 0`,
+          WHERE o.style_no = ?${companySql('s')}${companySql('o')} AND o.deleted = 0 AND s.status = 'CONFIRMED' AND s.deleted = 0`,
         [rec.style_no],
       );
     }
@@ -1409,7 +1456,7 @@ export class PaymentService {
 
   private async _deductPrepay(manager: any, factoryId: number, amount: number): Promise<void> {
     const rows = await manager.find(Prepayment, {
-      where: { factory_id: factoryId },
+      where: { ...companyWhere(), factory_id: factoryId },
       order: { id: 'ASC' },
       lock: { mode: 'pessimistic_write' },
     });

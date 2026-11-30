@@ -2,7 +2,7 @@
   <div class="page-container">
     <RuleHint>付款<b>支持分批</b>,多次付款自动累计已付/未付,余额=0 整单转已付清;<b>付款须上传银行水单(必填)</b>,业务/船务给已批准的申请「传水单」即按未付余额记为已付清;无合同付款须填收款银行/账号/相关款号;预付款可在建付款申请或批准时冲抵，已批准未付清的可在「付款」里用预付冲抵。</RuleHint>
     <div class="page-toolbar">
-      <span class="toolbar-tip">按工厂一次拉齐该公司往来账：付款申请 + 实付记录 + 预付款 + 对账单</span>
+      <span class="toolbar-tip">按工厂导出当前主体的付款申请、实付记录、预付款和对账单</span>
       <el-button type="primary" plain :icon="Download" @click="openStatement">导出工厂账单</el-button>
     </div>
     <el-tabs v-model="activeTab" type="border-card">
@@ -204,6 +204,9 @@
         </div>
         <el-table ref="prTableRef" :data="prList" v-loading="prLoading" border stripe :row-class-name="prRowClass" @header-dragend="onPrHeaderDragend">
           <el-table-column prop="pr_no" label="申请编号" width="180" />
+          <el-table-column label="我方抬头" min-width="180" show-overflow-tooltip>
+            <template #default="{row}">{{ payerName(row) }}</template>
+          </el-table-column>
           <el-table-column prop="type" label="类型" width="110">
             <template #default="{ row }">
               <el-tag size="small" :type="row.type === 'CONTRACT' ? '' : 'warning'">
@@ -400,6 +403,7 @@
     <!-- 创建预付款弹窗 -->
     <el-dialog v-model="createPrepayVisible" title="创建预付款" width="min(950px, 96vw)" :show-close="!saving" :close-on-press-escape="!saving" :close-on-click-modal="!saving" destroy-on-close @closed="resetPrepayForm">
       <el-form ref="prepayFormRef" :disabled="saving" :model="prepayForm" :rules="prepayRules" label-width="90px">
+        <el-form-item label="付款主体">{{ currentCompany?.name }}</el-form-item>
         <el-form-item label="工厂" prop="factory_id">
           <factory-select :model-value="prepayForm.factory_id" @update:model-value="changePrepayFactory" />
         </el-form-item>
@@ -518,6 +522,7 @@
     <!-- 创建付款申请弹窗 -->
     <el-dialog v-model="createPRVisible" :title="editingPRId ? '修改付款申请（草稿）' : '新建付款申请'" :width="prForm.type === 'NO_CONTRACT' ? '880px' : '560px'" destroy-on-close @closed="resetPRForm">
       <el-form ref="prFormRef" :model="prForm" :rules="prRules" label-width="100px">
+        <el-form-item label="付款主体">{{ currentCompany?.name }}</el-form-item>
         <el-form-item label="类型" prop="type">
           <el-select v-model="prForm.type" style="width:100%">
             <el-option label="合同付款" value="CONTRACT" />
@@ -783,6 +788,7 @@
           <el-descriptions-item label="申请编号">{{ prDetail.pr_no }}</el-descriptions-item>
           <el-descriptions-item label="状态"><el-tag size="small" :type="prTagType(prDetail.approval_status)">{{ prStatusLabel(prDetail.approval_status) }}</el-tag></el-descriptions-item>
           <el-descriptions-item label="类型">{{ prDetail.type === 'CONTRACT' ? '合同付款' : '非合同付款' }}</el-descriptions-item>
+          <el-descriptions-item label="我方抬头（付款主体）" :span="2">{{ payerName(prDetail) }}</el-descriptions-item>
           <el-descriptions-item label="工厂">{{ prDetail.factory_name || (prDetail.factory_id ? '工厂#' + prDetail.factory_id : '—') }}</el-descriptions-item>
           <el-descriptions-item label="对账单号">{{ prDetail.reconcile_no || '—' }}</el-descriptions-item>
           <el-descriptions-item label="合同号">{{ prDetail.contract_no || '—' }}</el-descriptions-item>
@@ -807,6 +813,7 @@
           <el-descriptions-item v-if="prDetail.closed_at" label="已结束" :span="2">{{ prDetail.closed_by_name || '—' }} · {{ fmtDateTime(prDetail.closed_at) }}（不能再追加）</el-descriptions-item>
         </el-descriptions>
         <template v-if="prDetail">
+        <CompanyAssignmentHistory kind="payment_request" :doc-id="prDetail.id" />
           <div class="detail-sub">供应商发票 · {{ prDetail.supplier_file_count || 0 }} 份原件</div>
           <SupplierPaymentInvoices :payment="prDetail" />
           <details class="internal-invoice">
@@ -873,6 +880,7 @@
         <el-popconfirm v-if="prDetail && canCloseRequest(prDetail)" title="结束后不能再追加行，确认结束这张申请？" @confirm="doCloseRequest">
           <template #reference><el-button>结束本单</el-button></template>
         </el-popconfirm>
+        <el-button :disabled="!prDetail || prDetailLoading || !payerName(prDetail)" @click="printRequest">打印 / 保存为 PDF</el-button>
         <el-button @click="prDetailVisible = false">关闭</el-button>
       </template>
     </el-dialog>
@@ -948,6 +956,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
@@ -971,7 +980,8 @@ import { uploadApi, uploadErrMsg } from '@/api/upload';
 import { signedUrl } from '@/utils/secureFile';
 import { fileNameOf, kindOf } from '@/utils/filePreview';
 import { txt } from '@/utils/clearable';
-import { exportPaymentRequestExcel, exportPrepaymentExcel, payableOf } from '@/utils/paymentExcel';
+import { companyOptions, currentCompany } from '@/utils/companyScope';
+import { printPaymentRequest, exportPaymentRequestExcel, exportPrepaymentExcel, payableOf } from '@/utils/paymentExcel';
 import { exportFactoryStatementExcel } from '@/utils/factoryStatementExcel';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
@@ -1235,8 +1245,15 @@ async function doCreatePrepay() {
 }
 
 // 导出 Excel(付款模块无详情接口,直接用列表行;.xls)
+function payerName(doc: any) {
+  return companyOptions.value.find(company => company.id === Number(doc?.company_id))?.name || '';
+}
+function printRequest() {
+  try { printPaymentRequest({ ...prDetail.value, company_name: payerName(prDetail.value) }); }
+  catch (err: any) { errToast(err.message); }
+}
 function exportPrepayRow(row: any) {
-  try { exportPrepaymentExcel(row); }
+  try { exportPrepaymentExcel({ ...row, company_name: payerName(row) }); }
   catch (e: any) { errToast(e?.response?.data?.msg ?? e?.message ?? '导出失败'); }
 }
 
@@ -1269,7 +1286,7 @@ async function doExportStatement() {
     // 明确告诉他"这家在这个区间内没有往来"更有用
     const n = (st?.requests?.length ?? 0) + (st?.prepayments?.length ?? 0) + (st?.reconciliations?.length ?? 0);
     if (!n) { ElMessage.warning('该工厂在所选区间内没有任何往来记录，未生成文件'); return; }
-    await exportFactoryStatementExcel(st, fmtDateTime(new Date()));
+    await exportFactoryStatementExcel({ ...st, company_name: currentCompany.value?.name }, fmtDateTime(new Date()));
     stmtVisible.value = false;
   } catch (e: any) {
     errToast(e?.response?.data?.msg ?? e?.message ?? '导出失败');
@@ -1333,7 +1350,7 @@ async function exportPRRow(row: any) {
   let detail: any = null;
   try { detail = ((await paymentRequestApi.getDetail(row.id)) as any).data ?? null; }
   catch (e: any) { errToast(e?.response?.data?.msg ?? '付款申请详情获取失败，未生成文件，请稍后重试'); return; }
-  try { exportPaymentRequestExcel({ ...row, ...(detail ?? {}), records: detail?.records ?? [] }); }
+  try { exportPaymentRequestExcel({ ...row, ...(detail ?? {}), company_name: payerName(detail ?? row), records: detail?.records ?? [] }); }
   catch (e: any) { errToast(e?.message ?? '导出失败'); }
 }
 
@@ -1606,12 +1623,18 @@ const prDetailVisible = ref(false);
 const prDetailLoading = ref(false);
 const prDetail = ref<any>(null);
 const money = (v: unknown) => (v == null || v === '' ? '—' : (+(v as any)).toFixed(2));
+let detailSeq = 0;
 async function openPRDetail(row: any) {
-  prDetail.value = { ...row, records: [] };
+  const seq = ++detailSeq;
+  prDetail.value = null;
   prDetailVisible.value = true;
   prDetailLoading.value = true;
-  try { prDetail.value = ((await paymentRequestApi.getDetail(row.id)) as any).data ?? prDetail.value; }
-  finally { prDetailLoading.value = false; }
+  try {
+    const result = (await paymentRequestApi.getDetail(row.id)) as any;
+    if (seq === detailSeq) prDetail.value = result.data;
+  } catch {
+    if (seq === detailSeq) prDetailVisible.value = false;
+  } finally { if (seq === detailSeq) prDetailLoading.value = false; }
 }
 
 async function reloadPRDetail() {

@@ -1,3 +1,4 @@
+import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
 import { userNames } from '../../common/utils/user-names';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
@@ -37,7 +38,7 @@ export class ReconciliationService {
   ) {}
 
   approvalInbox(userId: number) {
-    const pending = { status: ReconciliationStatus.REVIEWED, deleted: 0 };
+    const pending = { ...companyWhere(), status: ReconciliationStatus.REVIEWED, deleted: 0 };
     return this.repo.find({
       select: { id: true, reconcile_no: true, style_no: true, reviewed_at: true },
       where: [
@@ -53,6 +54,7 @@ export class ReconciliationService {
     if (dto.invoice_no) {
       const dup = await this.repo.findOne({ where: { invoice_no: dto.invoice_no, deleted: 0 } });
       if (dup) {
+        if (currentCompanyId() && Number(dup.company_id) !== currentCompanyId()) throw new BadRequestException('该发票号已登记，请核对发票');
         throw new BadRequestException(`发票号 ${dto.invoice_no} 已被对账单 ${dup.reconcile_no} 使用（防重复付）`);
       }
     }
@@ -61,7 +63,7 @@ export class ReconciliationService {
     // 结算按订单聚合不受影响(母/补料同订单),此处影响对账单的合同归属与门户展示口径
     let effectiveContractId = dto.contract_id;
     if (dto.merge_into_parent && dto.contract_id) {
-      const child = await this.dataSource.getRepository(Contract).findOne({ where: { id: dto.contract_id, deleted: 0 } });
+      const child = await this.dataSource.getRepository(Contract).findOne({ where: { ...companyWhere(), id: dto.contract_id, deleted: 0 } });
       if (child?.type === ContractType.SUPPLEMENT && child.parent_id) {
         effectiveContractId = +child.parent_id;
       } else {
@@ -101,10 +103,15 @@ export class ReconciliationService {
       const batchContractIds = Array.from(new Set(
         shipmentLines.map((s) => s.contract_id ?? dto.contract_id).filter(Boolean),
       )) as number[];
-      if (batchContractIds.length > 1) {
-        const contracts = await manager.find(Contract, { where: { id: In(batchContractIds), deleted: 0 } });
-        const types = Array.from(new Set(contracts.map((c) => c.type)));
-        if (types.length > 1) {
+      const sourceIds = [...new Set([...batchContractIds, dto.contract_id, effectiveContractId].filter(Boolean).map(Number))];
+      if (sourceIds.length && (currentCompanyId() || batchContractIds.length > 1)) {
+        const contracts = await manager.find(Contract, { where: { ...companyWhere(), id: In(sourceIds), deleted: 0 } });
+        if (currentCompanyId() && (contracts.length !== sourceIds.length
+          || contracts.some(c => dto.factory_id != null && Number(c.factory_id) !== Number(dto.factory_id))
+          || new Set(contracts.map(c => Number(c.factory_id))).size > 1)) {
+          throw new BadRequestException('所选合同须属于当前公司和同一家工厂。历史单据请先归类。');
+        }
+        if (batchContractIds.length > 1 && new Set(contracts.filter(c => batchContractIds.includes(+c.id)).map(c => c.type)).size > 1) {
           throw new BadRequestException('一张对账单只能同一类型合同（材料 或 加工），不可混含');
         }
       }
@@ -135,7 +142,7 @@ export class ReconciliationService {
           //（同 ContractService.getSnapshotUnitPrice 思路，本模块内直查快照避免跨模块循环依赖）
           let expectPrice: number | null = batch.snapshot_unit_price != null ? +batch.snapshot_unit_price : null;
           if (expectPrice == null) {
-            const contract = await manager.findOne(Contract, { where: { id: lineContractId, deleted: 0 } });
+            const contract = await manager.findOne(Contract, { where: { ...companyWhere(), id: lineContractId, deleted: 0 } });
             const snap = contract?.snapshot_json as any;
             const snapMaterials: any[] = snap?.materials ?? [];
             // 品名两边去空格再比：页面上是手输框，多敲一个空格不该被当成「品名对不上」拦下
@@ -162,9 +169,9 @@ export class ReconciliationService {
       // 款号带出（合同→订单），供对账列表按款号检索（设计稿 对账 A2）
       let styleNo: string | null = null;
       if (dto.contract_id) {
-        const contract = await manager.findOne(Contract, { where: { id: dto.contract_id, deleted: 0 } });
+        const contract = await manager.findOne(Contract, { where: { ...companyWhere(), id: dto.contract_id, deleted: 0 } });
         if (contract?.order_id) {
-          const order = await manager.findOne(OrderMain, { where: { id: contract.order_id, deleted: 0 } });
+          const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id: contract.order_id, deleted: 0 } });
           styleNo = order?.style_no ?? null;
         }
       }
@@ -192,6 +199,7 @@ export class ReconciliationService {
         reconciliation = await manager.save(
           Reconciliation,
           manager.create(Reconciliation, {
+            ...companyWhere(),
             reconcile_no,
             type: dto.type,
             sub_type: dto.type === ReconcileType.NO_CONTRACT ? (dto.subType ?? null) : null,
@@ -276,7 +284,7 @@ export class ReconciliationService {
   async generateLabor(dto: GenerateLaborDto, createdBy: number): Promise<Reconciliation> {
     const ids = Array.from(new Set(dto.sampleIds));
     return this.dataSource.transaction(async (manager) => {
-      const samples = await manager.find(SampleGarment, { where: { id: In(ids), deleted: 0 } });
+      const samples = await manager.find(SampleGarment, { where: { ...companyWhere(), id: In(ids), deleted: 0 } });
       if (samples.length !== ids.length) {
         throw new BadRequestException('部分样衣不存在或已删除，无法生成工时对账');
       }
@@ -310,6 +318,7 @@ export class ReconciliationService {
       const reconciliation = await manager.save(
         Reconciliation,
         manager.create(Reconciliation, {
+          ...companyWhere(),
           reconcile_no,
           type: ReconcileType.LABOR,
           contract_id: null,
@@ -351,7 +360,7 @@ export class ReconciliationService {
     const rows: any[] = (await this.dataSource.query(
       `SELECT DISTINCT r.created_by AS id, COALESCE(NULLIF(u.real_name, ''), u.username) AS name
          FROM reconciliation r LEFT JOIN sys_user u ON u.id = r.created_by
-        WHERE r.deleted = 0 AND r.created_by > 0`)) ?? [];
+        WHERE r.deleted = 0 AND r.created_by > 0${companySql('r')}`)) ?? [];
     return rows
       .map((r) => ({ id: Number(r.id), name: String(r.name ?? `#${r.id}`) }))
       .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
@@ -360,6 +369,7 @@ export class ReconciliationService {
   async findAll(query: QueryReconciliationDto) {
     const { page = 1, size = 20, keyword, type, status, factory_id, contract_id, created_by } = query;
     const base: FindOptionsWhere<Reconciliation> = {
+      ...companyWhere(),
       deleted: 0,
       ...(type !== undefined && { type }),
       ...(status !== undefined && { status }),
@@ -406,7 +416,7 @@ export class ReconciliationService {
   }
 
   async findOne(id: number) {
-    const reconciliation = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const reconciliation = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!reconciliation) throw new NotFoundException(`对账单 #${id} 不存在`);
     const shipments = await this.shipmentRepo.find({ where: { reconcile_id: id } });
     // 逐品名明细（2026-08-11 King：「这个合同里面有多个品名，单价不同，要按数量×单价一行一行列出来，
@@ -442,7 +452,7 @@ export class ReconciliationService {
     let factory_name: string | null = null;
     if (reconciliation.contract_id) {
       const rows = await this.dataSource.query(
-        'SELECT contract_no FROM contract WHERE id = ?', [reconciliation.contract_id]);
+        'SELECT contract_no FROM contract WHERE id = ?' + companySql(), [reconciliation.contract_id]);
       contract_no = rows?.[0]?.contract_no ?? null;
     }
     if (reconciliation.factory_id) {
@@ -463,7 +473,7 @@ export class ReconciliationService {
   async submit(id: number, user?: { id: number }): Promise<Reconciliation> {
     return this.dataSource.transaction(async (manager) => {
       const rec = await manager.findOne(Reconciliation, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
@@ -487,7 +497,7 @@ export class ReconciliationService {
    */
   async review(id: number, user: { id: number; role?: string }, deductions?: CreateDeductionLineDto[]): Promise<Reconciliation> {
     return this.dataSource.transaction(async (manager) => {
-      const rec = await manager.findOne(Reconciliation, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      const rec = await manager.findOne(Reconciliation, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
       if (rec.status !== ReconciliationStatus.PENDING) {
         throw new BadRequestException('只有待业务复核的对账单可以复核');
@@ -539,7 +549,7 @@ export class ReconciliationService {
   // 整单退回：待业务复核（归属业务员/主管/管理员）或待主管审批（主管/管理员）都可以。锁行防与审批并发
   async reject(id: number, remark?: string, user?: { id: number; role?: string }, toBusiness = false): Promise<Reconciliation> {
     return this.dataSource.transaction(async (manager) => {
-      const rec = await manager.findOne(Reconciliation, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      const rec = await manager.findOne(Reconciliation, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
       if (toBusiness) {
         if (rec.status !== ReconciliationStatus.REVIEWED) throw new BadRequestException('只有待主管审批的对账单可以退回业务');
@@ -595,6 +605,7 @@ export class ReconciliationService {
         ? await manager.findOne(Reconciliation, { where: { id: +batch.reconcile_id } })
         : null;
       if (occupier && !occupier.deleted) {
+        if (currentCompanyId() && Number(occupier.company_id) !== currentCompanyId()) throw new BadRequestException('该批次已有其他对账记录，请核对归属');
         throw new BadRequestException(
           `发货批次 ${batch.ship_no ?? line.shipment_id} 已被对账单 ${occupier.reconcile_no} 占用，本单无法继续（防重复计费）`,
         );
@@ -609,7 +620,7 @@ export class ReconciliationService {
   async confirm(id: number, overReason?: string, user?: { id: number; role?: string }): Promise<Reconciliation> {
     return this.dataSource.transaction(async (manager) => {
       const rec = await manager.findOne(Reconciliation, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
@@ -626,7 +637,7 @@ export class ReconciliationService {
       await this.ensureBatchesHeld(rec, manager);
       // 超发闸门(P2#28):累计实发超合同量时须业务填写放行原因留痕
       if (rec.type === ReconcileType.CONTRACT && rec.contract_id) {
-        const contract = await manager.findOne(Contract, { where: { id: rec.contract_id, deleted: 0 } });
+        const contract = await manager.findOne(Contract, { where: { ...companyWhere(), id: rec.contract_id, deleted: 0 } });
         if (contract) {
           const [{ cq } = { cq: 0 }] = await manager.query(
             'SELECT COALESCE(SUM(qty),0) cq FROM contract_material WHERE contract_id = ?', [contract.id]);
@@ -635,7 +646,7 @@ export class ReconciliationService {
           // 材料行为空就回退到订单 qty_total；订单也没数量才视为无从判断、维持放行。
           // 只对加工合同回退：材料合同按米/公斤发货，拿订单件数当合同量会误报超发
           if (!(contractQty > 0) && contract.order_id && contract.type === ContractType.PROCESS) {
-            const order = await manager.findOne(OrderMain, { where: { id: contract.order_id, deleted: 0 } });
+            const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id: contract.order_id, deleted: 0 } });
             contractQty = +(order?.qty_total ?? 0);
           }
           const shipped = +(contract.shipped_qty ?? 0);
@@ -664,7 +675,7 @@ export class ReconciliationService {
         `UPDATE settlement s
            JOIN contract c ON c.order_id = s.order_id
             SET s.needs_recalc = 1
-          WHERE c.id = ? AND s.status = 'CONFIRMED' AND s.deleted = 0`;
+          WHERE c.id = ? AND s.status = 'CONFIRMED' AND s.deleted = 0${companySql('s')}${companySql('c')}`;
       if (rec.contract_id) {
         await manager.query(markRecalcSql, [rec.contract_id]);
       } else {
@@ -680,7 +691,7 @@ export class ReconciliationService {
 
       // 对账确认后推进合同门户至「已对账」，解锁供应商开票（设计稿 门户 B2/E4：开票须对账后）
       if (rec.type === ReconcileType.CONTRACT && rec.contract_id) {
-        const contract = await manager.findOne(Contract, { where: { id: rec.contract_id, deleted: 0 } });
+        const contract = await manager.findOne(Contract, { where: { ...companyWhere(), id: rec.contract_id, deleted: 0 } });
         if (contract) {
           if (contract.portal_status === ContractPortalStatus.SHIPPING) {
             contract.portal_status = ContractPortalStatus.RECONCILED;
@@ -688,7 +699,7 @@ export class ReconciliationService {
           }
           // 对账确认驱动订单进入「已完成」（设计稿 订单 D1：后两态由下游回写）
           if (contract.order_id) {
-            const order = await manager.findOne(OrderMain, { where: { id: contract.order_id, deleted: 0 } });
+            const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id: contract.order_id, deleted: 0 } });
             if (order && order.status === OrderStatus.PRODUCING) {
               order.status = OrderStatus.DONE;
               await manager.save(OrderMain, order);
@@ -718,7 +729,7 @@ export class ReconciliationService {
     dto: UpdateReconciliationDraftDto,
     user: { id: number; role?: string },
   ): Promise<Reconciliation> {
-    const rec = await this.repo.findOne({ where: { id, deleted: 0 } });
+    const rec = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
     if (rec.status !== ReconciliationStatus.DRAFT) {
       throw new BadRequestException(
@@ -734,6 +745,7 @@ export class ReconciliationService {
       if (dto.invoice_no) {
         const dup = await this.repo.findOne({ where: { invoice_no: dto.invoice_no, deleted: 0 } });
         if (dup && +dup.id !== +id) {
+          if (currentCompanyId() && Number(dup.company_id) !== currentCompanyId()) throw new BadRequestException('该发票号已登记，请核对发票');
           throw new BadRequestException(`发票号 ${dto.invoice_no} 已被对账单 ${dup.reconcile_no} 使用（防重复付）`);
         }
       }
@@ -764,7 +776,7 @@ export class ReconciliationService {
     // B135：软删与释放批次同一事务——此前分两步，第二步失败批次永久指向已删单，供应商再也对不了这批货
     await this.dataSource.transaction(async (manager) => {
       const rec = await manager.findOne(Reconciliation, {
-        where: { id, deleted: 0 },
+        where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);

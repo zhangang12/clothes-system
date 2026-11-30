@@ -1,6 +1,7 @@
 import { http } from './index';
 
 export const companyApi = {
+  currentPrint: () => http.get<unknown, {data: {id: number | string; name: string}}>('/company-profiles/current/print'),
   list: () => http.get<unknown, any>('/company-profiles'),
   getDefault: () => http.get<unknown, any>('/company-profiles/default'),
   create: (dto: Record<string, unknown>) => http.post<unknown, any>('/company-profiles', dto),

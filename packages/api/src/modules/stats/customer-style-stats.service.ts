@@ -1,3 +1,4 @@
+import { companySql } from '../../common/company-scope';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { OrderStatus, matrixRowPieces } from '@i9/types';
@@ -113,7 +114,7 @@ export class CustomerStyleStatsService {
               m.matrix_data
          FROM order_main o
          LEFT JOIN order_size_matrix m ON m.order_id = o.id
-        WHERE ${where.join(' AND ')}
+        WHERE ${where.join(' AND ')}${companySql('o')}
         ORDER BY o.id`, params);
     return aggregateCustomerStyles(orders ?? []);
   }
