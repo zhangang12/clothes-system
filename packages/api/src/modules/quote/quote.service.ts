@@ -1,10 +1,10 @@
-import { sampleCompanyWhere, companyWhere, currentCompanyId } from '../../common/company-scope';
+import { sampleCompanyWhere, companyWhere, currentCompanyId, sharedCompanyWhere } from '../../common/company-scope';
 import { UserRole } from '@i9/types';
 import {
   Injectable, NotFoundException, BadRequestException, Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, FindOptionsWhere, Like, In, Raw, And, Between, MoreThanOrEqual, LessThanOrEqual, DataSource, EntityManager } from 'typeorm';
+import { Repository, FindOptionsWhere, Like, In, IsNull, Raw, And, Between, MoreThanOrEqual, LessThanOrEqual, DataSource, EntityManager } from 'typeorm';
 import { Quotation } from './quotation.entity';
 import { QuotationItem } from './quotation-item.entity';
 import { QuotationFee } from './quotation-fee.entity';
@@ -190,8 +190,9 @@ export class QuoteService {
       : inquiry_end ? LessThanOrEqual(inquiry_end)
       : undefined;
     // 高级筛选条件必须进 base：keyword 时 where 是 OR 数组，每个分支都要 AND 上这些条件
+    const scope = query.scope === 'shared' ? { company_id: IsNull() } : sharedCompanyWhere();
     const base: FindOptionsWhere<Quotation> = {
-      ...companyWhere(),
+      ...(query.scope === 'owned' ? companyWhere() : scope),
       deleted: 0,
       ...secretCond,
       ...(status !== undefined && { status }),
@@ -222,7 +223,7 @@ export class QuoteService {
   }
 
   async findOne(id: number, user?: { id: number; role?: string }) {
-    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
+    const quote = await this.quoteRepo.findOne({ where: { ...sharedCompanyWhere(), id, deleted: 0 } });
     // 机密守卫：报价关联客户不可见 → 与不存在同响应（防探测）
     if (quote) {
       const visibleIds = await this.customerService.visibleCustomerIds(user);
@@ -683,12 +684,15 @@ export class QuoteService {
   // 复制：withItems=true 含明细/费用；false 仅复制基本信息（设计稿：复制可选是否带明细）
   async copy(id: number, createdBy: number, withItems = true, user?: { id: number; role?: string }): Promise<Quotation> {
     const src = await this.findOne(id, user); // findOne 内含机密可见性 404 防探测(H6)
+    // 原报价保留历史快照。已删除或属另一家公司的样衣不作为新报价的关联来源。
+    const keepSample = !currentCompanyId() || !src.sample_id || src.company_id !== null
+      || await this.sampleRepo.existsBy({ ...sampleCompanyWhere(), id: src.sample_id, deleted: 0 });
     const quote_no = await this.numbering.next(NUM_PREFIX.QUOTATION);
     const rate = +src.exchange_rate;
     return this.dataSource.transaction(async (manager) => {
       const quote = await manager.save(Quotation, manager.create(Quotation, {
         ...companyWhere(),
-        quote_no, inquiry_date: today(), sample_id: src.sample_id, sample_no: src.sample_no,
+        quote_no, inquiry_date: today(), sample_id: keepSample ? src.sample_id : undefined, sample_no: keepSample ? src.sample_no : undefined,
         customer_id: src.customer_id, middleman_name: src.middleman_name, buyer_id: src.buyer_id,
         buyer_name: src.buyer_name, buyer_no: src.buyer_no, style_no: src.style_no,
         middleman_contact: src.middleman_contact,

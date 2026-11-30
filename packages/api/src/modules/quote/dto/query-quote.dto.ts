@@ -1,9 +1,13 @@
-import { IsOptional, IsEnum, IsInt, IsString, IsDateString, Min, Max } from 'class-validator';
+import { IsOptional, IsIn, IsEnum, IsInt, IsString, IsDateString, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { QuoteStatus } from '@i9/types';
 
 export class QueryQuoteDto {
+  @IsOptional()
+  @IsIn(['owned', 'shared'])
+  scope?: 'owned' | 'shared';
+
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
   @Type(() => Number)

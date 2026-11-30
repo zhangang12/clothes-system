@@ -49,7 +49,7 @@ export class CompanyQueueService {
   async list(actor: InternalUser, kind: DocumentKind | undefined, keyword: string | undefined, page: number, size: number) {
     if (page < 1 || !Number.isSafeInteger(page) || size < 1 || size > 200) throw new BadRequestException('分页参数无效');
     if (keyword != null && (typeof keyword !== 'string' || keyword.length > 200)) throw new BadRequestException('查询条件无效');
-    const allowed = (kind ? [kind] : kinds).filter(k => k !== 'sample_garment' && canRead(k, actor));
+    const allowed = (kind ? [kind] : kinds).filter(k => k !== 'sample_garment' && k !== 'quotation' && canRead(k, actor));
     if (!allowed.length) return { items: [], total: 0, page, size };
     const visible = await this.customers.visibleCustomerIds(actor);
     const union = allowed.map(k => selectRow(k, actor, visible) + ' AND d.company_id IS NULL').join(' UNION ALL ');
@@ -69,9 +69,10 @@ export class CompanyQueueService {
   }
 
   private async sources(manager: EntityManager, ref: DocRef): Promise<(DocRef & {shared: boolean})[]> {
-    const rows = await manager.query(`SELECT DISTINCT e.source_kind kind,e.source_id id,s.id IS NOT NULL shared
+    const rows = await manager.query(`SELECT DISTINCT e.source_kind kind,e.source_id id,(s.id IS NOT NULL OR q.id IS NOT NULL) shared
       FROM company_document_source e LEFT JOIN sample_garment s ON BINARY e.source_kind='sample_garment'
         AND s.id=e.source_id AND s.deleted=0 AND s.company_id IS NULL
+      LEFT JOIN quotation q ON BINARY e.source_kind='quotation' AND q.id=e.source_id AND q.deleted=0 AND q.company_id IS NULL
       WHERE BINARY e.kind=? AND e.doc_id=?`, [ref.kind, ref.id]);
     return rows.map((r: any) => ({ kind: r.kind, id: Number(r.id), shared: !!Number(r.shared) }));
   }
@@ -90,7 +91,7 @@ export class CompanyQueueService {
       const parent = queue[i];
       const rows: any[] = await manager.query(`SELECT DISTINCT e.kind,e.doc_id id FROM company_document_source e
         JOIN company_document_owner o ON o.kind=e.kind AND o.doc_id=e.doc_id AND o.company_id IS NULL
-        WHERE BINARY e.source_kind=? AND e.source_id=? AND NOT EXISTS (SELECT 1 FROM change_log l
+        WHERE BINARY e.kind NOT IN ('quotation','order_main') AND BINARY e.source_kind=? AND e.source_id=? AND NOT EXISTS (SELECT 1 FROM change_log l
           WHERE BINARY l.biz_type=UPPER(e.kind) AND l.biz_id=e.doc_id AND l.field='company_review_pending')
         ORDER BY e.kind,e.doc_id`, [parent.kind, parent.id]);
       for (const r of rows) {
@@ -105,6 +106,7 @@ export class CompanyQueueService {
   }
 
   private async inspect(manager: EntityManager, actor: InternalUser, ref: DocRef, visible: number[] | null) {
+    if (ref.kind === 'quotation') throw new NotFoundException('历史共享报价请在「客户报价」查看，无需归类');
     if (ref.kind === 'sample_garment') throw new NotFoundException('历史共享样衣请在「样衣管理」查看，无需归类');
     const row = await this.visibleRow(manager, ref, actor, visible);
     if (!row || row.companyId !== null) throw unavailable();
@@ -114,10 +116,11 @@ export class CompanyQueueService {
     for (const source of refs) {
       const sourceRow = await this.visibleRow(manager, source, actor, visible);
       if (sourceRow) sources.push({ ...sourceRow, shared: source.shared });
-      else if (!source.shared) missingRequiredSource = true;
+      else if (!source.shared && ref.kind !== 'order_main') missingRequiredSource = true;
     }
     // 自动继承不扩大操作者可操作的业务范围。权限不全时交给可核对全套材料的员工。
-    const next = await this.descendants(manager, ref), related: QueueRow[] = [];
+    const next = ref.kind === 'order_main' ? [] : await this.descendants(manager, ref);
+    const related: QueueRow[] = [];
     let relatedAccess = true;
     for (const child of next) {
       const childRow = await this.visibleRow(manager, child, actor, visible);
@@ -228,7 +231,7 @@ export class CompanyQueueService {
   async history(actor: InternalUser, ref: DocRef) {
     const visible = ref.kind === 'quotation' ? await this.customers.visibleCustomerIds(actor) : null;
     const row = await this.visibleRow(this.db.manager,ref,actor,visible);
-    if (!row || (row.companyId !== currentCompanyId() && !(ref.kind === 'sample_garment' && row.companyId === null))) throw unavailable();
+    if (!row || (row.companyId !== currentCompanyId() && !(['sample_garment', 'quotation'].includes(ref.kind) && row.companyId === null))) throw unavailable();
     return this.db.query(`SELECT COALESCE(u.real_name,u.username,'系统') operator,l.created_at time,l.new_value description
       FROM change_log l LEFT JOIN sys_user u ON u.id=l.operator_id
       WHERE l.biz_type=? AND l.biz_id=? AND l.field='company_id' ORDER BY l.id DESC`,[auditType(ref.kind),ref.id]);
@@ -254,13 +257,14 @@ export class CompanyQueueService {
       const info = await this.inspect(manager, actor, ref, visible);
       if (!info.canAssign) throw new BadRequestException(info.reason);
       if (info.needsNote && !note) throw new BadRequestException('请填写核对原件后的归类依据');
-      if (info.sources.some(s => s.companyId !== null && s.companyId !== companyId)) throw new BadRequestException('所选公司与来源单据不一致');
+      if (ref.kind !== 'order_main' && info.sources.some(s => s.companyId !== null && s.companyId !== companyId)) throw new BadRequestException('所选公司与来源单据不一致');
       const targets = [info,...info.related];
       await this.lockFactories(manager, targets);
       for (const d of targets) {
         const assignedChild = await manager.query(`SELECT 1 FROM company_document_source e
           JOIN company_document_owner o ON o.kind=e.kind AND o.doc_id=e.doc_id
-          WHERE BINARY e.source_kind=? AND e.source_id=? AND o.company_id IS NOT NULL AND o.company_id<>? LIMIT 1`,
+          WHERE BINARY e.source_kind=? AND e.source_id=? AND o.company_id IS NOT NULL AND o.company_id<>?
+            AND NOT (BINARY e.source_kind='order_main' AND BINARY e.kind='contract') LIMIT 1`,
           [d.kind,d.id,companyId]);
         if (assignedChild.length) throw new ConflictException('已归类的下游单据属于另一家公司，请先核对来源和原件');
       }

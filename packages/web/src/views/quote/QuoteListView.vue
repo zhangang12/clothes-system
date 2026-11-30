@@ -1,6 +1,6 @@
 <template>
   <div class="list-page">
-    <RuleHint>报价可从样衣一键建单并导入材料;金额<b>超审批阈值需主管审批</b>后才能发出;报价发出后可被订单引用,<b>已成单不可再改</b>;非授权用户看不到机密客户的报价。</RuleHint>
+    <RuleHint>标有「历史共享」的报价在两家公司均可查阅。需要继续报价或接单时，可复制为本公司报价。报价超过审批阈值须先经主管审批。</RuleHint>
     <div class="toolbar-card">
       <div class="toolbar">
         <div class="tools-left">
@@ -12,11 +12,16 @@
             批量打印{{ selected.length ? `(${selected.length})` : '' }}
           </el-button>
           <el-button v-if="canEdit" plain :icon="CopyDocument" :loading="copying" :disabled="copying || selected.length !== 1" @click="copyOne">复制</el-button>
-          <el-button v-if="canEdit" type="danger" plain :icon="Delete" :disabled="!selected.length" @click="batchRemove">
+          <el-button v-if="canEdit" type="danger" plain :icon="Delete" :disabled="!selected.length || selected.some(r => r.company_id === null)" @click="batchRemove">
             删除{{ selected.length ? `(${selected.length})` : '' }}
           </el-button>
         </div>
         <div class="tools-right">
+          <el-select v-model="query.scope" aria-label="报价归属" placeholder="全部可见报价" style="width:140px" @change="search">
+            <el-option label="全部可见报价" value="all" />
+            <el-option label="本公司报价" value="owned" />
+            <el-option label="历史共享报价" value="shared" />
+          </el-select>
           <el-input v-model="query.keyword" placeholder="报价单号/中间商/最终买家/客户款号/业务员" clearable style="width:300px"
             @keyup.enter="search" @clear="search">
             <template #prefix><el-icon><Search /></el-icon></template>
@@ -64,7 +69,9 @@
     <div class="table-card">
       <el-table ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit">
         <el-table-column type="selection" width="42" />
-        <el-table-column prop="quote_no" label="报价单号" width="150" :sortable="sortableLocal" />
+        <el-table-column prop="quote_no" label="报价单号" width="150" :sortable="sortableLocal">
+          <template #default="{ row }"><div>{{ row.quote_no }}</div><el-tag v-if="row.company_id === null" size="small" effect="plain">历史共享</el-tag></template>
+        </el-table-column>
         <el-table-column label="中间商" min-width="140" show-overflow-tooltip><template #default="{ row }">{{ row.middleman_name || '-' }}</template></el-table-column>
         <el-table-column label="最终买家" min-width="130" show-overflow-tooltip><template #default="{ row }">{{ row.buyer_name || '—' }}</template></el-table-column>
         <el-table-column prop="style_no" label="客户款号" min-width="120"><template #default="{ row }">{{ row.style_no || '-' }}</template></el-table-column>
@@ -84,15 +91,15 @@
         <el-table-column prop="salesperson" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
         <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="goEdit(row)">编辑</el-button>
+            <el-button link type="primary" size="small" v-if="row.company_id !== null" @click="goEdit(row)">编辑</el-button>
             <el-button link size="small" @click="goView(row)">查看</el-button>
             <!-- 状态流转按钮带进行中标志（B110）：后端多数流转没有锁，慢网络下连点会走两遍 -->
-            <el-button v-if="canEdit && ['DRAFT', 'ADJUSTING'].includes(row.status)" link type="warning" size="small" :loading="acting === `submit:${row.id}`" :disabled="!!acting" @click="doSubmit(row)">发出</el-button>
-            <el-button v-if="canEdit && ['QUOTED', 'ORDERED'].includes(row.status)" link type="warning" size="small" :loading="acting === `revert:${row.id}`" :disabled="!!acting" @click="doRevert(row)">撤回调整</el-button>
-            <el-button link size="small" :disabled="copying" @click="copyRow(row)">复制</el-button>
+            <el-button v-if="row.company_id !== null && canEdit && ['DRAFT', 'ADJUSTING'].includes(row.status)" link type="warning" size="small" :loading="acting === `submit:${row.id}`" :disabled="!!acting" @click="doSubmit(row)">发出</el-button>
+            <el-button v-if="row.company_id !== null && canEdit && ['QUOTED', 'ORDERED'].includes(row.status)" link type="warning" size="small" :loading="acting === `revert:${row.id}`" :disabled="!!acting" @click="doRevert(row)">撤回调整</el-button>
+            <el-button v-if="canEdit" link size="small" :disabled="copying" @click="copyRow(row)">{{ row.company_id === null ? '复制为本公司报价' : '复制' }}</el-button>
             <el-button link size="small" :icon="Printer" @click="printRow(row)">打印/PDF</el-button>
             <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
-            <el-button v-if="row.approval_status === 'PENDING' && canReview" link type="success" size="small" :loading="acting === `approve:${row.id}`" :disabled="!!acting" @click="doApprove(row)">审批</el-button>
+            <el-button v-if="row.company_id !== null && row.approval_status === 'PENDING' && canReview" link type="success" size="small" :loading="acting === `approve:${row.id}`" :disabled="!!acting" @click="doApprove(row)">审批</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -198,7 +205,7 @@ const selected = ref<any[]>([]);
 const copying = ref(false);   // 复制的 in-flight 守卫（后端 copy 无幂等，点几次建几条）
 const showAdvanced = ref(false);
 const query = reactive({
-  page: 1, size: 20, keyword: '', status: undefined as string | undefined,
+  page: 1, size: 20, keyword: '', scope: 'all', status: undefined as string | undefined,
   quote_no: '', style_no: '', middleman_name: '', buyer_name: '', salesperson: '',
 });
 const inquiryRange = ref<[string, string] | null>(null);
@@ -212,18 +219,22 @@ function buildParams(): Record<string, unknown> {
   for (const k of ['keyword', 'status', 'quote_no', 'style_no', 'middleman_name', 'buyer_name', 'salesperson'] as const) {
     if (query[k]) params[k] = query[k];
   }
+  if (query.scope !== 'all') params.scope = query.scope;
   if (inquiryRange.value?.[0]) params.inquiry_start = inquiryRange.value[0];
   if (inquiryRange.value?.[1]) params.inquiry_end = inquiryRange.value[1];
   return params;
 }
+let listRequest = 0;
 async function load() {
+  const request = ++listRequest;
   loading.value = true;
   try {
     const res: any = await quoteApi.list(buildParams());
+    if (request !== listRequest) return;
     list.value = res.data ?? [];
     total.value = res.data?.total ?? res.total ?? 0;
   } finally {
-    loading.value = false;
+    if (request === listRequest) loading.value = false;
   }
 }
 // 改了搜索条件要回第 1 页（B107 同类）：翻到第 3 页再搜，结果不足 3 页就是一张空表
@@ -232,19 +243,20 @@ function search() { query.page = 1; load(); }
 // 跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条
 const sortableLocal = computed(() => total.value <= list.value.length);
 function reset() {
-  query.keyword = ''; query.status = undefined; query.page = 1;
+  query.keyword = ''; query.scope = 'all'; query.status = undefined; query.page = 1;
   query.quote_no = ''; query.style_no = ''; query.middleman_name = ''; query.buyer_name = ''; query.salesperson = '';
   inquiryRange.value = null;
   load();
 }
 function goCreate() { router.push({ name: 'QuoteCreate' }); }
-function goEdit(row: any) { router.push({ name: 'QuoteEdit', params: { id: row.id } }); }
+function goEdit(row: any) { router.push({ name: row.company_id === null ? 'QuoteView' : 'QuoteEdit', params: { id: row.id } }); }
 function goView(row: any) { router.push({ name: 'QuoteView', params: { id: row.id } }); }
 async function copyRow(row: any) {
   // 复制方式三选：确认=含明细/取消按钮=仅基本信息/右上关闭=不复制
   let withItems: boolean;
   try {
-    await ElMessageBox.confirm('复制为新报价（草稿）：是否同时复制报价明细与费用明细?', '复制报价单', {
+    const title = row.company_id === null ? `复制为${currentCompany.value?.name || '本公司'}的报价` : '复制报价单';
+    await ElMessageBox.confirm('新报价将保存为草稿。请选择是否复制报价明细与费用明细。', title, {
       distinguishCancelAndClose: true, confirmButtonText: '含明细复制', cancelButtonText: '仅基本信息', type: 'info',
     });
     withItems = true;
@@ -402,10 +414,12 @@ async function batchRemove() {
 // 导出：当前筛选下全量、逐页拉取（B152）。原来只导当前一页 20 行，文件却叫「客户报价.csv」
 const exporting = ref(false);
 const EXPORT_COLS = [
-  { key: 'quote_no', title: '报价单号' }, { key: 'middleman_name', title: '中间商' }, { key: 'buyer_name', title: '最终买家' },
+  { key: 'quote_no', title: '报价单号' },
+  { key: 'middleman_name', title: '中间商' }, { key: 'buyer_name', title: '最终买家' },
   { key: 'style_no', title: '客户款号' }, { key: 'inquiry_date', title: '询价日期' }, { key: 'quote_qty', title: '数量' },
   { key: 'currency', title: '币种' }, { key: 'usd_total', title: '外销总计' },
   { key: 'status', title: '状态', format: (r: any) => statusLabel(r.status) },
+  { key: 'company_id', title: '报价归属', format: (r: any) => r.company_id === null ? '历史共享' : currentCompany.value?.name || '本公司' },
 ];
 async function exportCsv() {
   if (exporting.value) return;

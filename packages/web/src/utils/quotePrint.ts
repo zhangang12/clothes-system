@@ -77,7 +77,8 @@ function fxTotalLine(detail: any): string {
 }
 
 // 单张报价单正文（printQuote / printQuoteBatch 复用；批量时多张之间以分页符分隔）
-function buildQuoteBody(detail: any, companyName: string, opts: QuotePrintOpts = {}): string {
+function buildQuoteBody(detail: any, currentName: string, opts: QuotePrintOpts = {}): string {
+  const companyName = detail.company_id === null ? '历史共享报价' : currentName;
   const items: any[] = detail.items ?? [];
   const fees: any[] = detail.fees ?? [];
   // #168：颜色按色组摊成「颜色一/颜色二…」，与样衣工艺单同口径；只有一个色组时仍是一列「颜色」、原样输出

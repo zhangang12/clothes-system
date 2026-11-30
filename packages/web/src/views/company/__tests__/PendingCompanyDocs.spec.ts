@@ -46,9 +46,9 @@ describe('历史单据核对', () => {
     previewFile.mockClear();
     companyOptions.value = [{id: 1, name: '示例甲公司'}, {id: 2, name: '示例乙公司'}];
   });
-  it('共享样衣作为报价来源时显示共享状态，核对窗口仅处理报价', async () => {
-    const {dialog} = await openDoc({kind:'quotation',sources:[{kind:'sample_garment',id:1,no:'S-01',label:'样衣',companyId:null,shared:true}]});
-    expect(dialog.get('.links').text()).toContain('样衣 S-01 · 历史共享');
+  it('订单以历史共享报价为来源时可直接确认订单，原报价继续共享', async () => {
+    const {dialog} = await openDoc({kind:'order_main',sources:[{kind:'quotation',id:1,no:'Q-01',label:'报价单',companyId:null,shared:true}]});
+    expect(dialog.get('.links').text()).toContain('报价单 Q-01 · 历史共享');
     expect(dialog.findAll('button').some(b=>b.text()==='核对来源')).toBe(false);
   });
   it('清单显示可以辨认单据的业务字段，详情同时展示合同公司、来源路径和原件', async () => {

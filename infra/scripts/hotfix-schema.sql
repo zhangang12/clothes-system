@@ -3729,6 +3729,56 @@ DROP TEMPORARY TABLE IF EXISTS _i9_unique_owner;
 DROP TEMPORARY TABLE IF EXISTS _i9_reviewed_owner;
 SET SESSION group_concat_max_len = @i9_saved_concat_len;
 
+-- #188 按工厂合同归类存量报价和订单。该次归类与业务手工归类使用相同的主体锁。
+START TRANSACTION;
+INSERT IGNORE INTO sys_config(cfg_key,cfg_value) VALUES ('sales_contract_owner_v1','done');
+SET @i9_first_sales_classification = ROW_COUNT();
+SELECT id FROM company_profile WHERE @i9_first_sales_classification=1 AND deleted=0 ORDER BY id FOR UPDATE;
+
+-- 同一合同从表头、材料或多个材料行关联，只取一次。没有合同的订单也保留为一个未知分支。
+DROP TEMPORARY TABLE IF EXISTS _i9_order_contract_owner;
+CREATE TEMPORARY TABLE _i9_order_contract_owner AS
+SELECT o.id, o.quote_id,
+       CASE WHEN COUNT(cp.id)=COUNT(*) AND COUNT(DISTINCT cp.id)=1 THEN MIN(cp.id) END AS company_id
+FROM order_main o
+LEFT JOIN (
+  SELECT c.order_id, c.id contract_id FROM contract c WHERE c.deleted=0 AND c.order_id IS NOT NULL
+  UNION
+  SELECT m.order_id, c.id FROM order_material m
+  JOIN contract_material cm ON cm.order_material_id=m.id JOIN contract c ON c.id=cm.contract_id AND c.deleted=0
+) links ON links.order_id=o.id
+LEFT JOIN contract c ON c.id=links.contract_id
+LEFT JOIN company_profile cp ON cp.id=c.company_id AND cp.deleted=0
+WHERE @i9_first_sales_classification=1 AND o.deleted=0
+GROUP BY o.id,o.quote_id;
+
+-- 报价的每张有效订单都须有确定且相同的合同归属。其余报价保留空主体，供两家公司共享。
+DROP TEMPORARY TABLE IF EXISTS _i9_quote_contract_owner;
+CREATE TEMPORARY TABLE _i9_quote_contract_owner AS
+SELECT o.quote_id AS id, MIN(o.company_id) AS company_id
+FROM _i9_order_contract_owner o WHERE o.quote_id IS NOT NULL
+GROUP BY o.quote_id HAVING COUNT(o.company_id)=COUNT(*) AND COUNT(DISTINCT o.company_id)=1;
+
+INSERT INTO change_log(biz_type,biz_id,field,new_value)
+SELECT 'ORDER',o.id,'company_id',CONCAT(cp.name,' · 按关联合同归类')
+FROM _i9_order_contract_owner m JOIN company_profile cp ON cp.id=m.company_id
+JOIN order_main o ON o.id=m.id AND o.deleted=0 AND o.company_id IS NULL;
+UPDATE order_main o JOIN _i9_order_contract_owner m ON m.id=o.id
+SET o.company_id=m.company_id, o.updated_at=o.updated_at
+WHERE o.company_id IS NULL AND o.deleted=0 AND m.company_id IS NOT NULL;
+
+INSERT INTO change_log(biz_type,biz_id,field,new_value)
+SELECT 'QUOTE',q.id,'company_id',CONCAT(cp.name,' · 按关联订单的合同归类')
+FROM _i9_quote_contract_owner m JOIN company_profile cp ON cp.id=m.company_id
+JOIN quotation q ON q.id=m.id AND q.deleted=0 AND q.company_id IS NULL;
+UPDATE quotation q JOIN _i9_quote_contract_owner m ON m.id=q.id
+SET q.company_id=m.company_id, q.updated_at=q.updated_at
+WHERE q.company_id IS NULL AND q.deleted=0;
+
+COMMIT;
+DROP TEMPORARY TABLE IF EXISTS _i9_quote_contract_owner;
+DROP TEMPORARY TABLE IF EXISTS _i9_order_contract_owner;
+
 -- ── 清理助手 ─────────────────────────────────────────────────────
 DROP PROCEDURE IF EXISTS _i9_add_col;
 DROP PROCEDURE IF EXISTS _i9_modify_col;

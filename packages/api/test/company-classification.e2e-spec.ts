@@ -41,12 +41,28 @@ describe('#188 历史归类（真库事务）', () => {
     const list = (owner: number) => withCompany(owner, () => runner.manager.findBy(SampleGarment,{...sampleCompanyWhere(),style_no:code,deleted:0}));
     expect((await list(company)).map(s=>Number(s.id)).sort()).toEqual([ids[0],ids[1]].sort());
     expect((await list(otherCompany)).map(s=>Number(s.id)).sort()).toEqual([ids[0],ids[2]].sort());
-    expect((await service.list(admin,undefined,code,1,10)).items.map(x=>x.kind)).toEqual(['quotation']);
+    expect((await service.list(admin,undefined,code,1,10)).total).toBe(0);
     await expect(service.assign(admin,sample,company)).rejects.toThrow('共享');
-    const detail = await service.detail(admin,{kind:'quotation',id:quote});
-    expect(detail.sources).toContainEqual(expect.objectContaining({id:sample.id,shared:true}));
+    await expect(service.assign(admin,{kind:'quotation',id:quote},otherCompany)).rejects.toThrow('历史共享报价');
+    const addOrder = (no: string) => insert('INSERT INTO order_main(order_no,quote_id,customer_id,created_by) VALUES (?,?,1,1)',[code+no,quote]);
+    const first = await addOrder('1'), second = await addOrder('2');
+    expect((await service.list(admin,'quotation',code,1,10)).total).toBe(0);
+    await expect(service.detail(admin,{kind:'quotation',id:quote})).rejects.toThrow('共享报价');
+    const order = {kind:'order_main' as const,id:first};
+    const contract = async (no: string, owner: number | null) => insert(
+      'INSERT INTO contract(contract_no,order_id,factory_id,company_id,created_by,total_amount) VALUES (?,?,1,?,1,55)', [code+no,first,owner]);
+    await contract('CA',company);
+    await contract('CB',otherCompany);
+    const unassignedContract = await contract('CU',null);
+    const detail = await service.detail(admin,order);
+    expect(detail.sources).toContainEqual(expect.objectContaining({id:quote,shared:true}));
+    expect(detail.contractEvidence.state).toBe('mixed');
     expect(detail.canAssign).toBe(true);
-    expect(await service.assign(admin,{kind:'quotation',id:quote},otherCompany)).toEqual({assignedCount:1});
+    expect(await service.assign(admin,order,company,'经办人核对接单记录')).toEqual({assignedCount:1});
+    expect(await service.assign(admin,{kind:'order_main',id:second},company)).toEqual({assignedCount:1});
+    expect((await service.list(admin,'order_main',code,1,10)).total).toBe(0);
+    expect((await runner.query('SELECT company_id FROM quotation WHERE id=?',[quote]))[0].company_id).toBeNull();
+    expect((await runner.query('SELECT company_id FROM contract WHERE id=?',[unassignedContract]))[0].company_id).toBeNull();
     expect((await runner.query('SELECT company_id FROM sample_garment WHERE id=?',[sample.id]))[0].company_id).toBeNull();
   });
 

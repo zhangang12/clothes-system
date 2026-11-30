@@ -5,6 +5,7 @@
         <el-button link :icon="Back" @click="goBack">返回</el-button>
         <span class="title">客户报价 · {{ modeLabel }}</span>
         <el-tag v-if="form.quoteNo" size="small" type="primary">{{ form.quoteNo }}</el-tag>
+        <el-tag v-if="sharedQuote" size="small" effect="plain">历史共享</el-tag>
         <el-tag v-if="statusLabel" size="small" :type="form.status === 'ORDERED' ? 'success' : 'warning'">{{ statusLabel }}</el-tag>
       </div>
       <div class="ops">
@@ -17,11 +18,11 @@
         <el-button v-if="!readonly && editId && ['DRAFT', 'ADJUSTING'].includes(form.status)" type="warning" :loading="acting === 'submit'" @click="submitQuote">发出报价</el-button>
         <el-button v-if="!readonly && editId && form.status === 'QUOTED'" plain :loading="acting === 'adjust'" @click="adjustQuote">客户调整</el-button>
         <el-button v-if="!readonly && editId && ['QUOTED', 'ADJUSTING'].includes(form.status)" type="success" :icon="Promotion" :loading="acting === 'contract'" @click="toContract">转销售合同</el-button>
-        <el-button v-if="editId" :icon="CopyDocument" :loading="copying" @click="copy">复制</el-button>
+        <el-button v-if="editId && (authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS))" :icon="CopyDocument" :loading="copying" @click="copy">{{ sharedQuote ? '复制为本公司报价' : '复制' }}</el-button>
       </div>
     </div>
 
-    <el-alert v-if="statusLocked" type="warning" show-icon :closable="false" :title="lockHint" style="margin-bottom:12px" />
+    <el-alert v-if="statusLocked" :type="sharedQuote ? 'info' : 'warning'" show-icon :closable="false" :title="lockHint" style="margin-bottom:12px" />
 
     <!-- 关联单据快速跳转(P2#20/#23):上游样衣 + 下游被引用订单;草稿订单引用=占用中软标记(防误改被占用报价,
          单列在 DocLinks 外保证反查为空时也不丢) -->
@@ -324,14 +325,16 @@ const DictSelect = (props: any, { emit }: any) =>
 
 const route = useRoute();
 const router = useRouter();
-const readonly = computed(() => !!route.meta.readonly);
+const sharedQuote = ref(false);
+const readonly = computed(() => !!route.meta.readonly || sharedQuote.value);
 // 状态锁（2026-09-09 老板拍板）：已报价/已成单的报价单后端一律拒改（quote.service 与这里共用 QUOTE_EDITABLE_STATUSES）。
 // 以前页面照样让填、点保存才报 400「只有草稿/客户调整状态的报价单可以编辑」，一个月被撞了 47 次。
 // 现在直接置只读，顶部说清出路；「客户调整」「转销售合同」等状态动作不受影响。
-const statusLocked = computed(() => !!editId.value && !!form.status && !(QUOTE_EDITABLE_STATUSES as readonly string[]).includes(form.status));
+const statusLocked = computed(() => sharedQuote.value || (!!editId.value && !!form.status && !(QUOTE_EDITABLE_STATUSES as readonly string[]).includes(form.status)));
 const contentDisabled = computed(() => readonly.value || statusLocked.value || loadFailed.value);
 const lockHint = computed(() => {
   if (loadFailed.value) return '报价单没有加载成功，本页只能看——请刷新页面重试。';
+  if (sharedQuote.value) return '这张历史报价由两家公司共享。办理新业务时，复制为本公司报价后即可修改、发出或转单。';
   if (!statusLocked.value) return '';
   const st = statusLabel.value || form.status;
   if (form.status === 'QUOTED') return `报价单已「${st}」，内容不可修改；要改价请点右上角「客户调整」，改完再「发出报价」。`;
@@ -740,6 +743,7 @@ async function load() {
   if (!editId.value) return;
   const res: any = await quoteApi.get(editId.value);
   const d = res.data ?? res;
+  sharedQuote.value = d.company_id === null;
   relatedOrders.value = d.related_orders ?? [];
   occupiedByDraft.value = !!d.occupied_by_draft;
   sampleNo.value = d.sample_no ?? '';
@@ -910,7 +914,8 @@ async function copy() {
   // 复制方式三选：确认=含明细/取消按钮=仅基本信息/右上关闭=不复制
   let withItems: boolean;
   try {
-    await ElMessageBox.confirm('复制为新报价（草稿）：是否同时复制报价明细与费用明细?', '复制报价单', {
+    const title = sharedQuote.value ? `复制为${currentCompany.value?.name || '本公司'}的报价` : '复制报价单';
+    await ElMessageBox.confirm('新报价将保存为草稿。请选择是否复制报价明细与费用明细。', title, {
       distinguishCancelAndClose: true, confirmButtonText: '含明细复制', cancelButtonText: '仅基本信息', type: 'info',
     });
     withItems = true;

@@ -83,7 +83,7 @@ describe('历史归类原单资料（MySQL 事务）', () => {
     expect(masked.facts.map(f=>f.label)).not.toContain('累计已付金额');
   });
 
-  it('九类待归类单据均能打开实际字段；关联出口发票和清关单按款号、PO 搜索不产生重复行', async () => {
+  it('八类待归类单据均能打开实际字段；关联出口发票和清关单按款号、PO 搜索不产生重复行', async () => {
     const o = await insert('INSERT INTO order_main(order_no,customer_id,customer_po,style_no,qty_total,created_by) VALUES (?,?,?,?,10,?)',
       [code+'O',customer,code+'PO',code+'ST',creator]);
     const invoice = await insert('INSERT INTO export_invoice(invoice_no,customer_id,created_by,currency) VALUES (?,?,?,\'EUR\')',[code+'I',customer,creator]);
@@ -105,7 +105,6 @@ describe('历史归类原单资料（MySQL 事务）', () => {
     }
     const kinds: [DocRef['kind'],number,string][] = [
       ['order_main',o,'订单数量'],['export_invoice',invoice,'发票款项行数'],['customs_doc',customs,'总件数'],
-      ['quotation',await insert('INSERT INTO quotation(quote_no,customer_id,quote_qty,created_by) VALUES (?,?,13,?)',[code+'Q',customer,creator]),'报价数量'],
       ['contract',await insert("INSERT INTO contract(contract_no,type,factory_id,total_amount,created_by) VALUES (?,'PROCESS',1,900,?)",[code+'C',creator]),'合同类型'],
       ['reconciliation',await insert("INSERT INTO reconciliation(reconcile_no,invoice_no,total_amount,created_by) VALUES (?,'INV-X',900,?)",[code+'R',creator]),'发票号码'],
       ['prepayment',await insert("INSERT INTO prepayment(factory_id,amount,balance,pay_date,created_by) VALUES (1,200,0,'2026-04-09',?)",[creator]),'预付余额'],

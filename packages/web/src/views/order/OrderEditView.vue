@@ -81,7 +81,7 @@
             <el-form-item label="关联报价单">
               <el-select
                 v-model="form.quoteId" filterable remote reserve-keyword :remote-method="searchQuotes"
-                :loading="quoteSearching" clearable placeholder="输入报价单号 / 款号搜索" style="width:100%"
+                :loading="quoteSearching" clearable placeholder="搜索本公司报价单号 / 款号" style="width:100%"
                 @change="onQuoteChange"
               >
                 <el-option v-for="q in quotes" :key="q.id" :label="`${q.quote_no} · ${q.style_no || ''}`" :value="q.id" />
@@ -420,7 +420,7 @@
              ——列一个必然被拒的选项还不说原因，等于给人挖坑（error_log id=16 实证）-->
         <el-option v-for="q in importableQuotes" :key="q.id" :label="`${q.quote_no} · ${q.style_no || ''}（${QUOTE_STATUS_LABEL[q.status as QuoteStatus] ?? q.status}）`" :value="q.id" />
       </el-select>
-      <p class="hint" style="margin-top:6px">全库按报价单号或款号搜索，不只看最近 100 条。</p>
+      <p class="hint" style="margin-top:6px">按报价单号或款号查找本公司报价。需要沿用历史共享报价时，请先在「客户报价」复制为本公司报价。</p>
       <p class="hint" style="margin-top:8px">带出款号/客户/中间商/最终买家 + 复制报价明细到材料明细（单件耗用=报价耗用），快照。新建页导入会先按该报价建立草稿订单。只列「已报价」及之后状态的报价；草稿报价请先在报价页发出。</p>
       <template #footer>
         <el-button @click="importDialog = false">取消</el-button>
@@ -550,7 +550,7 @@ const modeLabel = computed(() => (readonly.value ? '查看' : editId.value ? '�
 // 报价下拉：远程搜索（口径与理由见 utils/remoteOptions.ts）。
 // 直接用它的 options 当 quotes，不另存一份——另存的那份绕过 useRemoteOptions 的请求序号守卫（B147）
 const { options: quotes, loading: quoteSearching, search: searchQuotes } = useRemoteOptions<any>({
-  fetch: async (kw) => ((await quoteApi.list(listParams(kw))) as any).data ?? [],
+  fetch: async (kw) => ((await quoteApi.list({ ...listParams(kw), scope: 'owned' })) as any).data ?? [],
 });
 /**
  * 选中报价带出的客户 ID（B105）。

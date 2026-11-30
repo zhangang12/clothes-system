@@ -1,4 +1,4 @@
-import { sampleCompanyWhere, companyWhere, currentCompanyId, companySql } from '../../common/company-scope';
+import { sampleCompanyWhere, companyWhere, currentCompanyId, companySql, sharedCompanyWhere } from '../../common/company-scope';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
 } from '@nestjs/common';
@@ -244,7 +244,7 @@ export class OrderService {
     let usage_estimated = false;
     let quote_no: string | null = null; // 上游单据号（关联单据 chip 显示单据号而非裸 ID）；报价已删→null
     if (order.quote_id) {
-      const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id: order.quote_id, deleted: 0 } }); // B122：已删报价不再被带出
+      const quote = await this.quoteRepo.findOne({ where: { ...sharedCompanyWhere(), id: order.quote_id, deleted: 0 } }); // B122：已删报价不再被带出
       quote_no = quote?.quote_no ?? null;
       if (quote?.content_updated_at) {
         const baseline = order.quote_synced_at ?? order.created_at;
@@ -560,7 +560,9 @@ export class OrderService {
     const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     if (order.status !== OrderStatus.DRAFT) throw new BadRequestException('只有草稿状态可从报价导入');
-    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id: quoteId, deleted: 0 } });
+    // 已关联的共享报价可刷新到本公司订单。新选来源仍使用本公司报价。
+    const scope = Number(order.quote_id) === quoteId ? sharedCompanyWhere() : companyWhere();
+    const quote = await this.quoteRepo.findOne({ where: { ...scope, id: quoteId, deleted: 0 } });
     if (!quote) throw new BadRequestException(`报价单 #${quoteId} 不存在`);
     // A7:仅「已报价」及之后状态的报价可建单;草稿报价禁止
     if (![QuoteStatus.QUOTED, QuoteStatus.ADJUSTING, QuoteStatus.ORDERED].includes(quote.status)) {

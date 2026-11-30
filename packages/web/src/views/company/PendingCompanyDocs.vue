@@ -48,7 +48,7 @@
           <div class="inspection-grid">
             <div class="materials">
               <section class="contract-section" aria-label="关联合同">
-                <h4>关联合同与所属公司</h4>
+                <h4>{{ detail.kind === 'order_main' ? '订单归属依据 · 工厂合同' : '关联合同与所属公司' }}</h4>
                 <p class="evidence-summary" :class="{ caution: detail.contractEvidence?.state === 'mixed' || detail.contractEvidence?.state === 'partial' }">
                   {{ detail.contractEvidence?.summary || '暂未取得关联合同资料，请结合原始凭证核对。' }}
                 </p>
@@ -97,6 +97,7 @@
                   <h5>同时归类的关联单据（{{ detail.related.length }} 张）</h5>
                   <ul class="links"><li v-for="item in detail.related" :key="item.kind + item.id">{{ item.label }} {{ item.no }}</li></ul>
                 </template>
+                <p v-else-if="detail.kind === 'order_main'" class="impact">确认后，可在所选公司的「订单管理」找到这张订单。</p>
                 <p v-else class="impact">确认后仅更新本单归属。</p>
               </template>
               <p v-if="detail.reason" class="warning">{{ detail.reason }}</p>
