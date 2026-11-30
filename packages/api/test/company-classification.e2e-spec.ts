@@ -1,6 +1,7 @@
 import { UserRole } from '@i9/types';
 import { DataSource, QueryRunner } from 'typeorm';
-import { withCompany } from '../src/common/company-scope';
+import { sampleCompanyWhere, withCompany } from '../src/common/company-scope';
+import { SampleGarment } from '../src/modules/sample/sample-garment.entity';
 import { FileService } from '../src/common/services/file.service';
 import { CompanyQueueService } from '../src/modules/company/company-queue.service';
 import { CustomerService } from '../src/modules/customer/customer.service';
@@ -9,7 +10,7 @@ describe('#188 历史归类（真库事务）', () => {
   const db = new DataSource({
     type: 'mysql', host: process.env.DB_HOST ?? 'localhost', port: Number(process.env.DB_PORT ?? 3306),
     database: process.env.DB_NAME ?? 'i9_test', username: process.env.DB_USER ?? 'i9test',
-    password: process.env.DB_PASS ?? 'i9test123', charset: 'utf8mb4',
+    password: process.env.DB_PASS ?? 'i9test123', charset: 'utf8mb4', entities: [SampleGarment],
   });
   const admin = { id: 1, role: UserRole.ADMIN };
   let runner: QueryRunner, service: CompanyQueueService, code: string, company: number, otherCompany: number;
@@ -28,6 +29,38 @@ describe('#188 历史归类（真库事务）', () => {
     otherCompany = await insert('INSERT INTO company_profile(name) VALUES(?)',[code+'B']);
   });
   afterEach(async () => { await runner.rollbackTransaction(); await runner.release(); });
+
+  it('历史样衣在两个主体各显示一次，不能从旧归类入口改变样衣及其报价的归属', async () => {
+    const ids: number[] = [];
+    for (const [i, owner] of [null,company,otherCompany].entries()) {
+      ids.push(await insert('INSERT INTO sample_garment(sample_no,customer_id,style_no,company_id,created_by) VALUES (?,1,?,?,1)',
+        [code+i,code,owner]));
+    }
+    const sample = {kind:'sample_garment' as const,id:ids[0]};
+    const quote = await insert('INSERT INTO quotation(quote_no,sample_id,customer_id,created_by) VALUES (?,?,1,1)',[code+'Q',sample.id]);
+    const list = (owner: number) => withCompany(owner, () => runner.manager.findBy(SampleGarment,{...sampleCompanyWhere(),style_no:code,deleted:0}));
+    expect((await list(company)).map(s=>Number(s.id)).sort()).toEqual([ids[0],ids[1]].sort());
+    expect((await list(otherCompany)).map(s=>Number(s.id)).sort()).toEqual([ids[0],ids[2]].sort());
+    expect((await service.list(admin,undefined,code,1,10)).items.map(x=>x.kind)).toEqual(['quotation']);
+    await expect(service.assign(admin,sample,company)).rejects.toThrow('共享');
+    const detail = await service.detail(admin,{kind:'quotation',id:quote});
+    expect(detail.sources).toContainEqual(expect.objectContaining({id:sample.id,shared:true}));
+    expect(detail.canAssign).toBe(true);
+    expect(await service.assign(admin,{kind:'quotation',id:quote},otherCompany)).toEqual({assignedCount:1});
+    expect((await runner.query('SELECT company_id FROM sample_garment WHERE id=?',[sample.id]))[0].company_id).toBeNull();
+  });
+
+  it('共享样衣无需先归类即可核对工时对账；失效来源仍须核实', async () => {
+    const sample = await insert('INSERT INTO sample_garment(sample_no,customer_id,style_no,created_by) VALUES (?,1,?,1)',[code+'S',code]);
+    const id = await insert("INSERT INTO reconciliation(reconcile_no,type,total_amount,created_by) VALUES (?,'LABOR',18,1)",[code+'R']);
+    await insert('INSERT INTO reconciliation_labor_item(reconcile_id,sample_id) VALUES (?,?)',[id,sample]);
+    const ref = {kind:'reconciliation' as const,id};
+    const finance = {id:1,role:UserRole.FINANCE,menu_keys:['reconciliations']};
+    expect(await service.detail(admin,ref)).toMatchObject({canAssign:true,sources:[{id:sample,shared:true}]});
+    expect(await service.detail(finance,ref)).toMatchObject({canAssign:true,sources:[]});
+    await runner.query('UPDATE sample_garment SET deleted=1 WHERE id=?',[sample]);
+    expect((await service.detail(admin,ref)).canAssign).toBe(false);
+  });
 
   it('归类合同带入唯一来源的对账和已付申请，凭证有疑点的预付保留在清单', async () => {
     const c = await insert('INSERT INTO contract(contract_no,factory_id,created_by,total_amount) VALUES (?,1,1,6000)',[code+'-C']);

@@ -1,4 +1,4 @@
-import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
+import { sampleCompanyWhere, companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
 import { userNames } from '../../common/utils/user-names';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
@@ -284,7 +284,10 @@ export class ReconciliationService {
   async generateLabor(dto: GenerateLaborDto, createdBy: number): Promise<Reconciliation> {
     const ids = Array.from(new Set(dto.sampleIds));
     return this.dataSource.transaction(async (manager) => {
-      const samples = await manager.find(SampleGarment, { where: { ...companyWhere(), id: In(ids), deleted: 0 } });
+      const samples = await manager.find(SampleGarment, {
+        where: { ...sampleCompanyWhere(), id: In(ids), deleted: 0 },
+        order: { id: 'ASC' }, lock: { mode: 'pessimistic_write' },
+      });
       if (samples.length !== ids.length) {
         throw new BadRequestException('部分样衣不存在或已删除，无法生成工时对账');
       }

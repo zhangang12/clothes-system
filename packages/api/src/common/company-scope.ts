@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { ObjectLiteral, SelectQueryBuilder } from 'typeorm';
+import { Equal, IsNull, Or, type ObjectLiteral, type SelectQueryBuilder } from 'typeorm';
 
 const activeCompany = new AsyncLocalStorage<number>();
 
@@ -16,6 +16,12 @@ export function currentCompanyId(): number | undefined {
 export function companyWhere(): { company_id?: number } {
   const id = currentCompanyId();
   return id === undefined ? {} : { company_id: id };
+}
+
+// 样衣启用主体管理前的记录没有 company_id，两家公司共用同一份。新建时仍用 companyWhere 写入当前公司。
+export function sampleCompanyWhere() {
+  const id = currentCompanyId();
+  return id === undefined ? {} : { company_id: Or(Equal(id), IsNull()) };
 }
 
 export function scopeQuery<T extends ObjectLiteral>(qb: SelectQueryBuilder<T>, alias: string): SelectQueryBuilder<T> {

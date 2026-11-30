@@ -14,6 +14,7 @@ export const pendingKinds = {
   customs_doc: { label: '清关单据', menu: 'ai-tools' },
 } as const;
 export type PendingKind = keyof typeof pendingKinds;
+export const classificationOptions = Object.entries(pendingKinds).filter(([kind]) => kind !== 'sample_garment');
 export interface PendingDoc {
   kind: PendingKind;
   id: number | string;
@@ -33,6 +34,7 @@ export interface PendingDoc {
 interface LinkedDoc extends Pick<PendingDoc, 'kind' | 'id' | 'no' | 'label'> {
   companyId: number | string | null;
   companyName?: string | null;
+  shared?: boolean;
 }
 export interface DocumentFile { name: string; url: string }
 export interface ContractEvidence {

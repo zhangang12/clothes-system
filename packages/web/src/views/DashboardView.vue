@@ -50,7 +50,7 @@ import {
 } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
-import { pendingKinds } from '@/api/companyScope';
+import { classificationOptions } from '@/api/companyScope';
 import { factoryApi } from '@/api/factory';
 import { customerApi } from '@/api/customer';
 import { sampleApi } from '@/api/sample';
@@ -65,7 +65,7 @@ const router = useRouter();
 const auth = useAuthStore();
 const canEdit = computed(() => auth.hasRole(UserRole.ADMIN) || auth.hasRole(UserRole.BUSINESS));
 const loading = ref(true);
-const canClassify = computed(() => Object.values(pendingKinds).some(k => auth.canMenu(k.menu)));
+const canClassify = computed(() => classificationOptions.some(([, entry]) => auth.canMenu(entry.menu)));
 
 // 按时段问候 + 今天的日期，让工作台像「今天的台面」而不是静态门牌
 const hour = new Date().getHours();

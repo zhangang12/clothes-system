@@ -80,8 +80,8 @@
               <section v-if="detail.sources.length">
                 <h4>直接来源单据</h4>
                 <ul class="links"><li v-for="source in detail.sources" :key="source.kind + source.id">
-                  {{ source.label }} {{ source.no }} · {{ source.companyName || '所属公司待归类' }}
-                  <el-button v-if="!source.companyId" link type="primary" @click="inspect(source)">核对来源</el-button>
+                  {{ source.label }} {{ source.no }} · {{ source.shared ? '历史共享' : source.companyName || '所属公司待归类' }}
+                  <el-button v-if="!source.shared && !source.companyId" link type="primary" @click="inspect(source)">核对来源</el-button>
                 </li></ul>
               </section>
             </div>
@@ -120,12 +120,12 @@ import { ElMessage } from 'element-plus';
 import { SAMPLE_STATUS_LABEL, QUOTE_STATUS_LABEL, ORDER_STATUS_LABEL } from '@i9/types';
 import { useAuthStore } from '@/stores/auth';
 import { companyOptions } from '@/utils/companyScope';
-import { companyScopeApi, pendingKinds, type PendingDetail, type PendingDoc, type PendingKind } from '@/api/companyScope';
+import { classificationOptions, companyScopeApi, pendingKinds, type PendingDetail, type PendingDoc, type PendingKind } from '@/api/companyScope';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 
 const auth = useAuthStore();
 const router = useRouter();
-const kinds = computed(() => Object.entries(pendingKinds).filter(([, entry]) => auth.canMenu(entry.menu)));
+const kinds = computed(() => classificationOptions.filter(([, entry]) => auth.canMenu(entry.menu)));
 const rows = ref<PendingDoc[]>([]);
 const detail = ref<PendingDetail | null>(null);
 const kind = ref<PendingKind | ''>('');

@@ -1,6 +1,6 @@
 <template>
   <div class="list-page">
-    <RuleHint>样衣是全流程第一环;<b>「废弃」=留档改状态,行仍留在列表</b>(下游保留快照);<b>「删除」=移出列表</b>,仅待派单且未被报价引用的可删、管理员操作;行内「生成采购」为该材料行生成打样对账单;填材料寄出单号即自动推送版师。</RuleHint>
+    <RuleHint>标为「历史共享」的样衣由两家公司共同使用，修改后双方可见。新建、导入或复制的样衣归当前主体。废弃的样衣保留在列表中，下游保留快照。管理员可删除待派单且未被报价引用的样衣。「生成采购」为当前材料行生成打样对账单。填写材料寄出单号后，系统自动推送给版师。</RuleHint>
     <div class="toolbar-card">
       <div class="toolbar">
         <div class="tools-left">
@@ -68,7 +68,12 @@
            列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，跨页本地排序是错的 -->
       <el-table ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
         <el-table-column type="selection" width="42" />
-        <el-table-column prop="sample_no" label="样衣编号" width="150" :sortable="sortableLocal" />
+        <el-table-column prop="sample_no" label="样衣编号" width="150" :sortable="sortableLocal">
+          <template #default="{ row }">
+            <div>{{ row.sample_no }}</div>
+            <el-tag v-if="row.company_id === null" size="small" type="info" effect="plain">历史共享</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="style_no" label="客户款号" min-width="130" show-overflow-tooltip :sortable="sortableLocal" />
         <el-table-column prop="categories" label="样衣类别" width="120" :sortable="sortableLocal">
           <template #default="{ row }">{{ (row.categories || '').split(',').filter(Boolean).join('·') || '-' }}</template>

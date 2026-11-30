@@ -1,4 +1,4 @@
-import { companyWhere, currentCompanyId, companySql } from '../../common/company-scope';
+import { sampleCompanyWhere, companyWhere, currentCompanyId, companySql } from '../../common/company-scope';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
 } from '@nestjs/common';
@@ -250,7 +250,7 @@ export class OrderService {
         const baseline = order.quote_synced_at ?? order.created_at;
         source_quote_changed = baseline != null && new Date(quote.content_updated_at) > new Date(baseline);
       }
-      if (quote?.sample_id && (!currentCompanyId() || await this.dataSource.getRepository('sample_garment').countBy({ id: quote.sample_id, ...companyWhere() }))) {
+      if (quote?.sample_id && (!currentCompanyId() || await this.dataSource.getRepository('sample_garment').countBy({ id: quote.sample_id, deleted: 0, ...sampleCompanyWhere() }))) {
         const mats = await this.sampleMaterialRepo.find({ where: { sample_id: quote.sample_id } });
         usage_estimated = mats.length > 0 && mats.some((m) => m.actual_usage == null);
       }

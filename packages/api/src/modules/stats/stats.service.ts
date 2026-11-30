@@ -1,4 +1,4 @@
-import { companyWhere, companySql } from '../../common/company-scope';
+import { sampleCompanyWhere, companyWhere, companySql } from '../../common/company-scope';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -52,7 +52,7 @@ export class StatsService {
 
   async funnel() {
     const [samples, quotes, orders, wonQuotes] = await Promise.all([
-      this.sampleRepo.count({ where: { ...companyWhere(), deleted: 0 } }),
+      this.sampleRepo.count({ where: { ...sampleCompanyWhere(), deleted: 0 } }),
       this.quoteRepo.count({ where: { ...companyWhere(), deleted: 0 } }),
       this.orderRepo.count({ where: { ...companyWhere(), deleted: 0 } }),
       this.quoteRepo.count({ where: { ...companyWhere(), deleted: 0, status: QuoteStatus.ORDERED } }),

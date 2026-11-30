@@ -158,7 +158,7 @@ const profitDim = ref<'style' | 'month' | 'customer'>('style');
 const unwrap = (res: any) => res?.data ?? res;
 
 const funnelSteps = computed(() => [
-  { label: '样衣建档', value: funnel.value.samples ?? 0, color: 'var(--indigo, #1E3A5F)', nextRate: funnel.value.sampleToQuoteRate ?? 0 },
+  { label: '样衣建档（含历史共享）', value: funnel.value.samples ?? 0, color: 'var(--indigo, #1E3A5F)', nextRate: funnel.value.sampleToQuoteRate ?? 0 },
   { label: '客户报价', value: funnel.value.quotes ?? 0, color: 'var(--rust, #D17A40)', nextRate: funnel.value.quoteToOrderRate ?? 0 },
   { label: '订单成单', value: funnel.value.orders ?? 0, color: 'var(--weave, #3E8E7E)', nextRate: 0 },
 ]);

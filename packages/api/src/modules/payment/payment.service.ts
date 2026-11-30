@@ -263,7 +263,9 @@ export class PaymentService {
        )
        SELECT 1 FROM required_sources s LEFT JOIN company_document_owner o
          ON BINARY o.kind=s.source_kind AND o.doc_id=s.source_id
-       WHERE NOT (o.company_id <=> ?) LIMIT 1`, [kind, id, company]);
+       WHERE NOT (o.company_id <=> ?)
+         AND NOT (BINARY s.source_kind='sample_garment' AND o.doc_id IS NOT NULL AND o.company_id IS NULL)
+       LIMIT 1`, [kind, id, company]);
     if (outside.length) throw new BadRequestException('关联单据的所属公司尚未一致，请先在工作台核实归属');
   }
 

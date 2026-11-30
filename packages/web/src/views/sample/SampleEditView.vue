@@ -6,6 +6,7 @@
         <span class="title">样衣管理 · {{ modeLabel }}</span>
         <el-tag size="small" effect="plain" type="info">{{ patternmaker ? '版师视图' : '业务视图' }}</el-tag>
         <el-tag v-if="form.sampleNo" size="small" type="primary">{{ form.sampleNo }}</el-tag>
+        <el-tag v-if="editId && sharedSample" size="small" effect="plain" type="info">历史共享</el-tag>
         <el-tag v-if="statusLabel" size="small" :type="form.status === 'ORDERED' ? 'success' : 'warning'">{{ statusLabel }}</el-tag>
       </div>
       <div class="ops">
@@ -379,6 +380,7 @@ const middlemen = ref<any[]>([]);
 const buyers = ref<any[]>([]);
 const factories = ref<any[]>([]);
 const versions = ref<any[]>([]);
+const sharedSample = ref(false);
 const pmUsers = ref<any[]>([]);       // 制版师用户(role=PATTERNMAKER)
 const pmLoadFailed = ref(false);      // 加载失败降级为文本输入
 
@@ -732,6 +734,7 @@ async function load() {
   if (!id) return;
   const res: any = await sampleApi.get(id);
   const d = res.data ?? res;
+  sharedSample.value = d.company_id === null;
   Object.assign(form, {
     sampleNo: d.sample_no, categories: d.categories ?? '', middlemanId: d.customer_id, styleNo: d.style_no,
     sampleSize: d.sample_size ?? '', sampleQty: d.sample_qty ?? '',

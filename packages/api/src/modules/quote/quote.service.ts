@@ -1,4 +1,4 @@
-import { companyWhere, currentCompanyId } from '../../common/company-scope';
+import { sampleCompanyWhere, companyWhere, currentCompanyId } from '../../common/company-scope';
 import { UserRole } from '@i9/types';
 import {
   Injectable, NotFoundException, BadRequestException, Logger,
@@ -107,7 +107,7 @@ export class QuoteService {
   }
 
   private async checkSampleCompany(sampleId?: number): Promise<void> {
-    if (currentCompanyId() && sampleId && !await this.sampleRepo.existsBy({ id: sampleId, deleted: 0, ...companyWhere() })) {
+    if (currentCompanyId() && sampleId && !await this.sampleRepo.existsBy({ id: sampleId, deleted: 0, ...sampleCompanyWhere() })) {
       throw new BadRequestException('请选择当前公司的样衣');
     }
   }
@@ -243,7 +243,7 @@ export class QuoteService {
     const occupied_by_draft = relatedOrders.some((o) => o.status === 'DRAFT');
     // 行级标记(P2#20):耗用偏离样衣实测「已偏离样衣」/样衣未实测「单耗为预估」
     let outItems: any[] = items;
-    if (quote.sample_id && (!currentCompanyId() || await this.sampleRepo.countBy({ id: quote.sample_id, ...companyWhere() }))) {
+    if (quote.sample_id && (!currentCompanyId() || await this.sampleRepo.countBy({ id: quote.sample_id, deleted: 0, ...sampleCompanyWhere() }))) {
       const mats = await this.sampleMaterialRepo.find({
         where: { sample_id: quote.sample_id }, order: { sort_order: 'ASC', id: 'ASC' },
       });
@@ -379,7 +379,7 @@ export class QuoteService {
     if (![QuoteStatus.DRAFT, QuoteStatus.ADJUSTING].includes(quote.status)) {
       throw new BadRequestException('只有草稿/客户调整状态可从样衣导入');
     }
-    const sample = await this.sampleRepo.findOne({ where: { ...companyWhere(), id: sampleId, deleted: 0 } });
+    const sample = await this.sampleRepo.findOne({ where: { ...sampleCompanyWhere(), id: sampleId, deleted: 0 } });
     if (!sample) throw new BadRequestException(`样衣 #${sampleId} 不存在`);
     const materials = await this.sampleMaterialRepo.find({ where: { sample_id: sampleId }, order: { sort_order: 'ASC' } });
     const rate = +quote.exchange_rate;
@@ -621,7 +621,7 @@ export class QuoteService {
         fresh.status = QuoteStatus.ORDERED;
         const s = await manager.save(Quotation, fresh);
         if (fresh.sample_id) {
-          await manager.update(SampleGarment, { ...companyWhere(), id: fresh.sample_id, deleted: 0 }, { status: SampleStatus.ORDERED });
+          await manager.update(SampleGarment, { ...sampleCompanyWhere(), id: fresh.sample_id, deleted: 0 }, { status: SampleStatus.ORDERED });
         }
         return s;
       });

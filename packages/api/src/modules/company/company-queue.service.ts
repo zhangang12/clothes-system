@@ -15,6 +15,7 @@ export interface QueueRow extends DocRef {
   styleNo: string | null; customerPo: string | null; partyLabel: string; businessDate: string | null;
   dateLabel: string; creatorName: string | null; currency: string | null;
   companyId: number | null; companyName: string | null;
+  shared?: boolean;
 }
 
 const alive = (kind: DocumentKind) => kind === 'prepayment' ? '1=1' : 'd.deleted=0';
@@ -48,7 +49,7 @@ export class CompanyQueueService {
   async list(actor: InternalUser, kind: DocumentKind | undefined, keyword: string | undefined, page: number, size: number) {
     if (page < 1 || !Number.isSafeInteger(page) || size < 1 || size > 200) throw new BadRequestException('分页参数无效');
     if (keyword != null && (typeof keyword !== 'string' || keyword.length > 200)) throw new BadRequestException('查询条件无效');
-    const allowed = (kind ? [kind] : kinds).filter(k => canRead(k, actor));
+    const allowed = (kind ? [kind] : kinds).filter(k => k !== 'sample_garment' && canRead(k, actor));
     if (!allowed.length) return { items: [], total: 0, page, size };
     const visible = await this.customers.visibleCustomerIds(actor);
     const union = allowed.map(k => selectRow(k, actor, visible) + ' AND d.company_id IS NULL').join(' UNION ALL ');
@@ -67,9 +68,12 @@ export class CompanyQueueService {
     return r ? rowOf(r) : null;
   }
 
-  private async sources(manager: EntityManager, ref: DocRef): Promise<DocRef[]> {
-    const rows = await manager.query('SELECT DISTINCT source_kind kind,source_id id FROM company_document_source WHERE BINARY kind=? AND doc_id=?', [ref.kind, ref.id]);
-    return rows.map((r: any) => ({ kind: r.kind, id: Number(r.id) }));
+  private async sources(manager: EntityManager, ref: DocRef): Promise<(DocRef & {shared: boolean})[]> {
+    const rows = await manager.query(`SELECT DISTINCT e.source_kind kind,e.source_id id,s.id IS NOT NULL shared
+      FROM company_document_source e LEFT JOIN sample_garment s ON BINARY e.source_kind='sample_garment'
+        AND s.id=e.source_id AND s.deleted=0 AND s.company_id IS NULL
+      WHERE BINARY e.kind=? AND e.doc_id=?`, [ref.kind, ref.id]);
+    return rows.map((r: any) => ({ kind: r.kind, id: Number(r.id), shared: !!Number(r.shared) }));
   }
 
   private async reviewLog(manager: EntityManager, ref: DocRef) {
@@ -92,7 +96,7 @@ export class CompanyQueueService {
       for (const r of rows) {
         const ref = { kind: r.kind, id: Number(r.id) };
         if (visited.has(keyOf(ref))) continue;
-        const upstream = await this.sources(manager, ref);
+        const upstream = (await this.sources(manager, ref)).filter(source => !source.shared);
         if (upstream.length !== 1 || keyOf(upstream[0]) !== keyOf(parent)) continue;
         visited.add(keyOf(ref)); found.push(ref); queue.push(ref);
       }
@@ -101,13 +105,16 @@ export class CompanyQueueService {
   }
 
   private async inspect(manager: EntityManager, actor: InternalUser, ref: DocRef, visible: number[] | null) {
+    if (ref.kind === 'sample_garment') throw new NotFoundException('历史共享样衣请在「样衣管理」查看，无需归类');
     const row = await this.visibleRow(manager, ref, actor, visible);
     if (!row || row.companyId !== null) throw unavailable();
     const refs = await this.sources(manager, ref);
     const sources: QueueRow[] = [];
+    let missingRequiredSource = false;
     for (const source of refs) {
       const sourceRow = await this.visibleRow(manager, source, actor, visible);
-      if (sourceRow) sources.push(sourceRow);
+      if (sourceRow) sources.push({ ...sourceRow, shared: source.shared });
+      else if (!source.shared) missingRequiredSource = true;
     }
     // 自动继承不扩大操作者可操作的业务范围。权限不全时交给可核对全套材料的员工。
     const next = await this.descendants(manager, ref), related: QueueRow[] = [];
@@ -121,9 +128,9 @@ export class CompanyQueueService {
     const known = new Set(sources.filter(s => s.companyId !== null).map(s => s.companyId));
     let reason = '';
     if (!hasAuthority) reason = '当前账号可查看本单，归类需由有办理权限的员工确认。';
-    else if (refs.length !== sources.length || !relatedAccess) reason = '部分关联单据需要其他权限，请由有相应权限的员工核对。';
+    else if (missingRequiredSource || !relatedAccess) reason = '部分关联单据需要其他权限，请由有相应权限的员工核对。';
     else if (known.size > 1) reason = '来源单据分属不同公司，请先核实并更正来源关系。';
-    else if (['reconciliation','payment_request','prepayment','settlement','export_invoice','customs_doc'].includes(ref.kind) && sources.some(s => s.companyId === null)) {
+    else if (['reconciliation','payment_request','prepayment','settlement','export_invoice','customs_doc'].includes(ref.kind) && sources.some(s => s.companyId === null && !s.shared)) {
       reason = '请先归类来源单据，再核对本单。';
     }
     const hold = await this.reviewLog(manager,ref);
@@ -221,7 +228,7 @@ export class CompanyQueueService {
   async history(actor: InternalUser, ref: DocRef) {
     const visible = ref.kind === 'quotation' ? await this.customers.visibleCustomerIds(actor) : null;
     const row = await this.visibleRow(this.db.manager,ref,actor,visible);
-    if (!row || row.companyId !== currentCompanyId()) throw unavailable();
+    if (!row || (row.companyId !== currentCompanyId() && !(ref.kind === 'sample_garment' && row.companyId === null))) throw unavailable();
     return this.db.query(`SELECT COALESCE(u.real_name,u.username,'系统') operator,l.created_at time,l.new_value description
       FROM change_log l LEFT JOIN sys_user u ON u.id=l.operator_id
       WHERE l.biz_type=? AND l.biz_id=? AND l.field='company_id' ORDER BY l.id DESC`,[auditType(ref.kind),ref.id]);

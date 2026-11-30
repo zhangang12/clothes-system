@@ -531,7 +531,11 @@ describe('SampleService', () => {
         const pat = String(where?.description?.value ?? where?.description ?? '');
         return Promise.resolve(dupFor && pat.includes(dupFor) ? { id: 99, reconcile_no: 'DZ-K-100-0007' } : null);
       }) };
-      mockDataSource.getRepository.mockImplementation((e: any) => (e?.name === 'Factory' ? mockSysUserRepo : reconRepo));
+      mockManager.findOne.mockImplementation((entity: any, opts: any) => {
+        if (entity === SampleGarment) return mockRepo.findOne(opts);
+        if (entity === SampleMaterial) return mockMaterialRepo.findOne(opts);
+        return reconRepo.findOne(opts);
+      });
       return reconRepo;
     }
 
