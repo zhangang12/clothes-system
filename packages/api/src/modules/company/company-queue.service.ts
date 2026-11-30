@@ -4,10 +4,16 @@ import { UserRole } from '@i9/types';
 import { CustomerService } from '../customer/customer.service';
 import { FileService } from '../../common/services/file.service';
 import { currentCompanyId } from '../../common/company-scope';
+import { readContractEvidence } from './company-contract-evidence';
 import { auditType, canAssign, canRead, DocRef, DocumentKind, InternalUser, keyOf, kinds, typeOf } from './company-document';
+
+import { canViewAmounts, reviewContext } from './company-document-context';
+import { readDocumentFacts } from './company-document-facts';
 
 export interface QueueRow extends DocRef {
   no: string; label: string; party: string | null; amount: number | null; status: string | null;
+  styleNo: string | null; customerPo: string | null; partyLabel: string; businessDate: string | null;
+  dateLabel: string; creatorName: string | null; currency: string | null;
   companyId: number | null; companyName: string | null;
 }
 
@@ -17,16 +23,14 @@ const unavailable = () => new NotFoundException('单据不存在、已归类或�
 // 使用头表真实字段与既有报价的机密客户范围。所有 SQL 标识符只来自 DocumentKind 白名单。
 function selectRow(kind: DocumentKind, actor: InternalUser, visible: number[] | null) {
   const t = typeOf(kind);
-  const maker = [UserRole.PATTERNMAKER, UserRole.SAMPLE_MAKER].includes(actor.role);
-  const amount = maker ? 'NULL' : t.amount;
-  let where = alive(kind);
-  if (kind === 'quotation' && visible !== null) {
-    const ids = visible.map(Number).filter(Number.isSafeInteger).join(',') || '0';
-    where += ` AND (d.customer_id IS NULL OR d.customer_id IN (${ids})) AND (d.buyer_id IS NULL OR d.buyer_id IN (${ids}))`;
-  }
-  return `SELECT '${kind}' kind,d.id,${t.no} no,'${t.label}' label,${t.party} party,${amount} amount,
-    ${t.status} status,d.company_id companyId,cp.name companyName FROM ${kind} d
-    LEFT JOIN company_profile cp ON cp.id=d.company_id WHERE ${where}`;
+  const context = reviewContext(kind,actor,visible);
+  const showMoney = canViewAmounts(actor);
+  return `SELECT '${kind}' kind,d.id,${t.no} no,'${t.label}' label,${context.party} party,${context.partyLabel} partyLabel,
+    ${context.style} styleNo,${context.po} customerPo,${showMoney ? t.amount : 'NULL'} amount,
+    ${showMoney ? context.currency : 'NULL'} currency,DATE_FORMAT(${context.date},'%Y-%m-%d') businessDate,${context.dateLabel} dateLabel,
+    COALESCE(NULLIF(u.real_name,''),u.username) creatorName,${t.status} status,d.company_id companyId,cp.name companyName
+    FROM ${kind} d LEFT JOIN company_profile cp ON cp.id=d.company_id LEFT JOIN sys_user u ON u.id=d.created_by
+    ${context.joins} WHERE ${alive(kind)} AND ${context.filter}`;
 }
 
 function rowOf(r: any): QueueRow {
@@ -46,10 +50,12 @@ export class CompanyQueueService {
     if (keyword != null && (typeof keyword !== 'string' || keyword.length > 200)) throw new BadRequestException('查询条件无效');
     const allowed = (kind ? [kind] : kinds).filter(k => canRead(k, actor));
     if (!allowed.length) return { items: [], total: 0, page, size };
-    const visible = allowed.includes('quotation') ? await this.customers.visibleCustomerIds(actor) : null;
+    const visible = await this.customers.visibleCustomerIds(actor);
     const union = allowed.map(k => selectRow(k, actor, visible) + ' AND d.company_id IS NULL').join(' UNION ALL ');
-    const query = ` FROM (${union}) pending` + (keyword?.trim() ? ' WHERE LOCATE(?,no)>0 OR LOCATE(?,party)>0' : '');
-    const params = keyword?.trim() ? [keyword.trim(), keyword.trim()] : [];
+    const term = keyword?.trim();
+    const searchable = ['no','styleNo','customerPo','party'];
+    const query = ` FROM (${union}) pending` + (term ? ' WHERE ' + searchable.map(f => `LOCATE(?,${f})>0`).join(' OR ') : '');
+    const params = term ? searchable.map(() => term) : [];
     const count = await this.db.query('SELECT COUNT(*) total' + query, params);
     const rows = await this.db.query('SELECT *' + query + ' ORDER BY kind,id DESC LIMIT ? OFFSET ?', [...params, size, (page-1)*size]);
     return { items: rows.map(rowOf), total: Number(count[0].total), page, size };
@@ -67,8 +73,9 @@ export class CompanyQueueService {
   }
 
   private async reviewLog(manager: EntityManager, ref: DocRef) {
-    const [log] = await manager.query(`SELECT old_value,new_value FROM change_log WHERE biz_type=? AND biz_id=?
-      AND field='company_review_pending' ORDER BY id DESC LIMIT 1`, [ref.kind.toUpperCase(),ref.id]);
+    const [log] = await manager.query(`SELECT l.new_value,cp.name oldCompanyName FROM change_log l
+      LEFT JOIN company_profile cp ON CAST(cp.id AS BINARY)=BINARY l.old_value
+      WHERE l.biz_type=? AND l.biz_id=? AND l.field='company_review_pending' ORDER BY l.id DESC LIMIT 1`, [ref.kind.toUpperCase(),ref.id]);
     return log;
   }
 
@@ -120,9 +127,18 @@ export class CompanyQueueService {
       reason = '请先归类来源单据，再核对本单。';
     }
     const hold = await this.reviewLog(manager,ref);
-    const evidence = hold?.new_value?.startsWith('CHECK_TITLE') ? '系统登记的合同主体与原签章资料不一致，请核对原件并填写依据。'
-      : hold?.new_value?.startsWith('CHECK_RECEIPT') ? '原付款回单的收款方、金额或共同分摊尚待核实，请核对并填写依据。'
-      : hold ? '归属资料需要核实，请填写确认依据。' : '';
+    let evidence = '';
+    if (hold) {
+      const reviewType = hold.new_value?.split(':')[0];
+      const reasons: Record<string, string> = {
+        CHECK_TITLE: '原登记与签章资料不一致，请核对签章原件中的我方公司全称。',
+        CHECK_RECEIPT: '请核对回单中的付款公司、收款方和金额。合并付款时还需核对本单分摊金额。',
+        SOURCE_CONFLICT: '原登记与来源单据的公司不一致，请核对原件及来源单据。',
+        INACTIVE_COMPANY: '原登记的公司已停用或不存在，请核对原件上的公司全称。',
+      };
+      evidence = (hold.oldCompanyName ? `原登记公司为「${hold.oldCompanyName}」。` : '') +
+        (reasons[reviewType] ?? '请核对原始凭证并填写归类依据。');
+    }
     return { ...row, sources, related, canAssign: !reason, reason, evidence, needsNote: !!hold };
   }
 
@@ -130,22 +146,63 @@ export class CompanyQueueService {
     const visible = await this.customers.visibleCustomerIds(actor);
     const result = await this.inspect(this.db.manager, actor, ref, visible);
     const maker = [UserRole.PATTERNMAKER, UserRole.SAMPLE_MAKER].includes(actor.role);
-    const files = maker ? [] : await this.documents(ref);
-    return { ...result, files };
+    const [files, facts, contractEvidence] = await Promise.all([
+      maker ? [] : this.documents(ref, visible),
+      readDocumentFacts(this.db.manager, ref, actor, result.currency),
+      readContractEvidence(this.db.manager, actor, ref, visible, maker ? undefined :
+        urls => this.fileLinks([{name:'签章原件',urls}])),
+    ]);
+    return { ...result, files, facts, contractEvidence };
   }
 
-  private async documents(ref: DocRef) {
+  private async documents(ref: DocRef, visible: number[] | null) {
     const cols = Object.entries(typeOf(ref.kind).files || {});
     const raw: {name:string;urls:string}[] = [];
     if (cols.length) {
-      const [data] = await this.db.query(`SELECT ${cols.map(([column]) => column).join(',')} FROM ${ref.kind} WHERE id=?`,[ref.id]);
+      const checkCustomers = visible !== null && ['sample_garment','quotation','order_main'].includes(ref.kind);
+      const columns = cols.map(([column]) => column);
+      if (checkCustomers) columns.push('customer_id','middleman_name','buyer_id','buyer_name');
+      const [data] = await this.db.query(`SELECT ${columns.join(',')} FROM ${ref.kind} WHERE id=?`,[ref.id]);
+      if (data && checkCustomers && visible) {
+        const granted = new Set(visible.map(Number));
+        const allowedParty = (id: number | null, name: string | null) => id == null ? !name?.trim() : granted.has(Number(id));
+        if (!allowedParty(data.customer_id,data.middleman_name) || !allowedParty(data.buyer_id,data.buyer_name)) return [];
+      }
       if (data) for (const [column,name] of cols) if (data[column]) raw.push({name,urls:data[column]});
     }
     if (ref.kind === 'payment_request') {
-      raw.push(...await this.db.query(`SELECT '付款凭证' name,slip_url urls FROM payment_record WHERE pr_id=? AND slip_url IS NOT NULL
-        UNION ALL SELECT '明细发票',invoice_url FROM payment_request_line WHERE pr_id=? AND deleted=0 AND invoice_url IS NOT NULL`, [ref.id,ref.id]));
+      const vouchers = await this.db.query(`SELECT CONCAT('付款凭证 · ',DATE_FORMAT(pay_date,'%Y-%m-%d')) name,slip_url urls
+        FROM payment_record WHERE pr_id=? AND slip_url IS NOT NULL ORDER BY pay_date,id`, [ref.id]);
+      const invoices = await this.db.query(`SELECT CONCAT('第 ',line_no,' 行发票',COALESCE(CONCAT(' · ',NULLIF(invoice_no,'')),'')) name,invoice_url urls
+        FROM payment_request_line WHERE pr_id=? AND deleted=0 AND line_status<>'REJECTED'
+          AND invoice_url IS NOT NULL ORDER BY line_no,id`, [ref.id]);
+      raw.unshift(...vouchers,...invoices);
     }
     if (ref.kind === 'reconciliation') raw.push(...await this.db.query("SELECT '原始费用凭证' name,attach_url urls FROM reconciliation_expense_item WHERE reconcile_id=? AND attach_url IS NOT NULL",[ref.id]));
+    if (ref.kind === 'export_invoice' || ref.kind === 'settlement') {
+      const invoice = ref.kind === 'export_invoice';
+      const receipt = invoice ? 'invoice_receipt' : 'settlement_receipt';
+      const foreignKey = invoice ? 'invoice_id' : 'settlement_id';
+      const root = invoice ? 'JOIN export_invoice d ON d.id=r.invoice_id' :
+        'JOIN settlement s ON s.id=r.settlement_id LEFT JOIN order_main d ON d.id=s.order_id AND d.deleted=0';
+      const params: (number | number[])[] = [ref.id];
+      let access = '';
+      if (visible !== null) {
+        const ids = visible.length ? visible : [0];
+        access = ' AND d.customer_id IN (?)';
+        params.push(ids);
+        if (!invoice) {
+          access += " AND (d.buyer_id IN (?) OR (d.buyer_id IS NULL AND COALESCE(TRIM(d.buyer_name),'')=''))";
+          params.push(ids);
+        }
+      }
+      raw.push(...await this.db.query(`SELECT CONCAT('收汇水单 · ',DATE_FORMAT(r.receipt_date,'%Y-%m-%d')) name,r.slip_url urls
+        FROM ${receipt} r ${root} WHERE r.${foreignKey}=? AND r.slip_url IS NOT NULL ${access} ORDER BY r.receipt_date,r.id`,params));
+    }
+    return this.fileLinks(raw);
+  }
+
+  private fileLinks(raw: {name:string;urls:string}[]) {
     const out = new Map<string,{name:string;url:string}>();
     for (const item of raw) for (const address of item.urls.split(',')) {
       let url: URL;

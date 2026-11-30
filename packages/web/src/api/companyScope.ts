@@ -20,6 +20,13 @@ export interface PendingDoc {
   no: string;
   label: string;
   party?: string | null;
+  partyLabel?: string | null;
+  styleNo?: string | null;
+  customerPo?: string | null;
+  businessDate?: string | null;
+  dateLabel?: string | null;
+  creatorName?: string | null;
+  currency?: string | null;
   amount?: string | number | null;
   status?: string | null;
 }
@@ -27,10 +34,18 @@ interface LinkedDoc extends Pick<PendingDoc, 'kind' | 'id' | 'no' | 'label'> {
   companyId: number | string | null;
   companyName?: string | null;
 }
+export interface DocumentFile { name: string; url: string }
+export interface ContractEvidence {
+  state: 'single' | 'mixed' | 'partial' | 'unknown' | 'none' | 'restricted';
+  summary: string;
+  contracts: { id: number; no: string; companyName: string | null; paths: string[]; files: DocumentFile[] }[];
+}
 export interface PendingDetail extends PendingDoc {
+  facts: { label: string; value: string }[];
+  contractEvidence: ContractEvidence;
   sources: LinkedDoc[];
   related: LinkedDoc[];
-  files: { name: string; url: string }[];
+  files: DocumentFile[];
   canAssign: boolean;
   reason?: string;
   evidence?: string;

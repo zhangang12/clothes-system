@@ -57,4 +57,24 @@ describe('#188 历史归类（真库事务）', () => {
     expect((await runner.query('SELECT company_id FROM contract WHERE id=?',[c]))[0].company_id).toBeNull();
     expect(await service.assign(admin,{kind:'contract',id:c},company)).toEqual({assignedCount:1});
   });
+
+  it('签章有疑点时展示原登记公司，留待经办人核对', async () => {
+    const id = await insert('INSERT INTO contract(contract_no,factory_id,total_amount,created_by) VALUES (?,1,800,1)',[code+'-C']);
+    await runner.query("INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value) VALUES('CONTRACT',?,'company_review_pending',?,'CHECK_TITLE:0')",[id,company]);
+    const detail = await service.detail(admin,{kind:'contract',id});
+    expect(detail.evidence).toContain(code+'A');
+    expect(detail.evidence).toContain('签章原件');
+    expect(detail.companyId).toBeNull();
+    expect(detail.needsNote).toBe(true);
+  });
+
+  it('分批付款的凭证标明付款日期，明细发票标明所在行和票号', async () => {
+    const voucher = '/api/v1/uploads/file?p=public%2Fvoucher.pdf';
+    const invoice = '/api/v1/uploads/file?p=public%2Finvoice.pdf';
+    const id = await insert('INSERT INTO payment_request(pr_no,factory_id,amount,created_by,slip_url) VALUES (?,1,800,1,?)',[code+'-P',voucher]);
+    await runner.query("INSERT INTO payment_record(pr_id,pay_date,amount,slip_url,created_by) VALUES (?,'2026-11-18',600,?,1)",[id,voucher]);
+    await runner.query("INSERT INTO payment_request_line(pr_id,line_no,amount,invoice_no,invoice_url,created_by) VALUES (?,2,600,'INV-12',?,1)",[id,invoice]);
+    const {files} = await service.detail(admin,{kind:'payment_request',id});
+    expect(files).toEqual([{name:'付款凭证 · 2026-11-18',url:voucher},{name:'第 2 行发票 · INV-12',url:invoice}]);
+  });
 });

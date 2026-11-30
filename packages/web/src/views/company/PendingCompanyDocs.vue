@@ -8,53 +8,100 @@
       <el-select v-model="kind" clearable placeholder="全部单据类型" aria-label="单据类型" @change="changeFilter">
         <el-option v-for="[value, entry] in kinds" :key="value" :label="entry.label" :value="value"/>
       </el-select>
-      <el-input v-model="search" clearable aria-label="搜索单号或业务对象" placeholder="单号、款号或往来单位" @keyup.enter="searchDocs" @clear="searchDocs" />
+      <el-input v-model="search" clearable aria-label="搜索单号或业务对象" placeholder="单号、款号、客户 PO 或往来单位" @keyup.enter="searchDocs" @clear="searchDocs" />
       <el-button @click="searchDocs">查询</el-button>
       <span>共 {{ total }} 张待归类</span>
     </div>
     <el-table v-loading="loading" :data="rows" border stripe empty-text="当前范围没有待归类的单据">
-      <el-table-column label="单据类型" width="115"><template #default="{row}">{{ pendingKinds[row.kind as PendingKind]?.label }}</template></el-table-column>
-      <el-table-column prop="no" label="单号 / 款号" min-width="165" />
-      <el-table-column prop="party" label="往来单位" min-width="150" show-overflow-tooltip />
-      <el-table-column label="金额" width="120" align="right"><template #default="{row}">{{ amount(row.amount) }}</template></el-table-column>
-      <el-table-column label="业务状态" width="130"><template #default="{row}">{{ statusLabel(row) }}</template></el-table-column>
-      <el-table-column label="操作" width="100" fixed="right"><template #default="{row}">
+      <el-table-column label="单号 / 类型" min-width="154"><template #default="{row}">
+        <span class="cell-main document-no">{{ row.no }}</span>
+        <span class="cell-sub">{{ pendingKinds[row.kind as PendingKind]?.label }}</span>
+      </template></el-table-column>
+      <el-table-column label="款号 / 客户 PO" min-width="158"><template #default="{row}">
+        <span v-if="row.styleNo" class="cell-main">款号 {{ row.styleNo }}</span>
+        <span v-if="row.customerPo" :class="row.styleNo ? 'cell-sub' : 'cell-main'">PO {{ row.customerPo }}</span>
+        <span v-if="!row.styleNo && !row.customerPo">—</span>
+      </template></el-table-column>
+      <el-table-column label="往来单位" min-width="154"><template #default="{row}">
+        <span class="cell-main">{{ row.party || '—' }}</span>
+        <span v-if="row.party" class="cell-sub">{{ row.partyLabel }}</span>
+      </template></el-table-column>
+      <el-table-column label="日期 / 制单人" min-width="152"><template #default="{row}">
+        <span v-if="row.businessDate" class="cell-main">{{ row.dateLabel || '业务日期' }} {{ row.businessDate }}</span>
+        <span v-if="row.creatorName" class="cell-sub">制单人 {{ row.creatorName }}</span>
+        <span v-if="!row.businessDate && !row.creatorName">—</span>
+      </template></el-table-column>
+      <el-table-column label="金额" min-width="116" align="right"><template #default="{row}">{{ amount(row) }}</template></el-table-column>
+      <el-table-column label="业务状态" width="100"><template #default="{row}">{{ statusLabel(row) }}</template></el-table-column>
+      <el-table-column label="操作" width="116" fixed="right"><template #default="{row}">
         <el-button link type="primary" @click="inspect(row)">查看并核对</el-button>
       </template></el-table-column>
     </el-table>
     <el-pagination v-if="total" v-model:current-page="page" :page-size="size" :total="total" layout="total, prev, pager, next" @current-change="load" />
-    <el-dialog v-model="open" title="核对历史单据归属" width="min(690px, 96vw)" :close-on-click-modal="false" :show-close="!saving">
+    <el-dialog v-model="open" title="核对历史单据归属" width="min(1040px, 96vw)" top="4vh" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
       <div v-loading="inspecting" class="inspection">
         <template v-if="detail">
-          <h3>{{ detail.no }} <small>{{ pendingKinds[detail.kind].label }}</small></h3>
-          <p>{{ detail.party || '往来单位未填写' }} · {{ statusLabel(detail) }}<template v-if="detail.amount != null"> · 金额 {{ amount(detail.amount) }}</template></p>
-          <p v-if="detail.evidence" class="reason">{{ detail.evidence }}</p>
-          <h4>原始凭证</h4>
-          <template v-if="detail.files.length">
-            <el-button v-for="file in detail.files" :key="file.url" link type="primary" @click="preview?.open(file.url, file.name, true)">{{ file.name || '查看附件' }}</el-button>
-          </template>
-          <p v-else>未附电子凭证，可核对纸质原件或经办记录。</p>
-          <template v-if="detail.sources.length">
-            <h4>来源单据</h4>
-            <ul><li v-for="source in detail.sources" :key="source.kind + source.id">
-              {{ source.label }} {{ source.no }} · {{ source.companyName || '待归类' }}
-              <el-button v-if="!source.companyId" link type="primary" @click="inspect(source)">核对来源</el-button>
-            </li></ul>
-          </template>
-          <template v-if="detail.canAssign">
-            <h4>选择归属公司</h4>
-            <el-radio-group v-model="target" aria-label="归属公司">
-              <el-radio v-for="company in companyOptions" :key="company.id" :label="company.id">{{ company.name }}</el-radio>
-            </el-radio-group>
-            <template v-if="detail.related.length">
-              <h4>将同时归类的关联单据（{{ detail.related.length }} 张）</h4>
-              <ul><li v-for="item in detail.related" :key="item.kind + item.id">{{ item.label }} {{ item.no }}</li></ul>
-            </template>
-            <p v-else>本次仅更新当前单据的归属。</p>
-            <label for="classification-note">归类依据（{{ detail.needsNote ? '必填' : '选填' }}）</label>
-            <el-input id="classification-note" v-model="note" :aria-required="detail.needsNote" type="textarea" :rows="2" maxlength="250" placeholder="例如：签章原件的需方与所选公司一致" />
-          </template>
-          <p v-if="detail.reason" class="reason">{{ detail.reason }}</p>
+          <header class="doc-heading">
+            <div><span class="doc-kind">{{ pendingKinds[detail.kind].label }}</span><h3>{{ detail.no }}</h3></div>
+            <span class="doc-status">{{ statusLabel(detail) }}</span>
+          </header>
+          <div class="inspection-grid">
+            <div class="materials">
+              <section class="contract-section" aria-label="关联合同">
+                <h4>关联合同与所属公司</h4>
+                <p class="evidence-summary" :class="{ caution: detail.contractEvidence?.state === 'mixed' || detail.contractEvidence?.state === 'partial' }">
+                  {{ detail.contractEvidence?.summary || '暂未取得关联合同资料，请结合原始凭证核对。' }}
+                </p>
+                <ul v-if="detail.contractEvidence?.contracts.length" class="contracts">
+                  <li v-for="contract in detail.contractEvidence.contracts" :key="contract.id">
+                    <div class="contract-line"><strong>{{ contract.no }}</strong><span>{{ contract.companyName || '所属公司待归类' }}</span></div>
+                    <span v-for="path in contract.paths" :key="path" class="cell-sub">{{ path }}</span>
+                    <div v-if="contract.files?.length" class="files">
+                      <el-button v-for="file in contract.files" :key="file.url" link type="primary" @click="preview?.open(file.url, file.name, true)">{{ file.name || '查看签章原件' }}</el-button>
+                    </div>
+                  </li>
+                </ul>
+                <p v-if="detail.evidence" class="warning">{{ detail.evidence }}</p>
+              </section>
+              <section>
+                <h4>原单信息</h4>
+                <p v-if="!documentFacts.length">原单未记载可供核对的其他信息。</p>
+                <dl v-else class="facts">
+                  <div v-for="fact in documentFacts" :key="fact.label"><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>
+                </dl>
+              </section>
+              <section>
+                <h4>原始凭证</h4>
+                <div v-if="detail.files.length" class="files">
+                  <el-button v-for="file in detail.files" :key="file.url" link type="primary" @click="preview?.open(file.url, file.name, true)">{{ file.name || '查看附件' }}</el-button>
+                </div>
+                <p v-else>当前可见资料中无电子凭证，可向经办人核对原件。</p>
+              </section>
+              <section v-if="detail.sources.length">
+                <h4>直接来源单据</h4>
+                <ul class="links"><li v-for="source in detail.sources" :key="source.kind + source.id">
+                  {{ source.label }} {{ source.no }} · {{ source.companyName || '所属公司待归类' }}
+                  <el-button v-if="!source.companyId" link type="primary" @click="inspect(source)">核对来源</el-button>
+                </li></ul>
+              </section>
+            </div>
+            <aside class="decision">
+              <h4>选择归属公司</h4>
+              <template v-if="detail.canAssign">
+                <el-radio-group v-model="target" aria-label="归属公司">
+                  <el-radio v-for="company in companyOptions" :key="company.id" :value="company.id">{{ company.name }}</el-radio>
+                </el-radio-group>
+                <label for="classification-note">归类依据（{{ detail.needsNote ? '必填' : '选填' }}）</label>
+                <el-input id="classification-note" v-model="note" :aria-required="detail.needsNote" type="textarea" :rows="2" maxlength="250" placeholder="填写所核对的凭证或经办记录" />
+                <template v-if="detail.related.length">
+                  <h5>同时归类的关联单据（{{ detail.related.length }} 张）</h5>
+                  <ul class="links"><li v-for="item in detail.related" :key="item.kind + item.id">{{ item.label }} {{ item.no }}</li></ul>
+                </template>
+                <p v-else class="impact">确认后仅更新本单归属。</p>
+              </template>
+              <p v-if="detail.reason" class="warning">{{ detail.reason }}</p>
+            </aside>
+          </div>
         </template>
       </div>
       <template #footer>
@@ -90,7 +137,7 @@ const preview = ref<InstanceType<typeof FilePreviewDialog>>();
 const fallbackLabels: Record<string,string> = {
   DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已退回', PAID: '已付清', PARTIAL: '部分付款',
   PUSHED: '已推送', STAMPED: '已盖章', SHIPPING: '出货中', RECONCILED: '已对账', REVIEWED: '待主管审批',
-  CONFIRMED: '已确认', ISSUED: '已开票', CANCELLED: '已取消', UNUSED: '未冲抵', USED: '已冲抵',
+  CONFIRMED: '已确认', COMPLETED: '已完成', ISSUED: '已开票', CANCELLED: '已取消', UNUSED: '未冲抵', USED: '已冲抵',
 };
 function statusLabel(row: PendingDoc) {
   const value = row.status || '';
@@ -99,9 +146,29 @@ function statusLabel(row: PendingDoc) {
   if (row.kind === 'reconciliation' && value === 'PENDING') return '待业务复核';
   return labels[value] || value || '—';
 }
-function amount(value?: string | number | null) {
-  return value != null && value !== '' ? Number(value).toLocaleString('zh-CN', {maximumFractionDigits: 4}) : '—';
+function amount(row: PendingDoc) {
+  if (row.amount == null || row.amount === '') return '—';
+  const value = Number(row.amount).toLocaleString('zh-CN', { maximumFractionDigits: 4 });
+  return row.currency ? value + ' ' + row.currency : value + '（币种待核对）';
 }
+const amountLabels: Partial<Record<PendingKind,string>> = {
+  quotation:'报价合计（人民币）', order_main:'订单金额', contract:'合同金额', reconciliation:'对账金额',
+  prepayment:'预付金额', payment_request:'申请金额', settlement:'结算金额', export_invoice:'发票金额',
+};
+const documentFacts = computed(() => {
+  const doc = detail.value;
+  if (!doc) return [];
+  const facts = [
+    { label: doc.partyLabel || '往来单位', value: doc.party },
+    { label: '款号', value: doc.styleNo },
+    { label: '客户 PO', value: doc.customerPo },
+    { label: doc.dateLabel || '业务日期', value: doc.businessDate },
+    { label: '制单人', value: doc.creatorName },
+    { label: amountLabels[doc.kind] || '金额', value: doc.amount != null && doc.amount !== '' ? amount(doc) : null },
+    ...(doc.facts || []),
+  ];
+  return facts.filter(item => item.value != null && item.value !== '');
+});
 let listSeq = 0;
 async function load() {
   const seq = ++listSeq;
@@ -154,15 +221,44 @@ onMounted(load);
 .history { background: white; padding: 20px; border: 1px solid var(--gray-1); border-radius: var(--r); }
 .heading, .filters { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .history h2, .inspection h3 { margin: 0; color: var(--indigo); }
-.heading p, .inspection p { color: var(--gray-7); margin: 6px 0 12px; }
-.filters { justify-content: flex-start; margin: 8px 0 14px; color: var(--gray-7); font-size: 13px; }
-.filters { flex-wrap: wrap; }
+.heading p { color: var(--gray-7); margin: 6px 0 12px; }
+.filters { justify-content: flex-start; flex-wrap: wrap; margin: 8px 0 14px; color: var(--gray-7); font-size: 13px; }
 .filters .el-select { width: 180px; }
-.filters .el-input { max-width: 260px; }
+.filters .el-input { max-width: 295px; }
 .el-pagination { margin-top: 12px; }
-.inspection { min-height: 90px; }
-.inspection h4, .inspection label[for] { display: block; font-weight: 600; margin: 16px 0 5px; color: var(--indigo); }
-.inspection small { margin-left: 8px; color: var(--gray-5); font-weight: 400; }
-.inspection ul { padding-left: 20px; margin: 6px 0; }
-.reason { background: var(--gray-0); padding: 8px; }
+.cell-main, .cell-sub { display: block; overflow-wrap: anywhere; line-height: 1.55; }
+.cell-sub { color: var(--gray-5); font-size: 12px; }
+.document-no { font-weight: 600; color: var(--indigo); }
+.inspection { min-height: 90px; max-height: 70vh; overflow-y: auto; color: var(--gray-7); overflow-wrap: anywhere; }
+.doc-heading, .doc-heading > div, .contract-line { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.doc-heading { justify-content: space-between; padding: 2px 0 12px; }
+.doc-kind, .doc-status { color: var(--gray-5); font-size: 13px; }
+.doc-heading h3 { font-size: 18px; }
+.inspection-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(235px, .54fr); align-items: start; gap: 20px; }
+.inspection h4, .decision h5 { margin: 0 0 7px; color: var(--indigo); }
+.inspection h4 { font-size: 15px; }
+.inspection p { margin: 0; line-height: 1.6; }
+.materials > section { padding: 12px 0; border-top: 1px solid var(--gray-1); }
+.materials .contract-section { padding-top: 10px; }
+.evidence-summary { color: var(--gray-7); }
+.evidence-summary.caution, .inspection .warning { color: #834c13; background: #fcf3e4; border-radius: 4px; padding: 6px 9px; }
+.inspection .warning { margin-top: 8px; }
+.contracts, .links { list-style: none; padding: 0; margin: 6px 0 0; }
+.contracts li { padding: 6px 9px; background: #f3f6f8; border-left: 2px solid #b1c3d6; }
+.contracts li + li, .links li + li { margin-top: 4px; }
+.contract-line strong { color: var(--indigo); }
+.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 0; }
+.facts dt { color: var(--gray-5); font-size: 12px; }
+.facts dd { margin: 2px 0 0; white-space: pre-line; }
+.files { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.files .el-button { margin: 0; max-width: 100%; height: auto; white-space: normal; }
+.decision { background: var(--gray-0); padding: 12px 14px; border: 1px solid var(--gray-1); border-radius: var(--r); }
+.decision .el-radio-group { display: grid; justify-items: start; gap: 6px; }
+.decision .el-radio { white-space: normal; height: auto; min-height: 26px; margin: 0; }
+.decision label[for], .decision h5 { display: block; font-weight: 600; margin: 12px 0 6px; }
+.decision .impact { margin-top: 10px; font-size: 12px; color: var(--gray-5); }
+@media (max-width: 720px) {
+  .inspection-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .heading { align-items: flex-start; }
+}
 </style>
