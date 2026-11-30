@@ -16,6 +16,13 @@ export class CreatePaymentRequestDto {
   @IsNumber()
   reconcile_id?: number;
 
+  @ApiPropertyOptional({ description: '直接选择的合同（未选对账单时）' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  contract_id?: number | null;
+
   @Type(() => Number)
   @IsNumber()
   factory_id: number;

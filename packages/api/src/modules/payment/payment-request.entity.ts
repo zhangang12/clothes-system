@@ -15,6 +15,9 @@ export class PaymentRequest {
   @Column({ type: 'bigint', nullable: true })
   reconcile_id: number;
 
+  @Column({ type: 'bigint', nullable: true })
+  contract_id: number | null;
+
   @Column({ type: 'bigint' })
   factory_id: number;
 

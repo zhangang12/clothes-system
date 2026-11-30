@@ -18,10 +18,14 @@ vi.mock('vue-router', () => ({
   useRoute: () => mockRoute,
 }));
 
+vi.mock('@/api/factory', () => ({ factoryApi: { select: vi.fn().mockResolvedValue({ data: [] }) } }));
+
 // ── API mocks ────────────────────────────────────────────────────────────────
 const mockPrepayList = vi.fn();
 const mockPrepayGetBalance = vi.fn();
 const mockPrepayCreate = vi.fn();
+const mockContractBalances = vi.fn();
+const mockConfirmAllocations = vi.fn();
 const mockPrepayAttachInvoice = vi.fn(); // 2026-10-19 #170
 
 const mockPRList = vi.fn();
@@ -52,6 +56,8 @@ const mockPRApplicants = vi.fn().mockResolvedValue({ data: [] });
 vi.mock('@/api/payment', () => ({
   prepaymentApi: {
     list: (...a: any[]) => mockPrepayList(...a),
+    contractBalances: (...a: any[]) => mockContractBalances(...a),
+    confirmAllocations: (...a: any[]) => mockConfirmAllocations(...a),
     getBalance: (...a: any[]) => mockPrepayGetBalance(...a),
     create: (...a: any[]) => mockPrepayCreate(...a),
     attachSlip: vi.fn(),
@@ -966,22 +972,132 @@ describe('#135 预付挂多张合同 / 合同付款挑多张对账单', () => {
     ElMessageMock.warning.mockClear();
   });
 
-  it('预付款：挂的合同以 contract_ids 提交；勾合同带出工厂、可按合同合计填预付金额；列表显示全部合同号', async () => {
-    mockPrepayList.mockResolvedValue({ data: [{ id: 31, factory_id: 5, contract_id: 189, contract_no: 'HT-033', contract_nos: ['HT-033', 'HT-028'], amount: '11581.41', balance: '11581.41' }], total: 1 });
-    mockPrepayCreate.mockResolvedValue({});
+  const pick = (id: number) => ({ id, factory_id: 5, contract_no: 'HT-' + id });
+  const balance = (id: number, remaining: number | null) => ({
+    contract_id: id, contract_no: 'HT-' + id, currency: 'CNY', contract_amount: 10000,
+    prepaid_amount: 3000, cash_paid_amount: 2000, remaining, reason: remaining == null ? '历史合同分摊待核实' : null,
+  });
+  beforeEach(() => { mockPrepayCreate.mockClear(); mockContractBalances.mockReset(); });
+
+  it('#189 已付预付与另付货款均扣减，逐合同带余额、可改低、按四位小数合计并提交', async () => {
+    mockPrepayList.mockResolvedValue({ data: [{ id: 31, factory_id: 5, contract_nos: ['HT-033', 'HT-028'], amount: 5000, balance: 5000 }], total: 1 });
+    mockContractBalances.mockResolvedValue({ data: { contracts: [balance(189, 5000), balance(184, 1645.4155)], group_remaining: 6645.4155, issues: [] } });
     const w = mountView(UserRole.BUSINESS);
     await vi.waitFor(() => expect(w.text()).toContain('HT-033、HT-028'));
     const vm = w.vm as any;
     vm.openCreatePrepay();
-    vm.onPrepayPickContracts([{ id: 189, factory_id: 5, total_amount: '9936.00' }, { id: 184, factory_id: 5, total_amount: '1645.41' }]);
-    expect(vm.prepayForm.factory_id).toBe(5);
-    expect(vm.prepayPickedTotal).toBe(11581.41);
-    vm.prepayForm.contract_ids = [189, 184];
-    vm.prepayForm.amount = vm.prepayPickedTotal;
-    vm.prepayForm.pay_date = '2026-10-07';
+    await vm.onPrepayPickContracts([pick(189), pick(184)]);
+    expect(mockContractBalances).toHaveBeenCalledWith(5, [189, 184]);
+    expect(w.text()).toContain('6,645.4155');
+    expect(vm.prepayForm.amount).toBe(6645.4155);
+    vm.setPrepayAllocation(189, 5001);
     await vm.doCreatePrepay();
-    expect(mockPrepayCreate).toHaveBeenCalledWith(expect.objectContaining({ factory_id: 5, contract_ids: [189, 184], amount: 11581.41 }));
-    expect(mockPrepayCreate.mock.calls[0][0].contract_id).toBeUndefined();
+    expect(mockPrepayCreate).not.toHaveBeenCalled();
+    vm.setPrepayAllocation(189, 2499.9955);
+    vm.prepayForm.pay_date = '2026-11-30';
+    await vm.doCreatePrepay();
+    expect(mockPrepayCreate).toHaveBeenCalledWith(expect.objectContaining({ factory_id: 5, contract_ids: [189, 184], amount: 4145.411,
+      contract_allocations: [{ contract_id: 189, amount: 2499.9955 }, { contract_id: 184, amount: 1645.4155 }] }));
+  });
+
+  it('#189 旧合并单逐份待核、整组未付为零，显示原付款待核提示并阻止重复登记', async () => {
+    mockContractBalances.mockResolvedValue({ data: { contracts: [balance(1, null), balance(2, null)], group_remaining: 0,
+      issues: [{ type: 'prepayment', source_id: 30, source_no: 'YF-30', amount: 257367.1, contract_ids: [1, 2] }] } });
+    const w = mountView(UserRole.FINANCE);
+    const vm = w.vm as any;
+    vm.openCreatePrepay();
+    await vm.onPrepayPickContracts([pick(1), pick(2)]);
+    await w.vm.$nextTick();
+    expect(w.text()).toContain('YF-30');
+    expect(w.text()).toContain('所选合同未付合计 ¥0.00');
+    expect(w.text()).toContain('所选合同已付清');
+    expect(vm.prepayForm.amount).toBe(0);
+    await vm.doCreatePrepay();
+    expect(mockPrepayCreate).not.toHaveBeenCalled();
+  });
+
+  it('#189 换合同和工厂时忽略过期返回；查询失败保留重试，取消关联后仍可手填', async () => {
+    let finishFirst!: (v: any) => void;
+    mockContractBalances.mockImplementationOnce(() => new Promise(r => { finishFirst = r; }))
+      .mockRejectedValueOnce(new Error('暂不可用'))
+      .mockResolvedValueOnce({ data: { contracts: [balance(2, 20)], group_remaining: 20, issues: [] } });
+    const w = mountView(UserRole.FINANCE);
+    const vm = w.vm as any;
+    vm.openCreatePrepay();
+    const first = vm.onPrepayPickContracts([pick(1)]);
+    await vm.onPrepayPickContracts([pick(2)]);
+    expect(vm.prepayProblem).toContain('查询失败');
+    await vm.doCreatePrepay();
+    expect(mockPrepayCreate).not.toHaveBeenCalled();
+    await vm.loadContractBalances();
+    expect(vm.prepayForm.amount).toBe(20);
+    vm.changePrepayFactory(9);
+    finishFirst({ data: { contracts: [balance(1, 55)], group_remaining: 55, issues: [] } });
+    await first;
+    expect(vm.prepayReport).toBeNull();
+    expect(vm.prepayForm.contract_ids).toEqual([]);
+    expect(vm.prepayForm.amount).toBeUndefined();
+    Object.assign(vm.prepayForm, { pay_date: '2026-11-30', amount: 12 });
+    await vm.doCreatePrepay();
+    expect(mockPrepayCreate.mock.lastCall?.[0].factory_id).toBe(9);
+    expect(mockPrepayCreate.mock.lastCall?.[0].contract_allocations).toBeUndefined();
+  });
+
+  it('#189 实际表单选择器与分摊输入联动，重新选合同时保留已调整金额，保存冲突后按最新余额校验', async () => {
+    const w = mountView(UserRole.FINANCE);
+    const vm = w.vm as any;
+    mockContractBalances.mockResolvedValueOnce({ data: { contracts: [balance(1, 1200)], group_remaining: 1200, issues: [] } })
+      .mockResolvedValueOnce({ data: { contracts: [balance(1, 1200), balance(2, 20)], group_remaining: 1220, issues: [] } })
+      .mockResolvedValueOnce({ data: { contracts: [balance(1, 80), balance(2, 20)], group_remaining: 100, issues: [] } });
+    vm.openCreatePrepay();
+    await w.vm.$nextTick();
+    const picker = w.findComponent({ name: 'ContractMultiPicker' });
+    picker.vm.$emit('pick', [pick(1)]);
+    await flushPromises();
+    const field = w.find('.contract-balances').findComponent({ name: 'ElInputNumber' });
+    field.vm.$emit('update:modelValue', 500);
+    picker.vm.$emit('pick', [pick(1), pick(2)]);
+    await flushPromises();
+    expect(vm.prepayForm.amount).toBe(520);
+    mockPrepayCreate.mockRejectedValueOnce({ response: { status: 409 } });
+    vm.prepayForm.pay_date = '2026-11-30';
+    await vm.doCreatePrepay();
+    expect(vm.createPrepayVisible).toBe(true);
+    expect(vm.prepayProblem).toContain('HT-1');
+    await vm.doCreatePrepay();
+    expect(mockPrepayCreate).toHaveBeenCalledTimes(1);
+    vm.setPrepayAllocation(1, 80);
+    expect(vm.prepayForm.amount).toBe(100);
+    expect(vm.prepayProblem).toBe('');
+  });
+
+  it('#189 普通货款：直接选合同可留存；改草稿时可清除；有对账来源时以对账单归属', async () => {
+    const w = mountView(UserRole.FINANCE);
+    const vm = w.vm as any;
+    vm.openCreatePR();
+    vm.onPrPickContract(pick(189));
+    vm.prForm.amount = 2000;
+    await vm.doCreatePR();
+    expect(mockPRCreate.mock.lastCall?.[0].contract_id).toBe(189);
+    vm.resetPRForm();
+    mockPRGetDetail.mockResolvedValue({ data: { lines: [] } });
+    const draft = makePR({ id: 11, contract_id: 189, contract_no: 'HT-189' });
+    await vm.openEditPR(draft);
+    expect(w.text()).toContain('HT-189');
+    await vm.doCreatePR();
+    expect(mockPRUpdate.mock.lastCall?.[1].contract_id).toBe(189);
+    await vm.openEditPR(draft);
+    vm.clearPrContract();
+    await vm.doCreatePR();
+    expect(mockPRUpdate.mock.lastCall?.[1].contract_id).toBeNull();
+    vm.resetPRForm();
+    vm.openCreatePR();
+    vm.onPrPickContract(pick(184));
+    vm.recPickerRows = [{ _picked: true, id: 7, remaining: 50 }];
+    vm.confirmRecPicker();
+    await vm.doCreatePR();
+    expect(mockPRCreate.mock.lastCall?.[0]).toMatchObject({ reconcile_lines: [{ reconcile_id: 7, amount: 50 }] });
+    expect(mockPRCreate.mock.lastCall?.[0].contract_id).toBeUndefined();
   });
 
   it('合同付款挑对账单：只列这家可申请的，加入后默认填可申请额；提交 reconcile_lines、金额=合计、不带单张 reconcile_id；换工厂清掉', async () => {

@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 
 describe('ContractMultiPicker（#135）', () => {
-  it('把输入原样交给后端（多个号）并带上工厂；勾两张 → 回传数字 id 和整行、合计', async () => {
+  it('把输入原样交给后端（多个号）并带上工厂；勾两张 → 回传数字 id 和整行', async () => {
     const w = mountIt({ factoryId: 5 });
     await search(w, 'I27.230.02281  FUA_FW27_SAI_0006');
     expect(mockSearch).toHaveBeenCalledWith('I27.230.02281  FUA_FW27_SAI_0006', 5);
@@ -40,7 +40,7 @@ describe('ContractMultiPicker（#135）', () => {
     vm.toggle({ ...rows[1], id: 189, factory_id: 5 });
     expect(w.emitted('update:modelValue')!.at(-1)).toEqual([[184, 189]]);
     expect((w.emitted('pick')!.at(-1)![0] as any[]).map((r) => r.contract_no)).toEqual(['HT-028', 'HT-033']);
-    expect(vm.pickedTotal).toBe(11581.41);
+    expect(w.text()).not.toContain('合同合计');
     vm.toggle({ ...rows[0], id: 184, factory_id: 5 }); // 再点一次取消
     expect(w.emitted('update:modelValue')!.at(-1)).toEqual([[189]]);
   });

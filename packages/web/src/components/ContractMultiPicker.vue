@@ -18,12 +18,12 @@
       <el-table-column label="工厂" min-width="110" show-overflow-tooltip>
         <template #default="{ row }">{{ row.factory_name || ('工厂#' + row.factory_id) }}</template>
       </el-table-column>
-      <el-table-column label="合同金额" width="104" align="right">
+      <el-table-column label="合同原额" width="104" align="right">
         <template #default="{ row }">{{ row.total_amount != null ? Number(row.total_amount).toFixed(2) : '—' }}</template>
       </el-table-column>
     </el-table>
     <div v-if="picked.length" class="cmp-picked">
-      <span>已选 {{ picked.length }} 张，合同合计 <b>{{ pickedTotal.toFixed(2) }}</b></span>
+      <span>已选 {{ picked.length }} 张合同</span>
       <el-tag v-for="c in picked" :key="c.id" closable size="small" @close="toggle(c)">{{ c.contract_no }}</el-tag>
     </div>
   </div>
@@ -50,7 +50,6 @@ const results = ref<any[]>([]);
 // 勾过的合同按 id 存整行：换个关键字再搜，之前勾的还在
 const pickedMap = ref(new Map<number, any>());
 const picked = computed(() => [...pickedMap.value.values()]);
-const pickedTotal = computed(() => picked.value.reduce((s, c) => s + Math.round((Number(c.total_amount) || 0) * 100), 0) / 100);
 // 只能挑同一家：页面上选了工厂按工厂，没选就按第一张勾的合同的工厂
 const lockFactory = computed(() => props.factoryId ?? picked.value[0]?.factory_id);
 const isPicked = (id: number) => pickedMap.value.has(Number(id));
@@ -96,5 +95,4 @@ defineExpose({ reset: () => { q.value = ''; results.value = []; pickedMap.value 
 <style scoped>
 .cmp { width: 100%; display: flex; flex-direction: column; gap: 6px; }
 .cmp-picked { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 13px; }
-.cmp-picked b { font-variant-numeric: tabular-nums; }
 </style>

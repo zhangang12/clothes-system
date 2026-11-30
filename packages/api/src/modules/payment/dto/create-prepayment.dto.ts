@@ -1,5 +1,22 @@
-import { IsNumber, IsOptional, IsString, IsDateString, Min, MaxLength, IsArray, ArrayMaxSize } from 'class-validator';
+import { IsNumber, IsOptional, IsString, IsDateString, Min, Max, MaxLength, Matches, IsInt, IsArray, ArrayMaxSize, ArrayMinSize, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
+
+export class ContractAllocationDto {
+  @IsInt() @Min(1)
+  contract_id: number;
+
+  @IsNumber({ maxDecimalPlaces: 4 }) @Min(0) @Max(99999999999.9999)
+  amount: number;
+}
+
+export class ConfirmContractAllocationsDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(200)
+  @ValidateNested({ each: true }) @Type(() => ContractAllocationDto)
+  contract_allocations: ContractAllocationDto[];
+
+  @IsString() @MaxLength(255) @Matches(/\S/, { message: '请填写历史合同分摊的核实依据' })
+  note: string;
+}
 
 export class CreatePrepaymentDto {
   @IsNumber()
@@ -17,8 +34,12 @@ export class CreatePrepaymentDto {
   @IsNumber({}, { each: true })
   contract_ids?: number[];
 
-  @IsNumber()
-  @Min(0.0001)
+  @IsOptional() @IsArray() @ArrayMaxSize(200)
+  @ValidateNested({ each: true }) @Type(() => ContractAllocationDto)
+  contract_allocations?: ContractAllocationDto[];
+
+  @IsNumber({ maxDecimalPlaces: 4 })
+  @Min(0.0001) @Max(99999999999.9999)
   amount: number;
 
   @IsDateString()

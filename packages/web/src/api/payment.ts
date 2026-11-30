@@ -1,6 +1,39 @@
 import { http } from './index';
 
+export interface ContractBalance {
+  contract_id: number;
+  contract_no: string;
+  currency: string;
+  contract_amount: number;
+  prepaid_amount: number;
+  cash_paid_amount: number;
+  remaining: number | null;
+  reason: string | null;
+}
+export interface ContractBalanceReport {
+  contracts: ContractBalance[];
+  group_remaining: number | null;
+  unlinked_cash_count?: number;
+  issues: { type: 'prepayment' | 'payment'; source_id: number; source_no: string; amount: number; contract_ids: number[] }[];
+}
+export interface ContractAllocation { contract_id: number; amount: number }
+export interface PrepaymentWithAllocations {
+  id: number;
+  amount: number | string;
+  contract_allocations: { contract_id: number; contract_no: string; amount: number | null }[];
+  needs_contract_allocation: boolean;
+  allocation_note?: string;
+  allocated_by_name?: string;
+  allocated_at?: string;
+}
+
 export const prepaymentApi = {
+  contractBalances: (factoryId: number, contractIds: number[]) =>
+    http.get<unknown, { data: ContractBalanceReport }>('/payments/prepayments/contract-balances', {
+      params: { factory_id: factoryId, contract_ids: contractIds.join(',') },
+    }),
+  confirmAllocations: (id: number, contract_allocations: ContractAllocation[], note: string) =>
+    http.post(`/payments/prepayments/${id}/contract-allocations`, { contract_allocations, note }),
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, any>('/payments/prepayments', { params }),
   getBalance: (factoryId: number) =>

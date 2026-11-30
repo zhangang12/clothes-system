@@ -35,9 +35,7 @@ const emit = defineEmits<{
 const styleInput = ref('');
 const contracts = ref<any[]>([]);
 const loading = ref(false);
-// 付款申请只借本组件带出工厂、并不存 contract_id，故父组件不绑 v-model。
-// 那样 modelValue 恒为 undefined，选完合同框会弹回占位文字、看不到自己选了啥。
-// 这里自带一份内部选中值：绑了 v-model 就听父组件的，没绑就自己记。
+// 不传 modelValue 的页面通过 pick 读取整张合同，选择器保留当前选项。
 const inner = ref<number | undefined>(undefined);
 const shownValue = computed(() => props.modelValue ?? inner.value);
 function onInput(v: any) {
@@ -49,7 +47,11 @@ const typeCn = (t: string) => ({ MATERIAL: '材料', PROCESS: '加工', SUPPLEME
 const labelOf = (c: any) =>
   `${c.contract_no} · ${c.factory_name || ('工厂#' + c.factory_id)} · ${typeCn(c.type)}`
   + (c.total_amount != null ? ` · ¥${Number(c.total_amount).toFixed(2)}` : '');
-function onClearStyle() { contracts.value = []; inner.value = undefined; }
+function onClearStyle() {
+  contracts.value = [];
+  onInput(undefined);
+  emit('pick', undefined);
+}
 async function search() {
   const s = styleInput.value.trim();
   if (!s) { ElMessage.warning('请输入款号'); return; }

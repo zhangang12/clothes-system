@@ -47,6 +47,15 @@ export class Prepayment {
   @Column({ length: 1000, nullable: true })
   invoice_url: string;
 
+  @Column({ type: 'bigint', nullable: true })
+  allocated_by: number | null;
+
+  @Column({ type: 'datetime', nullable: true })
+  allocated_at: Date | null;
+
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  allocation_note: string | null;
+
   @Column({ type: 'bigint' })
   created_by: number;
 

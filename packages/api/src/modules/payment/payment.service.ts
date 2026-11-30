@@ -1,3 +1,4 @@
+import { readContractPrepaymentBalances } from './contract-prepayment-balance';
 import {
   Injectable, NotFoundException, BadRequestException, ForbiddenException,
 } from '@nestjs/common';
@@ -5,6 +6,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, EntityManager, Between, MoreThanOrEqual, LessThanOrEqual, MoreThan, In } from 'typeorm';
 import { Prepayment } from './prepayment.entity';
 import { PaymentRequest } from './payment-request.entity';
+import { lockPaymentFactory, preparePrepaymentContracts, confirmPrepaymentContractAllocations } from './prepayment-contract-allocations';
 import { PaymentRecord } from './payment-record.entity';
 import { PaymentRequestLine, PrLineStatus, PrLineType, singleLineOf } from './payment-request-line.entity';
 import { PrepaymentContract } from './prepayment-contract.entity';
@@ -16,7 +18,7 @@ import { attachSupplierInvoices } from './supplier-invoice-view';
 import { PrepaymentSlipDto } from './dto/prepayment-slip.dto';
 import { todayLocal } from '../../common/utils/local-date';
 import { PaymentApprovalStatus, ReconcileType, UserRole, isAdminRole } from '@i9/types';
-import { CreatePrepaymentDto } from './dto/create-prepayment.dto';
+import { ConfirmContractAllocationsDto, CreatePrepaymentDto } from './dto/create-prepayment.dto';
 import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
 import { UpdatePaymentRequestDto } from './dto/update-payment-request.dto';
 import { AddPaymentRecordDto } from './dto/add-payment-record.dto';
@@ -53,25 +55,11 @@ export class PaymentService {
   // Prepayment
   // ——————————————————————————————————————————
   async createPrepayment(dto: CreatePrepaymentDto, createdBy: number): Promise<Prepayment> {
-    // #135：一笔预付挂多张合同。传了 contract_ids 就以它为准；只传 contract_id 的老页面照旧
-    const contractIds = [...new Set((dto.contract_ids?.length ? dto.contract_ids : (dto.contract_id ? [dto.contract_id] : []))
-      .map(Number).filter((x) => x > 0))];
-    if (contractIds.length) {
-      // 合同须都属于这家工厂：挂错厂的合同，按合同查预付时会把别家的钱算进来
-      const rows: any[] = await this.dataSource.query(
-        'SELECT id, factory_id, contract_no FROM contract WHERE id IN (?) AND deleted = 0', [contractIds]);
-      const found = new Map(rows.map((r) => [+r.id, r]));
-      const missing = contractIds.filter((id) => !found.has(id));
-      if (missing.length) throw new BadRequestException(`合同 #${missing.join('、#')} 不存在`);
-      const others = rows.filter((r) => Number(r.factory_id) !== Number(dto.factory_id));
-      if (others.length) {
-        throw new BadRequestException(`合同 ${others.map((r) => r.contract_no).join('、')} 不是这家工厂的，不能挂在这笔预付上`);
-      }
-    }
-    return this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
+      const contracts = await preparePrepaymentContracts(manager, dto);
       const saved = await manager.save(Prepayment, manager.create(Prepayment, {
         factory_id: dto.factory_id,
-        contract_id: contractIds[0] ?? null,
+        contract_id: contracts[0]?.contract_id ?? null,
         amount: dto.amount,
         used_amount: 0,
         balance: dto.amount,
@@ -84,12 +72,16 @@ export class PaymentService {
         remark: dto.remark ?? null,
         created_by: createdBy,
       }));
-      if (contractIds.length) {
-        await manager.save(PrepaymentContract, contractIds.map((cid) =>
-          manager.create(PrepaymentContract, { prepayment_id: saved.id, contract_id: cid })));
+      if (contracts.length) {
+        await manager.save(PrepaymentContract, contracts.map((row) =>
+          manager.create(PrepaymentContract, { prepayment_id: saved.id, ...row })));
       }
       return saved;
     });
+  }
+
+  confirmContractAllocations(id: number, dto: ConfirmContractAllocationsDto, userId: number) {
+    return confirmPrepaymentContractAllocations(this.dataSource, id, dto, userId);
   }
 
   /** 兼容旧版单水单入口。更换原件须留痕，已分摊的原件须由水单明细更正。 */
@@ -112,8 +104,9 @@ export class PaymentService {
   async attachPrepayStatement(id: number, statementUrl: string): Promise<Prepayment> {
     const p = await this.prepayRepo.findOne({ where: { id } });
     if (!p) throw new NotFoundException(`预付款 #${id} 不存在`);
-    p.statement_url = String(statementUrl ?? '').trim() || (null as any);
-    return this.prepayRepo.save(p);
+    const patch = { statement_url: String(statementUrl ?? '').trim() || null };
+    await this.prepayRepo.update(id, patch);
+    return Object.assign(p, patch);
   }
 
   /**
@@ -123,9 +116,11 @@ export class PaymentService {
   async attachPrepayInvoice(id: number, dto: { invoice_no?: string; invoice_url?: string }): Promise<Prepayment> {
     const p = await this.prepayRepo.findOne({ where: { id } });
     if (!p) throw new NotFoundException(`预付款 #${id} 不存在`);
-    if (dto.invoice_no !== undefined) p.invoice_no = String(dto.invoice_no ?? '').trim() || (null as any);
-    if (dto.invoice_url !== undefined) p.invoice_url = String(dto.invoice_url ?? '').trim() || (null as any);
-    return this.prepayRepo.save(p);
+    const patch: Partial<Pick<Prepayment, 'invoice_no' | 'invoice_url'>> = {};
+    if (dto.invoice_no !== undefined) patch.invoice_no = String(dto.invoice_no ?? '').trim() || null;
+    if (dto.invoice_url !== undefined) patch.invoice_url = String(dto.invoice_url ?? '').trim() || null;
+    if (Object.keys(patch).length) await this.prepayRepo.update(id, patch);
+    return Object.assign(p, patch);
   }
 
   // 裸ID→名称:给列表行补 factory_name / contract_no(前端展示体验)
@@ -146,7 +141,7 @@ export class PaymentService {
     // 申请人（2026-08-31 qiao：「用款申请看不到是哪个业务申请的」）。
     // created_by 一直在存，只是从没带出来过——财务审批时不知道该找谁核对。
     // 与上面两段一样走一次性批量查，别在循环里逐条查账号（列表最多 100 行）。
-    const uids = [...new Set(items.map((r) => +r.created_by).filter(Boolean))];
+    const uids = [...new Set(items.flatMap((r) => [+r.created_by, +r.allocated_by]).filter(Boolean))];
     // 【无条件赋值，别放进 if 里】早期数据 created_by 可能为空，uids 就是空数组；
     // 若跳过赋值，这些行连 created_by_name 这个键都没有，前端拿到 undefined
     // 而不是 null——列渲染与「查不到就显示 —」的口径就不一致了（单测 UT-PR-NAME-4 实测踩到）
@@ -158,6 +153,7 @@ export class PaymentService {
     }
     // 账号被删/查不到时留 null，让前端显示「—」，不要伪造成"未知用户"
     items.forEach((r) => { r.created_by_name = r.created_by ? nameOf.get(+r.created_by) ?? null : null; });
+    items.forEach((r) => { if ('allocated_by' in r) r.allocated_by_name = nameOf.get(+r.allocated_by) ?? null; });
   }
 
   async findPrepayments(factoryId?: number, page = 1, size = 20) {
@@ -189,20 +185,32 @@ export class PaymentService {
         p.slip_allocated = Number(summary?.allocated ?? 0);
       }
       const links: any[] = await this.dataSource.query(
-        'SELECT pc.prepayment_id pid, c.id cid, c.contract_no FROM prepayment_contract pc JOIN contract c ON c.id = pc.contract_id'
+        'SELECT pc.prepayment_id pid, pc.contract_id cid, c.contract_no, pc.allocated_amount FROM prepayment_contract pc LEFT JOIN contract c ON c.id = pc.contract_id'
         + ' WHERE pc.prepayment_id IN (?) ORDER BY pc.id', [pids]);
       const by = new Map<number, any[]>();
       for (const l of links) { const k = +l.pid; if (!by.has(k)) by.set(k, []); by.get(k)!.push(l); }
       (items as any[]).forEach((x) => {
         const ls = by.get(+x.id) ?? [];
+        if (x.contract_id && !ls.some((l) => +l.cid === +x.contract_id)) {
+          ls.unshift({ cid: x.contract_id, contract_no: x.contract_no, allocated_amount: null });
+        }
         x.contract_ids = ls.map((l) => +l.cid);
         x.contract_nos = ls.map((l) => l.contract_no);
+        x.contract_allocations = ls.map((l) => ({
+          contract_id: +l.cid, contract_no: l.contract_no,
+          amount: l.allocated_amount == null ? (ls.length === 1 ? Number(x.amount) : null) : Number(l.allocated_amount),
+        }));
+        x.needs_contract_allocation = ls.length > 1 && ls.some((l) => l.allocated_amount == null);
       });
     }
     return { items, total, page, size };
   }
 
   // 事务内传 manager（B084：持锁时别再从连接池借第二条连接），事务外用注入仓储
+  async getContractPrepaymentBalances(factoryId: number, contractIds: number[]) {
+    return this.dataSource.transaction('REPEATABLE READ', db => readContractPrepaymentBalances(db, factoryId, contractIds));
+  }
+
   async getAvailablePrepayBalance(factoryId: number, manager?: EntityManager): Promise<number> {
     const where = { factory_id: factoryId };
     const rows = manager
@@ -288,6 +296,18 @@ export class PaymentService {
   // ——————————————————————————————————————————
   // Payment Request
   // ——————————————————————————————————————————
+  private async directPaymentContract(manager: EntityManager, contractId: number | null | undefined,
+    factoryId: number, type: ReconcileType, hasReconciliation: boolean): Promise<number | null> {
+    if (contractId == null) return null;
+    if (type !== ReconcileType.CONTRACT || hasReconciliation) {
+      throw new BadRequestException('仅未选对账单的合同付款可以直接指定合同');
+    }
+    const rows = await manager.query(
+      'SELECT id FROM contract WHERE id = ? AND factory_id = ? AND deleted = 0 FOR SHARE', [contractId, factoryId]);
+    if (!rows.length) throw new BadRequestException('所选合同不存在或不属于当前工厂');
+    return Number(contractId);
+  }
+
   async createPaymentRequest(dto: CreatePaymentRequestDto, createdBy: number): Promise<PaymentRequest> {
     // #157：按行填费用时，单头金额以各行合计为准（前端传的 amount 只作展示）
     const lines = this._normLines(dto.type, dto.lines);
@@ -306,6 +326,8 @@ export class PaymentService {
     const pr_no = await this.numbering.next(prefix); // Redis 发号,置于事务外
 
     return this.dataSource.transaction(async (manager) => {
+      const directContractId = await this.directPaymentContract(manager, dto.contract_id, dto.factory_id,
+        dto.type, !!singleRecId || !!multiRec);
       // 分批付款·超付拦截（设计稿 G4）：锁定对账单行,串行化同一对账单的并发付款申请,
       // 避免「先查后写」竞态下两笔并发申请双双通过导致累计超付。
       let contractRow: { account_period_days: number | null; due_date: string | null } | null = null;
@@ -346,6 +368,7 @@ export class PaymentService {
         pr_no,
         type: dto.type,
         reconcile_id: multiRec ? null : singleRecId,
+        contract_id: directContractId,
         factory_id: dto.factory_id,
         amount,
         prepay_offset: prepayOffset,
@@ -606,6 +629,7 @@ export class PaymentService {
         );
       }
 
+      if (pr.type === ReconcileType.CONTRACT) await lockPaymentFactory(manager, Number(pr.factory_id));
       const record = await manager.save(PaymentRecord, manager.create(PaymentRecord, {
         pr_id: id,
         pay_method: dto.pay_method || 'BANK', // '' 写 ENUM 列 1265（举一反三 B8）
@@ -812,11 +836,12 @@ export class PaymentService {
     });
 
     // 预付款/对账单的合同号
-    const cIds = [...new Set([...prepayments, ...reconciliations].map((r) => +r.contract_id).filter(Boolean))];
+    const withContract = [...prepayments, ...reconciliations, ...requests.filter((r) => r.contract_id)];
+    const cIds = [...new Set(withContract.map((r) => +r.contract_id).filter(Boolean))];
     if (cIds.length) {
       const rows = await this.dataSource.query('SELECT id, contract_no FROM contract WHERE id IN (?)', [cIds]);
       const m = new Map(rows.map((x: any) => [+x.id, x.contract_no]));
-      [...prepayments, ...reconciliations].forEach((r) => {
+      withContract.forEach((r) => {
         r.contract_no = r.contract_id ? m.get(+r.contract_id) ?? null : null;
       });
     }
@@ -1051,6 +1076,7 @@ export class PaymentService {
 
       const payable = +(pr.actual_pay ?? pr.amount);
       const paidBefore = +(pr.paid_total ?? 0);
+      if (pr.type === ReconcileType.CONTRACT) await lockPaymentFactory(manager, Number(pr.factory_id));
       const remaining = r4(payable - paidBefore);
       if (remaining > 0.005) {
         await manager.save(PaymentRecord, manager.create(PaymentRecord, {
@@ -1087,6 +1113,7 @@ export class PaymentService {
       }
       const payable = +(pr.actual_pay ?? pr.amount);
       const paidBefore = +(pr.paid_total ?? 0);
+      if (pr.type === ReconcileType.CONTRACT) await lockPaymentFactory(manager, Number(pr.factory_id));
       pr.approval_status = PaymentApprovalStatus.PAID;
       pr.slip_url = slipUrl;
       pr.paid_by = paidBy;
@@ -1189,7 +1216,13 @@ export class PaymentService {
         }));
       }
 
+      const hasReconciliation = !!pr.reconcile_id || !!recLines?.length
+        || (!lines && existingLines.some((line) => !!line.reconcile_id));
+      const retainedContract = !hasReconciliation && factoryId === Number(pr.factory_id) ? pr.contract_id : null;
+      const directContractId = await this.directPaymentContract(manager,
+        dto.contract_id === undefined ? retainedContract : dto.contract_id, factoryId, pr.type, hasReconciliation);
       Object.assign(pr, {
+        contract_id: directContractId,
         factory_id: factoryId,
         amount,
         prepay_offset: offset,
@@ -1275,7 +1308,7 @@ export class PaymentService {
     pr.approved_by_name = nm(pr.approved_by);
     pr.paid_by_name = nm(pr.paid_by);
     pr.reconcile_no = null;
-    pr.contract_no = null;
+    pr.contract_no ??= null;
     if (pr.reconcile_id) {
       const [rec] = await this.dataSource.query(
         'SELECT r.reconcile_no, c.contract_no FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id WHERE r.id = ?',

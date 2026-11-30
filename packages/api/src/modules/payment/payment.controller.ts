@@ -1,6 +1,6 @@
 import {
   Controller, Get, Post, Delete, Patch, Body, Param, Query,
-  ParseIntPipe, DefaultValuePipe, UseGuards, Request,
+  BadRequestException, ParseIntPipe, DefaultValuePipe, UseGuards, Request,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -9,7 +9,7 @@ import { MenuGuard, MenuAccess } from '../../common/guards/menu.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
 import { PaymentService } from './payment.service';
-import { CreatePrepaymentDto } from './dto/create-prepayment.dto';
+import { ConfirmContractAllocationsDto, CreatePrepaymentDto } from './dto/create-prepayment.dto';
 import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
 import { UpdatePaymentRequestDto } from './dto/update-payment-request.dto';
 import { AddPaymentRecordDto } from './dto/add-payment-record.dto';
@@ -42,6 +42,14 @@ export class PaymentController {
   @ApiOperation({ summary: '创建预付款（管理员/主管/财务/业务）' })
   createPrepayment(@Body() dto: CreatePrepaymentDto, @Request() req: any) {
     return this.service.createPrepayment(dto, req.user.id);
+  }
+
+  @Post('prepayments/:id/contract-allocations')
+  @MenuAccess('payments')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  @ApiOperation({ summary: '按原始凭证核实历史合并预付款的合同分摊' })
+  confirmContractAllocations(@Param('id', ParseIntPipe) id: number, @Body() dto: ConfirmContractAllocationsDto, @Request() req: any) {
+    return this.service.confirmContractAllocations(id, dto, req.user.id);
   }
 
   @Get('prepayments')
@@ -91,6 +99,16 @@ export class PaymentController {
   @ApiOperation({ summary: '给预付款挂/换发票（不改金额与余额；不传不改，传空串清除）' })
   attachPrepayInvoice(@Param('id', ParseIntPipe) id: number, @Body() dto: AttachPrepayInvoiceDto) {
     return this.service.attachPrepayInvoice(id, dto);
+  }
+
+  @Get('prepayments/contract-balances')
+  @MenuAccess('payments')
+  @ApiOperation({ summary: '按合同查询可登记的预付款余额' })
+  getContractPrepaymentBalances(@Query('factory_id', ParseIntPipe) factoryId: number, @Query('contract_ids') ids: string) {
+    if (typeof ids !== 'string' || !/^[1-9]\d*(,[1-9]\d*)*$/.test(ids)) {
+      throw new BadRequestException('请选择有效的合同');
+    }
+    return this.service.getContractPrepaymentBalances(factoryId, ids.split(',').map(Number));
   }
 
   @Get('prepayments/balance')

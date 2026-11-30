@@ -792,6 +792,9 @@ CREATE TABLE IF NOT EXISTS `prepayment` (
   `balance`        DECIMAL(15,4) NOT NULL COMMENT '余额（冗余字段）',
   `pay_date`       DATE          NOT NULL,
   `remark`         TEXT          DEFAULT NULL,
+  `allocated_by`   BIGINT        DEFAULT NULL COMMENT '合同分摊经办人',
+  `allocated_at`   DATETIME      DEFAULT NULL COMMENT '合同分摊登记时间',
+  `allocation_note` VARCHAR(255) DEFAULT NULL COMMENT '历史合同分摊核实依据',
   `created_by`     BIGINT        NOT NULL,
   `style_no`  VARCHAR(60) DEFAULT NULL COMMENT '相关款号(预付登记归集,P3#40)',
   `slip_url`  VARCHAR(500) DEFAULT NULL COMMENT '银行水单(2026-09-11 #134 预付也是真实付款,要留凭证)',
@@ -821,12 +824,13 @@ CREATE TABLE IF NOT EXISTS `prepayment_slip_revision` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='预付款水单及修订记录';
 
 -- 预付款涉及的合同（2026-10 二期，#135 daisy「申请预付款需要同时能搜不同订单号…几十款一起付」）。
--- 一笔预付可以挂多张合同；只记「这笔钱涉及哪些合同」，不按合同分金额（老板 10-07 按方案推荐项）：
+-- 每份合同记录本次预付归属金额。历史合并款的空值表示尚待核实。
 -- 冲抵本来就按供应商余额走。prepayment.contract_id 保留为第一张，老页面与导出照旧可读。
 CREATE TABLE IF NOT EXISTS `prepayment_contract` (
   `id`             BIGINT   NOT NULL AUTO_INCREMENT,
   `prepayment_id`  BIGINT   NOT NULL,
   `contract_id`    BIGINT   NOT NULL,
+  `allocated_amount` DECIMAL(15,4) DEFAULT NULL COMMENT '本笔预付归属合同的金额',
   `created_at`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_prepay_contract` (`prepayment_id`,`contract_id`),
@@ -841,6 +845,7 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   `pr_no`             VARCHAR(30)    NOT NULL COMMENT 'PR-YYYYMMDD-001 或 PR-NC-YYYYMMDD-001',
   `type`              ENUM('CONTRACT','NO_CONTRACT') NOT NULL DEFAULT 'CONTRACT',
   `reconcile_id`      BIGINT         DEFAULT NULL COMMENT '有合同时关联对账单',
+  `contract_id`       BIGINT         DEFAULT NULL COMMENT '直接选择的付款合同',
   `factory_id`        BIGINT         NOT NULL,
   `amount`            DECIMAL(15,4)  NOT NULL COMMENT '申请付款金额',
   `prepay_offset`     DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '预付款冲抵金额',
@@ -873,6 +878,7 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_pr_no` (`pr_no`),
   KEY `idx_reconcile` (`reconcile_id`),
+  KEY `idx_pr_contract` (`contract_id`),
   KEY `idx_factory` (`factory_id`),
   KEY `idx_approval_status` (`approval_status`,`deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='付款申请';

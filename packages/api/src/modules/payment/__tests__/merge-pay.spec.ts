@@ -61,6 +61,7 @@ function fakeDb(recs: any[], opts: { mergedRequested?: Record<number, number>; h
     }),
     count: jest.fn(async () => 0),
     query: jest.fn(async (sql: string, params: any[]) => {
+      if (sql.includes('FROM factory WHERE id = ? FOR UPDATE')) return [{ id: params[0] }];
       if (sql.includes('SUM(l.amount)')) return [{ s: opts.mergedRequested?.[Number(params[0])] ?? 0 }];
       if (sql.includes('FROM contract WHERE id IN')) return [{ account_period_days: 90, due_date: '2026-11-01' }];
       return [];
