@@ -24,6 +24,8 @@
 
     <el-alert v-if="statusLocked" :type="sharedQuote ? 'info' : 'warning'" show-icon :closable="false" :title="lockHint" style="margin-bottom:12px" />
 
+    <CompanyAssignmentHistory v-if="editId && form.quoteNo && !sharedQuote" kind="quotation" :doc-id="editId" />
+
     <!-- 关联单据快速跳转(P2#20/#23):上游样衣 + 下游被引用订单;草稿订单引用=占用中软标记(防误改被占用报价,
          单列在 DocLinks 外保证反查为空时也不丢) -->
     <div v-if="docLinks.length || occupiedByDraft" class="doc-links-bar">
@@ -272,6 +274,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, h } from 'vue';

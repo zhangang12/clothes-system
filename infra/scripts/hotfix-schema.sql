@@ -3730,6 +3730,8 @@ DROP TEMPORARY TABLE IF EXISTS _i9_reviewed_owner;
 SET SESSION group_concat_max_len = @i9_saved_concat_len;
 
 -- #188 按工厂合同归类存量报价和订单。该次归类与业务手工归类使用相同的主体锁。
+-- 此段 SQL 文件使用 UTF-8。部分安装的 mysql 客户端默认以 latin1 读取标准输入。
+SET NAMES utf8mb4;
 START TRANSACTION;
 INSERT IGNORE INTO sys_config(cfg_key,cfg_value) VALUES ('sales_contract_owner_v1','done');
 SET @i9_first_sales_classification = ROW_COUNT();
@@ -3774,6 +3776,16 @@ JOIN quotation q ON q.id=m.id AND q.deleted=0 AND q.company_id IS NULL;
 UPDATE quotation q JOIN _i9_quote_contract_owner m ON m.id=q.id
 SET q.company_id=m.company_id, q.updated_at=q.updated_at
 WHERE q.company_id IS NULL AND q.deleted=0;
+
+-- 修复上一版使用 latin1 客户端读入 UTF-8 后的两种系统归类说明，精确匹配公司全称和原始字节。
+-- 单据归属、历史日期和人工填写的说明都保留原值，重复执行不会产生新日志。
+UPDATE change_log l
+JOIN (SELECT 'ORDER' AS biz_type, ' · 按关联合同归类' AS suffix
+      UNION ALL SELECT 'QUOTE', ' · 按关联订单的合同归类') rule ON BINARY l.biz_type=BINARY rule.biz_type
+JOIN company_profile cp ON BINARY l.new_value=BINARY CONCAT(cp.name,
+    CAST(CAST(rule.suffix AS BINARY) AS CHAR CHARACTER SET latin1))
+SET l.new_value=CONCAT(cp.name,rule.suffix)
+WHERE l.field='company_id' AND l.operator_id IS NULL;
 
 COMMIT;
 DROP TEMPORARY TABLE IF EXISTS _i9_quote_contract_owner;

@@ -56,6 +56,8 @@
       </div>
     </div>
 
+    <CompanyAssignmentHistory v-if="editId && form.orderNo" kind="order_main" :doc-id="editId" />
+
     <!-- 单据间快速跳转:上游报价 + 下游合同/结算/发票;只读查看时同样要显示(查看时更需跳转) -->
     <DocLinks :links="docLinks" :loading="docLinksLoading" />
 
@@ -431,6 +433,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { INT_UNITS, splitLinesOf } from '@/utils/splitLines';
 import { todayStr, fmtDateTime } from '@/utils/format';
