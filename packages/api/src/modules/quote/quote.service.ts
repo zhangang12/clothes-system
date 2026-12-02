@@ -1,10 +1,10 @@
-import { sampleCompanyWhere, companyWhere, currentCompanyId, sharedCompanyWhere } from '../../common/company-scope';
+import { sampleCompanyWhere, companyWhere, companySql, currentCompanyId, sharedCompanyWhere } from '../../common/company-scope';
 import { UserRole } from '@i9/types';
 import {
   Injectable, NotFoundException, BadRequestException, Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, FindOptionsWhere, Like, In, IsNull, Raw, And, Between, MoreThanOrEqual, LessThanOrEqual, DataSource, EntityManager } from 'typeorm';
+import { Repository, FindOptionsWhere, Like, In, IsNull, Raw, And, Not, Between, MoreThanOrEqual, LessThanOrEqual, DataSource, EntityManager } from 'typeorm';
 import { Quotation } from './quotation.entity';
 import { QuotationItem } from './quotation-item.entity';
 import { QuotationFee } from './quotation-fee.entity';
@@ -195,7 +195,8 @@ export class QuoteService {
       ...(query.scope === 'owned' ? companyWhere() : scope),
       deleted: 0,
       ...secretCond,
-      ...(status !== undefined && { status }),
+      ...(query.list_view && user && currentCompanyId() && { id: Raw(alias => `${query.list_view === 'hidden' ? '' : 'NOT '}EXISTS (SELECT 1 FROM quote_user_hidden h WHERE h.quote_id=${alias} AND h.user_id=:hiddenUser AND h.company_id=:hiddenCompany)`, { hiddenUser: user.id, hiddenCompany: currentCompanyId() }) }),
+      ...(status !== undefined ? { status } : query.list_view === 'daily' && !keyword && !quote_no ? { status: Not(QuoteStatus.VOID) } : {}),
       ...customerCond,
       ...(quote_no && { quote_no: Like(`%${quote_no}%`) }),
       ...(style_no && { style_no: Like(`%${style_no}%`) }),
@@ -342,6 +343,8 @@ export class QuoteService {
     const rateChanged = dto.exchangeRate !== undefined && +before.exchange_rate !== rate;
 
     return this.dataSource.transaction(async (manager) => {
+      const current = await this.lockQuote(manager,id);
+      if (current.status !== quote.status) throw new BadRequestException('报价状态已改变，请刷新后办理');
       await manager.save(Quotation, quote);
       // 事务内一律走 manager(B084 同类)：用 this.xxxRepo 会再从连接池借一条连接，多人同时保存会互相等到超时
       let items: QuotationItem[] = await manager.find(QuotationItem, { where: { quote_id: id } });
@@ -509,14 +512,12 @@ export class QuoteService {
       }
       if (reasons.length) {
         if (quote.approval_status !== ApprovalStatus.PENDING) {
-          quote.approval_status = ApprovalStatus.PENDING;
-          await this.quoteRepo.save(quote);
+          await this.guardedQuoteUpdate(quote,{ approval_status: ApprovalStatus.PENDING });
         }
         throw new BadRequestException(`${reasons.join('；')}，需主管审批后方可发出报价`);
       }
     }
-    quote.status = QuoteStatus.QUOTED;
-    return this.quoteRepo.save(quote);
+    return this.guardedQuoteUpdate(quote,{status:QuoteStatus.QUOTED});
   }
 
   // 主管审批（超阈值报价）：待审批 → 已审批，放行报价
@@ -527,10 +528,14 @@ export class QuoteService {
     if (quote.approval_status !== ApprovalStatus.PENDING) {
       throw new BadRequestException('该报价无待审批项（未超阈值或已审批）');
     }
-    quote.approval_status = ApprovalStatus.APPROVED;
-    quote.approved_by = approverId;
-    quote.approved_at = new Date();
-    return this.quoteRepo.save(quote);
+    if (quote.status === QuoteStatus.VOID) throw new BadRequestException('该报价已作废');
+    return this.guardedQuoteUpdate(quote,{approval_status:ApprovalStatus.APPROVED,approved_by:approverId,approved_at:new Date()});
+  }
+
+  private async guardedQuoteUpdate(quote: Quotation, patch: Partial<Quotation>) {
+    const result = await this.quoteRepo.update({ ...companyWhere(), id:quote.id, deleted:0, status:quote.status, approval_status:quote.approval_status }, patch as any);
+    if (!result.affected) throw new BadRequestException('报价状态已改变，请刷新后办理');
+    return Object.assign(quote,patch);
   }
 
   // 状态流转统一在事务内加行锁后再判断再写(B065，同 payment.service markPaid 范式)：
@@ -542,6 +547,40 @@ export class QuoteService {
   }
 
   // 客户调整：已报价 → 客户调整
+  async voidCopy(id: number, restore: boolean, reason: string, user: {id:number; role?:string}) {
+    if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 240) throw new BadRequestException('请填写作废或恢复依据（最多240字）');
+    return this.dataSource.transaction(async manager => {
+      const quote = await this.lockQuote(manager, id);
+      await this.assertVisible(quote, user);
+      const from = restore ? QuoteStatus.VOID : QuoteStatus.ADJUSTING;
+      if (quote.status !== from) throw new BadRequestException('报价状态已改变，请刷新后办理');
+      const [linked] = await manager.query('SELECT o.id FROM order_main o WHERE o.quote_id=? AND (o.deleted=0 OR EXISTS (SELECT 1 FROM contract c WHERE c.order_id=o.id AND c.deleted=0)) LIMIT 1', [id]);
+      if (linked) throw new BadRequestException('报价已关联订单或合同，请保留原单');
+      quote.status = restore ? QuoteStatus.ADJUSTING : QuoteStatus.VOID;
+      await manager.save(Quotation, quote);
+      await manager.query('INSERT INTO change_log (biz_type,biz_id,field,old_value,new_value,operator_id) VALUES (?,?,?,?,?,?)',
+        ['QUOTE', id, '副本归档', from, (restore ? '恢复：' : '作废：') + reason.trim(), user.id]);
+      return quote;
+    });
+  }
+
+  async quoteLinks(id: number, user: {id:number; role?:string}) {
+    const quote = await this.quoteRepo.findOne({where:{...sharedCompanyWhere(), id, deleted:0}});
+    if (!quote) throw new NotFoundException('报价不存在');
+    await this.assertVisible(quote, user);
+    return this.dataSource.query(`SELECT o.id order_id,o.order_no,c.id contract_id,c.contract_no FROM order_main o LEFT JOIN contract c ON c.order_id=o.id AND c.deleted=0${companySql('c')} WHERE o.quote_id=? AND o.deleted=0${companySql('o')} ORDER BY o.id,c.id`, [id]);
+  }
+
+  async personalList(id:number, hide:boolean, user:{id:number;role?:string}) {
+    const active=currentCompanyId();
+    if (!active) throw new BadRequestException('请先选择公司');
+    const links=await this.quoteLinks(id,user);
+    if (hide && !links.length && !await this.quoteRepo.countBy({id,deleted:0,status:QuoteStatus.ORDERED,...sharedCompanyWhere()})) throw new BadRequestException('该报价尚未成单');
+    if(hide) await this.dataSource.query('INSERT IGNORE INTO quote_user_hidden (quote_id,company_id,user_id) VALUES (?,?,?)',[id,active,user.id]);
+    else await this.dataSource.query('DELETE FROM quote_user_hidden WHERE quote_id=? AND company_id=? AND user_id=?',[id,active,user.id]);
+    return {hidden:hide};
+  }
+
   async adjust(id: number, user?: { id: number; role?: string }): Promise<Quotation> {
     const pre = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!pre) throw new NotFoundException(`报价单 #${id} 不存在`);

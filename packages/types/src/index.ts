@@ -180,6 +180,7 @@ export const SAMPLE_CATEGORIES = ['销样', '头样', '二样', '三样', '产�
 export enum QuoteStatus {
   DRAFT = 'DRAFT',         // 草稿
   QUOTED = 'QUOTED',       // 已报价
+  VOID = 'VOID', // 作废副本
   ADJUSTING = 'ADJUSTING', // 客户调整
   ORDERED = 'ORDERED',     // 已成单（转销售合同后）
 }
@@ -188,6 +189,7 @@ export const QUOTE_STATUS_LABEL: Record<QuoteStatus, string> = {
   [QuoteStatus.DRAFT]: '草稿',
   [QuoteStatus.QUOTED]: '已报价',
   [QuoteStatus.ADJUSTING]: '客户调整',
+  [QuoteStatus.VOID]: '已作废',
   [QuoteStatus.ORDERED]: '已成单',
 };
 

@@ -127,6 +127,11 @@ export class OrderService {
     });
   }
 
+  private async lockQuoteSource(manager:EntityManager, id:number, scope:ReturnType<typeof sharedCompanyWhere> | ReturnType<typeof companyWhere>) {
+    const quote = await manager.findOne(Quotation,{where:{...scope,id,deleted:0},lock:{mode:'pessimistic_write'}});
+    if (!quote || quote.status===QuoteStatus.VOID) throw new BadRequestException('来源报价不可用或已作废');
+  }
+
   async create(dto: CreateOrderDto, createdBy: number): Promise<OrderMain> {
     if (currentCompanyId() && dto.quote_id && !await this.quoteRepo.countBy({ id: dto.quote_id, deleted: 0, ...companyWhere() })) {
       throw new BadRequestException('请选择当前公司的报价单');
@@ -142,6 +147,7 @@ export class OrderService {
     }
 
     return this.dataSource.transaction(async (manager) => {
+      if(dto.quote_id) await this.lockQuoteSource(manager,dto.quote_id,companyWhere());
       const order = await manager.save(OrderMain, manager.create(OrderMain, {
         ...companyWhere(),
         order_no, customer_id: dto.customer_id, customer_po: dto.customer_po, quote_id: dto.quote_id,
@@ -593,6 +599,7 @@ export class OrderService {
     }
 
     return this.dataSource.transaction(async (manager) => {
+      await this.lockQuoteSource(manager,quoteId,scope);
       await this.lockLiveDraft(manager, id);
       order.quote_id = quoteId;
       order.customer_id = quote.customer_id;

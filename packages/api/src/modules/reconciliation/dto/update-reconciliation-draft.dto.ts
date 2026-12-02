@@ -1,4 +1,4 @@
-import { IsNumber, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsDateString, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 // 改草稿态对账单（B068）：此前控制器用内联类型接 body，全局 ValidationPipe 整体跳过——
 // 税率发成空对象/字符串算出 NaN、或 99999 越 decimal(5,2) 列宽，都直接 500。
@@ -9,6 +9,11 @@ export class UpdateReconciliationDraftDto {
   @IsString()
   @MaxLength(100) // 对齐 reconciliation.invoice_no 列宽
   invoice_no?: string;
+
+  @IsOptional() @IsDateString() invoice_date?: string;
+
+  @IsOptional() @IsString() @MaxLength(500)
+  invoice_url?: string;
 
   @IsOptional()
   @IsNumber()

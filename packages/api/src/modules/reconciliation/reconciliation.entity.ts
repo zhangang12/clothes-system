@@ -71,6 +71,9 @@ export class Reconciliation {
   @Column({ length: 500, nullable: true })
   invoice_url: string;
 
+  @Column({type:'date',nullable:true})
+  invoice_date: string;
+
   // 合并开票组号（2026-10 #135：供应商一张发票开了多张合同的对账单，同组共用发票号）
   @Column({ length: 30, nullable: true })
   invoice_group: string | null;

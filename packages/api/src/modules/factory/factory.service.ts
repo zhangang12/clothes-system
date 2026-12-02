@@ -31,6 +31,10 @@ export class FactoryService {
     if (dto.sealUrl !== undefined) e.seal_url = dto.sealUrl || null;
     if (dto.canInvoice !== undefined) e.can_invoice = dto.canInvoice ? 1 : 0;
     if (dto.name !== undefined) e.name = dto.name;
+    if (dto.displayNo !== undefined) {
+      e.display_no = dto.displayNo?.trim().toUpperCase() || null;
+      if (/^S\d+$/.test(e.display_no || '')) throw new BadRequestException('业务编号不能使用系统流水号');
+    }
     if (dto.shortName !== undefined) e.short_name = dto.shortName;
     if (dto.province !== undefined) e.province = dto.province;
     if (dto.city !== undefined) e.city = dto.city;
@@ -83,10 +87,21 @@ export class FactoryService {
     }));
   }
 
+  private async checkDisplayNumber(displayNo?: string) {
+    if (!displayNo) return;
+    if (await this.repo.countBy({factory_no:displayNo})) throw new ConflictException('该业务编号已被系统编号占用');
+  }
+
+  private aliasConflict(error: any): never {
+    if (error?.code === 'ER_DUP_ENTRY' && /display_no/i.test(error.sqlMessage || error.message)) throw new ConflictException('该业务编号已占用');
+    throw error;
+  }
+
   async create(dto: CreateFactoryDto, createdBy: number): Promise<Factory> {
     await this.assertNameUnique(dto.name);
     const factory_no = await this.numbering.nextGlobal(NUM_PREFIX.FACTORY);
     const base = this.mapDto(dto);
+    await this.checkDisplayNumber(base.display_no);
     this.applyContactBackfill(base, dto.contacts);
     if (base.develop_date === undefined || base.develop_date === null) {
       base.develop_date = todayLocal(); // B061：本地日历日，不用 UTC
@@ -111,7 +126,7 @@ export class FactoryService {
         }));
       }
       return saved;
-    });
+    }).catch(error => this.aliasConflict(error));
   }
 
   // 批量导入（Excel→CSV 前端解析后逐行入库，返回每行结果）
@@ -143,7 +158,6 @@ export class FactoryService {
       deleted: 0,
       ...(type !== undefined && { type }),
       ...(status !== undefined && { status }),
-      ...(factory_no && { factory_no: Like(`%${factory_no}%`) }),
       ...(fname && { name: Like(`%${fname}%`) }),
       ...(bank_name && { bank_name: Like(`%${bank_name}%`) }),
       ...(develop_start && develop_end
@@ -162,12 +176,11 @@ export class FactoryService {
       Object.assign(base, { id: In(ids.length ? ids : [0]) });
     }
     // 智能搜索：厂商编号/名称/省份/城市/地址/业务范围/法人代表（设计稿 §1.2）
-    const searchable = ['factory_no', 'name', 'province', 'city', 'address', 'business_scope', 'legal_rep'];
+    const searchable = ['factory_no', 'display_no', 'name', 'province', 'city', 'address', 'business_scope', 'legal_rep'];
     // B063：关键词 OR 分支若直接覆盖同名列，会把高级筛选（factory_no/name）挤掉；同名时两者 AND
     const kw = Like(`%${keyword}%`);
-    const where: FindOptionsWhere<Factory> | FindOptionsWhere<Factory>[] = keyword
-      ? searchable.map((f) => ({ ...base, [f]: (base as any)[f] ? And((base as any)[f], kw) : kw }))
-      : base;
+    const alternatives = factory_no ? ['factory_no', 'display_no'].map(key => ({ ...base, [key]: Like(`%${factory_no}%`) })) : [base];
+    const where = keyword ? alternatives.flatMap(filter => searchable.map(f => ({ ...filter, [f]: (filter as any)[f] ? And((filter as any)[f], kw) : kw }))) : factory_no ? alternatives : base;
     const [items, total] = await this.repo.findAndCount({
       where, skip: (page - 1) * size, take: size, order: { id: 'DESC' },
     });
@@ -187,6 +200,7 @@ export class FactoryService {
     if (dto.name && dto.name !== entity.name) await this.assertNameUnique(dto.name, id);
 
     const base = this.mapDto(dto);
+    await this.checkDisplayNumber(base.display_no);
     // 联系人子表随主表整体覆盖保存；提供 contacts 时回填主联系人
     if (dto.contacts !== undefined) this.applyContactBackfill(base, dto.contacts);
 
@@ -199,7 +213,7 @@ export class FactoryService {
         if (contacts.length) await manager.save(FactoryContact, contacts);
       }
       return saved;
-    });
+    }).catch(error => this.aliasConflict(error));
   }
 
   async toggleStatus(id: number): Promise<Factory> {
@@ -248,7 +262,7 @@ export class FactoryService {
   async listForSelect(type?: string) {
     const qb = this.repo
       .createQueryBuilder('f')
-      .select(['f.id', 'f.factory_no', 'f.name', 'f.short_name', 'f.type', 'f.extra_types',
+      .select(['f.id', 'f.factory_no', 'f.display_no', 'f.name', 'f.short_name', 'f.type', 'f.extra_types',
         'f.address', 'f.contact_name', 'f.contact_phone'])
       .where('f.status = 1 AND f.deleted = 0');
     // 工厂双身份：主身份 或 附加身份 命中即返回（设计稿 A4）；支持逗号分隔多类型(如 FABRIC,ACCESSORY)

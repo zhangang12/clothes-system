@@ -4,6 +4,10 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiConsumes } from '@nestjs/swagger';
+import { readInvoiceNumber } from './invoice-ocr';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { MenuGuard, MenuAccess } from '../../common/guards/menu.guard';
+import { UserRole } from '@i9/types';
 import type { Response } from 'express';
 import { FileService } from '../../common/services/file.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -13,6 +17,19 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 @Controller('uploads')
 export class UploadController {
   constructor(private readonly fileService: FileService) {}
+
+  @Post('invoice-image')
+  @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @MenuAccess('reconciliations')
+  @UseInterceptors(FileInterceptor('file'))
+  async invoiceImage(@UploadedFile() file: Express.Multer.File) {
+    const original = this.upload(file, { body: { sensitive: '1' }, query: { sensitive: '1' } });
+    const result = /\.(png|jpe?g|webp)$/i.test(original.relativePath)
+      ? await readInvoiceNumber(file.path)
+      : { candidates: [], message: '此附件可作为原件保存，请按票面填写号码' };
+    return { ...result, url: original.url };
+  }
 
   @Post()
   @UseGuards(JwtAuthGuard)

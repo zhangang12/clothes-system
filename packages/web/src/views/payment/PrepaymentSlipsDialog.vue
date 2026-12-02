@@ -46,10 +46,11 @@
         <el-form-item label="银行回单原件">
           <FileUpload
             v-model="form.slip_url"
+            :key="form.slip_key" drop-zone @busy="uploading=$event"
             sensitive
             accept="image/*,.pdf"
             :limit="1"
-            list-type="text"
+            list-type="picture"
           />
         </el-form-item>
         <div class="amounts">
@@ -64,7 +65,7 @@
           <el-input v-model="form.remark" :maxlength="255" placeholder="说明本笔回单在该申请中的用途" />
         </el-form-item>
         <p>同一回单涉及多笔申请时，各申请的分摊金额由财务另行核对。</p>
-        <el-button type="primary" :loading="saving" @click="save">保存本张明细</el-button>
+        <el-button type="primary" :loading="saving" :disabled="uploading" @click="save">保存本张明细</el-button>
         <el-button :disabled="saving" @click="form = null">取消编辑</el-button>
       </el-form>
       <details v-if="data.history.length">
@@ -113,6 +114,7 @@ const visible = ref(false),
   loading = ref(false),
   saving = ref(false),
   failed = ref(false);
+const uploading = ref(false);
 const target = ref<any>(null),
   form = ref<any>(null);
 const blank = () => ({ items: [] as any[], history: [] as any[], allocated: 0, pending: 0 });
@@ -146,6 +148,7 @@ async function load() {
   }
 }
 function edit(row?: any) {
+  uploading.value=false;
   // Keep the key stable across retries. Another editor of the same receipt must present its current revision.
   const key = data.value.items.some((r) => r.slip_key === 'primary')
     ? 'slip-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12)
@@ -162,7 +165,7 @@ function edit(row?: any) {
 }
 async function save() {
   const f = form.value;
-  if (saving.value || !f) return;
+  if (saving.value || uploading.value || !f) return;
   if (
     !f.slip_url ||
     !(f.receipt_total > 0) ||

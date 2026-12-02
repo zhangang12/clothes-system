@@ -69,7 +69,7 @@ const mockDataSource = {
 };
 
 const admin = { id: 1, role: 'ADMIN' };
-const draftLookup = () => jest.fn((entity: unknown) => Promise.resolve(entity === OrderMain ? { id: 1 } : null));
+const draftLookup = () => jest.fn((entity: unknown) => Promise.resolve(entity === OrderMain ? { id: 1 } : entity === Quotation ? { id: 1, status:'QUOTED' } : null));
 function deletionTx() {
   let current: OrderMain;
   mockOrderRepo.findOneBy.mockImplementationOnce(async (where) => {

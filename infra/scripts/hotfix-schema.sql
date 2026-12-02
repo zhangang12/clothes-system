@@ -171,6 +171,7 @@ UPDATE contract_material cm
    SET cm.order_material_id = om.om_id
  WHERE cm.order_material_id IS NULL;
 
+SET @i9_new_display_no = NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='factory' AND column_name='display_no');
 -- ▼▼ AUTO-GENERATED COLUMN SYNC(gen-column-sync.py 生成,勿手改)▼▼
 -- 目的:任意历史版本存量库 → HEAD 结构。①缺整表补表 ②缺列按 HEAD 定义补列 ③缺索引补索引(均幂等)。
 -- 注意:NOT NULL 无默认列由 MySQL DDL 隐式默认值填充存量行(数值0/字符串空),优于缺列 500。
@@ -225,6 +226,7 @@ CREATE TABLE IF NOT EXISTS `supplier_account` (
 CREATE TABLE IF NOT EXISTS `factory` (
   `id`             BIGINT        NOT NULL AUTO_INCREMENT,
   `factory_no`     VARCHAR(20)   NOT NULL COMMENT '厂商编号 S001（自动生成/大写/唯一）',
+  `display_no`     VARCHAR(20) DEFAULT NULL COMMENT '业务显示编号',
   `type`           ENUM('FABRIC','ACCESSORY','OUTSOURCE','FORWARDER','TESTING','EXPORT','OTHER') NOT NULL DEFAULT 'FABRIC' COMMENT '工厂主身份',
   `extra_types`    VARCHAR(100)   DEFAULT NULL COMMENT '附加身份(逗号分隔,工厂双身份)',
   `seal_url`        VARCHAR(500)  DEFAULT NULL COMMENT '供应商电子章图片(盖章后PDF落款贴章,A3)',
@@ -264,6 +266,7 @@ CREATE TABLE IF NOT EXISTS `factory` (
   `deleted`        TINYINT       NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_factory_no` (`factory_no`),
+  UNIQUE KEY `uk_factory_display_no` (`display_no`),
   KEY `idx_type` (`type`),
   KEY `idx_status` (`status`,`deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工厂/厂商主档';
@@ -495,6 +498,14 @@ CREATE TABLE IF NOT EXISTS `sample_version` (
   KEY `idx_sample_version` (`sample_id`,`version`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='样衣变更记录';
 
+CREATE TABLE IF NOT EXISTS `quote_user_hidden` (
+  `quote_id` BIGINT NOT NULL,
+  `company_id` BIGINT NOT NULL,
+  `user_id` BIGINT NOT NULL,
+  PRIMARY KEY (`quote_id`,`company_id`,`user_id`),
+  KEY `idx_quote_hidden_user` (`company_id`,`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人报价收起记录';
+
 CREATE TABLE IF NOT EXISTS `quotation` (
   `id`               BIGINT         NOT NULL AUTO_INCREMENT,
   `quote_no`         VARCHAR(20)    NOT NULL COMMENT 'Q-YYYYMMDD-001',
@@ -523,7 +534,7 @@ CREATE TABLE IF NOT EXISTS `quotation` (
   `rmb_total`        DECIMAL(16,2)  DEFAULT NULL COMMENT '报价人民币价格(含利润率)',
   `usd_total`        DECIMAL(16,2)  DEFAULT NULL COMMENT '报价美元价格',
   `total_remark`     TEXT           DEFAULT NULL COMMENT '备注说明',
-  `status`           ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED') NOT NULL DEFAULT 'DRAFT',
+  `status`           ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED','VOID') NOT NULL DEFAULT 'DRAFT',
   `approval_status`  ENUM('NONE','PENDING','APPROVED') NOT NULL DEFAULT 'NONE' COMMENT '金额阈值审批',
   `approved_by`      BIGINT       DEFAULT NULL,
   `approved_at`      DATETIME     DEFAULT NULL,
@@ -827,6 +838,7 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `invoice_amount`   DECIMAL(15,4)  DEFAULT NULL COMMENT '发票金额',
   `invoice_diff`     DECIMAL(15,4)  DEFAULT NULL COMMENT '发票与对账差额',
   `invoice_url`      VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径',
+  `invoice_date`     DATE           DEFAULT NULL COMMENT '原件所列开票日期',
   `invoice_group`    VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)',
   `has_invoice`      TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票',
   `status`           ENUM('DRAFT','PENDING','REVIEWED','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT' COMMENT 'PENDING=待业务复核 REVIEWED=待主管审批(#178 两级)',
@@ -875,6 +887,8 @@ CREATE TABLE IF NOT EXISTS `reconciliation_expense_item` (
   `id`           BIGINT        NOT NULL AUTO_INCREMENT,
   `reconcile_id` BIGINT        NOT NULL,
   `expense_name` VARCHAR(200)  NOT NULL COMMENT '费用项目/事由',
+  `qty` DECIMAL(15,4) DEFAULT NULL COMMENT '原始费用凭据数量',
+  `unit_price` DECIMAL(15,4) DEFAULT NULL COMMENT '原始费用凭据单价',
   `amount`       DECIMAL(15,4) NOT NULL,
   `style_no`     VARCHAR(60)   DEFAULT NULL COMMENT '相关款号(可空)',
   `attach_url`   VARCHAR(500)  DEFAULT NULL COMMENT '附件(收据/无票说明)',
@@ -1046,6 +1060,8 @@ CREATE TABLE IF NOT EXISTS `settlement` (
   `currency`             VARCHAR(5)     NOT NULL DEFAULT 'CNY',
   `exchange_rate`        DECIMAL(10,4)  DEFAULT NULL COMMENT '结算汇率',
   `status`               ENUM('DRAFT','CONFIRMED') NOT NULL DEFAULT 'DRAFT',
+  `material_estimates`   JSON DEFAULT NULL COMMENT '按订单用料保存的财务预计金额和依据',
+  `material_snapshot`    JSON DEFAULT NULL COMMENT '确认结算时的逐项成本试算快照',
   `goods_amount_tax`     DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '总货款(含税)',
   `goods_amount_extax`   DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '总货款(不含税)=含税÷1.13(无票行按含税全额)',
   `cost_per_unit_tax`    DECIMAL(15,4)  DEFAULT NULL COMMENT '成本单价(含税)=总货款含税÷出货件数',
@@ -1346,6 +1362,8 @@ CALL _i9_sync_col('supplier_account','updated_at',"DATETIME","DATETIME     NOT N
 -- factory
 CALL _i9_add_col('factory','factory_no',"VARCHAR(20)   NOT NULL COMMENT '厂商编号 S001（自动生成/大写/唯一）'");
 CALL _i9_sync_col('factory','factory_no',"VARCHAR(20)","VARCHAR(20)   NOT NULL COMMENT '厂商编号 S001（自动生成/大写/唯一）'");
+CALL _i9_add_col('factory','display_no',"VARCHAR(20) DEFAULT NULL COMMENT '业务显示编号'");
+CALL _i9_sync_col('factory','display_no',"VARCHAR(20)","VARCHAR(20) DEFAULT NULL COMMENT '业务显示编号'");
 CALL _i9_add_col('factory','type',"ENUM('FABRIC','ACCESSORY','OUTSOURCE','FORWARDER','TESTING','EXPORT','OTHER') NOT NULL DEFAULT 'FABRIC' COMMENT '工厂主身份'");
 CALL _i9_sync_col('factory','type',"ENUM('FABRIC','ACCESSORY','OUTSOURCE','FORWARDER','TESTING','EXPORT','OTHER')","ENUM('FABRIC','ACCESSORY','OUTSOURCE','FORWARDER','TESTING','EXPORT','OTHER') NOT NULL DEFAULT 'FABRIC' COMMENT '工厂主身份'");
 CALL _i9_add_col('factory','extra_types',"VARCHAR(100)   DEFAULT NULL COMMENT '附加身份(逗号分隔,工厂双身份)'");
@@ -1759,6 +1777,14 @@ CALL _i9_sync_col('sample_version','attachments',"JSON","JSON         DEFAULT NU
 CALL _i9_add_col('sample_version','created_at',"DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_sync_col('sample_version','created_at',"DATETIME","DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP");
 
+-- quote_user_hidden
+CALL _i9_add_col('quote_user_hidden','quote_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('quote_user_hidden','quote_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('quote_user_hidden','company_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('quote_user_hidden','company_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('quote_user_hidden','user_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('quote_user_hidden','user_id',"BIGINT","BIGINT NOT NULL");
+
 -- quotation
 CALL _i9_add_col('quotation','quote_no',"VARCHAR(20)    NOT NULL COMMENT 'Q-YYYYMMDD-001'");
 CALL _i9_sync_col('quotation','quote_no',"VARCHAR(20)","VARCHAR(20)    NOT NULL COMMENT 'Q-YYYYMMDD-001'");
@@ -1812,8 +1838,8 @@ CALL _i9_add_col('quotation','usd_total',"DECIMAL(16,2)  DEFAULT NULL COMMENT '�
 CALL _i9_sync_col('quotation','usd_total',"DECIMAL(16,2)","DECIMAL(16,2)  DEFAULT NULL COMMENT '报价美元价格'");
 CALL _i9_add_col('quotation','total_remark',"TEXT           DEFAULT NULL COMMENT '备注说明'");
 CALL _i9_sync_col('quotation','total_remark',"TEXT","TEXT           DEFAULT NULL COMMENT '备注说明'");
-CALL _i9_add_col('quotation','status',"ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED') NOT NULL DEFAULT 'DRAFT'");
-CALL _i9_sync_col('quotation','status',"ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED')","ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_add_col('quotation','status',"ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED','VOID') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_sync_col('quotation','status',"ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED','VOID')","ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED','VOID') NOT NULL DEFAULT 'DRAFT'");
 CALL _i9_add_col('quotation','approval_status',"ENUM('NONE','PENDING','APPROVED') NOT NULL DEFAULT 'NONE' COMMENT '金额阈值审批'");
 CALL _i9_sync_col('quotation','approval_status',"ENUM('NONE','PENDING','APPROVED')","ENUM('NONE','PENDING','APPROVED') NOT NULL DEFAULT 'NONE' COMMENT '金额阈值审批'");
 CALL _i9_add_col('quotation','approved_by',"BIGINT       DEFAULT NULL");
@@ -2274,6 +2300,8 @@ CALL _i9_add_col('reconciliation','invoice_diff',"DECIMAL(15,4)  DEFAULT NULL CO
 CALL _i9_sync_col('reconciliation','invoice_diff',"DECIMAL(15,4)","DECIMAL(15,4)  DEFAULT NULL COMMENT '发票与对账差额'");
 CALL _i9_add_col('reconciliation','invoice_url',"VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径'");
 CALL _i9_sync_col('reconciliation','invoice_url',"VARCHAR(500)","VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径'");
+CALL _i9_add_col('reconciliation','invoice_date',"DATE           DEFAULT NULL COMMENT '原件所列开票日期'");
+CALL _i9_sync_col('reconciliation','invoice_date',"DATE","DATE           DEFAULT NULL COMMENT '原件所列开票日期'");
 CALL _i9_add_col('reconciliation','invoice_group',"VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)'");
 CALL _i9_sync_col('reconciliation','invoice_group',"VARCHAR(30)","VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)'");
 CALL _i9_add_col('reconciliation','has_invoice',"TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票'");
@@ -2330,6 +2358,10 @@ CALL _i9_add_col('reconciliation_expense_item','reconcile_id',"BIGINT        NOT
 CALL _i9_sync_col('reconciliation_expense_item','reconcile_id',"BIGINT","BIGINT        NOT NULL");
 CALL _i9_add_col('reconciliation_expense_item','expense_name',"VARCHAR(200)  NOT NULL COMMENT '费用项目/事由'");
 CALL _i9_sync_col('reconciliation_expense_item','expense_name',"VARCHAR(200)","VARCHAR(200)  NOT NULL COMMENT '费用项目/事由'");
+CALL _i9_add_col('reconciliation_expense_item','qty',"DECIMAL(15,4) DEFAULT NULL COMMENT '原始费用凭据数量'");
+CALL _i9_sync_col('reconciliation_expense_item','qty',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL COMMENT '原始费用凭据数量'");
+CALL _i9_add_col('reconciliation_expense_item','unit_price',"DECIMAL(15,4) DEFAULT NULL COMMENT '原始费用凭据单价'");
+CALL _i9_sync_col('reconciliation_expense_item','unit_price',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL COMMENT '原始费用凭据单价'");
 CALL _i9_add_col('reconciliation_expense_item','amount',"DECIMAL(15,4) NOT NULL");
 CALL _i9_sync_col('reconciliation_expense_item','amount',"DECIMAL(15,4)","DECIMAL(15,4) NOT NULL");
 CALL _i9_add_col('reconciliation_expense_item','style_no',"VARCHAR(60)   DEFAULT NULL COMMENT '相关款号(可空)'");
@@ -2574,6 +2606,10 @@ CALL _i9_add_col('settlement','exchange_rate',"DECIMAL(10,4)  DEFAULT NULL COMME
 CALL _i9_sync_col('settlement','exchange_rate',"DECIMAL(10,4)","DECIMAL(10,4)  DEFAULT NULL COMMENT '结算汇率'");
 CALL _i9_add_col('settlement','status',"ENUM('DRAFT','CONFIRMED') NOT NULL DEFAULT 'DRAFT'");
 CALL _i9_sync_col('settlement','status',"ENUM('DRAFT','CONFIRMED')","ENUM('DRAFT','CONFIRMED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_add_col('settlement','material_estimates',"JSON DEFAULT NULL COMMENT '按订单用料保存的财务预计金额和依据'");
+CALL _i9_sync_col('settlement','material_estimates',"JSON","JSON DEFAULT NULL COMMENT '按订单用料保存的财务预计金额和依据'");
+CALL _i9_add_col('settlement','material_snapshot',"JSON DEFAULT NULL COMMENT '确认结算时的逐项成本试算快照'");
+CALL _i9_sync_col('settlement','material_snapshot',"JSON","JSON DEFAULT NULL COMMENT '确认结算时的逐项成本试算快照'");
 CALL _i9_add_col('settlement','goods_amount_tax',"DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '总货款(含税)'");
 CALL _i9_sync_col('settlement','goods_amount_tax',"DECIMAL(15,4)","DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '总货款(含税)'");
 CALL _i9_add_col('settlement','goods_amount_extax',"DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '总货款(不含税)=含税÷1.13(无票行按含税全额)'");
@@ -2920,6 +2956,7 @@ CALL _i9_add_unique('supplier_account','uk_account','`account`');
 
 -- factory
 CALL _i9_add_unique('factory','uk_factory_no','`factory_no`');
+CALL _i9_add_unique('factory','uk_factory_display_no','`display_no`');
 CALL _i9_add_index('factory','idx_type','`type`');
 CALL _i9_add_index('factory','idx_status','`status`,`deleted`');
 
@@ -2960,6 +2997,9 @@ CALL _i9_add_index('sample_ship_round','idx_sample','`sample_id`');
 
 -- sample_version
 CALL _i9_add_index('sample_version','idx_sample_version','`sample_id`,`version`');
+
+-- quote_user_hidden
+CALL _i9_add_index('quote_user_hidden','idx_quote_hidden_user','`company_id`,`user_id`');
 
 -- quotation
 CALL _i9_add_index('quotation','idx_company_id','`company_id`');
@@ -3791,6 +3831,7 @@ COMMIT;
 DROP TEMPORARY TABLE IF EXISTS _i9_quote_contract_owner;
 DROP TEMPORARY TABLE IF EXISTS _i9_order_contract_owner;
 
+UPDATE factory SET display_no='TCJHPG' WHERE @i9_new_display_no AND factory_no='S167' AND name='太仓锦鸿皮革有限公司' AND display_no IS NULL AND deleted=0;
 -- ── 清理助手 ─────────────────────────────────────────────────────
 DROP PROCEDURE IF EXISTS _i9_add_col;
 DROP PROCEDURE IF EXISTS _i9_modify_col;

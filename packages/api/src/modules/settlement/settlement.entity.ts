@@ -4,6 +4,12 @@ import { SettlementStatus } from '@i9/types';
 @Entity('settlement')
 @Index('idx_company_id', ['company_id'])
 export class Settlement {
+  @Column({ type: 'json', nullable: true, select: false, insert: false, update: false })
+  material_estimates: Record<string, unknown>;
+
+  @Column({ type: 'json', nullable: true, select: false, insert: false, update: false })
+  material_snapshot: Record<string, unknown>;
+
   @PrimaryGeneratedColumn()
   id: number;
 

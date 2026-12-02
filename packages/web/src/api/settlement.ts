@@ -28,6 +28,10 @@ export const settlementApi = {
   // 建单前预览自动聚合的成本行（#91）
   costPreview: (orderId: number) =>
     http.get<unknown, any>('/settlements/cost-preview', { params: { order_id: orderId } }),
+  orderCosts: (order: number, settlement?: number) => settlement
+    ? http.get<unknown, any>(`/settlements/${settlement}/order-costs`)
+    : http.get<unknown, any>('/settlements/order-costs', {params:{order_id:order}}),
+  saveEstimate: (settlement: number, dto: Record<string,unknown>) => http.patch<unknown,any>(`/settlements/${settlement}/material-estimate`, dto),
   aggregate: (params: { style_no?: string; order_id?: number }) =>
     http.get<unknown, any>('/settlements/aggregate', { params }),
   refundReceived: (id: number, amount?: number) =>

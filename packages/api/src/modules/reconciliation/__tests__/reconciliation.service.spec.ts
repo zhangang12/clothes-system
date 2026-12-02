@@ -97,7 +97,13 @@ describe('ReconciliationService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    mockDataSource.transaction.mockImplementation((cb) => cb(makeManager()));
+    mockDataSource.transaction.mockImplementation((cb) => {
+      const manager = makeManager();
+      manager.findOne.mockImplementation((entity, ...args) => entity === Reconciliation ? mockReconciliationRepo.findOne(...args) : Promise.resolve(null));
+      manager.query.mockImplementation(async (sql,...args) => sql.startsWith('SELECT id,reconcile_no,company_id') ? [await mockReconciliationRepo.findOne(...args)].filter(Boolean) : []);
+      manager.save.mockImplementation((entity,row) => entity === Reconciliation ? mockReconciliationRepo.save(row) : Promise.resolve(row));
+      return cb(manager);
+    });
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ReconciliationService,

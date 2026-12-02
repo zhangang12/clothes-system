@@ -63,7 +63,8 @@
       <el-table :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass"
         @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit" @row-click="onRowClick" ref="tableRef">
         <el-table-column type="selection" width="42" />
-        <el-table-column prop="factory_no" label="编号" width="100" sortable />
+        <el-table-column prop="display_no" label="业务编号" width="104"><template #default="{ row }">{{ row.display_no || row.factory_no }}</template></el-table-column>
+        <el-table-column prop="factory_no" label="系统编号" width="100" sortable />
         <el-table-column prop="name" label="厂商名称" min-width="180" show-overflow-tooltip />
         <el-table-column label="工厂类型" width="120">
           <template #default="{ row }">

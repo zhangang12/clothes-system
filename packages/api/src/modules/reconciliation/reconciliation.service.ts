@@ -49,7 +49,16 @@ export class ReconciliationService {
     });
   }
 
+  private async checkInvoiceLock(manager: EntityManager, number: string, ignoreId?: number) {
+    const records = await manager.query('SELECT id,reconcile_no,company_id FROM reconciliation WHERE invoice_no=? AND deleted=0 FOR UPDATE',[number]);
+    const dup = records.find((row:any)=>Number(row.id)!==Number(ignoreId));
+    if (!dup) return;
+    if (currentCompanyId() && Number(dup.company_id)!==currentCompanyId()) throw new BadRequestException('该发票号已登记，请核对发票');
+    throw new BadRequestException(`发票号 ${number} 已被对账单 ${dup.reconcile_no} 使用（防重复付）`);
+  }
+
   async create(dto: CreateReconciliationDto, createdBy: number): Promise<Reconciliation> {
+    if (dto.invoice_no) dto.invoice_no = dto.invoice_no.trim();
     // 发票号全局查重，防止同一发票重复对账/重复付款（设计稿 G3）
     if (dto.invoice_no) {
       const dup = await this.repo.findOne({ where: { invoice_no: dto.invoice_no, deleted: 0 } });
@@ -72,6 +81,7 @@ export class ReconciliationService {
     }
 
     return this.dataSource.transaction(async (manager) => {
+      if (dto.invoice_no) await this.checkInvoiceLock(manager,dto.invoice_no);
       const shipmentLines = dto.shipments ?? [];
       const expenseLines = dto.expenses ?? [];
       // 无合同空白对账单以费用明细求和；合同对账以出货批次求和（补充确认v1.1）
@@ -213,6 +223,7 @@ export class ReconciliationService {
             invoice_amount: dto.invoice_amount ?? null,
             invoice_diff: invoiceDiff,
             invoice_url: dto.invoice_url ?? null,
+            invoice_date: dto.invoice_date || null,
             has_invoice: hasInvoice,
             description: dto.description ?? null,
             status: ReconciliationStatus.DRAFT,
@@ -266,7 +277,7 @@ export class ReconciliationService {
         const items = expenseLines.map((e) =>
           manager.create(ReconciliationExpenseItem, {
             reconcile_id: reconciliation.id,
-            expense_name: e.expense_name,
+            expense_name: e.expense_name, qty: e.qty ?? null, unit_price: e.unit_price ?? null,
             amount: +(+e.amount).toFixed(4),
             style_no: e.style_no ?? null,
             attach_url: e.attach_url ?? null,
@@ -276,6 +287,9 @@ export class ReconciliationService {
       }
 
       return reconciliation;
+    }).catch(error => {
+      if (dto.invoice_no && error?.code === 'ER_LOCK_DEADLOCK') throw new BadRequestException('发票号码正在被其他单据登记，请刷新后核对');
+      throw error;
     });
   }
 
@@ -732,7 +746,8 @@ export class ReconciliationService {
     dto: UpdateReconciliationDraftDto,
     user: { id: number; role?: string },
   ): Promise<Reconciliation> {
-    const rec = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
+    return this.dataSource.transaction(async manager => {
+    const rec = await manager.findOne(Reconciliation,{ where: { ...companyWhere(), id, deleted: 0 }, lock:{mode:'pessimistic_write'} });
     if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
     if (rec.status !== ReconciliationStatus.DRAFT) {
       throw new BadRequestException(
@@ -744,14 +759,9 @@ export class ReconciliationService {
       throw new ForbiddenException('只能修改自己创建的对账单草稿');
     }
     if (dto.invoice_no !== undefined) {
-      // B072：草稿改发票号也要全局查重（与 create 同口径），此前直接撞唯一索引 500
-      if (dto.invoice_no) {
-        const dup = await this.repo.findOne({ where: { invoice_no: dto.invoice_no, deleted: 0 } });
-        if (dup && +dup.id !== +id) {
-          if (currentCompanyId() && Number(dup.company_id) !== currentCompanyId()) throw new BadRequestException('该发票号已登记，请核对发票');
-          throw new BadRequestException(`发票号 ${dto.invoice_no} 已被对账单 ${dup.reconcile_no} 使用（防重复付）`);
-        }
-      }
+      dto.invoice_no = dto.invoice_no?.trim() || '';
+      if (rec.invoice_group && dto.invoice_no !== (rec.invoice_no || '')) throw new BadRequestException('请在合并开票单据中统一更正票号');
+      if (dto.invoice_no && !rec.invoice_group) await this.checkInvoiceLock(manager,dto.invoice_no,id);
       rec.invoice_no = dto.invoice_no || null as any;   // 空串归一为 NULL：唯一索引允许多张「无发票」并存
       rec.has_invoice = dto.invoice_no ? 1 : 0;
     }
@@ -766,13 +776,19 @@ export class ReconciliationService {
       rec.invoice_diff = (dto.invoice_amount != null
         ? +(dto.invoice_amount - +rec.total_amount).toFixed(4) : null) as any;
     }
+    if (dto.invoice_date !== undefined) rec.invoice_date = dto.invoice_date || null;
+    if (dto.invoice_url !== undefined) rec.invoice_url = dto.invoice_url || null;
     if (dto.description !== undefined) rec.description = dto.description || null as any;
     try {
-      return await this.repo.save(rec);
+      return await manager.save(Reconciliation,rec);
     } catch (e) {
       if (isDupInvoiceNoError(e)) throw new BadRequestException(`发票号 ${rec.invoice_no} 已被其他对账单使用（防重复付）`);
       throw e;
     }
+    }).catch(error => {
+      if (dto.invoice_no && error?.code==='ER_LOCK_DEADLOCK') throw new BadRequestException('发票号码正在被其他单据登记，请刷新后核对');
+      throw error;
+    });
   }
 
   async remove(id: number): Promise<void> {

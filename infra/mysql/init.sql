@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS `supplier_account` (
 CREATE TABLE IF NOT EXISTS `factory` (
   `id`             BIGINT        NOT NULL AUTO_INCREMENT,
   `factory_no`     VARCHAR(20)   NOT NULL COMMENT '厂商编号 S001（自动生成/大写/唯一）',
+  `display_no`     VARCHAR(20) DEFAULT NULL COMMENT '业务显示编号',
   `type`           ENUM('FABRIC','ACCESSORY','OUTSOURCE','FORWARDER','TESTING','EXPORT','OTHER') NOT NULL DEFAULT 'FABRIC' COMMENT '工厂主身份',
   `extra_types`    VARCHAR(100)   DEFAULT NULL COMMENT '附加身份(逗号分隔,工厂双身份)',
   `seal_url`        VARCHAR(500)  DEFAULT NULL COMMENT '供应商电子章图片(盖章后PDF落款贴章,A3)',
@@ -123,6 +124,7 @@ CREATE TABLE IF NOT EXISTS `factory` (
   `deleted`        TINYINT       NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_factory_no` (`factory_no`),
+  UNIQUE KEY `uk_factory_display_no` (`display_no`),
   KEY `idx_type` (`type`),
   KEY `idx_status` (`status`,`deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工厂/厂商主档';
@@ -377,6 +379,14 @@ CREATE TABLE IF NOT EXISTS `sample_version` (
 -- ============================================================
 -- 客户报价
 -- ============================================================
+CREATE TABLE IF NOT EXISTS `quote_user_hidden` (
+  `quote_id` BIGINT NOT NULL,
+  `company_id` BIGINT NOT NULL,
+  `user_id` BIGINT NOT NULL,
+  PRIMARY KEY (`quote_id`,`company_id`,`user_id`),
+  KEY `idx_quote_hidden_user` (`company_id`,`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人报价收起记录';
+
 CREATE TABLE IF NOT EXISTS `quotation` (
   `id`               BIGINT         NOT NULL AUTO_INCREMENT,
   `quote_no`         VARCHAR(20)    NOT NULL COMMENT 'Q-YYYYMMDD-001',
@@ -405,7 +415,7 @@ CREATE TABLE IF NOT EXISTS `quotation` (
   `rmb_total`        DECIMAL(16,2)  DEFAULT NULL COMMENT '报价人民币价格(含利润率)',
   `usd_total`        DECIMAL(16,2)  DEFAULT NULL COMMENT '报价美元价格',
   `total_remark`     TEXT           DEFAULT NULL COMMENT '备注说明',
-  `status`           ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED') NOT NULL DEFAULT 'DRAFT',
+  `status`           ENUM('DRAFT','QUOTED','ADJUSTING','ORDERED','VOID') NOT NULL DEFAULT 'DRAFT',
   `approval_status`  ENUM('NONE','PENDING','APPROVED') NOT NULL DEFAULT 'NONE' COMMENT '金额阈值审批',
   `approved_by`      BIGINT       DEFAULT NULL,
   `approved_at`      DATETIME     DEFAULT NULL,
@@ -720,6 +730,7 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `invoice_amount`   DECIMAL(15,4)  DEFAULT NULL COMMENT '发票金额',
   `invoice_diff`     DECIMAL(15,4)  DEFAULT NULL COMMENT '发票与对账差额',
   `invoice_url`      VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径',
+  `invoice_date`     DATE           DEFAULT NULL COMMENT '原件所列开票日期',
   `invoice_group`    VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)',
   `has_invoice`      TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票',
   `status`           ENUM('DRAFT','PENDING','REVIEWED','CONFIRMED','PAID') NOT NULL DEFAULT 'DRAFT' COMMENT 'PENDING=待业务复核 REVIEWED=待主管审批(#178 两级)',
@@ -768,6 +779,8 @@ CREATE TABLE IF NOT EXISTS `reconciliation_expense_item` (
   `id`           BIGINT        NOT NULL AUTO_INCREMENT,
   `reconcile_id` BIGINT        NOT NULL,
   `expense_name` VARCHAR(200)  NOT NULL COMMENT '费用项目/事由',
+  `qty` DECIMAL(15,4) DEFAULT NULL COMMENT '原始费用凭据数量',
+  `unit_price` DECIMAL(15,4) DEFAULT NULL COMMENT '原始费用凭据单价',
   `amount`       DECIMAL(15,4) NOT NULL,
   `style_no`     VARCHAR(60)   DEFAULT NULL COMMENT '相关款号(可空)',
   `attach_url`   VARCHAR(500)  DEFAULT NULL COMMENT '附件(收据/无票说明)',
@@ -955,6 +968,8 @@ CREATE TABLE IF NOT EXISTS `settlement` (
   `currency`             VARCHAR(5)     NOT NULL DEFAULT 'CNY',
   `exchange_rate`        DECIMAL(10,4)  DEFAULT NULL COMMENT '结算汇率',
   `status`               ENUM('DRAFT','CONFIRMED') NOT NULL DEFAULT 'DRAFT',
+  `material_estimates`   JSON DEFAULT NULL COMMENT '按订单用料保存的财务预计金额和依据',
+  `material_snapshot`    JSON DEFAULT NULL COMMENT '确认结算时的逐项成本试算快照',
   `goods_amount_tax`     DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '总货款(含税)',
   `goods_amount_extax`   DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '总货款(不含税)=含税÷1.13(无票行按含税全额)',
   `cost_per_unit_tax`    DECIMAL(15,4)  DEFAULT NULL COMMENT '成本单价(含税)=总货款含税÷出货件数',

@@ -1,6 +1,6 @@
 import {
   Controller, Get, Post, Put, Delete, Patch, Body, Param, Query,
-  ParseIntPipe, UseGuards, Request,
+  ParseIntPipe, UseGuards, Request, BadRequestException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -46,6 +46,24 @@ export class QuoteController {
   @ApiOperation({ summary: '报价单详情（含明细；版师/打样不可见——F1）' })
   async findOne(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
     return maskQuote(await this.service.findOne(id, req.user), req.user.role);
+  }
+
+  @Patch(':id/copy-status/:action')
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR)
+  voidCopy(@Param('id',ParseIntPipe) id:number,@Param('action') action:string,@Body('reason') reason:string,@Request() req:any) {
+    if(!['void','restore'].includes(action)) throw new BadRequestException('操作无效');
+    return this.service.voidCopy(id,action==='restore',reason,req.user);
+  }
+
+  @Get(':id/source-orders')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE, UserRole.SUPERVISOR)
+  sourceOrders(@Param('id',ParseIntPipe) id:number,@Request() req:any){return this.service.quoteLinks(id,req.user)}
+
+  @Patch(':id/personal-list/:action')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE, UserRole.SUPERVISOR)
+  personalList(@Param('id',ParseIntPipe) id:number,@Param('action') action:string,@Request() req:any){
+    if(!['hide','show'].includes(action)) throw new BadRequestException('操作无效');
+    return this.service.personalList(id,action==='hide',req.user);
   }
 
   @Put(':id')

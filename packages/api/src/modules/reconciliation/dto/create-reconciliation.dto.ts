@@ -1,4 +1,4 @@
-import { IsEnum, IsNumber, IsOptional, IsString, IsArray, ValidateNested, Min, Max, IsBoolean, MaxLength, IsIn } from 'class-validator';
+import { IsDateString, IsEnum, IsNumber, IsOptional, IsString, IsArray, ValidateNested, Min, Max, IsBoolean, MaxLength, IsIn } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ReconcileType, ReconcileSubType, RECONCILE_SUBTYPE_OPTIONS } from '@i9/types';
 
@@ -9,6 +9,9 @@ export class CreateExpenseLineDto {
   @IsString()
   @MaxLength(200) // 对齐列宽：此前无限制，超长直接 500（举一反三 A2）
   expense_name: string; // 费用项目/事由
+
+  @IsOptional() @IsNumber() @Min(0) qty?: number;
+  @IsOptional() @IsNumber() @Min(0) unit_price?: number;
 
   @Type(() => Number) @IsNumber() @Min(0)
   amount: number;
@@ -106,7 +109,10 @@ export class CreateReconciliationDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   invoice_no?: string;
+
+  @IsOptional() @IsDateString() invoice_date?: string;
 
   @IsOptional()
   @Type(() => Number) @IsNumber()
@@ -114,6 +120,7 @@ export class CreateReconciliationDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   invoice_url?: string;
 
   @IsOptional()

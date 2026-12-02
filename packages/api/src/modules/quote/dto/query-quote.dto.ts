@@ -4,6 +4,9 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { QuoteStatus } from '@i9/types';
 
 export class QueryQuoteDto {
+  @IsOptional() @IsIn(['daily','hidden'])
+  list_view?: 'daily' | 'hidden';
+
   @IsOptional()
   @IsIn(['owned', 'shared'])
   scope?: 'owned' | 'shared';

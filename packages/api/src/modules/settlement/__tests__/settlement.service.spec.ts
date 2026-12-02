@@ -83,7 +83,11 @@ const makeManager = (findOneResult?: any, data: ManagerData = {}) => ({
     if (entity === ChangeLog) return Promise.resolve(data.changeLogs ?? []);
     return Promise.resolve([]);
   }),
-  query: jest.fn().mockResolvedValue(data.qtyRows ?? []),
+  query: jest.fn().mockImplementation(async (sql: string) => {
+    if (sql.startsWith('SELECT material_estimates')) return [{material_estimates:null}];
+    if (sql.includes('FROM order_main base')) return [{id:10,order_no:'O-10',style_no:'',shipped:0}];
+    return data.qtyRows ?? [];
+  }),
   delete: jest.fn().mockResolvedValue({}),
 });
 

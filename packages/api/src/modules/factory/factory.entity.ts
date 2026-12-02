@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import { Index, Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 import { FactoryType } from '@i9/types';
 
 @Entity('factory')
@@ -8,6 +8,10 @@ export class Factory {
 
   @Column({ length: 20, unique: true })
   factory_no: string;
+
+  @Index('uk_factory_display_no', {unique:true})
+  @Column({ length: 20, nullable: true })
+  display_no: string;
 
   @Column({ type: 'enum', enum: FactoryType, default: FactoryType.FABRIC })
   type: FactoryType; // 主身份

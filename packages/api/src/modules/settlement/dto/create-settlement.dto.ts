@@ -26,7 +26,17 @@ export class CreateCostLineDto {
   tax_rate?: number;
 }
 
+export class MaterialEstimateDto {
+  @Type(() => Number) @IsInt() @IsPositive() material_id: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(99999999999) amount?: number;
+  @IsOptional() @IsString() @MaxLength(200) basis?: string;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) tax_rate?: number;
+}
+
 export class CreateSettlementDto {
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => MaterialEstimateDto)
+  material_estimates?: MaterialEstimateDto[];
+
   // 币种（#90 King：「结算里面的货币符号能选一下吗」）。不传时沿用订单币种，与既有行为一致。
   // 注：invoice_amount_usd / receipt_usd 这两个列名带 usd 是历史命名，存的是**本单币种**的金额，
   // 界面按 currency 显示对应符号；改列名要动表结构，收益不抵风险，故只改显示。

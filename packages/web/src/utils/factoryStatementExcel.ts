@@ -38,7 +38,7 @@ function rangeText(range: { start_date?: string | null; end_date?: string | null
 
 export interface FactoryStatement {
   company_name?: string;
-  factory: { id: number; name: string; short_name?: string | null };
+  factory: { id: number; name: string; short_name?: string | null; factory_no?: string; display_no?: string };
   range: { start_date: string | null; end_date: string | null };
   summary: Record<string, number>;
   requests: any[];
@@ -58,6 +58,7 @@ export async function exportFactoryStatementExcel(st: FactoryStatement, exported
         ['我方主体', st.company_name],
         ['工厂全称', st.factory.name],
         ['工厂简称', st.factory.short_name || ''],
+        ['厂商编号', st.factory.display_no ? `${st.factory.display_no}（原 ${st.factory.factory_no}）` : st.factory.factory_no || ''],
         ['账单区间', rangeText(st.range)],
         ['区间口径', '付款申请按申请日期 / 预付款按付款日期 / 对账单按创建日期'],
         ['导出时间', exportedAt],

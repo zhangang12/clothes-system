@@ -144,8 +144,8 @@ describe('FactoryService', () => {
       expect(Array.isArray(where)).toBe(true);
       let andHits = 0;
       for (const w of where) {
-        for (const [col, filt] of [['name', '%福利%'], ['factory_no', '%S00%']] as const) {
-          const op = w[col] as any;
+        const aliasFilter = [w.factory_no,w.display_no].find(op => op?._value==='%S00%' || (op?._type==='and' && op._value.some((v:any)=>v._value==='%S00%')));
+        for (const [op, filt] of [[w.name, '%福利%'], [aliasFilter, '%S00%']] as const) {
           expect(op).toBeDefined();
           if (op._type === 'and') {
             andHits++;
@@ -156,7 +156,7 @@ describe('FactoryService', () => {
           }
         }
       }
-      expect(andHits).toBe(2); // name 分支、factory_no 分支各一次 AND
+      expect(andHits).toBe(4); // 两种编号各保留名称及编号的交集
     });
 
     it('UT-FAC-17: keyword 与 contact 同用时为 AND 关系(L8:contact 过滤不丢失)', async () => {

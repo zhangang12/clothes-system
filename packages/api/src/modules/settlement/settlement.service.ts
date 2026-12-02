@@ -18,7 +18,8 @@ import { SysConfigService } from '../../common/config/sys-config.service';
 import { ChangeLogService } from '../../common/changelog/change-log.service';
 import { ChangeLog } from '../../common/changelog/change-log.entity';
 import { ExportInvoiceService } from '../invoice/export-invoice.service';
-import { CreateSettlementDto } from './dto/create-settlement.dto';
+import { loadOrderCosts, parseJson, Estimates, mergeEstimate, publicOrderCosts } from './order-costs';
+import { CreateSettlementDto, MaterialEstimateDto } from './dto/create-settlement.dto';
 import { AddCostDto } from './dto/add-cost.dto';
 import { AddReceiptDto } from './dto/add-receipt.dto';
 import { UpdateSettlementDto } from './dto/update-settlement.dto';
@@ -337,6 +338,50 @@ export class SettlementService {
     settlement.cost_per_unit = d.costPerUnitExtax;
   }
 
+  async orderCosts(orderId: number, finance: boolean, settlementId?: number) {
+    return this.dataSource.transaction('REPEATABLE READ', async manager => {
+      let estimates: Estimates = {}, label = '订单当前凭证';
+      let manualFreight = false;
+      if (settlementId != null) {
+        const settlement = await manager.findOneBy(Settlement, { ...companyWhere(), id: settlementId, deleted: 0 });
+        if (!settlement) throw new NotFoundException('当前公司未找到该结算单');
+        orderId = settlement.order_id;
+        const [stored] = await manager.query('SELECT material_estimates,material_snapshot FROM settlement WHERE id=?',[settlementId]);
+        if (settlement.status === SettlementStatus.CONFIRMED) {
+          const snapshot = parseJson(stored.material_snapshot, null);
+          if (snapshot) return publicOrderCosts({ ...snapshot, snapshot: '结算确认时的快照' }, finance);
+          label = '历史单据 · 按现存凭证核对';
+        }
+        estimates = parseJson(stored.material_estimates, {});
+        manualFreight = await this.manualFreight(manager,settlementId);
+      }
+      const report = await loadOrderCosts(manager, orderId, estimates, settlementId != null);
+      let auto_period;
+      if (finance && !settlementId) {
+        const order = await manager.findOneBy(OrderMain,{...companyWhere(),id:orderId,deleted:0});
+        auto_period = await this.aggregatePeriodExpense(order,manager);
+      }
+      return publicOrderCosts({ ...report, auto_period, manual_freight:manualFreight, snapshot: label, fee_rate: await this.config.getNumber('finance_fee_rate', 7) }, finance);
+    });
+  }
+
+  private async manualFreight(manager: EntityManager, id: number) {
+    const logs = await manager.find(ChangeLog, {where:{biz_type:'SETTLEMENT',biz_id:id,field:'freight_fee'}});
+    return logs.some(l => (l.old_value == null ? null : Number(l.old_value)) !== (l.new_value == null ? null : Number(l.new_value)));
+  }
+
+  async saveMaterialEstimate(id: number, input: MaterialEstimateDto, operator: number) {
+    await this.dataSource.transaction(async manager => {
+      const s = await manager.findOne(Settlement, { where: { ...companyWhere(), id, deleted: 0 }, lock: {mode:'pessimistic_write'} });
+      if (!s || s.status !== SettlementStatus.DRAFT) throw new BadRequestException('仅可修改当前公司结算草稿');
+      const [stored] = await manager.query('SELECT material_estimates FROM settlement WHERE id=?',[id]);
+      const saved = parseJson<Estimates>(stored.material_estimates,{});
+      mergeEstimate(await loadOrderCosts(manager,s.order_id), saved, input, operator);
+      await manager.query('UPDATE settlement SET material_estimates=? WHERE id=?',[JSON.stringify(saved),id]);
+    });
+    return this.orderCosts(0,true,id);
+  }
+
   async create(dto: CreateSettlementDto, createdBy: number): Promise<Settlement> {
     const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: dto.order_id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${dto.order_id} 不存在`);
@@ -418,6 +463,16 @@ export class SettlementService {
       this.applyDerived(draft, goodsAmountTax, goodsAmountExtax, undefined, financeFeeRate);
 
       const settlement = await manager.save(Settlement, draft);
+
+      if (dto.material_estimates?.length) {
+        const report = await loadOrderCosts(manager, dto.order_id);
+        const saved: Estimates = {};
+        for (const item of dto.material_estimates) {
+          if (saved[String(item.material_id)]) throw new BadRequestException('预计金额中包含重复材料');
+          mergeEstimate(report, saved, item, createdBy);
+        }
+        await manager.query('UPDATE settlement SET material_estimates=? WHERE id=?',[JSON.stringify(saved),settlement.id]);
+      }
 
       const costLines = [
         ...manualCosts.map((c) =>
@@ -908,6 +963,10 @@ export class SettlementService {
       if (!settlement.profit_ready) {
         throw new BadRequestException('收汇金额与结算汇率齐备后才可确认（毛利/净利尚未生成，请先编辑补齐）');
       }
+      const [stored] = await manager.query('SELECT material_estimates FROM settlement WHERE id=?',[id]);
+      const report = await loadOrderCosts(manager, settlement.order_id, parseJson<Estimates>(stored.material_estimates,{}), true);
+      const snapshot = { ...report, manual_freight: await this.manualFreight(manager,id), fee_rate: await this.config.getNumber('finance_fee_rate',7) };
+      await manager.query('UPDATE settlement SET material_snapshot=? WHERE id=?',[JSON.stringify(snapshot),id]);
       settlement.status = SettlementStatus.CONFIRMED;
       settlement.confirmed_at = new Date();
       const saved = await manager.save(Settlement, settlement);

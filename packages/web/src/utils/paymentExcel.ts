@@ -1,3 +1,4 @@
+import { sourceHeaders, sourceRows, sourceVoucher } from './paymentSource';
 // 付款申请 / 预付款导出 Excel —— 结构声明式,BOM/转义/文本格式/落盘统一收在 docExcel.ts,这里只描述区块。
 // 入参口径:付款模块【没有详情接口】(payment.controller.ts 只有 GET /payments/requests 与
 // GET /payments/prepayments 两个列表),所以 detail 就是【列表行对象】——服务端 enrichNames() 已给行补了
@@ -91,6 +92,9 @@ function paymentRequestDocument(detail: any) {
     });
   }
 
+  for (const group of detail.source_groups ?? []) {
+    blocks.push({kind:'table',title:group.reconcile_no+'　'+sourceVoucher(group),head:sourceHeaders,rows:sourceRows(group)});
+  }
   if (records.length) {
     blocks.push({
       kind: 'table',
@@ -102,6 +106,8 @@ function paymentRequestDocument(detail: any) {
       ]),
       foot: ['合计', '', '', n2(sum(records, (r) => r.amount)), '', '', ''],
     });
+  } else if (detail.source_groups?.length) {
+    blocks.push({kind:'kv',title:'付款凭证',pairs:[['付款日期、实付金额','待核实，尚无逐笔付款记录']]});
   }
 
   return {

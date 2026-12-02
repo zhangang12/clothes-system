@@ -17,12 +17,21 @@ function groupBy<T>(items: T[], key: (row: T) => unknown) {
 type Source = '待分配' | '加工费' | '费用' | '扣款' | '实付待分配';
 export interface MaterialCostReference {
   kind: Source;
+  trial?: boolean;
+  tax_rate?: number;
   doc: string;
   description: string;
   currency: string;
   amount: number | null;
 }
 export interface MaterialCostRow {
+  material_id?: string;
+  category?: string;
+  ordered_qty?: number;
+  shipped_qty?: number;
+  unit_price?: number;
+  confirmed_net?: number | null;
+  remaining_net?: number | null;
   order_no: string;
   name: string;
   part: string;
@@ -43,6 +52,7 @@ interface ContractLine {
   currency: string;
   signed: number;
   contract_total: number;
+  vat_rate?: number;
   owner_id: string;
   line_id: string;
   material_id: string;
@@ -55,6 +65,8 @@ interface ContractLine {
   qty: number;
   price: number;
   amount: number;
+  supplier?: string;
+  color?: string;
 }
 interface Rec {
   id: string;
@@ -65,6 +77,7 @@ interface Rec {
   style_no: string;
   currency: string;
   total_amount: number;
+  tax_rate?: number;
 }
 interface Batch {
   id: string;
@@ -132,12 +145,12 @@ async function paymentAmounts(db: EntityManager, recIds: string[]) {
 }
 
 /** 经营分析读视图。一份事务快照同时读取原始用料、已签合同、已确认对账及成衣实发。 */
-export async function readMaterialCosts(db: EntityManager, orderId: number) {
+export async function readMaterialCosts(db: EntityManager, orderId: number, orderOnly = false) {
   const orders: { id: string; order_no: string; style_no: string; customer_id: string; shipped: number }[] = await db.query(
     `SELECT o.id,o.order_no,o.style_no,o.customer_id,
         (SELECT COALESCE(SUM(s.qty),0) FROM order_shipment s WHERE s.order_id=o.id) shipped
      FROM order_main base JOIN order_main o ON o.deleted=0${companySql('o')} AND
-       (o.id=base.id OR (base.style_no<>'' AND o.style_no=base.style_no AND o.customer_id=base.customer_id))
+       (o.id=base.id ${orderOnly ? '' : "OR (base.style_no<>'' AND o.style_no=base.style_no AND o.customer_id=base.customer_id)"})
      WHERE base.id=? AND base.deleted=0${companySql('base')} ORDER BY o.id`,
     [orderId],
   );
@@ -145,9 +158,9 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
   const orderIds = orders.map((o) => o.id),
     style = orders[0].style_no || '';
   const owns = new Set(orderIds.map(id));
-  const original: { id: string; order_id: string; item_name: string; part: string; color: string; supplier: string }[] =
+  const original: { id: string; order_id: string; item_name: string; part: string; color: string; supplier: string; ordered_qty: number; unit_price: number }[] =
     await db.query(
-      'SELECT id,order_id,item_name,part,color,supplier FROM order_material WHERE order_id IN (?) ORDER BY order_id,sort_order,id',
+      'SELECT id,order_id,item_name,part,color,supplier,COALESCE(final_purchase,total_purchase,qty) ordered_qty,unit_price FROM order_material WHERE order_id IN (?) ORDER BY order_id,sort_order,id',
       [orderIds],
     );
   const orderNos = new Map(orders.map((o) => [id(o.id), o.order_no]));
@@ -156,6 +169,7 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
       id(m.id),
       {
         order_no: orderNos.get(id(m.order_id)),
+        ...(orderOnly ? { material_id: id(m.id), category: '材料', ordered_qty: m.ordered_qty, unit_price: m.unit_price, shipped_qty: null, confirmed_net: 0, remaining_net: 0 } : {}),
         name: m.item_name,
         part: m.part,
         color: m.color,
@@ -172,11 +186,11 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
   );
   const lines: ContractLine[] = await db.query(
     `SELECT c.id contract_id,c.contract_no,CASE WHEN c.type='SUPPLEMENT' THEN COALESCE(parent.type,'MATERIAL') ELSE c.type END type,
-       c.currency,c.total_amount contract_total,c.order_id owner_id,
+       c.currency,c.vat_rate,c.total_amount contract_total,c.order_id owner_id,cm.color,f.name supplier,
        (c.stamped_at IS NOT NULL OR c.portal_status IN ('STAMPED','SHIPPING','RECONCILED','COMPLETED')) signed,
        cm.id line_id,cm.order_material_id material_id,src.id source_order,src.customer_id source_customer,head.customer_id owner_customer,
        COALESCE(TRIM(cm.style_no),'')<>'' has_line_style,TRIM(cm.style_no)=? matches_style,cm.item_name,cm.qty,cm.unit_price price,cm.amount
-     FROM contract c LEFT JOIN contract parent ON parent.id=c.parent_id${companySql('parent')}
+     FROM contract c LEFT JOIN factory f ON f.id=c.factory_id LEFT JOIN contract parent ON parent.id=c.parent_id${companySql('parent')}
        LEFT JOIN order_main head ON head.id=c.order_id AND head.deleted=0${companySql('head')}
        LEFT JOIN contract_material cm ON cm.contract_id=c.id
        LEFT JOIN order_material origin ON origin.id=cm.order_material_id
@@ -189,6 +203,19 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
     [style, orderIds, orderIds, style, style],
   );
   // 旧行仅用明确的行款号和合同已有的客户关系定位核对范围，不用料名或款号反推材料金额。
+  // 加工合同的明细本身就是成本行。跨订单材料以来源行归属，缺少来源时才核对表头和行款号。
+  if (orderOnly) for (const l of lines) {
+    if (l.type !== 'PROCESS' || (l.source_order ? !owns.has(id(l.source_order)) : !owns.has(id(l.owner_id)) || (+l.has_line_style && !+l.matches_style))) continue;
+    l.material_id = 'process-' + (l.line_id || 'c' + l.contract_id);
+    material.set(l.material_id, {
+      material_id: l.material_id, category: '加工', order_no: orderNos.get(id(l.source_order || l.owner_id)),
+      name: l.item_name || '加工费', part: '', color: l.color, supplier: l.supplier,
+      ordered_qty: l.qty, shipped_qty: null, unit_price: l.price,
+      contracts: [], statements: [], status: '', contract_amount: 0, confirmed_amount: 0,
+      estimated_amount: 0, paid_amount: 0, confirmed_net: 0, remaining_net: 0,
+    });
+    if (!l.line_id) l.amount = l.contract_total;
+  }
   const currentCustomer = id(orders[0].customer_id);
   const unresolvedHere = new Set<ContractLine>();
   const contracts = new Map<string, ContractLine[]>();
@@ -196,7 +223,7 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
     const customers = new Set(contractLines.flatMap((l) => [l.owner_customer, l.source_customer]).filter(Boolean).map(id));
     const sameCustomer = customers.size === 1 && customers.has(currentCustomer);
     for (const l of contractLines) {
-      if (!l.source_order && (+l.has_line_style ? +l.matches_style && sameCustomer : owns.has(id(l.owner_id))))
+      if (!l.source_order && (!orderOnly || owns.has(id(l.owner_id))) && (+l.has_line_style ? +l.matches_style && sameCustomer : owns.has(id(l.owner_id))))
         unresolvedHere.add(l);
     }
     if (contractLines.some((l) => material.has(id(l.material_id)) || unresolvedHere.has(l)))
@@ -206,14 +233,15 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
   const references: MaterialCostReference[] = [];
   let incomplete = false;
   const unknownRemainder = new Set<MaterialCostRow>();
-  function flag(kind: Source, doc: string, description: string, currency: string, n: number) {
-    references.push({ kind, doc, description, currency: currency || 'CNY', amount: n == null ? null : round(+n) });
+  function flag(kind: Source, doc: string, description: string, currency: string, n: number, trial = false, taxRate?: number) {
+    references.push({ kind, doc, description, currency: currency || 'CNY', amount: n == null ? null : round(+n), ...(orderOnly ? { trial, tax_rate: taxRate } : {}) });
     if (kind === '待分配') incomplete = true;
   }
   const confirmedQty = new Map<string, number>();
+  const lineRates = new Map<string, Set<number>>();
   const signedRows = new Set<MaterialCostRow>();
   for (const l of lines) {
-    if (l.type === 'PROCESS') continue;
+    if (l.type === 'PROCESS' && !orderOnly) continue;
     const m = material.get(id(l.material_id));
     if (!m) {
       if (unresolvedHere.has(l) && +l.signed)
@@ -237,7 +265,7 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
     m.contract_amount += +l.amount;
   }
   const recs: Rec[] = await db.query(
-    `SELECT r.id,r.reconcile_no,r.type,r.status,r.contract_id header_contract,r.style_no,r.currency,r.total_amount
+    `SELECT r.id,r.reconcile_no,r.type,r.status,r.contract_id header_contract,r.style_no,r.currency,r.total_amount,r.tax_rate
      FROM reconciliation r WHERE r.deleted=0${companySql('r')} AND r.status IN ('CONFIRMED','PAID') AND (
        r.type IN ('CONTRACT','NO_CONTRACT') AND (r.contract_id IN (?) OR EXISTS
        (SELECT 1 FROM reconciliation_shipment x LEFT JOIN contract_shipment s ON s.id=x.shipment_id
@@ -287,7 +315,7 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
         continue;
       }
       const c = cs[0];
-      if (c.type === 'PROCESS') {
+      if (c.type === 'PROCESS' && !orderOnly) {
         flag('加工费', r.reconcile_no, '加工批次 · ' + c.contract_no, c.currency, b.amount);
         continue;
       }
@@ -296,7 +324,7 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
       const itemIds = new Set(detail.map((p) => id(p.line_id)));
       const wholeBatch = detail.length && batchCount.get(id(b.sid))?.length === 1 &&
         same(detail.reduce((n, p) => n + +p.qty, 0), +b.qty);
-      const single = cs.length === 1 && cs[0].line_id ? cs[0] :
+      const single = cs.length === 1 && (cs[0].line_id || (orderOnly && c.type === 'PROCESS')) ? cs[0] :
         wholeBatch && itemIds.size === 1 ? cs.find((l) => l.line_id && itemIds.has(id(l.line_id))) : null;
       let matched: { line: ContractLine; qty: number; amount: number }[] = [];
       if (single && detail.every((p) => id(p.line_id) === id(single.line_id)))
@@ -339,9 +367,18 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
           otherShare = true;
           continue;
         }
-        const k = id(p.line.line_id);
+        const k = id(p.line.line_id || p.line.material_id);
         confirmedQty.set(k, (confirmedQty.get(k) || 0) + p.qty);
         m.confirmed_amount += p.amount;
+        if (orderOnly) {
+          const rate = r.tax_rate ?? p.line.vat_rate;
+          if (rate == null) m.confirmed_net = null;
+          else {
+            if (m.confirmed_net != null) m.confirmed_net += p.amount / (1 + Number(rate) / 100);
+            if (!lineRates.has(k)) lineRates.set(k, new Set());
+            lineRates.get(k).add(+rate);
+          }
+        }
         credited.set(m, (credited.get(m) || 0) + p.amount);
         if (!m.statements.includes(r.reconcile_no)) m.statements.push(r.reconcile_no);
       }
@@ -370,10 +407,12 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
           e.expense_name + (otherShare ? '（跨款对账，归属待核）' : ''),
           r.currency,
           e.amount,
+          !otherShare && rs.length > 0 && rs.every(b => (contracts.get(id(b.cid || r.header_contract)) || []).every(l => material.has(id(l.material_id)))), r.tax_rate,
         );
     if (!credited.size) continue;
     eligibleRecs.add(id(r.id));
     const money = cash.get(id(r.id)) || 0;
+    if (orderOnly && !cash.has(id(r.id))) for (const m of credited.keys()) m.paid_amount = null;
     const sourceTotal = [...credited.values()].reduce((n, v) => n + v, 0);
     const exact = !otherShare && !extras.length && same(sourceTotal, +r.total_amount);
     // 整张对账单按实付现金结清且无调整时，跨款批次也有确定的实付归属。
@@ -402,11 +441,40 @@ export async function readMaterialCosts(db: EntityManager, orderId: number) {
   const withOutstandingQuantity = new Set<MaterialCostRow>();
   for (const l of lines) {
     const m = material.get(id(l.material_id));
-    if (m && +l.signed && l.type !== 'PROCESS' && l.currency === 'CNY') {
-      const used = confirmedQty.get(id(l.line_id)) ?? 0;
+    if (m && +l.signed && (orderOnly || l.type !== 'PROCESS') && l.currency === 'CNY') {
+      const used = confirmedQty.get(id(l.line_id || l.material_id)) ?? 0;
+      if (orderOnly && l.qty == null && used > 0 && !same(m.contract_amount, m.confirmed_amount)) unknownRemainder.add(m);
       if (used < +l.qty) withOutstandingQuantity.add(m);
-      m.estimated_amount += used === 0 ? +l.amount : Math.max(0, +l.qty - used) * +l.price;
+      const remaining = used === 0 ? +l.amount : Math.max(0, +l.qty - used) * +l.price;
+      m.estimated_amount += remaining;
+      if (orderOnly && remaining && m.remaining_net != null) {
+        const rates = lineRates.get(id(l.line_id || l.material_id));
+        const rate = l.vat_rate ?? (rates?.size === 1 ? [...rates][0] : null);
+        m.remaining_net = rate == null ? null : m.remaining_net + remaining / (1 + Number(rate)/100);
+      }
     }
+  }
+  if (orderOnly && contracts.size) {
+    const shipments = await db.query(`SELECT s.contract_id, i.material_id line_id, SUM(IF(i.id IS NULL,s.qty,i.qty)) qty
+      FROM contract_shipment s LEFT JOIN contract_shipment_item i ON i.shipment_id=s.id
+      WHERE s.contract_id IN (?) AND (s.approval_status='APPROVED' OR s.reconcile_id IS NOT NULL)
+      GROUP BY s.contract_id,i.material_id`, [contractIds]);
+    const physical = new Map<string,number>(shipments.map((x: any) => [id(x.contract_id)+'/'+id(x.line_id), Number(x.qty)]));
+    const prices = new Map<MaterialCostRow, Set<number>>();
+    for (const l of lines) {
+      const m = material.get(id(l.material_id));
+      if (!m) continue;
+      const bucket = id(l.contract_id) + '/';
+      const known = l.line_id ? physical.get(bucket + id(l.line_id)) : undefined;
+      const unlabelled = contracts.get(id(l.contract_id))?.length === 1 ? physical.get(bucket) : undefined;
+      const actual = known != null || unlabelled != null ? (known || 0) + (unlabelled || 0) : confirmedQty.get(id(l.line_id || l.material_id));
+      if (actual != null) m.shipped_qty = Number(m.shipped_qty || 0) + Number(actual);
+      if (+l.signed && l.price != null) {
+        if (!prices.has(m)) prices.set(m, new Set());
+        prices.get(m).add(+l.price);
+      }
+    }
+    for (const [m, p] of prices) m.unit_price = p.size === 1 ? [...p][0] : null;
   }
   const rows = [...material.values()];
   for (const m of rows) {

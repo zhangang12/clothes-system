@@ -1,3 +1,4 @@
+import { paymentSources } from './payment-source';
 import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
 import { readContractPrepaymentBalances } from './contract-prepayment-balance';
 import {
@@ -790,8 +791,15 @@ export class PaymentService {
    * 「应付/未付」只算**已批准+已付款**——草稿和待审批还不构成欠款，混进去会把应付虚高。
    */
   async getFactoryStatement(factoryId: number, startDate?: string, endDate?: string) {
+    for (const value of [startDate, endDate]) {
+      if (!value) continue;
+      const date = new Date(value + 'T00:00:00Z');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== value)
+        throw new BadRequestException('请输入有效日期');
+    }
+    if (startDate && endDate && startDate > endDate) throw new BadRequestException('开始日期不能晚于结束日期');
     const [factory] = await this.dataSource.query(
-      'SELECT id, name, short_name FROM factory WHERE id = ?', [factoryId],
+      'SELECT id, name, short_name, factory_no, display_no FROM factory WHERE id = ?', [factoryId],
     );
     if (!factory) throw new NotFoundException(`工厂 #${factoryId} 不存在`);
 
@@ -898,7 +906,7 @@ export class PaymentService {
     const paidTotal = r2(owed.reduce((sm, r) => sm + n(r.paid_sum), 0));
 
     return {
-      factory: { id: +factory.id, name: factory.name, short_name: factory.short_name },
+      factory: { id: +factory.id, name: factory.name, short_name: factory.short_name, factory_no: factory.factory_no, display_no: factory.display_no },
       range: { start_date: startDate ?? null, end_date: endDate ?? null },
       summary: {
         request_count: requests.length,
@@ -1387,6 +1395,10 @@ export class PaymentService {
       reconcile_no: l.reconcile_id ? recNo.get(+l.reconcile_id)?.reconcile_no ?? null : null,
       contract_no: l.reconcile_id ? recNo.get(+l.reconcile_id)?.contract_no ?? null : null,
     }));
+    const activeSourceIds = lines.filter(l => l.line_status !== 'REJECTED').map(l => Number(l.reconcile_id));
+    const sources = [...new Set([Number(pr.reconcile_id), ...activeSourceIds].filter(Boolean))];
+    pr.source_groups = sources.length ? await paymentSources(this.dataSource, sources) : [];
+    if (!pr.related_style_no) pr.related_style_no = [...new Set(pr.source_groups.flatMap((g:any)=>g.rows.map((r:any)=>r.style_no)).filter(Boolean))].join('、') || null;
     await attachSupplierInvoices(this.dataSource, [pr]);
     pr.closed_by_name = nm(pr.closed_by);
     return pr;

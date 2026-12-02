@@ -28,6 +28,7 @@
           </el-input>
           <el-button type="primary" @click="search">搜索</el-button>
           <el-button @click="reset">清空</el-button>
+          <el-checkbox v-model="showHidden" @change="search">查看本人已收起</el-checkbox>
           <el-button text @click="showAdvanced = !showAdvanced">高级筛选 <el-icon><ArrowDown /></el-icon></el-button>
         </div>
       </div>
@@ -93,6 +94,9 @@
           <template #default="{ row }">
             <el-button link type="primary" size="small" v-if="row.company_id !== null" @click="goEdit(row)">编辑</el-button>
             <el-button link size="small" @click="goView(row)">查看</el-button>
+            <el-button v-if="canReview && row.company_id && ['ADJUSTING','VOID'].includes(row.status)" link type="warning" @click="setVoid(row)">{{ row.status==='VOID'?'恢复副本':'作废副本' }}</el-button>
+            <el-button v-if="row.status==='ORDERED' || showHidden" link @click="sourceLinks(row)">关联单据</el-button>
+            <el-button v-if="row.status==='ORDERED' || showHidden" link @click="personal(row)">{{showHidden?'恢复显示':'仅本人收起'}}</el-button>
             <!-- 状态流转按钮带进行中标志（B110）：后端多数流转没有锁，慢网络下连点会走两遍 -->
             <el-button v-if="row.company_id !== null && canEdit && ['DRAFT', 'ADJUSTING'].includes(row.status)" link type="warning" size="small" :loading="acting === `submit:${row.id}`" :disabled="!!acting" @click="doSubmit(row)">发出</el-button>
             <el-button v-if="row.company_id !== null && canEdit && ['QUOTED', 'ORDERED'].includes(row.status)" link type="warning" size="small" :loading="acting === `revert:${row.id}`" :disabled="!!acting" @click="doRevert(row)">撤回调整</el-button>
@@ -113,6 +117,14 @@
     </div>
 
     <!-- 从样衣建报价：选样衣 → 新建报价并导入样衣材料 → 跳编辑页 -->
+    <el-dialog v-model="linkDialog" title="关联订单与合同" width="570px" destroy-on-close>
+      <p>报价单 {{ linkedQuote }}</p>
+      <el-table :data="linkedDocs" border size="small" empty-text="当前公司未查到关联订单">
+        <el-table-column label="订单号"><template #default="{row}"><el-link @click="router.push('/orders/'+row.order_id+'/view')">{{ row.order_no }}</el-link></template></el-table-column>
+        <el-table-column prop="contract_no" label="合同号"><template #default="{row}">{{ row.contract_no || '尚无合同' }}</template></el-table-column>
+      </el-table>
+      <template #footer><el-button @click="linkDialog=false">关闭</el-button></template>
+    </el-dialog>
     <el-dialog v-model="fromSampleDialog" title="从样衣建报价" width="480px">
       <!-- 远程搜索（#108）：样衣已 175 条，本地过滤只能在前 100 条里找，第 101 条之后永远搜不到 -->
       <el-select
@@ -203,6 +215,41 @@ const list = ref<any[]>([]);
 const total = ref(0);
 const selected = ref<any[]>([]);
 const copying = ref(false);   // 复制的 in-flight 守卫（后端 copy 无幂等，点几次建几条）
+const showHidden = ref(false);
+const linkDialog = ref(false);
+const linkedQuote = ref('');
+const linkedDocs = ref<any[]>([]);
+
+async function setVoid(row: any) {
+  const restore = row.status === 'VOID';
+  try {
+    const { data } = await quoteApi.sourceOrders(row.id);
+    if (data.length && !restore) {
+      linkedQuote.value = row.quote_no;
+      linkedDocs.value = data;
+      linkDialog.value = true;
+      ElMessage.warning('该报价已有下游单据，请保留原单');
+      return;
+    }
+    const memo = restore ? '恢复后可继续办理客户调整。' : '当前公司未查到关联订单。提交时将再次核对全部下游引用。';
+    const { value } = await ElMessageBox.prompt(row.quote_no + '　' + memo, restore ? '恢复报价副本' : '作废报价副本', {
+      inputPlaceholder: '填写核对依据',
+      inputValidator: v => !!v?.trim() || '请填写依据',
+    });
+    await quoteApi.voidCopy(row.id, restore, value);
+    ElMessage.success('已保存');
+    await load();
+  } catch (e: any) {
+    if (e !== 'cancel' && e !== 'close') errToast(e?.response?.data?.msg || '操作失败');
+  }
+}
+async function sourceLinks(row: any) {
+  const { data } = await quoteApi.sourceOrders(row.id);
+  linkedQuote.value = row.quote_no;
+  linkedDocs.value = data;
+  linkDialog.value = true;
+}
+async function personal(row:any){try{await quoteApi.personalList(row.id,!showHidden.value);ElMessage.success(showHidden.value?'已恢复显示':'已从本人在当前公司的列表收起');await load()}catch(e:any){errToast(e?.response?.data?.msg||'保存失败')}}
 const showAdvanced = ref(false);
 const query = reactive({
   page: 1, size: 20, keyword: '', scope: 'all', status: undefined as string | undefined,
@@ -215,7 +262,7 @@ const { tableRef: colTableRef, onHeaderDragend } = useColumnWidths('quotes');
 
 // 空串不传（后端 IsDateString/精确筛不吃空值）；导出也用同一份筛选条件
 function buildParams(): Record<string, unknown> {
-  const params: Record<string, unknown> = { page: query.page, size: query.size };
+  const params: Record<string, unknown> = { page: query.page, size: query.size, list_view:showHidden.value?'hidden':'daily' };
   for (const k of ['keyword', 'status', 'quote_no', 'style_no', 'middleman_name', 'buyer_name', 'salesperson'] as const) {
     if (query[k]) params[k] = query[k];
   }
@@ -243,7 +290,7 @@ function search() { query.page = 1; load(); }
 // 跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条
 const sortableLocal = computed(() => total.value <= list.value.length);
 function reset() {
-  query.keyword = ''; query.scope = 'all'; query.status = undefined; query.page = 1;
+  showHidden.value=false; query.keyword = ''; query.scope = 'all'; query.status = undefined; query.page = 1;
   query.quote_no = ''; query.style_no = ''; query.middleman_name = ''; query.buyer_name = ''; query.salesperson = '';
   inquiryRange.value = null;
   load();

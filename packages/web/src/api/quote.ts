@@ -6,6 +6,9 @@ export const quoteApi = {
     http.get<unknown, { data: any }>('/quotes', { params }),
   get: (id: number, config?: Record<string, unknown>) =>
     http.get<unknown, { data: any }>(`/quotes/${id}`, config as any),
+  voidCopy: (id:number,restore:boolean,reason:string)=>http.patch(`/quotes/${id}/copy-status/${restore?'restore':'void'}`,{reason}),
+  sourceOrders:(id:number)=>http.get<unknown,any>(`/quotes/${id}/source-orders`),
+  personalList:(id:number,hide:boolean)=>http.patch(`/quotes/${id}/personal-list/${hide?'hide':'show'}`),
   create: (dto: Record<string, unknown>) =>
     http.post<unknown, { data: Quotation }>('/quotes', dto),
   update: (id: number, dto: Record<string, unknown>) =>

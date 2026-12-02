@@ -131,6 +131,8 @@ fi
 # 仍想在服务器上构建（如临时救急），去掉 --skip-build 即可，但请先确认有 swap。
 log "安装依赖（frozen）..."
 pnpm install --frozen-lockfile --prefer-offline 2>&1 | tail -5
+log "检查本机发票识别模型..."
+bash infra/scripts/setup-invoice-ocr.sh
 if $SKIP_BUILD; then
   log "跳过构建（--skip-build：产物由开发机 rsync 上传）"
   for d in packages/types/dist packages/api/dist packages/web/dist packages/portal/dist; do

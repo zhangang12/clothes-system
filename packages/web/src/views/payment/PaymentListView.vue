@@ -380,17 +380,17 @@
           <factory-select v-model="stmtForm.factory_id" placeholder="按名称/编号搜索工厂" />
         </el-form-item>
         <el-form-item label="账单区间">
-          <el-date-picker
-            v-model="stmtRange" type="daterange" value-format="YYYY-MM-DD"
-            range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期"
-            style="width:100%"
-          />
+          <div style="display:grid;gap:8px;width:100%">
+            <el-date-picker v-model="stmtStart" type="date" value-format="YYYY-MM-DD" placeholder="开始日期（含）" style="width:100%" />
+            <el-date-picker v-model="stmtEnd" type="date" value-format="YYYY-MM-DD" placeholder="结束日期（含）" style="width:100%" />
+            <div><el-button size="small" @click="statementPeriod('quarter')">近三个月</el-button><el-button size="small" @click="statementPeriod('year')">本年</el-button><el-button size="small" @click="statementPeriod('all')">全部历史</el-button></div>
+          </div>
         </el-form-item>
         <!-- 口径必须当面说清：三类单据各按自己的自然日期过滤，不写出来业务会以为是同一个日期 -->
         <el-alert type="info" :closable="false" show-icon>
           <template #title>
             <div>不选区间即导出<b>全部</b>历史账单。</div>
-            <div style="margin-top:4px">区间口径：付款申请按<b>申请日期</b>、预付款按<b>付款日期</b>、对账单按<b>创建日期</b>。</div>
+            <div style="margin-top:4px">区间口径：付款申请按<b>申请日期</b>、预付款按<b>付款日期</b>、对账单按<b>创建日期</b>。实付记录随原付款申请列出，保留实际付款日。</div>
           </template>
         </el-alert>
       </el-form>
@@ -782,7 +782,7 @@
   </div>
 
     <!-- #151 付款申请只读详情 -->
-    <el-dialog v-model="prDetailVisible" :title="`付款申请详情 ${prDetail?.pr_no ?? ''}`" width="900px">
+    <el-dialog v-model="prDetailVisible" :title="`付款申请详情 ${prDetail?.pr_no ?? ''}`" width="min(1310px,96vw)">
       <div v-loading="prDetailLoading">
         <el-descriptions v-if="prDetail" :column="2" border size="small">
           <el-descriptions-item label="申请编号">{{ prDetail.pr_no }}</el-descriptions-item>
@@ -814,8 +814,17 @@
         </el-descriptions>
         <template v-if="prDetail">
         <CompanyAssignmentHistory kind="payment_request" :doc-id="prDetail.id" />
+          <section v-for="group in prDetail.source_groups" :key="group.id" class="source-lines">
+            <div class="detail-sub">货款来源 · {{ group.reconcile_no }}</div>
+            <p>{{ sourceVoucher(group) }}</p>
+            <el-table :data="sourceRows(group)" border size="small">
+              <el-table-column v-for="(title,index) in sourceHeaders" :key="title" :label="title" :min-width="index===3?140:88">
+                <template #default="{row}">{{ row[index] }}</template>
+              </el-table-column>
+            </el-table>
+          </section>
           <div class="detail-sub">供应商发票 · {{ prDetail.supplier_file_count || 0 }} 份原件</div>
-          <SupplierPaymentInvoices :payment="prDetail" />
+          <SupplierPaymentInvoices :payment="prDetail" :files-only="!!prDetail.source_groups?.length" />
           <details class="internal-invoice">
             <summary>内部补充发票</summary>
             <span>{{ prDetail.invoice_no || '' }}</span>
@@ -863,6 +872,7 @@
             </el-table-column>
           </el-table>
         </template>
+        <p v-if="prDetail?.source_groups?.length && !prDetail?.records?.length" class="muted">付款日期、实付金额待核实，尚无逐笔付款记录。</p>
         <template v-if="prDetail?.records?.length">
           <div class="detail-sub">付款记录</div>
           <el-table :data="prDetail.records" size="small" border>
@@ -956,6 +966,7 @@
 </template>
 
 <script setup lang="ts">
+import { sourceHeaders, sourceRows, sourceVoucher } from '@/utils/paymentSource';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, watch } from 'vue';
@@ -1262,24 +1273,30 @@ function exportPrepayRow(row: any) {
 const stmtVisible = ref(false);
 const stmtLoading = ref(false);
 const stmtForm = reactive({ factory_id: undefined as number | undefined });
-const stmtRange = ref<[string, string] | null>(null);
+const stmtStart = ref('');
+const stmtEnd = ref('');
+function statementPeriod(period: 'quarter' | 'year' | 'all') {
+  const today = new Date();
+  const format = (date: Date) => [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
+  stmtStart.value = period === 'all' ? '' : format(period === 'year' ? new Date(today.getFullYear(),0,1) : new Date(today.getFullYear(),today.getMonth()-2,1));
+  stmtEnd.value = period === 'all' ? '' : format(today);
+}
 
 function openStatement() {
   // 带上当前 Tab 已经筛好的工厂，省得再选一次
   stmtForm.factory_id = (activeTab.value === 'prepayment' ? prepayQuery.factory_id : prQuery.factory_id) ?? undefined;
-  stmtRange.value = null;
+  statementPeriod('all');
   stmtVisible.value = true;
 }
 
 async function doExportStatement() {
   if (!stmtForm.factory_id) { ElMessage.warning('请先选择工厂'); return; }
+  if (stmtStart.value && stmtEnd.value && stmtStart.value > stmtEnd.value) { ElMessage.warning('开始日期不能晚于结束日期'); return; }
   stmtLoading.value = true;
   try {
     const params: { factory_id: number; start_date?: string; end_date?: string } = { factory_id: stmtForm.factory_id };
-    if (stmtRange.value?.length === 2) {
-      params.start_date = stmtRange.value[0];
-      params.end_date = stmtRange.value[1];
-    }
+    if (stmtStart.value) params.start_date = stmtStart.value;
+    if (stmtEnd.value) params.end_date = stmtEnd.value;
     const res: any = await paymentRequestApi.factoryStatement(params);
     const st = res?.data ?? res;
     // 四类单据全空就别下发一张空表——用户看到一份什么都没有的 Excel 会以为是导出坏了，

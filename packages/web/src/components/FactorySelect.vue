@@ -36,7 +36,7 @@ const emit = defineEmits<{
 
 const factories = ref<any[]>([]);
 const loadFailed = ref(false);
-const labelOf = (f: any) => [f.factory_no, f.name].filter(Boolean).join(' · ') || `工厂#${f.id}`;
+const labelOf = (f: any) => f.display_no ? `${f.display_no} · ${f.name}（原 ${f.factory_no}）` : [f.factory_no, f.name].filter(Boolean).join(' · ') || `工厂#${f.id}`;
 function onChange(v: any) {
   emit('change', factories.value.find((f) => f.id === v));
 }

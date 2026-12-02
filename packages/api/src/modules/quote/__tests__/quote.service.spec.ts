@@ -28,6 +28,7 @@ const mockQuoteRepo = {
   find: jest.fn().mockResolvedValue([]),
   findAndCount: jest.fn(),
   save: jest.fn(),
+  update: jest.fn().mockResolvedValue({affected:1}),
   create: jest.fn().mockImplementation((v) => v),
 };
 const subRepo = () => ({
@@ -78,7 +79,11 @@ describe('报价机密行级安全 (H4/H6)', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockTxManager.find.mockReset().mockResolvedValue([]);
-    mockTxManager.findOne.mockReset();
+    mockTxManager.findOne.mockReset().mockImplementation(async (entity) => {
+      if (entity !== Quotation) return null;
+      const last = mockQuoteRepo.findOne.mock.results.at(-1);
+      return last ? await last.value : null;
+    });
     mockTxManager.save.mockReset().mockImplementation((_: any, v: any) => Promise.resolve(v));
     mockCustomerService.visibleCustomerIds.mockResolvedValue([1, 2, 3]);
     const module = await Test.createTestingModule({

@@ -15,6 +15,9 @@ export class ReconciliationExpenseItem {
   @Column({ type: 'decimal', precision: 15, scale: 4 })
   amount: number;
 
+  @Column({type:'decimal',precision:15,scale:4,nullable:true}) qty: number;
+  @Column({type:'decimal',precision:15,scale:4,nullable:true}) unit_price: number;
+
   @Column({ length: 60, nullable: true })
   style_no: string; // 相关款号（可空）
 

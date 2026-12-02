@@ -133,7 +133,7 @@
     </el-card>
 
     <!-- 详情弹窗 -->
-    <el-dialog v-model="detailVisible" title="结算单详情" width="900px" destroy-on-close>
+    <el-dialog v-model="detailVisible" title="结算单详情" width="min(1320px, 96vw)" destroy-on-close>
       <template v-if="detailData">
         <CompanyAssignmentHistory kind="settlement" :doc-id="detailData.id" />
         <div class="detail-toolbar" v-if="detailData.status === 'DRAFT' && canEdit">
@@ -173,6 +173,7 @@
           </el-descriptions-item>
         </el-descriptions>
 
+        <OrderCostPreview :order-id="detailData.order_id" :settlement="detailData.id" :finance="canEdit" :editable="canEdit && detailData.status === 'DRAFT'" :form="detailData" />
         <MaterialCosts v-if="detailData.material_costs" :report="detailData.material_costs" />
         <el-divider content-position="left">成本明细（对账付款汇总）</el-divider>
         <el-descriptions :column="3" border size="small">
@@ -381,7 +382,7 @@
     </el-dialog>
 
     <!-- 新建结算单弹窗 -->
-    <el-dialog v-model="createVisible" title="新建结算单" width="700px" @closed="resetCreateForm">
+    <el-dialog v-model="createVisible" title="新建结算单" width="min(1320px, 96vw)" @closed="resetCreateForm">
       <div class="agg-hint">🔎 搜款号带入：选择订单后，系统按该款号自动聚合「货款(含税·已确认合同对账)」与「期间费用(无合同对账)」作为成本，可在下方人工覆盖。</div>
       <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
         <el-row :gutter="16">
@@ -412,6 +413,7 @@
           </div>
           <div class="hint-inline">分批结算（Q18）：勾选=只按所选批次出一次毛利（每批一张结算单）；不勾=全量累计</div>
         </el-form-item>
+        <OrderCostPreview v-if="createVisible && createForm.order_id" :key="createForm.order_id" v-model="createForm.material_estimates" :order-id="createForm.order_id" :finance="canEdit" :editable="canEdit" :form="createForm" :auto-period="costPreview?.period" />
         <el-form-item label="币种">
           <el-select v-model="createForm.currency" style="width:160px">
             <el-option v-for="c in CURRENCIES" :key="c.code" :label="`${c.code}（${c.symbol}）`" :value="c.code" />
@@ -605,6 +607,7 @@
 <script setup lang="ts">
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import MaterialCosts from './MaterialCosts.vue';
+import OrderCostPreview from './OrderCostPreview.vue';
 import { errToast } from '@/api';
 import { useRoute } from 'vue-router';
 import { ref, reactive, computed, onMounted, watch } from 'vue';
@@ -860,6 +863,7 @@ const createFormRef = ref<FormInstance>();
 const createForm = reactive({
   order_id: undefined as number | undefined,
   shipment_ids: [] as number[],
+  material_estimates: [] as any[],
   exchange_rate: undefined as number | undefined,
   invoice_amount_usd: undefined as number | undefined,
   receipt_usd: undefined as number | undefined,
@@ -896,6 +900,7 @@ watch(() => createForm.order_id, async (oid) => {
   const mine = ++previewSeq;
   orderShipments.value = [];
   createForm.shipment_ids = [];
+  createForm.material_estimates = [];
   costPreview.value = null;
   if (!oid) return;
   try {

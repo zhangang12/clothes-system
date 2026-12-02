@@ -1,5 +1,5 @@
 import {
-  Controller, Get, Post, Delete, Patch, Body, Param, Query,
+  Controller, Get, Post, Delete, Patch, Body, Param, Query, ForbiddenException,
   ParseIntPipe, UseGuards, Request,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
@@ -10,7 +10,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole, PAYMENT_SLIP_ROLES, isAdminRole } from '@i9/types';
 import { SettlementService } from './settlement.service';
 import { maskSettlement } from '../../common/masking/field-mask';
-import { CreateSettlementDto } from './dto/create-settlement.dto';
+import { CreateSettlementDto, MaterialEstimateDto } from './dto/create-settlement.dto';
 import { AddCostDto } from './dto/add-cost.dto';
 import { AddReceiptDto } from './dto/add-receipt.dto';
 import { UpdateSettlementDto } from './dto/update-settlement.dto';
@@ -40,6 +40,7 @@ export class SettlementController {
   @ApiOperation({ summary: '创建结算单（含费用明细；出货后业务可建·结算串流程 rec）' })
   // B081 同类：业务能建单，响应也是完整实体（goods/毛利），与列表/详情对他脱敏的口径不一致，一并过 maskSettlement
   async create(@Body() dto: CreateSettlementDto, @Request() req: any) {
+    if (dto.material_estimates?.length && !FINANCE_PRIVILEGED(req.user.role)) throw new ForbiddenException('预计金额仅限财务及管理人员填写');
     return maskSettlement(await this.service.create(dto, req.user.id), req.user.role);
   }
 
@@ -63,6 +64,24 @@ export class SettlementController {
   @ApiOperation({ summary: '新建结算单前预览：该订单会自动聚合成哪些成本行（金额限财务/管理）' })
   async costPreview(@Query('order_id', ParseIntPipe) orderId: number, @Request() req: any) {
     return maskCostPreview(await this.service.previewCosts(orderId), req.user.role);
+  }
+
+  @Get('order-costs')
+  @MenuAccess('settlements')
+  orderCosts(@Query('order_id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.orderCosts(id, FINANCE_PRIVILEGED(req.user.role));
+  }
+
+  @Get(':id/order-costs')
+  @MenuAccess('settlements')
+  savedOrderCosts(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.orderCosts(0, FINANCE_PRIVILEGED(req.user.role), id);
+  }
+
+  @Patch(':id/material-estimate')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  saveMaterialEstimate(@Param('id', ParseIntPipe) id: number, @Body() dto: MaterialEstimateDto, @Request() req: any) {
+    return this.service.saveMaterialEstimate(id, dto, req.user.id);
   }
 
   @Get('stats')

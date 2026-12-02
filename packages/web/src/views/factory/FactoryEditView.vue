@@ -18,11 +18,13 @@
       <section-block title="1. 主要信息" badge="10 字段">
         <el-row :gutter="16">
           <el-col :span="8">
-            <el-form-item label="厂商编号">
+            <el-form-item label="系统编号">
               <el-input v-model="form.factoryNo" placeholder="保存后系统自动生成 S001" readonly />
             </el-form-item>
           </el-col>
           <el-col :span="8">
+            <el-form-item label="业务显示编号"><el-input v-model="form.displayNo" maxlength="20" placeholder="选填，例如 TCJHPG" /></el-form-item>
+          </el-col><el-col :span="8">
             <el-form-item label="工厂类型" prop="type" required>
               <el-select v-model="form.type" placeholder="主身份" style="width:100%">
                 <el-option v-for="t in factoryTypes" :key="t.value" :label="t.label" :value="t.value" />
@@ -202,7 +204,7 @@ const factoryTypes = Object.entries(FACTORY_TYPE_LABEL).map(([value, label]) => 
 
 const emptyContact = () => ({ name: '', department: '', title: '', phone: '', mobile: '', email: '', remark: '' });
 const form = reactive<any>({
-  factoryNo: '', type: '', extraTypes: [], canInvoice: true, name: '', province: '', city: '',
+  factoryNo: '', displayNo: '', type: '', extraTypes: [], canInvoice: true, name: '', province: '', city: '',
   // 本地日期（B097）：toISOString 是 UTC 日期，早 8 点前建的工厂开发时间会是昨天
   address: '', businessScope: '', grade: '', developDate: todayStr(),
   bankName: '', bankAccount: '', taxNo: '', invoicePhone: '', invoiceAddress: '',
@@ -257,7 +259,7 @@ function removeContacts() {
 // 详情回显;asCopy=复制为新建时编号留空(保存后系统生成新编号)
 function applyDetail(d: any, asCopy = false) {
   Object.assign(form, {
-    factoryNo: asCopy ? '' : d.factory_no, type: d.type, extraTypes: d.extra_types ? String(d.extra_types).split(',').filter(Boolean) : [], canInvoice: d.can_invoice !== 0, name: d.name,
+    factoryNo: asCopy ? '' : d.factory_no, displayNo: asCopy ? '' : d.display_no || '', type: d.type, extraTypes: d.extra_types ? String(d.extra_types).split(',').filter(Boolean) : [], canInvoice: d.can_invoice !== 0, name: d.name,
     province: d.province ?? '', city: d.city ?? '', address: d.address ?? '',
     businessScope: d.business_scope ?? '', grade: d.grade ?? '', developDate: d.develop_date ?? '',
     bankName: d.bank_name ?? '', bankAccount: d.bank_account ?? '', taxNo: d.tax_no ?? '',
@@ -299,7 +301,7 @@ function buildDto() {
   const num = (v: any) => (v === '' || v == null ? undefined : Number(v));
   return {
     type: form.type, extraTypes: form.extraTypes ?? [], canInvoice: form.canInvoice, name: form.name,
-    sealUrl: txt(form.sealUrl),
+    displayNo: (form.displayNo || '').trim().toUpperCase(), sealUrl: txt(form.sealUrl),
     province: txt(form.province), city: txt(form.city),
     address: txt(form.address), businessScope: txt(form.businessScope),
     developDate: dateOrNull(form.developDate),
@@ -350,7 +352,7 @@ onMounted(load);
 // 编辑/查看页复制(设计稿 §编辑页工具栏):跳 /new?copy_from=,当前数据载为新建(编号留空由系统生成)。
 // 查看态路径是 /:id/view,原先正则只匹配 /edit$ 导致查看页复制静默无效。
 function copyAsNew() {
-  form.factoryNo = '';
+  form.factoryNo = ''; form.displayNo = '';
   ElMessage.info('已复制当前数据为新建,保存后生成新编号');
   router.replace({
     path: router.currentRoute.value.path.replace(/\/\d+\/(edit|view)$/, '/new'),

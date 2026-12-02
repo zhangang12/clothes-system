@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { DataSource } from 'typeorm';
+import { loadOrderCosts, mergeEstimate, publicOrderCosts } from '../src/modules/settlement/order-costs';
 import { readMaterialCosts } from '../src/modules/settlement/material-cost-report';
 import { maskSettlement } from '../src/common/masking/field-mask';
 
@@ -118,6 +119,18 @@ describe('结算按款材料成本 #180', () => {
         approval_status: 'APPROVED',
         created_by: 1,
       });
+      const single = await loadOrderCosts(db, +a);
+      assert(single.rows.some(r => r.name === '主面料'));
+      assert(!single.rows.some(r => r.name === '拉链')); // 同款、同客户的另一订单
+      const label = single.rows.find(r => r.name === '洗标');
+      assert.equal(label.gross, null);
+      const notes = {};
+      mergeEstimate(single, notes, {material_id:Number(label.key),amount:113,tax_rate:13,basis:'印标供应商书面报价'}, 1);
+      const saved = await loadOrderCosts(db,+a,notes);
+      const estimatedLabel = saved.rows.find(r => r.key === label.key);
+      assert.equal(estimatedLabel.gross, 113);
+      assert(Math.abs(estimatedLabel.net - 100) < 0.0001);
+      assert(!('gross' in publicOrderCosts(saved,false).rows[0]));
       const invoke = () => readMaterialCosts(db, +a);
       let v = await invoke();
       assert.equal(v.confirmed_per_piece, 9.8);

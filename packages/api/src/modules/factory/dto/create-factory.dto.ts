@@ -35,6 +35,9 @@ export class CreateFactoryDto {
   @ApiProperty({ example: '苏州福利纺织有限公司' })
   @IsString() @MaxLength(100) name: string;
 
+  @IsOptional() @IsString() @Matches(/^(?:[a-z][a-z0-9_-]{0,19})?$/i, { message: '业务编号须以字母开头，最多20位' })
+  displayNo?: string;
+
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(50) shortName?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(30) province?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(30) city?: string;

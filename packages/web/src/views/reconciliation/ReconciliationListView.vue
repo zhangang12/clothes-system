@@ -210,6 +210,7 @@
           <el-descriptions-item label="对账金额">{{ (+detailData.total_amount).toFixed(2) }}</el-descriptions-item>
           <el-descriptions-item label="税率">{{ detailData.tax_rate != null ? detailData.tax_rate + '%' : '--' }}</el-descriptions-item>
           <el-descriptions-item label="税额">{{ detailData.tax_amount != null ? (+detailData.tax_amount).toFixed(2) : '--' }}</el-descriptions-item>
+          <el-descriptions-item label="开票日期">{{ detailData.invoice_date || '待核实' }}</el-descriptions-item>
           <el-descriptions-item label="发票号">{{ detailData.invoice_no ?? '--' }}</el-descriptions-item>
           <el-descriptions-item label="发票金额">{{ detailData.invoice_amount != null ? (+detailData.invoice_amount).toFixed(2) : '--' }}</el-descriptions-item>
           <el-descriptions-item label="发票差额">{{ detailData.invoice_diff != null ? (+detailData.invoice_diff).toFixed(2) : '--' }}</el-descriptions-item>
@@ -439,6 +440,8 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item label="开票日期"><el-date-picker v-model="createForm.invoice_date" value-format="YYYY-MM-DD" placeholder="按票面填写" /></el-form-item>
+        <el-form-item label="发票原件"><InvoiceImageInput v-if="createVisible" v-model:url="createForm.invoice_url" v-model:number="createForm.invoice_no" @busy="createOcrBusy=$event" /></el-form-item>
         <el-form-item label="备注">
           <el-input v-model="createForm.description" type="textarea" :rows="2" />
         </el-form-item>
@@ -496,6 +499,7 @@
         <template v-else>
           <el-divider>费用明细（无合同空白对账单：费用项目/金额/相关款号/附件）</el-divider>
           <div v-for="(e, idx) in createForm.expenses" :key="idx" class="item-row">
+            <div style="display:flex;gap:12px;align-items:center;margin-bottom:6px"><span>凭据数量</span><el-input-number v-model="e.qty" :precision="4" :min="0" :controls="false" placeholder="可留空" /><span>原单价</span><el-input-number v-model="e.unit_price" :precision="4" :min="0" :controls="false" placeholder="可留空" /></div>
             <el-row :gutter="8" align="middle">
               <el-col :span="8"><el-input v-model="e.expense_name" placeholder="费用项目/事由" /></el-col>
               <el-col :span="5"><el-input-number v-model="e.amount" :min="0" :precision="2" :controls="false" placeholder="金额" style="width:100%" /></el-col>
@@ -555,6 +559,8 @@
 
     <el-dialog v-model="editDraftVisible" title="修改对账单草稿" width="460px" destroy-on-close>
       <el-form label-width="92px">
+        <el-form-item label="发票原件"><InvoiceImageInput v-if="editDraftVisible" :key="editDraftId ?? 0" v-model:url="editDraftForm.invoice_url" v-model:number="editDraftForm.invoice_no" @busy="editOcrBusy=$event" /></el-form-item>
+        <el-form-item label="开票日期"><el-date-picker v-model="editDraftForm.invoice_date" value-format="YYYY-MM-DD" placeholder="按票面填写" /></el-form-item>
         <el-form-item label="发票号"><el-input v-model="editDraftForm.invoice_no" placeholder="没有就留空" /></el-form-item>
         <el-form-item label="发票金额"><el-input-number v-model="editDraftForm.invoice_amount" :min="0" :precision="2" :controls="false" style="width:100%" /></el-form-item>
         <el-form-item label="税率(%)"><el-input-number v-model="editDraftForm.tax_rate" :min="0" :max="100" :precision="2" :controls="false" style="width:100%" /></el-form-item>
@@ -571,6 +577,7 @@
 </template>
 
 <script setup lang="ts">
+import InvoiceImageInput from './InvoiceImageInput.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
@@ -601,11 +608,12 @@ const preview = ref<any>(null);
 const editDraftVisible = ref(false);
 const savingDraft = ref(false);
 const editDraftId = ref<number | null>(null);
-const editDraftForm = reactive<any>({ invoice_no: '', invoice_amount: undefined, tax_rate: undefined, description: '' });
+const createOcrBusy=ref(false), editOcrBusy=ref(false);
+const editDraftForm = reactive<any>({ invoice_url: '', invoice_no: '', invoice_amount: undefined, tax_rate: undefined, description: '' });
 function openEditDraft(row: any) {
   editDraftId.value = row.id;
   Object.assign(editDraftForm, {
-    invoice_no: row.invoice_no ?? '',
+    invoice_date: row.invoice_date || undefined, invoice_url: row.invoice_url ?? '', invoice_no: row.invoice_no ?? '',
     invoice_amount: row.invoice_amount != null ? +row.invoice_amount : undefined,
     tax_rate: row.tax_rate != null ? +row.tax_rate : undefined,
     description: row.description ?? '',
@@ -616,6 +624,7 @@ async function doSaveDraft() {
   if (!editDraftId.value) return;
   savingDraft.value = true;
   try {
+    if(editOcrBusy.value){ElMessage.warning('请等待发票识别完成');return}
     await reconciliationApi.updateDraft(editDraftId.value, { ...editDraftForm });
     ElMessage.success('已保存');
     editDraftVisible.value = false;
@@ -956,7 +965,7 @@ const createForm = reactive({
   contract_id: undefined as number | undefined,
   merge_into_parent: false,
   tax_rate: undefined as number | undefined,
-  invoice_no: '',
+  invoice_date: undefined as string | undefined, invoice_url: '', invoice_no: '',
   invoice_amount: undefined as number | undefined,
   description: '',
   shipments: [] as any[],
@@ -1008,7 +1017,7 @@ function openCreate() { createVisible.value = true; }
 function resetCreateForm() {
   Object.assign(createForm, {
     type: 'CONTRACT', subType: 'EXPENSE', factory_id: undefined, contract_id: undefined,
-    tax_rate: undefined, invoice_no: '', invoice_amount: undefined, description: '', shipments: [], expenses: [], deductions: [], merge_into_parent: false,
+    tax_rate: undefined, invoice_date: undefined, invoice_url: '', invoice_no: '', invoice_amount: undefined, description: '', shipments: [], expenses: [], deductions: [], merge_into_parent: false,
   });
   styleSearch.value = '';
   styleContracts.value = [];
@@ -1025,6 +1034,7 @@ function addExpense() {
 function removeExpense(idx: number) { createForm.expenses.splice(idx, 1); }
 
 async function doCreate() {
+  if(createOcrBusy.value){ElMessage.warning('请等待发票识别完成');return}
   await createFormRef.value?.validate();
   const isNoContract = createForm.type === 'NO_CONTRACT';
   if (isNoContract) {

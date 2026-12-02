@@ -1,5 +1,6 @@
 <template>
-  <div class="fu-wrap" tabindex="0" @paste="onPaste" @dragover.prevent @drop.prevent="onDrop">
+  <div ref="wrapper" class="fu-wrap" :class="{'receipt-drop': dropZone}" tabindex="0" @paste="onPaste" @dragover.prevent @drop.prevent="onDrop">
+  <strong v-if="dropZone" class="drop-label">将银行回单拖到此处，或粘贴截图（Ctrl＋V / ⌘＋V）</strong>
   <el-upload
     action="#"
     :file-list="fileList"
@@ -24,6 +25,7 @@
          picture-card 仍用默认渲染：缩略图上的悬停遮罩带预览/删除两个图标，形态本身就提示可操作 -->
     <template v-if="listType !== 'picture-card'" #file="{ file }">
       <div class="fu-item">
+        <img v-if="dropZone && listType === 'picture' && file.url" :src="file.url" :alt="file.name" style="width:78px;height:58px;object-fit:contain" @click="onPreview(file)" />
         <el-link class="fu-name" underline="never" :title="file.name" @click="onPreview(file)">📄 {{ file.name }}</el-link>
         <el-button v-if="!disabled" link type="danger" size="small" class="fu-del" @click.stop="onRemove(file)">删除</el-button>
       </div>
@@ -60,17 +62,8 @@
   </el-dialog>
 </template>
 
-<script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
-import { ElMessage } from 'element-plus';
-import { Plus, Upload } from '@element-plus/icons-vue';
-import { errToast } from '@/api';
-import { uploadApi, uploadErrMsg } from '@/api/upload';
-import { UPLOAD_MAX_MB } from '@i9/types';
-import { signedUrl, openFile } from '@/utils/secureFile';
-import { parseXlsx, isXlsxName, isLegacyXlsName, type SheetData } from '@/utils/sheetPreview';
-import { compressImage } from '@/utils/imageCompress';
-
+<script lang="ts">
+import { ElMessage as pasteMessage } from 'element-plus';
 // 全局粘贴登记表：页面上可能同时有多个上传框（样衣图片1/2/3），document 上只挂一个监听，
 // 由这里决定交给谁。**从后往前找**——后挂载的在视觉上更靠前（弹窗 > 页面表单），
 // 谁"没满"谁接；都满了才提示。这样反馈弹窗一开就自然接管粘贴，关掉又还给页面表单，
@@ -86,11 +79,24 @@ function dispatchPaste(e: ClipboardEvent) {
     if (r === 'full') anyFull = true;
   }
   // 粘贴的是文件、页面上的上传框却都满了：以前静默吞掉，用户以为粘贴坏了（B141）。说一声，并告诉他怎么办
-  if (anyFull) ElMessage.warning('上传框已满：请先删除已有文件，或换一个还有空位的上传框再粘贴');
+  if (anyFull) pasteMessage.warning('上传框已满：请先删除已有文件，或换一个还有空位的上传框再粘贴');
 }
+
+</script>
+<script setup lang="ts">
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { Plus, Upload } from '@element-plus/icons-vue';
+import { errToast } from '@/api';
+import { uploadApi, uploadErrMsg } from '@/api/upload';
+import { UPLOAD_MAX_MB } from '@i9/types';
+import { signedUrl, openFile } from '@/utils/secureFile';
+import { parseXlsx, isXlsxName, isLegacyXlsName, type SheetData } from '@/utils/sheetPreview';
+import { compressImage } from '@/utils/imageCompress';
 
 const props = withDefaults(defineProps<{
   modelValue?: string;
+  dropZone?: boolean;
   multiple?: boolean;
   accept?: string;
   limit?: number;
@@ -103,7 +109,9 @@ const props = withDefaults(defineProps<{
 }>(), {
   modelValue: '', multiple: false, accept: 'image/*', limit: 6, listType: 'picture-card', disabled: false, tip: '', sensitive: false, globalPaste: false,
 });
-const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>();
+const emit = defineEmits<{ (e: 'update:modelValue', v: string): void; (e:'busy', v:boolean):void }>();
+const wrapper = ref<HTMLElement>();
+let inFlight = 0, mounted = true;
 
 const effectiveLimit = computed(() => (props.multiple ? props.limit : 1));
 // 按文件名判类型（URL 带查询串，靠 URL 尾巴认扩展名不准）。放在 rebuildList 之前：immediate watch 会在这里就调用它
@@ -160,13 +168,22 @@ function onPaste(e: ClipboardEvent): PasteResult {
   // wrap 的 @paste 与 document 监听会对同一事件各触发一次(冒泡),用标记去重防重复上传
   if ((e as any)._fuHandled) return 'handled';
   const items = e.clipboardData?.items;
-  if (!items) return 'skip';
+
   // 只接"文件型"剪贴板内容：粘贴纯文本一律不拦，输入框里的 Ctrl+V 行为不受影响
-  const files = Array.from(items)
+  const itemFiles = Array.from(items || [])
     .filter((it) => it.kind === 'file')
     .map((it) => it.getAsFile())
     .filter(Boolean) as File[];
+  const files = itemFiles.length ? itemFiles : Array.from(e.clipboardData?.files || []);
   if (!files.length) return 'skip';
+  const host = wrapper.value;
+  const panes = Array.from(document.querySelectorAll<HTMLElement>('.el-overlay')).filter(el=>getComputedStyle(el).display !== 'none' && el.querySelector('[role="dialog"]'));
+  const top = panes.sort((a,b)=>Number(getComputedStyle(b).zIndex)-Number(getComputedStyle(a).zIndex))[0];
+  if (!host || (top && !top.contains(host)) || host?.closest('[hidden], [aria-hidden="true"]')) return 'skip';
+  if (props.dropZone) {
+    (e as any)._fuHandled = true; e.preventDefault();
+    receiveReceipt(files); return 'handled';
+  }
   let room = effectiveLimit.value - urls().length;
   if (room <= 0) return 'full'; // 本框已满：不吃这次粘贴，交给栈里下一个（原来会在这弹警告并中断，多个上传框会连弹好几条）
   (e as any)._fuHandled = true;
@@ -186,24 +203,40 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   const i = pasteStack.indexOf(onPaste);
+  mounted = false;
   if (i >= 0) pasteStack.splice(i, 1);
+  if (!pasteStack.length) { document.removeEventListener('paste', dispatchPaste); pasteBound = false; }
 });
 function onDrop(e: DragEvent) {
   if (props.disabled) return;
   const files = e.dataTransfer?.files;
   if (!files?.length) return;
+  if (props.dropZone) { receiveReceipt(Array.from(files)); return; }
   const max = effectiveLimit.value - urls().length;
   Array.from(files).slice(0, Math.max(max, 0)).forEach((f) => doUpload({ file: f }));
 }
 
+function receiveReceipt(files: File[]) {
+  if(files.length !== 1) { ElMessage.warning('每张水单只接收一份回单'); return; }
+  void doUpload({ file: files[0] });
+}
 async function doUpload(opt: any) {
+  if (props.dropZone && inFlight) return;
+  inFlight++; emit('busy', true);
   // 大图先在浏览器里压小再传（Grace 反馈上传要等 1-2 分钟；实测服务器侧 2MB 只要 2.9s，
   // 瓶颈是整张手机原图走用户上行带宽）。压不动/不该压时 compressImage 原样返回。
-  const file = await compressImage(opt.file);
   try {
+    if (props.dropZone) {
+      if (!/^(image\/(png|jpeg|webp)|application\/pdf)$/.test(opt.file.type) && !/\.(png|jpe?g|webp|pdf)$/i.test(opt.file.name)) { ElMessage.warning('请选择回单图片或 PDF'); return; }
+      if (urls().length) {
+        try { await ElMessageBox.confirm('用新原件更换当前水单？保存本张明细后生效。','更换回单',{type:'warning'}); } catch { return; }
+      }
+    }
+    const file = props.dropZone ? opt.file : await compressImage(opt.file);
     // uploadApi：长超时（B089）+ 上传前查大小，超上限直接说清多大、不发请求（#164）
     const res: any = await uploadApi.upload(file, { sensitive: props.sensitive });
     const url = res.data?.url ?? res.url;
+    if (!mounted) return;
     const next = props.multiple ? [...urls(), url] : [url];
     emit('update:modelValue', next.join(','));
     opt.onSuccess?.(res);
@@ -212,7 +245,7 @@ async function doUpload(opt: any) {
     opt.onError?.(e);
     // #164：超限 / 413 说清是文件太大；errToast 与全局拦截器同句去重，不再一错弹两条（「网络错误」+「上传失败」）
     errToast(uploadErrMsg(e));
-  }
+  } finally { inFlight--; if (mounted) emit('busy', inFlight > 0); }
 }
 // el-upload 内部对新增项也用 raw 存原生 File,故仅认字符串型 raw(我们回填的原始 URL)
 const origUrlOf = (file: any) => (typeof file.raw === 'string' ? file.raw : file.url);
@@ -272,7 +305,7 @@ async function onPreview(file: any) {
   if (isLegacyXlsName(file.name)) ElMessage.info('.xls 老格式不支持在线预览，已下载');
   await download(file);
 }
-function onExceed() { ElMessage.warning(`最多上传 ${effectiveLimit.value} 个文件`); }
+function onExceed(files: File[]) { if(props.dropZone){receiveReceipt(files);return}  ElMessage.warning(`最多上传 ${effectiveLimit.value} 个文件`); }
 </script>
 
 <style scoped>
@@ -290,7 +323,7 @@ function onExceed() { ElMessage.warning(`最多上传 ${effectiveLimit.value} �
 .file-upload :deep(.el-upload--picture-card),
 .file-upload :deep(.el-upload-list--picture-card .el-upload-list__item) { width: 88px; height: 88px; }
 .up-tip { font-size: 13px; color: var(--el-text-color-secondary); }
-.fu-wrap { outline: none; }
+.fu-wrap { outline: none; }.receipt-drop{width:100%;padding:15px;border:1px dashed #7894a8;background:#f4f7f9;border-radius:5px}.receipt-drop:focus-within{border-color:#234969}.drop-label{display:block;margin-bottom:8px;color:#29445b}
 .fu-hint { font-size: 12px; color: var(--el-text-color-placeholder); margin-top: 2px; }
 .fu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 4px; }
 .fu-name { flex: 1; min-width: 0; overflow: hidden; }
