@@ -579,10 +579,10 @@ CREATE TABLE IF NOT EXISTS `quotation_fee` (
   `id`          BIGINT        NOT NULL AUTO_INCREMENT,
   `quote_id`    BIGINT        NOT NULL,
   `sort_order`  INT           NOT NULL DEFAULT 0,
-  `fee_name`    VARCHAR(50)   NOT NULL COMMENT '费用名称',
+  `fee_name`    VARCHAR(100)  NOT NULL COMMENT '费用名称',
   `rmb_price`   DECIMAL(15,4) DEFAULT NULL COMMENT '人民币单价',
   `usd_price`   DECIMAL(15,4) DEFAULT NULL COMMENT '美金单价(自动)',
-  `quote_usage` DECIMAL(12,2) NOT NULL DEFAULT 1 COMMENT '报价耗用',
+  `quote_usage` DECIMAL(15,4) NOT NULL DEFAULT 1 COMMENT '报价耗用',
   PRIMARY KEY (`id`),
   KEY `idx_quote` (`quote_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='报价费用明细';
@@ -1904,14 +1904,14 @@ CALL _i9_add_col('quotation_fee','quote_id',"BIGINT        NOT NULL");
 CALL _i9_sync_col('quotation_fee','quote_id',"BIGINT","BIGINT        NOT NULL");
 CALL _i9_add_col('quotation_fee','sort_order',"INT           NOT NULL DEFAULT 0");
 CALL _i9_sync_col('quotation_fee','sort_order',"INT","INT           NOT NULL DEFAULT 0");
-CALL _i9_add_col('quotation_fee','fee_name',"VARCHAR(50)   NOT NULL COMMENT '费用名称'");
-CALL _i9_sync_col('quotation_fee','fee_name',"VARCHAR(50)","VARCHAR(50)   NOT NULL COMMENT '费用名称'");
+CALL _i9_add_col('quotation_fee','fee_name',"VARCHAR(100)  NOT NULL COMMENT '费用名称'");
+CALL _i9_sync_col('quotation_fee','fee_name',"VARCHAR(100)","VARCHAR(100)  NOT NULL COMMENT '费用名称'");
 CALL _i9_add_col('quotation_fee','rmb_price',"DECIMAL(15,4) DEFAULT NULL COMMENT '人民币单价'");
 CALL _i9_sync_col('quotation_fee','rmb_price',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL COMMENT '人民币单价'");
 CALL _i9_add_col('quotation_fee','usd_price',"DECIMAL(15,4) DEFAULT NULL COMMENT '美金单价(自动)'");
 CALL _i9_sync_col('quotation_fee','usd_price',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL COMMENT '美金单价(自动)'");
-CALL _i9_add_col('quotation_fee','quote_usage',"DECIMAL(12,2) NOT NULL DEFAULT 1 COMMENT '报价耗用'");
-CALL _i9_sync_col('quotation_fee','quote_usage',"DECIMAL(12,2)","DECIMAL(12,2) NOT NULL DEFAULT 1 COMMENT '报价耗用'");
+CALL _i9_add_col('quotation_fee','quote_usage',"DECIMAL(15,4) NOT NULL DEFAULT 1 COMMENT '报价耗用'");
+CALL _i9_sync_col('quotation_fee','quote_usage',"DECIMAL(15,4)","DECIMAL(15,4) NOT NULL DEFAULT 1 COMMENT '报价耗用'");
 
 -- order_main
 CALL _i9_add_col('order_main','order_no',"VARCHAR(20)   NOT NULL COMMENT 'O-YYYYMMDD-001'");

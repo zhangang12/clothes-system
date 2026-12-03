@@ -23,9 +23,9 @@ export class CreateQuoteItemDto {
 }
 
 export class CreateQuoteFeeDto {
-  @ApiProperty({ example: '加工费' }) @IsString() @MaxLength(50) feeName: string;
+  @ApiProperty({ example: '加工费' }) @IsString() @MaxLength(100) feeName: string;
   @ApiPropertyOptional() @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 4 }) @Min(0) rmbPrice?: number;
-  @ApiPropertyOptional({ example: 1 }) @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) quoteUsage?: number;
+  @ApiPropertyOptional({ example: 1 }) @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 4 }) @Min(0) quoteUsage?: number;
   @ApiPropertyOptional() @IsOptional() @IsInt() sortOrder?: number;
 }
 

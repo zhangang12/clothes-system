@@ -158,6 +158,74 @@ describe('QuoteEditView 复制行（#137 daisy：加料要跟同类辅料排在�
   });
 });
 
+describe('QuoteEditView 报价行移入费用明细', () => {
+  async function open(status = 'DRAFT') {
+    mockCustomerList.mockResolvedValue({ data: [], total: 0 });
+    mockSampleList.mockResolvedValue({ data: [], total: 0 });
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, sample_id: null, buyer_id: null, status } });
+    const wrapper = mountView();
+    await vi.waitFor(() => expect((wrapper.vm as any).form.status).toBe(status));
+    return wrapper;
+  }
+
+  it('按原行顺序移动、同名空预设只用一次，原有材料和手填费用保留', async () => {
+    const w = await open();
+    const vm = w.vm as any;
+    vm.form.profitRate = 0;
+    vm.form.items = [
+      { itemName: '面料', rmbPrice: 10, quoteUsage: 2, lossRate: 5 },
+      { itemName: '费用明细', lossRate: 3 },
+      { itemName: '加工费', rmbPrice: 45, quoteUsage: 1, lossRate: 3 },
+      { itemName: '加工费', rmbPrice: 2, quoteUsage: 2, lossRate: 3 },
+      { itemName: '国内运费', rmbPrice: 1.5, quoteUsage: '' },
+      { itemName: '线', rmbPrice: 0.5, quoteUsage: 0 },
+      { itemName: '样衣费', rmbPrice: '', quoteUsage: 1 },
+      { itemName: '包装', rmbPrice: 0, quoteUsage: 1 },
+    ];
+    vm.form.fees.find((f: any) => f.feeName === '线').rmbPrice = 0;
+    vm.form.fees.find((f: any) => f.feeName === '样衣费').quoteUsage = 2;
+    vm.addFee();
+    Object.assign(vm.form.fees.at(-1), { feeName: '快递费', rmbPrice: 5, quoteUsage: 1 });
+    const selection = vm.form.items.slice(1).reverse();
+    vm.moveItemsToFees(selection);
+    vm.moveItemsToFees(selection); // 旧选择重复提交时，用当前仍在材料表的行复核
+    const dto = vm.buildDto();
+    expect(dto.items.map((row: any) => row.itemName)).toEqual(['面料']);
+    expect(dto.fees.map((f: any) => [f.feeName, f.rmbPrice, f.quoteUsage])).toEqual([
+      ['加工费', 45, 1], ['线', 0, 1], ['包装', 0, 1], ['样衣费', undefined, 2],
+      ['测试费', undefined, 1], ['运费', undefined, 1], ['快递费', 5, 1],
+      ['加工费', 2, 2], ['国内运费', 1.5, 1], ['线', 0.5, 0], ['样衣费', undefined, 1],
+    ]);
+    expect(vm.rmbTotal).toBe('76.50');
+    w.unmount();
+  });
+
+  it('只跳过没有业务数据的费用标题，缺品名的待补行保留', async () => {
+    const w = await open();
+    const vm = w.vm as any;
+    vm.form.items = [
+      { itemName: '费用明细：', rmbPrice: '', quoteUsage: '' },
+      { itemName: '费用明细', rmbPrice: 0, quoteUsage: 1 },
+      { itemName: '', rmbPrice: 3 },
+    ];
+    vm.moveItemsToFees([...vm.form.items]);
+    expect(vm.form.items).toEqual([{ itemName: '', rmbPrice: 3 }]);
+    expect(vm.form.fees.at(-1)).toMatchObject({ feeName: '费用明细', rmbPrice: 0, quoteUsage: 1 });
+    w.unmount();
+  });
+
+  it('已报价单不提供移动入口，调用移动也不会改动明细', async () => {
+    const w = await open('QUOTED');
+    const vm = w.vm as any;
+    vm.form.items = [{ itemName: '胶袋', rmbPrice: 1.2, quoteUsage: 1 }];
+    vm.moveItemsToFees(vm.form.items);
+    expect(w.text()).not.toContain('移入费用明细');
+    expect(vm.form.items).toHaveLength(1);
+    expect(vm.form.fees.some((f: any) => f.feeName === '胶袋')).toBe(false);
+    w.unmount();
+  });
+});
+
 describe('QuoteEditView 最终买家（#142 Nina：带出了别家中间商的买家，还清不掉）', () => {
   beforeEach(() => {
     mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, buyer_id: null, sample_id: null, items: [] } });

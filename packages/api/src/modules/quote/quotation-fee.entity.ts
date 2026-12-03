@@ -12,7 +12,7 @@ export class QuotationFee {
   @Column({ type: 'int', default: 0 })
   sort_order: number;
 
-  @Column({ length: 50 })
+  @Column({ length: 100 })
   fee_name: string; // 费用名称
 
   @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
@@ -21,6 +21,6 @@ export class QuotationFee {
   @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
   usd_price: number; // 美金单价（自动）
 
-  @Column({ type: 'decimal', precision: 12, scale: 2, default: 1 })
+  @Column({ type: 'decimal', precision: 15, scale: 4, default: 1 })
   quote_usage: number; // 报价耗用（默认 1）
 }

@@ -30,7 +30,7 @@ describe('moveItem 挪行', () => {
 });
 
 /** 造一张 3 行的表，外层容器挂上指令 */
-function mountTable() {
+function mountTable(callbacks?: { move: ReturnType<typeof vi.fn>; start: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }) {
   const host = document.createElement('div');
   const table = document.createElement('table');
   const tbody = document.createElement('tbody');
@@ -46,8 +46,8 @@ function mountTable() {
   table.appendChild(tbody);
   host.appendChild(table);
   document.body.appendChild(host);
-  const onMove = vi.fn();
-  (vRowdrag as any).mounted(host, { value: onMove });
+  const onMove = callbacks?.move ?? vi.fn();
+  (vRowdrag as any).mounted(host, { value: callbacks ?? onMove });
   const rows = Array.from(tbody.children) as HTMLElement[];
   return { host, rows, onMove, handleOf: (i: number) => rows[i].querySelector(`.${DRAG_HANDLE_CLASS}`) as HTMLElement };
 }
@@ -100,6 +100,33 @@ describe('v-rowdrag 拖拽排序指令', () => {
     fire(rows[1], 'dragstart');
     fire(rows[1], 'drop');
     expect(onMove).not.toHaveBeenCalled();
+  });
+
+  it('跨表放下先交给目标表，随后清除拖动状态和原表落点', () => {
+    const callbacks = { move: vi.fn(), start: vi.fn(), end: vi.fn() };
+    const { rows, handleOf } = mountTable(callbacks);
+    const target = document.body.appendChild(document.createElement('div'));
+    target.addEventListener('drop', () => expect(callbacks.end).not.toHaveBeenCalled());
+    handleOf(1).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    fire(rows[1], 'dragstart');
+    fire(rows[2], 'dragover');
+    expect(callbacks.start).toHaveBeenCalledWith(1, expect.any(Event));
+    fire(target, 'drop');
+    expect(callbacks.end).toHaveBeenCalledTimes(1);
+    expect(callbacks.move).not.toHaveBeenCalled();
+    expect(rows[2].classList.contains('row-drag-over')).toBe(false);
+    expect(fire(rows[2], 'dragover').defaultPrevented).toBe(false);
+  });
+
+  it('点击手柄后松开，再拖单元格文字不会启动行移动', () => {
+    const callbacks = { move: vi.fn(), start: vi.fn(), end: vi.fn() };
+    const { rows, handleOf } = mountTable(callbacks);
+    handleOf(0).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    fire(rows[0].firstElementChild as HTMLElement, 'dragstart');
+    expect(rows[0].draggable).toBe(false);
+    expect(callbacks.start).not.toHaveBeenCalled();
+    expect(fire(rows[1], 'dragover').defaultPrevented).toBe(false);
   });
 
   it('拖到表格外面松手，下一次 dragover 不再画落点线', () => {

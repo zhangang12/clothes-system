@@ -69,7 +69,7 @@
           <el-table-column prop="rmbPrice" label="人民币单价" width="100" />
           <el-table-column prop="lossRate" label="损耗%" width="70" />
         </el-table>
-        <p class="hint">仅预览前 5 行；未识别的列可导入后在表里补。</p>
+        <p class="hint">仅预览前 5 行。导入后可补填未识别的列，并将费用行移入下方的费用明细。</p>
       </template>
       <template #footer>
         <!-- 出错时只留「关闭」：此前照样摆着两个按不动的按钮，用户以为界面卡住了
@@ -159,7 +159,7 @@
 
       <!-- 报价明细 -->
       <section-block title="▣ 报价明细（从样衣导入）" badge="12 字段">
-        <div v-if="!contentDisabled" class="subtable-ops">
+        <div v-if="!contentDisabled" class="subtable-ops quote-item-ops">
           <el-button size="small" :icon="Plus" @click="addItem">添加行</el-button>
           <!-- #137 daisy：客人临时加料（比如加根拉链）要跟同类辅料排在一起。复制行落在原行正下方，
                改品名/供应商即可，比「添加行」加到末尾再一格格往上挪省事 -->
@@ -173,6 +173,7 @@
                不必先去建样衣再从样衣导入）。列名靠关键词自适应，不要求固定模板 -->
           <el-button size="small" type="primary" plain @click="xlsxInput?.click()">📥 Excel 导入</el-button>
           <input ref="xlsxInput" type="file" accept=".xlsx,.csv,.txt" style="display:none" @change="onXlsxPick" />
+          <el-button size="small" :icon="Bottom" :disabled="!selItems.length" @click="moveItemsToFees(selItems)">移入费用明细</el-button>
           <span class="bulk-loss">
             统一损耗%
             <el-input-number v-model="bulkLoss" size="small" :min="0" :max="100" :step="0.5" :controls="false"
@@ -183,7 +184,7 @@
           </span>
           <span class="hint">含损金额 = 人民币单价 × 报价耗用 × (1 + 损耗%)；{{ fxLabel }} = 人民币单价 / 汇率</span>
         </div>
-        <div class="table-scroll" v-rowdrag="(from: number, to: number) => moveItem(form.items, from, to)">
+        <div class="table-scroll" v-rowdrag="itemDrag">
           <el-table :data="form.items" size="small" border v-keynav @selection-change="(v: any[]) => selItems = v">
             <el-table-column type="selection" width="38" />
             <el-table-column label="品名" min-width="150" fixed>
@@ -215,8 +216,8 @@
             <el-table-column label="备注" min-width="100"><template #default="{ row }"><el-input v-model="row.remark" size="small" /></template></el-table-column>
             <el-table-column v-if="!contentDisabled" label="排序" width="100" align="center" fixed="right">
               <template #default="{ $index }">
-                <el-tooltip placement="top" content="按住拖到目标位置（挪很远时比点箭头快）">
-                  <span class="row-drag-handle">⣿</span>
+                <el-tooltip placement="top" content="按住拖动可调整顺序，或将此行移入下方费用明细">
+                  <span class="row-drag-handle" aria-label="拖动明细行">⣿</span>
                 </el-tooltip>
                 <el-button link size="small" :disabled="$index === 0" @click="moveRow(form.items, $index, -1)">↑</el-button>
                 <el-button link size="small" :disabled="$index === form.items.length - 1" @click="moveRow(form.items, $index, 1)">↓</el-button>
@@ -227,10 +228,12 @@
       </section-block>
 
       <!-- 费用明细 -->
-      <section-block title="▣ 费用明细" badge="4 字段 · 自动带6行">
+      <section-block title="▣ 费用明细" badge="4 字段 · 自动带6行" class="quote-fees"
+        :class="{ 'fee-drop-ready': draggedItems.length }" @dragover="overFees" @drop="dropInFees">
         <div v-if="!contentDisabled" class="subtable-ops">
           <el-button size="small" :icon="Plus" @click="addFee">添加行</el-button>
           <el-button size="small" :icon="Minus" :disabled="!selFees.length" @click="delFees">删除</el-button>
+          <span class="fee-drop-hint">{{ draggedItems.length ? '松开鼠标，移入费用明细' : '可从上表拖入费用行，也可直接填写。' }}</span>
         </div>
         <el-table :data="form.fees" size="small" border v-keynav style="max-width:640px" @selection-change="(v: any[]) => selFees = v">
           <el-table-column type="selection" width="38" />
@@ -239,6 +242,7 @@
           <el-table-column :label="fxLabel" width="110"><template #default="{ row }">{{ usd(row.rmbPrice) }}</template></el-table-column>
           <el-table-column label="报价耗用" width="100"><template #default="{ row }"><el-input v-model="row.quoteUsage" size="small" /></template></el-table-column>
         </el-table>
+        <p v-if="!contentDisabled" class="fee-rule">费用按单价 × 报价耗用计算。耗用留空按 1，材料损耗不计入费用。</p>
       </section-block>
 
       <!-- 报价合计 -->
@@ -277,11 +281,11 @@
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted, h } from 'vue';
+import { ref, shallowRef, reactive, computed, onMounted, h } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { FormInstance, FormRules } from 'element-plus';
-import { Back, Check, Plus, Minus, Download, Promotion, CopyDocument, Printer } from '@element-plus/icons-vue';
+import { Back, Bottom, Check, Plus, Minus, Download, Promotion, CopyDocument, Printer } from '@element-plus/icons-vue';
 import { ElSelect, ElOption } from 'element-plus';
 import { quoteApi } from '@/api/quote';
 import { useAuthStore } from '@/stores/auth';
@@ -299,7 +303,7 @@ import { printQuote } from '@/utils/quotePrint';
 import { exportQuoteExcel } from '@/utils/quoteExcel';
 import FileUpload from '@/components/FileUpload.vue';
 import type { DocLink } from '@/components/DocLinks.vue'; // 仅取类型:组件已全局注册
-import { QUOTE_STATUS_LABEL, QUOTE_EDITABLE_STATUSES, UserRole } from '@i9/types';
+import { DEFAULT_QUOTE_FEES, QUOTE_STATUS_LABEL, QUOTE_EDITABLE_STATUSES, UserRole } from '@i9/types';
 import { customerEmptyText } from '@/utils/customerEmptyHint';
 import { TRADE_COUNTRIES, DICT_PRICE_TERMS, DICT_SETTLEMENT } from '@/constants/regions';
 import { UNIT_OPTIONS } from '@/constants/units';
@@ -369,8 +373,7 @@ function applyBulkLoss() {
 }
 
 const emptyItem = () => ({ part: '', itemName: '', width: '', color: '', supplier: '', unit: '', quoteUsage: '', rmbPrice: '', lossRate: Number(bulkLoss.value) || DEFAULT_LOSS, remark: '' });
-const emptyFee = (n = '') => ({ feeName: n, rmbPrice: '', quoteUsage: 1 });
-const DEFAULT_FEES = ['加工费', '线', '包装', '样衣费', '测试费', '运费'];
+const emptyFee = (n = '') => ({ feeName: n, defaultName: n, rmbPrice: '', quoteUsage: 1 });
 const authStore = useAuthStore();
 // 客户下拉为空时说清原因（#141，非管理员多半是还没被授权客户）
 const customerEmpty = computed(() => customerEmptyText(authStore.hasRole(UserRole.ADMIN)));
@@ -382,7 +385,7 @@ const form = reactive<any>({
   currency: 'USD', exchangeRate: 6.5, tradeCountry: '英国', settlementMethod: 'T/T 30天', priceTerms: 'FOB 上海',
   salesperson: authStore.realName || '', profitRate: 10, quoteQty: '', totalRemark: '', status: '',
   image1: '', image2: '', attachments: '',
-  items: [emptyItem()], fees: DEFAULT_FEES.map((n) => emptyFee(n)),
+  items: [emptyItem()], fees: DEFAULT_QUOTE_FEES.map((n) => emptyFee(n)),
 });
 // 本地草稿：输入自动暂存，保存报错/误关页面可恢复；保存成功清除
 const draft = useFormDraft(`quote:${route.fullPath}`, form);
@@ -461,6 +464,72 @@ function copyItems() {
 function delItems() { form.items = form.items.filter((r: any) => !selItems.value.includes(r)); if (!form.items.length) form.items.push(emptyItem()); }
 function addFee() { form.fees.push(emptyFee()); }
 function delFees() { form.fees = form.fees.filter((r: any) => !selFees.value.includes(r)); }
+
+const blankCell = (value: unknown) => value == null || String(value).trim() === '';
+// 老报价表有时用单独一行作分隔。同行填有金额、耗用等资料时，仍按业务明细保留。
+function isFeeHeading(row: any) {
+  return /^费用明细[：:]?$/.test(String(row.itemName ?? '').trim())
+    && QUOTE_ITEM_TOUCHED.every((key) => blankCell(row[key]));
+}
+
+function moveItemsToFees(selected: any[]) {
+  if (contentDisabled.value) return;
+  const selection = new Set(selected);
+  const rows = form.items.filter((row: any) => selection.has(row) && !blankCell(row.itemName));
+  const charges = rows.filter((row: any) => !isFeeHeading(row));
+  if (!charges.length) { ElMessage.info('请选择已填写费用名称的明细行'); return; }
+
+  // 只填同名的空白预设行。同一行仅使用一次，已填价格（含零元）或已改耗用的费用另行保留。
+  const slots = new Map<string, any>();
+  for (const fee of form.fees) {
+    if (fee.defaultName && fee.defaultName === fee.feeName && blankCell(fee.rmbPrice) && Number(fee.quoteUsage) === 1) {
+      slots.set(fee.feeName, fee);
+    }
+  }
+  for (const row of charges) {
+    const feeName = String(row.itemName).trim();
+    const fee = { feeName, rmbPrice: row.rmbPrice ?? '', quoteUsage: blankCell(row.quoteUsage) ? 1 : row.quoteUsage };
+    const slot = slots.get(feeName);
+    if (slot) {
+      Object.assign(slot, fee, { defaultName: '' });
+      slots.delete(feeName);
+    } else {
+      form.fees.push(fee);
+    }
+  }
+  const moved = new Set(rows);
+  const remaining = form.items.filter((row: any) => !moved.has(row));
+  if (!remaining.length) remaining.push(emptyItem());
+  form.items.splice(0, form.items.length, ...remaining);
+  ElMessage.success(`已将 ${charges.length} 行移入费用明细`);
+}
+
+const draggedItems = shallowRef<any[]>([]);
+const itemDragType = 'application/x-i9-quote-item';
+const itemDrag = {
+  move(from: number, to: number) {
+    if (!contentDisabled.value) moveItem(form.items, from, to);
+  },
+  start(from: number, event: DragEvent) {
+    const row = form.items[from];
+    if (contentDisabled.value || !row) return;
+    draggedItems.value = selItems.value.includes(row) ? [...selItems.value] : [row];
+    // 在费用区以外松手时，不向其他输入框粘入排序行号。
+    event.dataTransfer?.clearData('text/plain');
+    event.dataTransfer?.setData(itemDragType, '1');
+  },
+  end() { draggedItems.value = []; },
+};
+function overFees(event: DragEvent) {
+  if (contentDisabled.value || !draggedItems.value.length || !event.dataTransfer?.types.includes(itemDragType)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+}
+function dropInFees(event: DragEvent) {
+  if (!draggedItems.value.length || !event.dataTransfer?.types.includes(itemDragType)) return;
+  event.preventDefault();
+  moveItemsToFees(draggedItems.value);
+}
 // 行上下调序（用户反馈：材料顺序写好后需要可调整；sort_order 按数组顺序落库）
 function moveRow(list: any[], i: number, dir: -1 | 1) {
   const j = i + dir;
@@ -571,7 +640,8 @@ async function onXlsxPick(e: Event) {
     if (!hasHeader) { xlsxErr.value = '没找到表头行——请确认第一行（或前 5 行内）有「品名」「单价」这类列名'; return; }
     xlsxMap.value = mapping;
     // 表头行本身不能当数据，从它下一行开始取
-    xlsxRows.value = rowsToMaterials(rows.slice(headerRow + 1), mapping, [], QUOTE_ITEM_FIELDS);
+    xlsxRows.value = rowsToMaterials(rows.slice(headerRow + 1), mapping, [], QUOTE_ITEM_FIELDS)
+      .filter((row) => !isFeeHeading(row));
     if (!xlsxRows.value.length) xlsxErr.value = '没解析出任何有效行（品名为空的行会被跳过）';
   } catch (err: any) {
     xlsxErr.value = err?.message ?? '文件解析失败';
@@ -611,7 +681,7 @@ async function pasteItems() {
       const n = Number(String(v).replace(/,/g, ''));
       return Number.isFinite(n) ? n : '';
     };
-    const mapped = rows.map((r: any) => ({
+    const mapped = rows.filter((r) => !isFeeHeading(r)).map((r: any) => ({
       ...emptyItem(), ...r,
       quoteUsage: toNum(r.quoteUsage), rmbPrice: toNum(r.rmbPrice),
       // 粘贴的表里没填损耗% 时，用顶部「统一损耗%」兜底（此前硬编码 3，统一值就白设了）
@@ -763,7 +833,10 @@ async function load() {
       unit: i.unit, quoteUsage: i.quote_usage, rmbPrice: i.rmb_price, lossRate: i.loss_rate, remark: i.remark,
       usageIsEstimate: !!i.usage_is_estimate, deviatedFromSample: !!i.deviated_from_sample, sampleUsage: i.sample_usage,
     })) : [emptyItem()],
-    fees: d.fees?.length ? d.fees.map((f: any) => ({ feeName: f.fee_name, rmbPrice: f.rmb_price, quoteUsage: f.quote_usage })) : DEFAULT_FEES.map((n) => emptyFee(n)),
+    fees: d.fees?.length ? d.fees.map((f: any, i: number) => ({
+      feeName: f.fee_name, rmbPrice: f.rmb_price, quoteUsage: Number(f.quote_usage ?? 1),
+      defaultName: DEFAULT_QUOTE_FEES[i] === f.fee_name ? f.fee_name : '',
+    })) : DEFAULT_QUOTE_FEES.map((n) => emptyFee(n)),
   });
   // 打开既有报价时，「统一损耗%」显示各行的实际值；各行不一致就不假装统一（留空，改了才刷全表）
   const rates: number[] = [...new Set<number>(
@@ -974,6 +1047,11 @@ onMounted(async () => {
 :deep(.section-badge) { font-size: 13px; color: #C8901E; background: #fff; padding: 1px 8px; border-radius: 10px; }
 :deep(.section-body) { padding: 14px; }
 .subtable-ops { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.quote-item-ops, .quote-fees .subtable-ops { flex-wrap: wrap; }
+.fee-drop-hint, .fee-rule { color: var(--el-text-color-regular); font-size: 13px; }
+.fee-rule { margin: 8px 0 0; }
+.fee-drop-ready { outline: 2px dashed var(--el-color-primary); outline-offset: -2px; }
+.fee-drop-ready .fee-drop-hint { color: var(--el-color-primary); font-weight: 600; }
 .subtable-ops .hint, .hint { font-size: 13px; color: var(--el-text-color-secondary); }
 .subtable-ops .hint { margin-left: auto; }
 /* 拖拽手柄与落点提示（v-rowdrag） */
