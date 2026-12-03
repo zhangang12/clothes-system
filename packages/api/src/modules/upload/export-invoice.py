@@ -93,7 +93,7 @@ def fail(s):
 
 
 def spreadsheet(path):
-    if path.suffix == ".xlsx":
+    if path.suffix.lower() == ".xlsx":
         from openpyxl import load_workbook
 
         with zipfile.ZipFile(path) as z:
@@ -228,7 +228,7 @@ def document(path):
             tokens.append((min(xs), min(ys), max(xs), max(ys), clean(text)))
         return tokens
 
-    if path.suffix == ".pdf":
+    if path.suffix.lower() == ".pdf":
         import pypdfium2 as pdfium
 
         with closing(pdfium.PdfDocument(str(path))) as doc:
@@ -362,7 +362,7 @@ def document(path):
 if __name__ == "__main__":
     try:
         path = Path(sys.argv[1])
-        result = spreadsheet(path) if path.suffix in (".xlsx", ".xls") else document(path)
+        result = spreadsheet(path) if path.suffix.lower() in (".xlsx", ".xls") else document(path)
         result["warnings"] = list(dict.fromkeys(result["warnings"]))
     except ValueError as exc:
         result = {
