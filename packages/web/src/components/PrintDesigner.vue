@@ -105,17 +105,19 @@
           实时预览
           <span class="pd-hint">这就是打出来的样子；纸张边距由浏览器打印设置控制</span>
         </div>
-        <div class="pd-paper-wrap">
-          <iframe ref="frame" class="pd-paper" :class="{ land: layout.paper === 'A4L' }" :srcdoc="html" />
+        <div class="pd-paper-wrap" tabindex="0" role="region" aria-label="打印预览，可横向滚动">
+          <iframe ref="frame" title="样衣打印预览" class="pd-paper" :class="{ land: layout.paper === 'A4L' }" :srcdoc="html" />
         </div>
       </div>
     </div>
 
     <template #footer>
-      <el-button link @click="restoreDefault">恢复默认</el-button>
-      <span class="pd-foot-tip">排版只存在这台电脑，换电脑需重设</span>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :icon="Printer" @click="confirm">保存并打印</el-button>
+      <div class="pd-footer">
+        <el-button link @click="restoreDefault">恢复默认</el-button>
+        <span class="pd-foot-tip">排版只存在这台电脑，换电脑需重设</span>
+        <el-button @click="visible = false">取消</el-button>
+        <el-button type="primary" :icon="Printer" @click="confirm">保存并打印</el-button>
+      </div>
     </template>
   </el-dialog>
 </template>
@@ -281,5 +283,19 @@ defineExpose({
 .pd-paper { width: 794px; min-height: 1000px; border: 0; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.12); display: block; margin: 0 auto; }
 .pd-paper.land { width: 1123px; }
 .pd-foot-tip { font-size: 12px; color: var(--el-text-color-placeholder); margin-right: auto; margin-left: 10px; }
-:deep(.el-dialog__footer) { display: flex; align-items: center; }
+.pd-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.pd-footer > .el-button { margin-inline-start: 0; }
+@media (max-width: 700px) {
+  .pd {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    height: clamp(300px, 60dvh, 580px);
+    gap: 12px;
+  }
+  .pd-panel { width: auto; min-height: 0; padding-right: 0; }
+  .pd-preview { min-height: 0; }
+  .pd-foot-tip { order: 1; flex-basis: 100%; margin: 0; text-align: start; }
+  .pd-footer > .el-button:first-child { margin-right: auto; }
+}
 </style>

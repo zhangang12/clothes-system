@@ -29,11 +29,12 @@
           <el-button type="primary" @click="search">搜索</el-button>
           <el-button @click="reset">清空</el-button>
           <el-checkbox v-model="showHidden" @change="search">查看本人已收起</el-checkbox>
-          <el-button text @click="showAdvanced = !showAdvanced">高级筛选 <el-icon><ArrowDown /></el-icon></el-button>
+          <ListFilterToggle v-model="showAdvanced" controls="quote-advanced-filters"
+            :values="[query.status, query.quote_no, query.style_no, query.middleman_name, query.buyer_name, query.salesperson, inquiryRange]" />
         </div>
       </div>
       <el-collapse-transition>
-        <div v-show="showAdvanced" class="advanced">
+        <div id="quote-advanced-filters" v-show="showAdvanced" class="advanced">
           <el-form inline>
             <el-form-item label="状态">
               <el-select v-model="query.status" clearable placeholder="全部" style="width:130px" @change="search">
@@ -68,7 +69,8 @@
     </div>
 
     <div class="table-card">
-      <el-table ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit">
+      <TableColumnScroll :table="colTableRef" />
+      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="quote_no" label="报价单号" width="150" :sortable="sortableLocal">
           <template #default="{ row }"><div>{{ row.quote_no }}</div><el-tag v-if="row.company_id === null" size="small" effect="plain">历史共享</el-tag></template>
@@ -162,12 +164,14 @@
 </template>
 
 <script setup lang="ts">
+import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Search, Plus, Download, Delete, CopyDocument, ArrowDown, Printer, DocumentAdd } from '@element-plus/icons-vue';
+import { Search, Plus, Download, Delete, CopyDocument, Printer, DocumentAdd } from '@element-plus/icons-vue';
 import { parseTableText, rowsPositional } from '@/utils/parseTable';
 import { printQuote, printQuoteBatch } from '@/utils/quotePrint';
 import { exportQuoteExcel } from '@/utils/quoteExcel';

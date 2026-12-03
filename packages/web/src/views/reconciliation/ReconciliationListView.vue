@@ -49,7 +49,8 @@
         </div>
       </template>
 
-      <el-table ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend">
+      <TableColumnScroll :table="colTableRef" />
+      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend">
         <el-table-column prop="reconcile_no" label="对账单编号" width="180" />
         <el-table-column prop="style_no" label="款号" width="120" show-overflow-tooltip>
           <template #default="{ row }">{{ row.style_no || '—' }}</template>
@@ -370,7 +371,7 @@
 
     <!-- 新建对账单弹窗 -->
     <el-dialog v-model="createVisible" title="新建对账单" width="800px" @closed="resetCreateForm">
-      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
+      <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
         <el-row :gutter="16">
           <el-col :span="8">
             <el-form-item label="类型" prop="type">
@@ -585,6 +586,7 @@
 </template>
 
 <script setup lang="ts">
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import InvoiceImageInput from './InvoiceImageInput.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';

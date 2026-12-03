@@ -27,11 +27,12 @@
           </el-input>
           <el-button type="primary" @click="search">搜索</el-button>
           <el-button @click="reset">清空</el-button>
-          <el-button text @click="showAdvanced = !showAdvanced">高级筛选 <el-icon><ArrowDown /></el-icon></el-button>
+          <ListFilterToggle v-model="showAdvanced" controls="customer-advanced-filters"
+            :values="[query.status, query.trade_country, query.cooperation_level, query.customer_source, query.salesperson, query.contact, query.develop_start || query.develop_end, query.type, query.grade]" />
         </div>
       </div>
       <el-collapse-transition>
-        <div v-show="showAdvanced" class="advanced">
+        <div id="customer-advanced-filters" v-show="showAdvanced" class="advanced">
           <el-form inline>
             <el-form-item label="状态">
               <el-select v-model="query.status" clearable placeholder="全部" style="width:110px" @change="search">
@@ -64,7 +65,8 @@
     </div>
 
     <div class="table-card">
-      <el-table :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit" @row-click="onRowClick" ref="tableRef">
+      <TableColumnScroll :table="tableRef" />
+      <el-table class="business-list-table" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit" @row-click="onRowClick" ref="tableRef">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="customer_no" label="编号" width="100" sortable />
         <el-table-column prop="name" label="客户名称" min-width="180" show-overflow-tooltip />
@@ -174,13 +176,15 @@
 </template>
 
 <script setup lang="ts">
+import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { copyText } from '@/utils/clipboard';
-import { Search, Plus, Upload, Download, Delete, Key, ArrowDown } from '@element-plus/icons-vue';
+import { Search, Plus, Upload, Download, Delete, Key } from '@element-plus/icons-vue';
 import { customerApi } from '@/api/customer';
 import { fmtDate } from '@/utils/format';
 import { useAuthStore } from '@/stores/auth';

@@ -41,6 +41,12 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+:where(.portal-layout, .portal-login) :is(a, button, input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--dx-green-d);
+  outline-offset: 2px;
+}
+.portal-layout .van-nav-bar button:focus-visible { outline-color: #fff; outline-offset: -2px; }
+
 /* 分组卡片：更大的圆角 + 柔和阴影，标题加墨绿短标 */
 .van-cell-group--inset {
   border-radius: 12px;

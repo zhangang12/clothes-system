@@ -18,11 +18,12 @@
           </el-input>
           <el-button type="primary" @click="search">搜索</el-button>
           <el-button @click="reset">清空</el-button>
-          <el-button text @click="showAdvanced = !showAdvanced">高级筛选 <el-icon><ArrowDown /></el-icon></el-button>
+          <ListFilterToggle v-model="showAdvanced" controls="order-advanced-filters"
+            :values="[query.status]" />
         </div>
       </div>
       <el-collapse-transition>
-        <div v-show="showAdvanced" class="advanced">
+        <div id="order-advanced-filters" v-show="showAdvanced" class="advanced">
           <el-form inline>
             <el-form-item label="状态">
               <el-select v-model="query.status" clearable placeholder="全部" style="width:140px" @change="search">
@@ -37,7 +38,8 @@
     <div class="table-card">
       <!-- 双击进编辑要先看权限与状态（B026）：船务/版师/打样默认带 orders 菜单，双击草稿行进了编辑表单，
            填完点保存被后端 403，工作白做 -->
-      <el-table ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
+      <TableColumnScroll :table="colTableRef" />
+      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
         <el-table-column type="selection" width="42" />
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
@@ -135,6 +137,8 @@
 </template>
 
 <script setup lang="ts">
+import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';

@@ -4,6 +4,7 @@
       <div class="title-wrap">
         <el-button link :icon="Back" @click="goBack">返回</el-button>
         <span class="title">订单 · {{ modeLabel }}</span>
+        <DocumentSectionMenu />
         <el-tag v-if="form.orderNo" size="small" type="primary">{{ form.orderNo }}</el-tag>
         <el-tag v-if="statusLabel" size="small" :type="form.status === 'DONE' ? 'success' : 'warning'">{{ statusLabel }}</el-tag>
         <el-tooltip v-if="settledAt" :content="`出口发票已收齐、结算单已确认（${settledAt}）`" placement="bottom">
@@ -74,7 +75,7 @@
 
     <RuleHint><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;只有草稿状态可保存整单;<b>已生成合同后,还没下合同的材料行仍可改</b>(点「保存用料」),绿色「已订」的行锁定;客户PO号可点「修改」单独改。</RuleHint>
     <div class="form-stack">
-    <el-form ref="formRef" :model="form" :rules="rules" label-width="104px" :disabled="readonly" class="form-body">
+    <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="104px" :disabled="readonly" class="form-body">
       <!-- 基础信息 -->
       <section-block title="▣ 基础信息" badge="15 字段">
         <el-row :gutter="16">
@@ -433,6 +434,7 @@
 </template>
 
 <script setup lang="ts">
+import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { INT_UNITS, splitLinesOf } from '@/utils/splitLines';
@@ -467,7 +469,7 @@ import { downloadBlob } from '@/utils/docExcel';
 const SectionBlock = (props: { title: string; badge?: string }, { slots }: any) =>
   h('div', { class: 'section-block' }, [
     h('div', { class: 'section-head' }, [
-      h('span', { class: 'section-title' }, props.title),
+      h('span', { class: 'section-title', role: 'heading', 'aria-level': 2, tabindex: -1, 'data-document-section': props.title }, props.title),
       props.badge ? h('span', { class: 'section-badge' }, props.badge) : null,
     ]),
     h('div', { class: 'section-body' }, slots.default?.()),

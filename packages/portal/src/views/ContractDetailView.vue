@@ -1,6 +1,15 @@
 <template>
   <div class="contract-detail" v-if="contract.id">
-    <van-nav-bar title="合同详情" left-arrow @click-left="$router.back()" />
+    <van-nav-bar class="detail-nav" title="合同详情">
+      <template #left>
+        <button class="nav-action" type="button" @click="$router.back()"><van-icon name="arrow-left" />返回</button>
+      </template>
+      <template #right>
+        <button class="nav-action jump-button" type="button" aria-controls="contract-actions" @click="jumpToActions">
+          合同操作<van-icon name="arrow-down" />
+        </button>
+      </template>
+    </van-nav-bar>
 
     <!-- 撤销重推提示：内部撤回修改后重新推送，供应商需重新核对盖章 -->
     <van-notice-bar
@@ -14,10 +23,10 @@
     <!-- 状态徽标 + 四步顺序锁定进度（供应商门户设计稿 §B：🔖盖章→📦发货→🧾对账→💵开票）-->
     <div class="status-banner">当前状态：<b>{{ portalStatusLabel(contract.portal_status) }}</b></div>
     <van-steps :active="currentStep" active-color="#2E8B78" class="steps-bar">
-      <van-step>🔖 盖章</van-step>
-      <van-step>📦 发货</van-step>
-      <van-step>🧾 对账</van-step>
-      <van-step>💵 开票</van-step>
+      <van-step>盖章</van-step>
+      <van-step>发货</van-step>
+      <van-step>对账</van-step>
+      <van-step>开票</van-step>
     </van-steps>
 
     <!-- Basic Info -->
@@ -78,7 +87,7 @@
 
     <!-- 数量搭配(尺码矩阵,门户A2:加工厂按色/码/PO 生产)-->
     <van-cell-group v-if="matrixRows.length" title="数量搭配（色/码/PO）" inset>
-      <div class="matrix-scroll">
+      <div class="matrix-scroll" tabindex="0" role="region" aria-label="订单数量明细，可横向滚动">
         <table class="matrix-table">
           <thead>
             <tr>
@@ -172,25 +181,8 @@
     </van-cell-group>
 
     <!-- Action Buttons -->
-    <div class="action-area">
-      <!-- 打印合同：电脑登录门户可直出 A4 纸质件，盖章后拍照回传下方「纸质盖章照片」。
-           打印窗口里用浏览器的「另存为 PDF」即可得到 PDF 文件（反馈 #52） -->
-      <van-button
-        type="default" plain block round size="large"
-        icon="printer" style="margin-bottom: 10px;"
-        @click="doPrint"
-      >
-        打印合同 / 存 PDF
-      </van-button>
-      <!-- 导出 Excel（反馈 #52：供应商要把合同存成文件留档）。
-           只导出本页已展示给供应商的字段，详见 utils/contractExcel.ts 的白名单说明 -->
-      <van-button
-        type="default" plain block round size="large"
-        icon="down" style="margin-bottom: 10px;"
-        @click="doExportExcel"
-      >
-        导出 Excel
-      </van-button>
+    <section id="contract-actions" class="action-area" aria-labelledby="action-heading">
+      <h2 ref="actionHeading" id="action-heading" tabindex="-1">合同操作</h2>
       <div v-if="contract.portal_status === 'PUSHED'" class="terms-agree">
         <van-checkbox v-model="agreedTerms" shape="square" icon-size="18px">
           我已阅读并同意合同条款
@@ -240,11 +232,10 @@
         block
         round
         size="large"
-        style="margin-top: 10px;"
         :disabled="!reconcilableBatches.length"
         @click="openReconcileDialog"
       >
-        🧾 我要对账{{ reconcilableBatches.length ? '' : '（待发货审批）' }}
+        我要对账{{ reconcilableBatches.length ? '' : '（待发货审批）' }}
       </van-button>
 
       <van-button
@@ -253,7 +244,6 @@
         block
         round
         size="large"
-        style="margin-top: 10px;"
         @click="showInvoiceDialog = true"
       >
         上传发票
@@ -267,15 +257,18 @@
         block
         round
         size="large"
-        style="margin-top: 10px;"
         :loading="actioning"
         @click="doShipDone"
       >
-        ✅ 发货完成（本合同不再发货）
+        发货完成（本合同不再发货）
       </van-button>
       <div v-if="contract.ship_done_at" class="await-hint">已宣布发货完成（{{ String(contract.ship_done_at).slice(0, 10) }}）——开票后本合同将标记「已完成」</div>
       <div v-if="contract.portal_status === 'SHIPPING'" class="await-hint">可分批继续发货；发货经业务审批后可勾选对账，对账通过后解锁开票</div>
-    </div>
+      <div class="document-tools">
+        <van-button plain icon="printer" @click="doPrint">打印合同 / 存 PDF</van-button>
+        <van-button plain icon="down" @click="doExportExcel">导出 Excel</van-button>
+      </div>
+    </section>
 
     <!-- 我要对账 Dialog：勾选已审批批次 → 自动算 → 推业务审批（设计稿 05 §C）-->
     <van-dialog
@@ -409,6 +402,11 @@ import { printContract } from '../utils/contractPrint';
 import { exportPortalContractExcel } from '../utils/contractExcel';
 
 const route = useRoute();
+const actionHeading = ref<HTMLElement>();
+function jumpToActions() {
+  actionHeading.value?.focus({ preventScroll: true });
+  actionHeading.value?.scrollIntoView({ block: 'start' });
+}
 const contract = ref<any>({});
 const loadingDetail = ref(true);
 const loadError = ref(''); // 详情加载失败文案(L29)
@@ -717,12 +715,14 @@ onMounted(load);
 
 <style scoped>
 .invoice-merge-tip { margin: 6px 16px 2px; font-size: 12px; line-height: 1.6; color: #b26a00; }
-/* 让位给 .action-area（传了盖章照片时最高约 195px）+ 底部 tabbar，否则末尾内容被压住 */
 .contract-detail {
   background: #FBF8F2;
   min-height: 100vh;
-  padding-bottom: calc(210px + var(--van-tabbar-height, 50px) + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(80px + var(--van-tabbar-height, 50px) + env(safe-area-inset-bottom, 0px));
 }
+.detail-nav { position: sticky; top: 0; z-index: 2; }
+.nav-action { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0; border: 0; color: #fff; background: transparent; font: inherit; cursor: pointer; }
+.jump-button { font-weight: 600; }
 .status-banner {
   background:
     repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.03) 0 2px, transparent 2px 6px),
@@ -730,27 +730,26 @@ onMounted(load);
   color: #fff; padding: 10px 16px; font-size: 14px;
 }
 .status-banner b { color: #F5EDDC; }
-.steps-bar { background: #fff; margin-bottom: 12px; padding: 16px 0; }
+.steps-bar { background: #fff; margin-bottom: 12px; padding: 16px; }
 .amount-value { color: #D17A40; font-weight: 600; }
 .material-value { text-align: right; font-size: 12px; color: #646566; }
 .material-amount { font-weight: 600; color: #323233; }
 .batch-value { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .rec-hint { padding: 8px 16px; font-size: 12px; color: #969799; }
-/* 吸底操作栏必须让开并盖过 PortalLayout 的 van-tabbar：tabbar 是 fixed/bottom:0、
-   z-index:1、不透明白底，且 placeholder=false 不占位。本栏若停在 bottom:0 且不设
-   z-index，「确认盖章/确认出货/我要对账/上传发票」会被 tabbar 压住点不到。 */
 .action-area {
-  position: fixed;
-  bottom: calc(var(--van-tabbar-height, 50px) + env(safe-area-inset-bottom, 0px));
-  left: 0;
-  right: 0;
-  z-index: 2;
+  display: grid;
+  gap: 12px;
+  margin: 16px;
+  padding: 16px;
+  border: 1px solid #dce5e0;
+  border-radius: 12px;
   background: #fff;
-  padding: 12px 16px;
-  box-shadow: 0 -2px 8px rgba(0,0,0,0.08);
 }
-.terms-agree { display: flex; justify-content: center; margin-bottom: 10px; font-size: 13px; color: #646566; }
-.await-hint { margin-top: 10px; text-align: center; font-size: 13px; color: #969799; }
+.action-area h2 { margin: 0; color: var(--dx-ink); font-size: 17px; scroll-margin-top: calc(var(--van-nav-bar-height, 46px) + 16px); }
+.document-tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr)); gap: 8px; }
+.document-tools .van-button { min-height: 44px; border-radius: 8px; }
+.terms-agree { display: grid; gap: 10px; font-size: 13px; color: #646566; }
+.await-hint { font-size: 13px; line-height: 1.6; color: var(--dx-gray); }
 .invoice-form { padding: 16px 0; }
 /* 弹窗内容区限高、内部滚动（2026-09-29 #158 King：合同 142 物料二十多行，「确认出货」按物料行填写时
    弹窗顶出屏幕，背后页面又被遮罩锁住，拉不动也点不到「确认」）。「我要对账」列全部发货批次，同样会撑长 */
@@ -774,7 +773,6 @@ onMounted(load);
 .line-sub { color: #999; font-size: 11px; }
 .line-input { width: 110px; flex: none; padding: 0; }
 .paper-stamp {
-  margin-top: 10px;
   display: flex;
   align-items: flex-start;
   gap: 10px;

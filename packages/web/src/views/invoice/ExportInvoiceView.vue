@@ -29,7 +29,8 @@
       <template #header>
         <div class="card-header"><span>按客户应收（同币种相加，不同币种分开）</span></div>
       </template>
-      <el-table :data="receivables" border stripe empty-text="还没有出口发票">
+      <TableColumnScroll :table="receivableTable" />
+      <el-table class="business-list-table" ref="receivableTable" :data="receivables" border stripe empty-text="还没有出口发票">
         <el-table-column prop="customer" label="客户" min-width="160" show-overflow-tooltip />
         <el-table-column prop="currency" label="币种" width="70" />
         <el-table-column prop="invoice_count" label="发票张数" width="90" align="right" />
@@ -61,7 +62,8 @@
         </div>
       </template>
 
-      <el-table :data="list" v-loading="loading" border stripe>
+      <TableColumnScroll :table="invoiceTable" />
+      <el-table class="business-list-table" ref="invoiceTable" :data="list" v-loading="loading" border stripe>
         <el-table-column prop="invoice_no" label="发票号" width="160" />
         <el-table-column prop="invoice_date" label="开票日期" width="110">
           <template #default="{ row }">{{ row.invoice_date || '—' }}</template>
@@ -260,6 +262,7 @@
 </template>
 
 <script setup lang="ts">
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { useRoute } from 'vue-router';
@@ -277,6 +280,8 @@ import { UserRole } from '@i9/types';
 import FileUpload from '@/components/FileUpload.vue';
 import { openFile } from '@/utils/secureFile';
 
+const invoiceTable = ref();
+const receivableTable = ref();
 const authStore = useAuthStore();
 const preview = ref<any>(null);
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));

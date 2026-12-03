@@ -104,6 +104,7 @@ html, body, #app {
   color: var(--gray-9);
 }
 ::selection { background: rgba(30, 58, 95, 0.16); }
+body { margin: 0; }
 
 /* 键盘可达性：Tab 聚焦有清晰外环（鼠标点击不出现） */
 :focus-visible { outline: 2px solid var(--indigo-l); outline-offset: 2px; border-radius: 2px; }
@@ -211,6 +212,34 @@ html, body, #app {
   border-radius: var(--r-lg) !important;
   box-shadow: var(--shadow-xs);
 }
+.list-page .tools-left > .el-button + .el-button,
+.list-page .tools-right > .el-button + .el-button { margin-inline-start: 0; }
+.list-page > .rule-hint { margin-bottom: 0; }
+.list-page .tools-right > .el-input { max-width: 100%; }
+.business-list-table { container-type: inline-size; }
+/* 窄表中同时冻结状态和操作列会盖住单号、款号。此时让整行一起横向移动。 */
+@container (max-width: 700px) {
+  .business-list-table tr > .el-table__cell.el-table-fixed-column--right { position: relative !important; right: auto !important; z-index: auto; }
+  .business-list-table :is(th,td).el-table-fixed-column--right::before { display: none; }
+}
+@media screen and (max-width: 900px) {
+  .list-page .toolbar-card .toolbar { align-items: stretch; }
+  .list-page .toolbar-card .tools-left, .list-page .toolbar-card .tools-right { width: 100%; min-width: 0; }
+  .list-page .toolbar-card .tools-right { border-top: 1px solid var(--gray-1); padding-top: 10px; }
+  .list-page .table-card .footer, .page-container .pagination, .page-container .page-toolbar,
+  .page-container .card-header, .el-pagination { flex-wrap: wrap; row-gap: 6px; }
+  .list-page .table-card .footer, .page-container .pagination { justify-content: flex-start; }
+  .list-page .table-card .el-pagination, .page-container .el-pagination { max-width: 100%; white-space: normal; }
+}
+@media screen and (max-width: 700px) {
+  :is(.edit-page, .el-dialog) .el-row > .el-col:has(> .el-form-item) {
+    flex: 0 0 100%; max-width: 100%;
+  }
+  .edit-page > .toolbar, .edit-page .toolbar .title-wrap,
+  .edit-page .toolbar-card .head-left, .edit-page .toolbar-card .head-row { flex-wrap: wrap; gap: 6px; }
+  .edit-page .subtable-ops { flex-wrap: wrap; }
+  .list-page .el-pagination .el-pagination__jump { margin-inline-start: 0; }
+}
 
 /* ── 7. 弹窗 / 浮层：更大的圆角 + 毛玻璃遮罩 ─────────────────────────────── */
 .el-dialog { border-radius: var(--r-xl); box-shadow: var(--shadow-lg); }
@@ -222,6 +251,16 @@ html, body, #app {
 }
 .el-dialog__header { padding-bottom: 14px; border-bottom: 1px solid var(--gray-0); }
 .el-dialog__footer { border-top: 1px solid var(--gray-0); padding-top: 14px; }
+@media screen {
+  .el-overlay-dialog > .el-dialog:not(.is-fullscreen) { max-width: calc(100% - 24px); }
+  .el-overlay-dialog > .el-dialog:not(.is-fullscreen):has(> .el-dialog__footer) {
+    display: flex; flex-direction: column;
+    margin-block: min(5vh, 32px);
+    max-height: calc(100dvh - min(10vh, 64px));
+  }
+  .el-dialog:has(> .el-dialog__footer) > .el-dialog__body { min-height: 0; overflow: auto; }
+  .el-dialog > .el-dialog__footer, .el-dialog > .el-dialog__header { flex: none; }
+}
 .el-overlay { backdrop-filter: blur(3px); }
 .el-message-box { border-radius: var(--r-lg); }
 .el-popover.el-popper { border-radius: var(--r-md); box-shadow: var(--shadow-md); }

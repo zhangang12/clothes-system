@@ -42,7 +42,8 @@
         </div>
       </template>
 
-      <el-table ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend">
+      <TableColumnScroll :table="colTableRef" />
+      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend">
         <el-table-column prop="settlement_no" label="结算单编号" width="180" />
         <el-table-column prop="order_id" label="订单ID" width="80" align="center" />
         <el-table-column prop="style_no" label="款号" width="110" show-overflow-tooltip>
@@ -384,7 +385,7 @@
     <!-- 新建结算单弹窗 -->
     <el-dialog v-model="createVisible" title="新建结算单" width="min(1320px, 96vw)" @closed="resetCreateForm">
       <div class="agg-hint">🔎 搜款号带入：选择订单后，系统按该款号自动聚合「货款(含税·已确认合同对账)」与「期间费用(无合同对账)」作为成本，可在下方人工覆盖。</div>
-      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
+      <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="订单/款号" prop="order_id">
@@ -510,7 +511,7 @@
 
     <!-- 添加费用弹窗 -->
     <el-dialog v-model="addCostVisible" title="添加费用" width="420px">
-      <el-form ref="addCostFormRef" :model="costForm" :rules="costRules" label-width="90px">
+      <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="addCostFormRef" :model="costForm" :rules="costRules" label-width="90px">
         <el-form-item label="费用名称" prop="cost_name">
           <el-input v-model="costForm.cost_name" />
         </el-form-item>
@@ -576,7 +577,7 @@
 
     <!-- 登记收汇弹窗（逐笔汇率+银行水单） -->
     <el-dialog v-model="addReceiptVisible" title="登记收汇" width="460px">
-      <el-form ref="addReceiptFormRef" :model="receiptForm" :rules="receiptRules" label-width="90px">
+      <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="addReceiptFormRef" :model="receiptForm" :rules="receiptRules" label-width="90px">
         <el-form-item :label="`收汇金额${detailSym}`" prop="amount">
           <el-input-number v-model="receiptForm.amount" :min="0.01" :precision="2" style="width:100%" />
         </el-form-item>
@@ -605,6 +606,7 @@
 </template>
 
 <script setup lang="ts">
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import MaterialCosts from './MaterialCosts.vue';
 import OrderCostPreview from './OrderCostPreview.vue';

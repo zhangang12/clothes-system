@@ -75,6 +75,18 @@ describe('DashboardView 按菜单权限出卡片（后端只读接口已挂 @Men
     expect(api.settlement).toHaveBeenCalled();
   });
 
+  it('请求失败的待办显示暂不可用，实际为零的待办仍显示已清', async () => {
+    api.order.mockResolvedValueOnce({ total: 2, data: [] }).mockRejectedValueOnce(new Error('offline'));
+    api.quote.mockResolvedValueOnce({ total: 3, data: [] }).mockResolvedValueOnce({ total: 0, data: [] });
+    const w = mountView(UserRole.BUSINESS, ['dashboard', 'quotes', 'orders']);
+    await flushPromises();
+    const todos = w.findAll('button.todo-card');
+    expect(todos.find((c) => c.text().includes('生产中订单'))?.get('small').text()).toBe('暂不可用');
+    expect(todos.find((c) => c.text().includes('草稿报价待发出'))?.get('small').text()).toBe('已清');
+    expect(w.findAll('button.stat-card')).toHaveLength(2);
+    w.unmount();
+  });
+
   it('按账号自定义 menu_keys 的也跟着走（与侧栏同一份 resolveMenuKeys）', async () => {
     const w = mountView(UserRole.BUSINESS, ['dashboard', 'orders']);
     await flushPromises();

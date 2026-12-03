@@ -31,7 +31,8 @@
           <el-button v-if="canPrepay" type="primary" :icon="Plus" @click="openCreatePrepay">创建预付款</el-button>
         </div>
 
-        <el-table ref="prepayTableRef" :data="prepayList" v-loading="prepayLoading" border stripe @header-dragend="onPrepayHeaderDragend">
+        <TableColumnScroll :table="prepayTableRef" />
+        <el-table class="business-list-table" ref="prepayTableRef" :data="prepayList" v-loading="prepayLoading" border stripe @header-dragend="onPrepayHeaderDragend">
           <el-table-column prop="id" label="ID" width="70" align="center" />
           <el-table-column label="工厂" min-width="120" show-overflow-tooltip>
             <template #default="{ row }">{{ row.factory_name || ('工厂#' + row.factory_id) }}</template>
@@ -199,7 +200,8 @@
           <span class="lg lg-partial"></span>部分付款
           <span class="lg-tip">（按已付/应付判定，与审批状态无关）</span>
         </div>
-        <el-table ref="prTableRef" :data="prList" v-loading="prLoading" border stripe :row-class-name="prRowClass" @header-dragend="onPrHeaderDragend">
+        <TableColumnScroll :table="prTableRef" />
+        <el-table class="business-list-table" ref="prTableRef" :data="prList" v-loading="prLoading" border stripe :row-class-name="prRowClass" @header-dragend="onPrHeaderDragend">
           <el-table-column prop="pr_no" label="申请编号" width="180" />
           <el-table-column label="我方抬头" min-width="180" show-overflow-tooltip>
             <template #default="{row}">{{ payerName(row) }}</template>
@@ -399,7 +401,7 @@
 
     <!-- 创建预付款弹窗 -->
     <el-dialog v-model="createPrepayVisible" title="创建预付款" width="min(950px, 96vw)" :show-close="!saving" :close-on-press-escape="!saving" :close-on-click-modal="!saving" destroy-on-close @closed="resetPrepayForm">
-      <el-form ref="prepayFormRef" :disabled="saving" :model="prepayForm" :rules="prepayRules" label-width="90px">
+      <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="prepayFormRef" :disabled="saving" :model="prepayForm" :rules="prepayRules" label-width="90px">
         <el-form-item label="付款主体">{{ currentCompany?.name }}</el-form-item>
         <el-form-item label="工厂" prop="factory_id">
           <factory-select :model-value="prepayForm.factory_id" @update:model-value="changePrepayFactory" />
@@ -518,7 +520,7 @@
 
     <!-- 创建付款申请弹窗 -->
     <el-dialog v-model="createPRVisible" :title="editingPRId ? '修改付款申请（草稿）' : '新建付款申请'" :width="prForm.type === 'NO_CONTRACT' ? '880px' : '560px'" destroy-on-close @closed="resetPRForm">
-      <el-form ref="prFormRef" :model="prForm" :rules="prRules" label-width="100px">
+      <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="prFormRef" :model="prForm" :rules="prRules" label-width="100px">
         <el-form-item label="付款主体">{{ currentCompany?.name }}</el-form-item>
         <el-form-item label="类型" prop="type">
           <el-select v-model="prForm.type" style="width:100%">
@@ -963,6 +965,7 @@
 </template>
 
 <script setup lang="ts">
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { sourceHeaders, sourceRows, sourceVoucher } from '@/utils/paymentSource';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';

@@ -13,7 +13,7 @@
       </div>
     </div>
 
-    <el-form ref="formRef" :model="form" :rules="rules" label-width="96px" :disabled="readonly" class="form-body">
+    <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="96px" :disabled="readonly" class="form-body">
       <!-- 1. 主要信息 -->
       <section-block title="1. 主要信息" badge="10 字段">
         <el-row :gutter="16">

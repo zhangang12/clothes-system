@@ -4,6 +4,11 @@ import { defineComponent, h, nextTick, onMounted, onUnmounted } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { createRouter, createMemoryHistory, useRoute } from 'vue-router';
 import MainLayout from '../MainLayout.vue';
+import SidebarMenu from '../SidebarMenu.vue';
+import TabsBar from '@/components/TabsBar.vue';
+import ElementPlus from 'element-plus';
+import { useAuthStore } from '@/stores/auth';
+import { UserRole } from '@i9/types';
 vi.mock('@/api/companyScope', () => ({ companyScopeApi: { options: async () => ({ data: [{ id: 1, name: '达泰' }] }) } }));
 
 // ── H2 回归：同一路由换 :id 必须重建组件 ─────────────────────────────────────
@@ -37,6 +42,68 @@ describe('MainLayout 路由视图', () => {
     setActivePinia(createPinia());
     mountedCount = 0;
     unmountedCount = 0;
+  });
+
+  it('单据编辑页高亮所属模块，侧栏只展示该账号可访问的模块', async () => {
+    useAuthStore().setAuth({ access_token: 'tok', real_name: '业务', role: UserRole.BUSINESS, menu_keys: ['samples'] });
+    const router = makeRouter();
+    await router.push('/samples/5/edit');
+    const wrapper = mount(SidebarMenu, { global: { plugins: [router, ElementPlus] } });
+    await flushPromises();
+    expect(wrapper.get('.el-menu-item.is-active').text()).toBe('样衣管理');
+    expect(wrapper.text()).not.toContain('付款管理');
+    wrapper.unmount();
+  });
+
+  it('页签支持键盘打开菜单，按 Escape 回到原页签，关闭后聚焦相邻页签', async () => {
+    const router = makeRouter();
+    await router.push('/samples/5/edit');
+    const wrapper = mount(TabsBar, { attachTo: document.body, global: { plugins: [router], stubs: { ElIcon: true } } });
+    try {
+      await router.push('/samples/6/edit');
+      await nextTick();
+      const link = wrapper.get('button[aria-current="page"]');
+      await link.trigger('keydown', { key: 'F10', shiftKey: true });
+      await nextTick();
+      expect(document.activeElement).toBe(wrapper.get('.tab-menu button').element);
+      await wrapper.get('.tab-menu button').trigger('keydown', { key: 'Escape' });
+      expect(document.activeElement).toBe(link.element);
+      expect(wrapper.find('.tab-menu').exists()).toBe(false);
+      await wrapper.get('button[aria-label="关闭编辑样衣 #6页签"]').trigger('click');
+      await flushPromises();
+      expect(router.currentRoute.value.path).toBe('/samples/5/edit');
+      expect(document.activeElement).toBe(wrapper.get('button[aria-current="page"]').element);
+    } finally {
+      wrapper.unmount();
+      sessionStorage.removeItem('i9.tabs');
+    }
+  });
+
+  it('窄屏主菜单单独开关，恢复宽屏后沿用桌面折叠偏好', async () => {
+    localStorage.setItem('i9.side.collapsed', '1');
+    const viewport = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal('matchMedia', () => viewport);
+    const router = makeRouter();
+    await router.push('/samples/5/edit');
+    const wrapper = mount(MainLayout, { global: { plugins: [router, ElementPlus], stubs: {
+      TabsBar: true, FeedbackWidget: true, ChangePasswordDialog: true, SidebarMenu: true,
+      ElDrawer: { props: ['modelValue'], template: '<aside v-if="modelValue" data-testid="mobile-menu"><slot /></aside>' },
+    } } });
+    try {
+      const toggle = wrapper.get('.side-toggle');
+      expect(toggle.attributes('aria-expanded')).toBe('false');
+      await toggle.trigger('click');
+      expect(wrapper.find('[data-testid="mobile-menu"]').exists()).toBe(true);
+      expect(localStorage.getItem('i9.side.collapsed')).toBe('1');
+      viewport.dispatchEvent(Object.assign(new Event('change'), { matches: false }));
+      await nextTick();
+      expect(toggle.attributes('aria-label')).toBe('展开菜单');
+      expect(wrapper.find('[data-testid="mobile-menu"]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+      vi.unstubAllGlobals();
+      localStorage.removeItem('i9.side.collapsed');
+    }
   });
 
   it('同一路由换 :id 时组件强制重建（H2：不重建会跨单据串数据）', async () => {

@@ -27,12 +27,13 @@
           </el-input>
           <el-button type="primary" @click="search">搜索</el-button>
           <el-button @click="reset">清空</el-button>
-          <el-button text @click="showAdvanced = !showAdvanced">高级筛选 <el-icon><ArrowDown /></el-icon></el-button>
+          <ListFilterToggle v-model="showAdvanced" controls="factory-advanced-filters"
+            :values="[query.status, query.factory_no, query.name, query.bank_name, query.contact, query.develop_start || query.develop_end, query.type]" />
         </div>
       </div>
       <!-- 高级筛选 -->
       <el-collapse-transition>
-        <div v-show="showAdvanced" class="advanced">
+        <div id="factory-advanced-filters" v-show="showAdvanced" class="advanced">
           <el-form inline>
             <el-form-item label="状态">
               <el-select v-model="query.status" clearable placeholder="全部" style="width:110px" @change="search">
@@ -60,7 +61,8 @@
 
     <!-- 列表 -->
     <div class="table-card">
-      <el-table :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass"
+      <TableColumnScroll :table="tableRef" />
+      <el-table class="business-list-table" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass"
         @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit" @row-click="onRowClick" ref="tableRef">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="display_no" label="业务编号" width="104"><template #default="{ row }">{{ row.display_no || row.factory_no }}</template></el-table-column>
@@ -127,13 +129,15 @@
 </template>
 
 <script setup lang="ts">
+import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { copyText } from '@/utils/clipboard';
-import { Search, Plus, Upload, Download, Delete, ArrowDown } from '@element-plus/icons-vue';
+import { Search, Plus, Upload, Download, Delete } from '@element-plus/icons-vue';
 import { factoryApi } from '@/api/factory';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole, FACTORY_TYPE_LABEL } from '@i9/types';

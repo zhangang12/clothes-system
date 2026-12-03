@@ -1,45 +1,29 @@
 <template>
   <el-container class="layout">
-    <el-aside :width="collapsed ? '64px' : '220px'" class="side">
+    <el-aside v-if="!narrow" :width="collapsed ? '64px' : '220px'" class="side">
       <div class="logo" :class="{ mini: collapsed }">
         <img src="/datex-mark.png" alt="" class="logo-mark-img" />
         <span v-show="!collapsed" class="logo-text">DATEX<small>服装智造</small></span>
       </div>
-      <el-menu :router="true" :default-active="$route.path" class="side-menu"
-        :collapse="collapsed" :collapse-transition="false">
-        <el-menu-item index="/dashboard"><el-icon><Odometer /></el-icon><template #title>工作台</template></el-menu-item>
-        <el-sub-menu v-if="canMenu('factories') || canMenu('customers') || canMenu('company-profiles') || canMenu('dicts')" index="base">
-          <template #title><el-icon><Setting /></el-icon><span>基础资料</span></template>
-          <el-menu-item v-if="canMenu('factories')" index="/factories">工厂管理</el-menu-item>
-          <el-menu-item v-if="canMenu('customers')" index="/customers">客户管理</el-menu-item>
-          <el-menu-item v-if="canMenu('company-profiles')" index="/company-profiles">本司主体</el-menu-item>
-          <el-menu-item v-if="canMenu('dicts')" index="/dicts">字典维护</el-menu-item>
-        </el-sub-menu>
-        <el-menu-item v-if="canMenu('samples')" index="/samples"><el-icon><Shirt /></el-icon><template #title>样衣管理</template></el-menu-item>
-        <el-menu-item v-if="canMenu('quotes')" index="/quotes"><el-icon><Document /></el-icon><template #title>客户报价</template></el-menu-item>
-        <el-menu-item v-if="canMenu('orders')" index="/orders"><el-icon><List /></el-icon><template #title>订单管理</template></el-menu-item>
-        <el-menu-item v-if="canMenu('contracts')" index="/contracts"><el-icon><Tickets /></el-icon><template #title>合同管理</template></el-menu-item>
-        <el-menu-item v-if="canMenu('reconciliations')" index="/reconciliations"><el-icon><DataAnalysis /></el-icon><template #title>对账管理</template></el-menu-item>
-        <el-menu-item v-if="canMenu('payments')" index="/payments"><el-icon><CreditCard /></el-icon><template #title>付款管理</template></el-menu-item>
-        <el-menu-item v-if="canMenu('settlements')" index="/settlements"><el-icon><TrendCharts /></el-icon><template #title>结算清单</template></el-menu-item>
-        <el-menu-item v-if="canMenu('export-invoices')" index="/export-invoices"><el-icon><Postcard /></el-icon><template #title>出口发票</template></el-menu-item>
-        <el-menu-item v-if="canMenu('reports')" index="/reports"><el-icon><PieChart /></el-icon><template #title>报表统计</template></el-menu-item>
-        <el-menu-item v-if="canMenu('ai-tools')" index="/ai-tools"><el-icon><MagicStick /></el-icon><template #title>AI工具集</template></el-menu-item>
-        <el-menu-item v-if="canMenu('feedbacks')" index="/feedbacks"><el-icon><ChatDotRound /></el-icon><template #title>反馈管理</template></el-menu-item>
-        <el-menu-item v-if="canMenu('error-logs')" index="/error-logs"><el-icon><Warning /></el-icon><template #title>系统报错</template></el-menu-item>
-        <el-menu-item v-if="canMenu('accounts')" index="/accounts"><el-icon><UserFilled /></el-icon><template #title>账号管理</template></el-menu-item>
-      </el-menu>
+      <SidebarMenu :collapsed="collapsed" />
     </el-aside>
-    <el-container>
+    <el-drawer v-else v-model="menuOpen" title="主菜单" direction="ltr" size="min(280px, 84vw)"
+      class="workspace-nav-drawer" append-to-body>
+      <SidebarMenu @select="menuOpen = false" />
+    </el-drawer>
+    <el-container class="workspace">
       <el-header class="topbar">
         <div class="top-left">
           <!-- 【别用原生 title】(2026-08-12) 原生提示由浏览器画在元素**正下方**，
                而这个按钮下面紧挨着就是标签栏——提示框会盖住第一个页签，看着像界面坏了。
                改用 el-tooltip 放到右侧：位置可控、样式跟全站一致，也不挡任何可点的东西。 -->
-          <el-tooltip :content="collapsed ? '展开菜单' : '收起菜单'" placement="right" :show-after="400" :offset="6">
-            <button class="side-toggle" :aria-label="collapsed ? '展开菜单' : '收起菜单'" @click="toggleSide">
-              <el-icon><Expand v-if="collapsed" /><Fold v-else /></el-icon>
-            </button>
+          <el-tooltip :content="menuLabel" placement="right" :show-after="400" :offset="6">
+            <span class="toggle-wrap">
+              <button class="side-toggle" :aria-label="menuLabel" :aria-expanded="narrow ? menuOpen : !collapsed"
+                :aria-haspopup="narrow ? 'dialog' : undefined" type="button" @click="toggleSide">
+                <el-icon><Expand v-if="narrow || collapsed" /><Fold v-else /></el-icon>
+              </button>
+            </span>
           </el-tooltip>
           <div class="crumb"><span class="crumb-home">工作台</span><span v-if="pageTitle" class="crumb-sep">/</span>{{ pageTitle }}</div>
         </div>
@@ -54,11 +38,11 @@
         <ApprovalInbox v-if="currentCompany && !inPending && auth.role === UserRole.SUPERVISOR && auth.userId && canMenu('reconciliations')"
           :key="auth.userId" :user-id="auth.userId" />
         <el-dropdown>
-          <span class="user-chip">
+          <button type="button" class="user-chip" :aria-label="(auth.realName || '用户') + '的账号菜单'">
             <span class="avatar">{{ (auth.realName || 'U').charAt(0) }}</span>
-            {{ auth.realName || '用户' }}
+            <span class="user-name">{{ auth.realName || '用户' }}</span>
             <el-icon class="caret"><CaretBottom /></el-icon>
-          </span>
+          </button>
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item @click="pwdDialog = true">修改密码</el-dropdown-item>
@@ -110,6 +94,7 @@ import { UserRole } from '@i9/types';
 import ApprovalInbox from '../../components/ApprovalInbox.vue';
 import FeedbackWidget from '../../components/FeedbackWidget.vue';
 import TabsBar from '../../components/TabsBar.vue';
+import SidebarMenu from './SidebarMenu.vue';
 import ChangePasswordDialog from '../../components/ChangePasswordDialog.vue';
 
 const auth = useAuthStore();
@@ -136,11 +121,13 @@ async function loadCompanies() {
   }
 }
 onMounted(() => {
+  viewport?.addEventListener('change', syncViewport);
   void loadCompanies();
   window.addEventListener(COMPANY_OPTIONS_CHANGED, loadCompanies);
 });
 onBeforeUnmount(() => {
   active = false;
+  viewport?.removeEventListener('change', syncViewport);
   window.removeEventListener(COMPANY_OPTIONS_CHANGED, loadCompanies);
 });
 const otherEdits = ref(false);
@@ -172,9 +159,18 @@ async function switchCompany(event: Event) {
 const canMenu = auth.canMenu;
 
 // 侧栏折叠：小屏/大表格时把横向空间还给内容，状态跨会话记忆
+const viewport = window.matchMedia?.('(max-width: 860px)');
+const narrow = ref(!!viewport?.matches);
+const menuOpen = ref(false);
+function syncViewport(event: MediaQueryListEvent) {
+  narrow.value = event.matches;
+  menuOpen.value = false;
+}
 const SIDE_KEY = 'i9.side.collapsed';
 const collapsed = ref(localStorage.getItem(SIDE_KEY) === '1');
+const menuLabel = computed(() => narrow.value ? '打开主菜单' : collapsed.value ? '展开菜单' : '收起菜单');
 function toggleSide() {
+  if (narrow.value) { menuOpen.value = true; return; }
   collapsed.value = !collapsed.value;
   localStorage.setItem(SIDE_KEY, collapsed.value ? '1' : '0');
 }
@@ -193,7 +189,8 @@ function logout() {
 </script>
 
 <style scoped>
-.layout { height: 100vh; }
+.layout { height: 100vh; height: 100dvh; }
+.workspace { min-width: 0; min-height: 0; }
 
 /* 侧边栏：靛蓝 */
 .side {
@@ -215,10 +212,8 @@ function logout() {
   font-size: 18px; font-weight: 800; letter-spacing: 2px; font-style: italic;
 }
 .logo-text small { font-size: 10px; font-weight: 400; letter-spacing: 3px; font-style: normal; color: #8FB8AE; }
-.side-menu { flex: 1; border-right: none; overflow-y: auto; overflow-x: hidden; }
-/* 侧栏内滚动条弱化成半透明白 */
-.side-menu::-webkit-scrollbar { width: 4px; }
-.side-menu::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); }
+:global(.workspace-nav-drawer .el-drawer__header) { margin: 0; padding: 16px 18px; color: var(--indigo); font-weight: 600; }
+:global(.workspace-nav-drawer .el-drawer__body) { padding: 0; display: flex; background: var(--indigo); }
 
 /* 顶栏：白底米边 */
 .topbar {
@@ -230,6 +225,7 @@ function logout() {
 .scope-status { padding: 30px; text-align: center; color: var(--gray-7); }
 @media (max-width: 720px) { .company-picker span { display: none; } .company-picker { margin: 0 4px; } }
 .top-left { margin-right: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.toggle-wrap { display: inline-flex; }
 .side-toggle {
   display: flex; align-items: center; justify-content: center;
   width: 32px; height: 32px; border: none; border-radius: var(--r);
@@ -240,9 +236,11 @@ function logout() {
 .crumb { font-size: 14px; color: var(--gray-9); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crumb-home { color: var(--gray-5); font-weight: 400; }
 .crumb-sep { margin: 0 8px; color: var(--gray-3); }
-.user-chip { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; color: var(--gray-7); outline: none; padding: 4px 8px; border-radius: 8px; transition: background-color 0.15s var(--ease); }
+.user-chip { font: inherit; background: transparent; border: 0; white-space: nowrap; display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; color: var(--gray-7); padding: 4px 8px; border-radius: 8px; transition: background-color 0.15s var(--ease); }
 .user-chip:hover { background: var(--gray-0); }
+.user-name { max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
 .avatar {
+  flex: none;
   width: 30px; height: 30px; border-radius: 50%;
   background: var(--indigo); color: #fff;
   display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 600;
@@ -250,7 +248,20 @@ function logout() {
 .caret { color: var(--gray-3); font-size: 13px; }
 
 /* 内容区：米白 */
-.main { background: var(--canvas); padding: 20px 24px; }
+.main { min-width: 0; background: var(--canvas); padding: 20px 24px; }
+@media (max-width: 860px) {
+  .topbar { height: 52px; gap: 8px; padding: 0 12px; }
+  .company-picker { margin: 0; min-width: 0; }
+  .company-picker select { width: 100%; min-width: 0; }
+  .side-toggle { flex: none; width: 36px; height: 36px; background: var(--gray-0); }
+  .main { padding: 12px; }
+  .user-chip { gap: 4px; padding: 3px; }
+}
+@media (max-width: 580px) {
+  .crumb, .user-name, .caret { display: none; }
+  .company-picker { flex: 1; }
+  .company-picker select { max-width: 100%; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .side { transition: none; }

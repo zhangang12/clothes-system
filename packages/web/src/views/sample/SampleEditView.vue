@@ -4,6 +4,7 @@
       <div class="title-wrap">
         <el-button link :icon="Back" @click="goBack">返回</el-button>
         <span class="title">样衣管理 · {{ modeLabel }}</span>
+        <DocumentSectionMenu />
         <el-tag size="small" effect="plain" type="info">{{ patternmaker ? '版师视图' : '业务视图' }}</el-tag>
         <el-tag v-if="form.sampleNo" size="small" type="primary">{{ form.sampleNo }}</el-tag>
         <el-tag v-if="editId && sharedSample" size="small" effect="plain" type="info">历史共享</el-tag>
@@ -34,7 +35,7 @@
     <DocLinks :links="docLinks" />
 
     <RuleHint>品名<b>文本录入、不从库导入</b>;颜色按<b>色组分列</b>,「＋色组」可加列;<b>参考价格对版师脱敏</b>;实际耗用/拉链长度/工时由版师在工作台填写;填「材料寄出单号」即自动推送版师转打样中。</RuleHint>
-    <el-form ref="formRef" :model="form" :rules="rules" label-width="104px" class="form-body">
+    <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="104px" class="form-body">
       <!-- 基本信息 -->
       <section-block title="▣ 基本信息" badge="16 字段">
         <el-row :gutter="16">
@@ -306,6 +307,7 @@
 </template>
 
 <script setup lang="ts">
+import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, h } from 'vue';
@@ -339,7 +341,7 @@ import { moveItem } from '@/utils/tableRowDrag';
 const SectionBlock = (props: { title: string; badge?: string }, { slots }: any) =>
   h('div', { class: 'section-block' }, [
     h('div', { class: 'section-head' }, [
-      h('span', { class: 'section-title' }, props.title),
+      h('span', { class: 'section-title', role: 'heading', 'aria-level': 2, tabindex: -1, 'data-document-section': props.title }, props.title),
       props.badge ? h('span', { class: 'section-badge' }, props.badge) : null,
     ]),
     h('div', { class: 'section-body' }, slots.default?.()),
@@ -1027,7 +1029,7 @@ onMounted(async () => {
   background: var(--el-bg-color); padding: 10px 14px; border: 1px solid var(--el-border-color-light); border-radius: 6px; }
 .title-wrap { display: flex; align-items: center; gap: 10px; }
 .title { font-size: 16px; font-weight: 600; color: #1E3A5F; }
-.ops { display: flex; gap: 8px; }
+.ops { display: flex; flex-wrap: wrap; gap: 8px; }
 .form-body { display: flex; flex-direction: column; gap: 14px; }
 .table-scroll { overflow-x: auto; }
 :deep(.section-block) { border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; }

@@ -4,6 +4,7 @@
       <div class="title-wrap">
         <el-button link :icon="Back" @click="goBack">返回</el-button>
         <span class="title">客户报价 · {{ modeLabel }}</span>
+        <DocumentSectionMenu />
         <el-tag v-if="form.quoteNo" size="small" type="primary">{{ form.quoteNo }}</el-tag>
         <el-tag v-if="sharedQuote" size="small" effect="plain">历史共享</el-tag>
         <el-tag v-if="statusLabel" size="small" :type="form.status === 'ORDERED' ? 'success' : 'warning'">{{ statusLabel }}</el-tag>
@@ -83,7 +84,7 @@
     </el-dialog>
 
     <RuleHint>可从样衣一键导入材料明细(品名在前);报价合计<b>超审批阈值需主管审批后才能发出</b>;发出后可被订单引用,<b>已成单不可再改</b>;转销售合同会自动建订单(数量留空待补矩阵)。</RuleHint>
-    <el-form ref="formRef" :model="form" :rules="rules" label-width="104px" :disabled="contentDisabled" class="form-body">
+    <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="104px" :disabled="contentDisabled" class="form-body">
       <!-- 主要信息 -->
       <section-block title="▣ 主要信息" badge="18 字段">
         <el-row :gutter="16">
@@ -278,6 +279,7 @@
 </template>
 
 <script setup lang="ts">
+import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { errToast } from '@/api';
@@ -319,7 +321,7 @@ import { num, checkNumericCells, type NumCol } from '@/utils/numGuard';
 const SectionBlock = (props: { title: string; badge?: string }, { slots }: any) =>
   h('div', { class: 'section-block' }, [
     h('div', { class: 'section-head' }, [
-      h('span', { class: 'section-title' }, props.title),
+      h('span', { class: 'section-title', role: 'heading', 'aria-level': 2, tabindex: -1, 'data-document-section': props.title }, props.title),
       props.badge ? h('span', { class: 'section-badge' }, props.badge) : null,
     ]),
     h('div', { class: 'section-body' }, slots.default?.()),

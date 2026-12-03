@@ -6,6 +6,7 @@
         <div class="head-left">
           <el-button link @click="goBack">← 返回列表</el-button>
           <span class="page-title">{{ pageTitle }}</span>
+          <DocumentSectionMenu />
           <el-tag size="small" :type="portalTagType(form.portal_status)">{{ portalLabel(form.portal_status) }}</el-tag>
           <el-tag v-if="form.approval_status === 'PENDING'" type="warning" size="small">待审批</el-tag>
         </div>
@@ -37,7 +38,7 @@
     <RuleHint>合同分材料/加工两类,甲乙丙方按类型区分;<b>推送或盖章后关键字段锁定、仅备注可改</b>(需改先撤销推送回草稿);定金+中期+尾款须=100%;<b>发货地址＝该款加工厂地址</b>(材料从供应商直发加工厂;<b>该订单还没建加工合同时填不出来</b>,建好后自动补上,也可手填);<b>担保人身份证等敏感附件加密存储、限授权可见</b>。</RuleHint>
     <!-- ▣ 合同基础信息 -->
     <div class="section-card">
-      <h3 class="sec-title">▣ 合同基础信息 <span class="sec-sub">{{ isProcess ? '受托方(加工厂) / 委托方(本司)' : '含甲方(供方) / 乙方(需方) / 丙方(担保)' }}</span></h3>
+      <h3 class="sec-title" tabindex="-1" data-document-section="合同基础信息">▣ 合同基础信息 <span class="sec-sub">{{ isProcess ? '受托方(加工厂) / 委托方(本司)' : '含甲方(供方) / 乙方(需方) / 丙方(担保)' }}</span></h3>
       <el-form :model="form" label-width="130px" :disabled="!editable">
         <el-row :gutter="16">
           <el-col :span="8"><el-form-item label="合同编号"><el-input :model-value="form.contract_no || '（保存后自动生成）'" disabled /></el-form-item></el-col>
@@ -129,7 +130,7 @@
 
     <!-- ▣ 关联款号（多选，D2） -->
     <div class="section-card">
-      <h3 class="sec-title">▣ 关联款号（多选） <span class="sec-sub">{{ form.order_id ? `同一订单内多选款号，带出对应${isProcess ? '款式' : '材料'}` : '未关联订单：款号可留空（挂卡/销样面料无款号），也可手工添加' }}</span></h3>
+      <h3 class="sec-title" tabindex="-1" data-document-section="关联款号">▣ 关联款号（多选） <span class="sec-sub">{{ form.order_id ? `同一订单内多选款号，带出对应${isProcess ? '款式' : '材料'}` : '未关联订单：款号可留空（挂卡/销样面料无款号），也可手工添加' }}</span></h3>
       <div class="style-tags">
         <el-tag v-for="s in styleNoList" :key="s" closable :disable-transitions="true" @close="removeStyleNo(s)" class="style-tag">☑ {{ s }}</el-tag>
         <el-input v-if="styleInputVisible" ref="styleInputRef" v-model="styleInputValue" size="small" style="width:160px" @keyup.enter="confirmStyleNo" @blur="confirmStyleNo" />
@@ -139,7 +140,7 @@
 
     <!-- ▣ 货物明细 -->
     <div class="section-card">
-      <h3 class="sec-title">▣ 货物明细
+      <h3 class="sec-title" tabindex="-1" data-document-section="货物明细">▣ 货物明细
         <span class="sec-sub">{{ isProcess ? '款式/数量/交期，填单价算总价' : '按分色/分码出表 · 数量取订单采购量(含损耗) · 交货期限默认该款交期−45天' }}</span>
       </h3>
       <div v-if="editable" class="line-btns">
@@ -243,7 +244,7 @@
 
     <!-- ▣ 价格包含项（加工合同，设计稿 D4） -->
     <div v-if="isProcess" class="section-card">
-      <h3 class="sec-title">▣ 价格包含项（勾选） <span class="sec-sub">取自真实加工合同「以上价格包含…」写法；仅汇入 PDF 文字不改金额</span></h3>
+      <h3 class="sec-title" tabindex="-1" data-document-section="价格包含项">▣ 价格包含项（勾选） <span class="sec-sub">取自真实加工合同「以上价格包含…」写法；仅汇入 PDF 文字不改金额</span></h3>
       <el-checkbox-group v-model="form.price_includes" :disabled="!editable">
         <el-checkbox v-for="p in PRICE_INCLUDE_OPTIONS" :key="p" :value="p" :label="p" />
       </el-checkbox-group>
@@ -256,7 +257,7 @@
 
     <!-- ▣ 合同条款（模板 · 可配置填空，设计稿 D3） -->
     <div class="section-card">
-      <h3 class="sec-title">▣ 合同条款（模板 · 可配置） <span class="sec-sub">基础模板大部分固定，填空处可改；保存后随合同归档</span></h3>
+      <h3 class="sec-title" tabindex="-1" data-document-section="合同条款">▣ 合同条款（模板 · 可配置） <span class="sec-sub">基础模板大部分固定，填空处可改；保存后随合同归档</span></h3>
       <div v-for="t in termDefs" :key="t.key" class="term-row">
         <div class="term-label">{{ t.label }} <el-tag v-if="t.critical" type="danger" size="small" effect="plain">关键</el-tag><el-tag v-else size="small" effect="plain" type="info">模板</el-tag></div>
         <el-input v-model="terms[t.key]" type="textarea" autosize :disabled="!editable" />
@@ -269,7 +270,7 @@
 
     <!-- ▣ 落款 · 盖章 -->
     <div class="section-card">
-      <h3 class="sec-title">▣ 落款 · 盖章 <span class="sec-sub">电子章自动贴 PDF 落款（业务诉求）；也可上传纸质盖章合同照片</span></h3>
+      <h3 class="sec-title" tabindex="-1" data-document-section="落款 · 盖章">▣ 落款 · 盖章 <span class="sec-sub">电子章自动贴 PDF 落款（业务诉求）；也可上传纸质盖章合同照片</span></h3>
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item :label="isProcess ? '受托方代表' : '甲方代表'">{{ selectedFactory?.contact_name || '—' }}</el-descriptions-item>
         <el-descriptions-item :label="isProcess ? '委托方代表' : '乙方代表'">{{ form.company_rep || '—' }}</el-descriptions-item>
@@ -353,6 +354,7 @@
 </template>
 
 <script setup lang="ts">
+import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { splitLinesOf } from '@/utils/splitLines';
 import { ORDER_SPLIT_MODE_LABEL, UserRole } from '@i9/types';
@@ -1009,15 +1011,25 @@ onMounted(async () => {
 .ratio-hint.bad { color: #C04042; font-weight: 600; }
 .style-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .style-tag { font-size: 14px; }
-.line-btns { margin-bottom: 8px; display: flex; gap: 8px; }
+.line-btns { margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+.line-btns > .el-button + .el-button { margin-inline-start: 0; }
 .totals-row { margin-top: 10px; text-align: right; font-size: 14px; color: var(--el-text-color-regular); }
 .totals-row .grand { color: #C04042; font-size: 16px; }
 .price-extra { margin-top: 10px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 14px; }
 .price-extra .excl { color: #C04042; }
 .term-row { margin-bottom: 12px; }
-.term-label { font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+.term-label { font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); margin-bottom: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .term-auto { font-size: 14px; color: #B8860B; background: var(--el-fill-color-light); border-radius: 4px; padding: 8px 10px; }
 .photo-cell { display: flex; align-items: center; gap: 6px; }
 .thumb { width: 56px; height: 40px; border-radius: 4px; border: 1px solid var(--el-border-color); }
 .thumb-sm { width: 36px; height: 28px; border-radius: 3px; border: 1px solid var(--el-border-color); }
+@media (max-width: 700px) {
+  .sec-sub { display: block; margin: 4px 0 0; }
+  .price-extra > .el-input { max-width: 100%; }
+  .portal-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 9px 4px; }
+  .portal-steps :deep(.el-step.is-simple) { flex-direction: column; gap: 4px; }
+  .portal-steps :deep(.el-step__head) { padding-right: 0; }
+  .portal-steps :deep(.el-step.is-simple .el-step__title) { max-width: none; font-size: 12px; line-height: 18px; white-space: nowrap; }
+  .portal-steps :deep(.el-step__arrow) { display: none; }
+}
 </style>

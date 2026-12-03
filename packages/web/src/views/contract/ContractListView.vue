@@ -25,7 +25,8 @@
     </div>
 
     <div class="table-card">
-      <el-table ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @row-dblclick="viewDetail">
+      <TableColumnScroll :table="colTableRef" />
+      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @row-dblclick="viewDetail">
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
         <el-table-column prop="contract_no" label="合同编号" width="160" :sortable="sortableLocal" />
@@ -234,6 +235,7 @@
 </template>
 
 <script setup lang="ts">
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';

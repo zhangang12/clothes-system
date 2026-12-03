@@ -91,10 +91,10 @@
       <van-list
         v-model:loading="loading"
         :finished="finished"
-        finished-text="没有更多了"
+        :finished-text="list.length ? '已显示全部合同' : ''"
         @load="loadMore"
       >
-        <div v-for="c in list" :key="c.id" class="contract-card" :class="'edge-' + c.portal_status" @click="goDetail(c.id)">
+        <router-link v-for="c in list" :key="c.id" class="contract-card" :class="'edge-' + c.portal_status" :to="`/portal/contracts/${c.id}`">
           <div class="card-header">
             <span class="contract-no">{{ c.contract_no }}</span>
             <span class="status-pill" :class="'st-' + c.portal_status">{{ statusLabel(c.portal_status) }}</span>
@@ -106,12 +106,9 @@
           </div>
           <div class="card-footer">
             <span>账期 {{ c.account_period_days }} 天</span>
-            <van-button
-              size="mini" :type="actionable(c.portal_status) ? 'primary' : 'default'" plain round
-              @click.stop="goDetail(c.id)"
-            >{{ actionable(c.portal_status) ? '进入处理' : '查看' }}</van-button>
+            <span class="card-link">{{ actionable(c.portal_status) ? '进入处理' : '查看合同' }}<van-icon name="arrow" /></span>
           </div>
-        </div>
+        </router-link>
         <van-empty v-if="!loading && !list.length" description="暂无合同记录" image="search" />
       </van-list>
     </van-pull-refresh>
@@ -121,12 +118,9 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import { showConfirmDialog, showSuccessToast } from 'vant';
-import { useRouter } from 'vue-router';
 import { portalContractApi } from '../api/contract';
 import { uploadApi } from '../api/upload';
 import { pickedTotal, mergeInvoiceError, type InvoiceableContract } from '../utils/mergeInvoice';
-
-const router = useRouter();
 
 const list = ref<any[]>([]);
 const loading = ref(false);
@@ -307,14 +301,14 @@ function onTabChange() {
   finished.value = false;
 }
 
-function goDetail(id: number) {
-  router.push(`/portal/contracts/${id}`);
-}
 </script>
 
 <style scoped>
 .portal-contracts { background: var(--dx-canvas, #FBF8F2); min-height: 100vh; padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px)); }
 .contract-card {
+  display: block;
+  color: inherit;
+  text-decoration: none;
   background: #fff;
   margin: 12px;
   border-radius: 12px;
@@ -323,7 +317,7 @@ function goDetail(id: number) {
   box-shadow: 0 1px 4px rgba(35, 52, 58, 0.06);
   transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
-.contract-card:active { transform: scale(0.985); }
+.contract-card:active { background: #f5f9f7; }
 /* 左侧色条 = 当前阶段颜色，翻列表时一眼分层 */
 .edge-PUSHED { border-left-color: var(--dx-amber, #C8901E); }
 .edge-STAMPED { border-left-color: var(--dx-rust, #D17A40); }
@@ -334,9 +328,10 @@ function goDetail(id: number) {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   margin-bottom: 8px;
 }
-.contract-no { font-size: 15px; font-weight: 600; color: #23343A; }
+.contract-no { min-width: 0; overflow-wrap: anywhere; font-size: 15px; font-weight: 600; color: #23343A; }
 /* 状态徽章：品牌色胶囊(浅底深字) */
 .status-pill {
   padding: 3px 10px;
@@ -351,14 +346,15 @@ function goDetail(id: number) {
 .st-RECONCILED { background: #E9EEF1; color: #4A6572; }
 .st-COMPLETED { background: #F1F2F3; color: #85888C; }
 .card-body {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
   align-items: center;
   margin-bottom: 6px;
 }
 .type-label { font-size: 13px; color: #646566; }
-.style-nos { font-size: 12px; color: #666; margin: 0 8px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.amount { font-size: 16px; font-weight: 600; color: var(--dx-rust, #D17A40); font-variant-numeric: tabular-nums; }
+.style-nos { grid-column: 1 / -1; grid-row: 2; font-size: 13px; color: #575b60; overflow-wrap: anywhere; }
+.amount { grid-column: 2; grid-row: 1; font-size: 16px; font-weight: 600; color: #a15528; font-variant-numeric: tabular-nums; }
 .card-footer {
   display: flex;
   justify-content: space-between;
@@ -366,7 +362,7 @@ function goDetail(id: number) {
   font-size: 12px;
   color: #969799;
 }
-.arrow-icon { color: #c8c9cc; }
+.card-link { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; font-weight: 600; color: var(--dx-green-d); }
 .merge-bar { padding: 8px 16px 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .merge-amt { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .merge-total { padding: 8px 16px; font-size: 13px; }

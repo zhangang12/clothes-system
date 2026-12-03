@@ -19,11 +19,12 @@
           </el-input>
           <el-button type="primary" @click="search">搜索</el-button>
           <el-button @click="reset">清空</el-button>
-          <el-button text @click="showAdvanced = !showAdvanced">高级筛选 <el-icon><ArrowDown /></el-icon></el-button>
+          <ListFilterToggle v-model="showAdvanced" controls="sample-advanced-filters"
+            :values="[query.status, query.style_no, query.middleman_name, query.categories, query.patternmaker_name, query.maker, makeRange, shipRange]" />
         </div>
       </div>
       <el-collapse-transition>
-        <div v-show="showAdvanced" class="advanced">
+        <div id="sample-advanced-filters" v-show="showAdvanced" class="advanced">
           <el-form inline>
             <el-form-item label="状态">
               <el-select v-model="query.status" clearable placeholder="全部" style="width:130px" @change="search">
@@ -66,7 +67,8 @@
     <div class="table-card">
       <!-- 双击进编辑要先看权限（B026）：版师/打样/船务双击行进了编辑表单，填完点保存被后端 403，工作白做。
            列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，跨页本地排序是错的 -->
-      <el-table ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
+      <TableColumnScroll :table="colTableRef" />
+      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="sample_no" label="样衣编号" width="150" :sortable="sortableLocal">
           <template #default="{ row }">
@@ -131,12 +133,14 @@
 </template>
 
 <script setup lang="ts">
+import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Search, Plus, Upload, Download, Delete, CopyDocument, ArrowDown } from '@element-plus/icons-vue';
+import { Search, Plus, Upload, Download, Delete, CopyDocument } from '@element-plus/icons-vue';
 import { sampleApi } from '@/api/sample';
 import { useAuthStore } from '@/stores/auth';
 import { printSample } from '@/utils/samplePrint';
