@@ -1,4 +1,4 @@
-import { IsInt, IsPositive, IsNumber, IsOptional, IsString, IsArray, ValidateNested, IsIn, Min, Max, MaxLength } from 'class-validator';
+import { IsInt, IsPositive, IsNumber, IsOptional, IsString, IsArray, ValidateNested, ArrayMaxSize, IsIn, Min, Max, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -33,7 +33,23 @@ export class MaterialEstimateDto {
   @IsOptional() @IsNumber() @Min(0) @Max(100) tax_rate?: number;
 }
 
+export class SheetRowDto {
+  @IsString() @MaxLength(80) key: string;
+  @IsOptional() @IsNumber({maxDecimalPlaces:4}) @Min(0) @Max(99999999999) usage?: number;
+  @IsOptional() @IsNumber({maxDecimalPlaces:4}) @Min(0) @Max(99999999999) ordered?: number;
+  @IsOptional() @IsNumber({maxDecimalPlaces:4}) @Min(0) @Max(99999999999) shipped?: number;
+  @IsOptional() @IsNumber({maxDecimalPlaces:4}) @Min(0) @Max(99999999999) price?: number;
+  @IsOptional() @IsNumber({maxDecimalPlaces:4}) @Min(-99999999999) @Max(99999999999) amount?: number;
+  @IsOptional() @IsString() @MaxLength(150) supplier?: string;
+}
+export class CostSheetDto {
+  @IsInt() @Min(0) revision: number;
+  @IsOptional() @IsInt() @Min(0) @Max(999999999) shipped_qty?: number;
+  @IsArray() @ArrayMaxSize(3000) @ValidateNested({each:true}) @Type(() => SheetRowDto) rows: SheetRowDto[];
+}
+
 export class CreateSettlementDto {
+  @IsOptional() @ValidateNested() @Type(() => CostSheetDto) cost_sheet?: CostSheetDto;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => MaterialEstimateDto)
   material_estimates?: MaterialEstimateDto[];
 

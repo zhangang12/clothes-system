@@ -102,7 +102,18 @@
 
     <!-- 登记发票 -->
     <el-dialog v-model="createVisible" title="登记出口发票" width="640px" @closed="resetForm">
-      <el-form :model="form" label-width="90px">
+      <div class="invoice-import">
+        <div><b>发票附件</b><small>支持 Excel、图片和 PDF，单个文件最大 20 MB。上传后可核对、修改识别结果。</small></div>
+        <div><el-button size="small" @click="exportInvoiceTemplate">下载 Excel 模板</el-button>
+          <el-button size="small" type="primary" plain :loading="importing" @click="fileInput?.click()">上传并识别</el-button>
+          <input ref="fileInput" hidden type="file" accept=".xlsx,.xls,.png,.jpg,.jpeg,.webp,.pdf" @change="importSource" /></div>
+        <el-link v-if="form.source_url" type="primary" @click="preview?.open(form.source_url,'出口发票原件')">查看已上传原件</el-link>
+        <div v-if="importNotes.length" class="import-notes" role="status">
+          <div v-for="note in importNotes" :key="note">{{ note }}</div>
+          <el-checkbox v-model="checkedImport">已按原件核对以上项目</el-checkbox>
+        </div>
+      </div>
+      <el-form :model="form" label-width="90px" :disabled="importing">
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="发票号" required>
@@ -160,7 +171,7 @@
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="doCreate">保存</el-button>
+        <el-button type="primary" :loading="saving" :disabled="importing" @click="doCreate">保存</el-button>
       </template>
     </el-dialog>
 
@@ -170,6 +181,7 @@
         <CompanyAssignmentHistory kind="export_invoice" :doc-id="detail.id" />
         <el-descriptions :column="3" border size="small">
           <el-descriptions-item label="发票号">{{ detail.invoice_no }}</el-descriptions-item>
+          <el-descriptions-item v-if="detail.source_url" label="发票原件"><el-link type="primary" @click="preview?.open(detail.source_url,'出口发票原件')">查看附件</el-link></el-descriptions-item>
           <el-descriptions-item label="总额$">{{ (+detail.total_amount).toFixed(2) }}</el-descriptions-item>
           <el-descriptions-item label="已收/差额$">
             {{ (+detail.receipt_total).toFixed(2) }} / <span :class="{ 'text-danger': +detail.receipt_balance > 0.01 }">{{ (+detail.receipt_balance).toFixed(2) }}</span>
@@ -253,13 +265,13 @@ import { errToast } from '@/api';
 import { useRoute } from 'vue-router';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { droppedButFilledRows, droppedMessage } from '@/utils/lineCheck';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
+import { exportInvoiceTemplate } from '@/utils/exportInvoiceTemplate';
 import { Search, Plus } from '@element-plus/icons-vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import { exportInvoiceApi } from '@/api/exportInvoice';
-import { orderApi } from '@/api/order';
 import { customerApi } from '@/api/customer';
-import { useRemoteOptions, listParams } from '@/utils/remoteOptions';
+import { useRemoteOptions } from '@/utils/remoteOptions';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
 import FileUpload from '@/components/FileUpload.vue';
@@ -338,7 +350,7 @@ function onPickCustomer(id: any) {
 
 // 关联订单下拉走后端搜索（B102）：进页面先摆最近一批，输入时按款号/订单号去后端搜
 const { options: orders, loading: ordersLoading, search: searchOrders } = useRemoteOptions<any>({
-  fetch: async (kw) => ((await orderApi.list(listParams(kw))) as any).data ?? [],
+  fetch: async (kw) => (((await exportInvoiceApi.orderOptions(kw)) as any).data ?? []).map((o:any)=>({...o,id:Number(o.id)})),
 });
 const loadOrders = () => searchOrders('');
 const loadCustomers = () => searchCustomers('');
@@ -347,7 +359,7 @@ function onPickOrder(it: any, id: number) {
   if (o?.style_no && !it.style_no) it.style_no = o.style_no;
 }
 onMounted(async () => {
-  await Promise.all([load(), loadOrders(), loadCustomers()]);
+  await Promise.all([load(), ...(canEdit.value ? [loadOrders(), loadCustomers()] : [])]);
   // 别的单据跳过来(/export-invoices/:id/view):自动打开该单详情
   const rid = Number(route.params.id);
   if (rid) {
@@ -359,15 +371,48 @@ onMounted(async () => {
 // 创建
 const createVisible = ref(false);
 const form = reactive({
-  invoice_no: '', invoice_date: '', customer_name: '', customer_id: undefined as number | undefined, remark: '',
+  source_url: '', invoice_no: '', invoice_date: '', customer_name: '', customer_id: undefined as number | undefined, remark: '',
   items: [{ order_id: undefined as number | undefined, style_no: '', amount: undefined as number | undefined }],
 });
 const itemsTotal = computed(() => form.items.reduce((s, it) => s + (Number(it.amount) || 0), 0));
 function openCreate() { createVisible.value = true; }
 function resetForm() {
-  Object.assign(form, { invoice_no: '', invoice_date: '', customer_name: '', customer_id: undefined, remark: '', items: [{ order_id: undefined, style_no: '', amount: undefined }] });
+  importVersion++; importing.value=false; importNotes.value=[]; checkedImport.value=false;
+  Object.assign(form, { source_url:'', invoice_no: '', invoice_date: '', customer_name: '', customer_id: undefined, remark: '', items: [{ order_id: undefined, style_no: '', amount: undefined }] });
 }
+const fileInput=ref<HTMLInputElement>();
+const importing=ref(false), checkedImport=ref(false), importNotes=ref<string[]>([]);
+let importVersion=0;
+async function importSource(event:Event) {
+  const input=event.target as HTMLInputElement, file=input.files?.[0]; input.value='';
+  if (!file || importing.value) return;
+  if (file.size>20*1024*1024) {ElMessage.warning('附件超过 20 MB');return;}
+  if (form.source_url || form.invoice_no || form.invoice_date || form.customer_id || form.customer_name || form.remark || form.items.some(r=>r.order_id || r.style_no || r.amount!=null)) {
+    try {await ElMessageBox.confirm('使用本次附件替换已填写的票头和款项行？','更换发票附件',{confirmButtonText:'替换',cancelButtonText:'取消'});} catch { return; }
+  }
+  const version=++importVersion; importing.value=true;
+  try {
+    const {data}=await exportInvoiceApi.importFile(file);
+    if (version!==importVersion || !createVisible.value) return;
+    form.source_url=data.source_url;
+    checkedImport.value=false;
+    importNotes.value=[...new Set<string>(data.error ? [data.error] : (data.warnings || []))];
+    Object.assign(form,{invoice_no:data.invoice_no || '',invoice_date:data.invoice_date || '',customer_name:data.customer_name || '',customer_id:undefined,remark:data.remark || ''});
+    const rows=(data.items || []).map((r:any,i:number)=>{
+      if (r.order_id && !orders.value.some(o=>Number(o.id)===Number(r.order_id))) orders.value.push({id:Number(r.order_id),order_no:r.order_label,style_no:r.style_no});
+      if (!r.order_id) importNotes.value.push('第 '+(i+1)+' 行未关联订单'+(r.order_no||r.style_no?'（'+[r.order_no,r.style_no].filter(Boolean).join(' / ')+'）':'')+'，请核对。');
+      return {order_id:r.order_id ? Number(r.order_id) : undefined, style_no:r.style_no || '',amount:r.amount ?? undefined};
+    });
+    form.items=rows.length ? rows : [{order_id:undefined,style_no:'',amount:undefined}];
+    if (data.error) ElMessage.warning('附件已保留，请按原件填写');
+    else ElMessage.success('识别结果已填入，请核对后保存');
+  } catch(e:any) { if (version===importVersion) errToast(e?.response?.data?.msg || '附件上传失败，请重试'); }
+  finally { if (version===importVersion) importing.value=false; }
+}
+
 async function doCreate() {
+  if (importing.value) return;
+  if (importNotes.value.length && !checkedImport.value) {ElMessage.warning('请先核对附件提示的项目');return;}
   if (!form.invoice_no.trim()) { ElMessage.warning('请填写发票号'); return; }
   // 金额 ≤ 0 的行会被下面这句丢掉。全空的行丢掉是对的，但「选了订单/填了款号却没填金额」
   // 是人没填完，静默扔掉等于丢数据——原来只有"一行都不剩"时才提示，部分行被丢时一声不吭
@@ -444,6 +489,7 @@ async function doRemoveReceipt(rid: number) {
 .rec-total { margin-top: 8px; font-size: 13px; }
 .rec-total-item { margin-right: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .pagination { margin-top: 16px; display: flex; justify-content: flex-end; }
+.invoice-import{display:grid;gap:8px;background:#f2f5f6;border:1px solid #dce4e7;padding:14px;margin-bottom:16px;border-radius:6px}.invoice-import small{display:block;color:#546775;margin-top:5px}.import-notes{color:#885321;max-height:150px;overflow:auto;font-size:13px}
 .item-row { margin-bottom: 8px; }
 .detail-toolbar { margin-bottom: 8px; }
 .text-danger { color: #f56c6c; }

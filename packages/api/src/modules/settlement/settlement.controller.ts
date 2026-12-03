@@ -10,7 +10,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole, PAYMENT_SLIP_ROLES, isAdminRole } from '@i9/types';
 import { SettlementService } from './settlement.service';
 import { maskSettlement } from '../../common/masking/field-mask';
-import { CreateSettlementDto, MaterialEstimateDto } from './dto/create-settlement.dto';
+import { CreateSettlementDto, MaterialEstimateDto, CostSheetDto } from './dto/create-settlement.dto';
 import { AddCostDto } from './dto/add-cost.dto';
 import { AddReceiptDto } from './dto/add-receipt.dto';
 import { UpdateSettlementDto } from './dto/update-settlement.dto';
@@ -69,13 +69,20 @@ export class SettlementController {
   @Get('order-costs')
   @MenuAccess('settlements')
   orderCosts(@Query('order_id', ParseIntPipe) id: number, @Request() req: any) {
-    return this.service.orderCosts(id, FINANCE_PRIVILEGED(req.user.role));
+    return this.service.orderCosts(id, FINANCE_PRIVILEGED(req.user.role), undefined, req.user.role === UserRole.BUSINESS);
   }
 
   @Get(':id/order-costs')
   @MenuAccess('settlements')
   savedOrderCosts(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
-    return this.service.orderCosts(0, FINANCE_PRIVILEGED(req.user.role), id);
+    return this.service.orderCosts(0, FINANCE_PRIVILEGED(req.user.role), id, req.user.role === UserRole.BUSINESS);
+  }
+
+  @Patch(':id/cost-sheet')
+  @MenuAccess('settlements')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  saveCostSheet(@Param('id', ParseIntPipe) id: number, @Body() dto: CostSheetDto, @Request() req: any) {
+    return this.service.saveCostSheet(id, dto, req.user.id);
   }
 
   @Patch(':id/material-estimate')

@@ -60,12 +60,12 @@ function paymentRequestDocument(detail: any) {
     ['收款账号', detail.bank_account],
     ['付款水单', sensitiveMark(detail.slip_url)],
     ['付款人', uid(detail.paid_by)],
-    ['提交人', uid(detail.submitted_by)],
+    ['提交人', detail.submitted_by_name || uid(detail.submitted_by)],
     ['提交时间', d10(detail.submitted_at)],
-    ['审批人', uid(detail.approved_by)],
+    ['审批人', detail.approved_by_name || uid(detail.approved_by)],
     ['审批时间', d10(detail.approved_at)],
     ['驳回原因', detail.reject_reason],
-    ['制单人', uid(detail.created_by)],
+    ['申请人', detail.created_by_name || (detail.created_by ? '姓名待维护' : '—')],
     ['制单日期', d10(detail.created_at)],
     ['备注说明', detail.description],
   ];
@@ -158,7 +158,7 @@ export function exportPrepaymentExcel(detail: any): void {
     ['冲抵比例', amount > 0 ? `${((used / amount) * 100).toFixed(2)}%` : ''],
     ['冲抵状态', used <= 0 ? '未冲抵' : (+(detail.balance ?? 0) <= 0 ? '已冲抵完' : '部分冲抵')],
     // #133 qiao：申请人要看得见名字（列表接口已带 created_by_name），查不到再退回 ID
-    ['申请人', detail.created_by_name || uid(detail.created_by)],
+    ['申请人', detail.created_by_name || (detail.created_by ? '姓名待维护' : '—')],
     ['制单日期', d10(detail.created_at)],
     ['银行水单', detail.slip_url ? '已上传' : '未上传'], // #134
     ['对账单', detail.statement_url ? `已上传 ${String(detail.statement_url).split(',').filter(Boolean).length} 份` : '未上传'], // #145

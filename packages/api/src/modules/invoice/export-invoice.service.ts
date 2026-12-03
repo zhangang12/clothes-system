@@ -32,6 +32,43 @@ export class ExportInvoiceService {
     private readonly dataSource: DataSource,
   ) {}
 
+  async orderOptions(keyword = '') {
+    const term = '%' + String(keyword).trim().slice(0, 100) + '%';
+    return this.dataSource.query(
+      `SELECT id,order_no,style_no FROM order_main WHERE deleted=0${companySql()}
+       AND (order_no LIKE ? OR style_no LIKE ? OR customer_po LIKE ?) ORDER BY id DESC LIMIT 50`,
+      [term, term, term],
+    );
+  }
+
+  async matchImportOrders(items: {order_no: string; style_no: string; amount: number | null}[]) {
+    const norm = (value: string) => String(value || '').trim().toUpperCase();
+    const terms = [...new Set(items.flatMap(row => [norm(row.order_no), norm(row.style_no)]).filter(Boolean))];
+    const orders: {id: string; order_no: string; style_no: string; customer_po: string}[] = terms.length
+      ? await this.dataSource.query(
+          `SELECT id,order_no,style_no,customer_po FROM order_main WHERE deleted=0${companySql()}
+           AND (order_no IN (?) OR customer_po IN (?) OR style_no IN (?))`,
+          [terms, terms, terms],
+        )
+      : [];
+    const matches = new Map<string, typeof orders>();
+    for (const order of orders) {
+      for (const value of new Set([order.order_no, order.customer_po, order.style_no].map(norm).filter(Boolean))) {
+        const bucket = matches.get(value) || [];
+        bucket.push(order);
+        matches.set(value, bucket);
+      }
+    }
+    return items.map(row => {
+      const number = norm(row.order_no), style = norm(row.style_no);
+      const candidates = (matches.get(number || style) || []).filter(order =>
+        (!number || norm(order.order_no) === number || norm(order.customer_po) === number) &&
+        (!style || norm(order.style_no) === style));
+      const order = candidates.length === 1 ? candidates[0] : null;
+      return {...row, order_id: order ? Number(order.id) : null, order_label: order?.order_no, style_no: row.style_no || order?.style_no || ''};
+    });
+  }
+
   async create(dto: CreateExportInvoiceDto, createdBy: number) {
     if (!dto.items?.length) throw new BadRequestException('请至少填写一行款项(款号+金额)');
     if (dto.invoice_date && !isValidDateStr(dto.invoice_date)) {
@@ -52,6 +89,7 @@ export class ExportInvoiceService {
         inv = await manager.save(ExportInvoice, manager.create(ExportInvoice, {
           ...companyWhere(),
           invoice_no: dto.invoice_no,
+          source_url: dto.source_url || null,
           invoice_date: dto.invoice_date || null, // '' 须归 NULL：'' 写 DATE 列 500（举一反三 B2）
           currency: dto.currency ?? 'USD',
           total_amount: total,

@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 venv_dir=${1:-"$root/.venv-invoice-ocr"}
 requirements="$root/infra/invoice-ocr-requirements.txt"
 if [[ -n "${INVOICE_OCR_PYTHON:-}" ]]; then
-  "$INVOICE_OCR_PYTHON" -c 'from PIL import Image; from rapidocr_onnxruntime import RapidOCR; RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)'
+  "$INVOICE_OCR_PYTHON" -c 'import openpyxl, xlrd, pypdfium2; from PIL import Image; from rapidocr_onnxruntime import RapidOCR; RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)'
   exit 0
 fi
 if [[ ! -x "$venv_dir/bin/python" ]]; then
@@ -26,5 +26,5 @@ fi
 if ! cmp -s "$requirements" "$venv_dir/.installed-requirements"; then
   "$venv_dir/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: -r "$requirements"
 fi
-"$venv_dir/bin/python" -c 'from PIL import Image; from rapidocr_onnxruntime import RapidOCR; RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)'
+"$venv_dir/bin/python" -c 'import openpyxl, xlrd, pypdfium2; from PIL import Image; from rapidocr_onnxruntime import RapidOCR; RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)'
 cp "$requirements" "$venv_dir/.installed-requirements"

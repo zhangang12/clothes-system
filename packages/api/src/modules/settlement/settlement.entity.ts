@@ -5,6 +5,9 @@ import { SettlementStatus } from '@i9/types';
 @Index('idx_company_id', ['company_id'])
 export class Settlement {
   @Column({ type: 'json', nullable: true, select: false, insert: false, update: false })
+  cost_sheet_edits: Record<string, unknown>;
+
+  @Column({ type: 'json', nullable: true, select: false, insert: false, update: false })
   material_estimates: Record<string, unknown>;
 
   @Column({ type: 'json', nullable: true, select: false, insert: false, update: false })

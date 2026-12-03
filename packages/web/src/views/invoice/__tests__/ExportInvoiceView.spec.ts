@@ -17,10 +17,9 @@ const mockCreate = vi.fn();
 vi.mock('@/api/exportInvoice', () => ({
   exportInvoiceApi: {
     list: (...a: any[]) => mockList(...a), receivables: (...a: any[]) => mockRec(...a), create: (...a: any[]) => mockCreate(...a),
-    get: vi.fn(), addReceipt: vi.fn(), removeReceipt: vi.fn(), remove: vi.fn(),
+    orderOptions: vi.fn().mockResolvedValue({data:[]}), get: vi.fn(), addReceipt: vi.fn(), removeReceipt: vi.fn(), remove: vi.fn(),
   },
 }));
-vi.mock('@/api/order', () => ({ orderApi: { list: vi.fn().mockResolvedValue({ data: [] }) } }));
 const mockCustomers = vi.fn();
 vi.mock('@/api/customer', () => ({ customerApi: { list: (...a: any[]) => mockCustomers(...a) } }));
 const mockErr = vi.fn();

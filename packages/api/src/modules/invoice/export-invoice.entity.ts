@@ -11,6 +11,9 @@ export class ExportInvoice {
   company_id?: number | null;
 
 
+  @Column({ length: 512, nullable: true })
+  source_url: string;
+
   @Column({ length: 50, unique: true })
   invoice_no: string;
 

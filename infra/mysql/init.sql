@@ -968,6 +968,7 @@ CREATE TABLE IF NOT EXISTS `settlement` (
   `currency`             VARCHAR(5)     NOT NULL DEFAULT 'CNY',
   `exchange_rate`        DECIMAL(10,4)  DEFAULT NULL COMMENT '结算汇率',
   `status`               ENUM('DRAFT','CONFIRMED') NOT NULL DEFAULT 'DRAFT',
+  `cost_sheet_edits`      JSON DEFAULT NULL COMMENT '结算成本表人工核对数据及版本',
   `material_estimates`   JSON DEFAULT NULL COMMENT '按订单用料保存的财务预计金额和依据',
   `material_snapshot`    JSON DEFAULT NULL COMMENT '确认结算时的逐项成本试算快照',
   `goods_amount_tax`     DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '总货款(含税)',
@@ -1051,6 +1052,7 @@ CREATE TABLE IF NOT EXISTS `settlement_receipt` (
 CREATE TABLE IF NOT EXISTS `export_invoice` (
   `id`             BIGINT        NOT NULL AUTO_INCREMENT,
   `invoice_no`     VARCHAR(50)   NOT NULL COMMENT '出口发票号',
+  `source_url`     VARCHAR(512) DEFAULT NULL COMMENT '出口发票原件私有附件',
   `invoice_date`   DATE          DEFAULT NULL,
   `currency`       VARCHAR(5)    NOT NULL DEFAULT 'USD',
   `total_amount`   DECIMAL(15,4) NOT NULL DEFAULT 0 COMMENT '发票总额(=Σ款项行,拼柜一票多款)',

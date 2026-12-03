@@ -31,6 +31,7 @@ export const settlementApi = {
   orderCosts: (order: number, settlement?: number) => settlement
     ? http.get<unknown, any>(`/settlements/${settlement}/order-costs`)
     : http.get<unknown, any>('/settlements/order-costs', {params:{order_id:order}}),
+  saveSheet: (id: number, dto: object) => http.patch(`/settlements/${id}/cost-sheet`, dto),
   saveEstimate: (settlement: number, dto: Record<string,unknown>) => http.patch<unknown,any>(`/settlements/${settlement}/material-estimate`, dto),
   aggregate: (params: { style_no?: string; order_id?: number }) =>
     http.get<unknown, any>('/settlements/aggregate', { params }),

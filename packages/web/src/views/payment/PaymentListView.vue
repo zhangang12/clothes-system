@@ -3,6 +3,7 @@
     <RuleHint>付款<b>支持分批</b>,多次付款自动累计已付/未付,余额=0 整单转已付清;<b>付款须上传银行水单(必填)</b>,业务/船务给已批准的申请「传水单」即按未付余额记为已付清;无合同付款须填收款银行/账号/相关款号;预付款可在建付款申请或批准时冲抵，已批准未付清的可在「付款」里用预付冲抵。</RuleHint>
     <div class="page-toolbar">
       <span class="toolbar-tip">按工厂导出当前主体的付款申请、实付记录、预付款和对账单</span>
+      <el-button v-if="canCreatePR" type="primary" :icon="Plus" @click="openCreatePR">新建付款申请</el-button>
       <el-button type="primary" plain :icon="Download" @click="openStatement">导出工厂账单</el-button>
     </div>
     <el-tabs v-model="activeTab" type="border-card">
@@ -192,10 +193,6 @@
           </el-form>
         </el-card>
 
-        <div class="table-toolbar">
-          <span></span>
-          <el-button v-if="canCreatePR" type="primary" :icon="Plus" @click="openCreatePR">新建付款申请</el-button>
-        </div>
 
         <div class="pr-legend">
           <span class="lg lg-paid"></span>已付清
@@ -1018,7 +1015,7 @@ const canPrepay = canCreatePR;
 
 const route = useRoute();
 const router = useRouter();
-const activeTab = ref('prepayment');
+const activeTab = ref(authStore.role === UserRole.FINANCE ? 'request' : 'prepayment');
 
 function prStatusLabel(s: string) {
   return { DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回', PAID: '已付款' }[s] ?? s;
@@ -1847,7 +1844,7 @@ const editingPRId = ref<number | null>(null);
 // 由后端 updatePaymentRequest 把关；越权时它返回的「只能修改自己创建的付款申请草稿」本身就是说明。
 const canEditDraft = (_row: any) => canEdit.value || authStore.hasRole(UserRole.BUSINESS);
 
-function openCreatePR() { editingPRId.value = null; createPRVisible.value = true; }
+function openCreatePR() { activeTab.value = 'request'; editingPRId.value = null; createPRVisible.value = true; }
 async function openEditPR(row: any) {
   editingPRId.value = row.id;
   Object.assign(prForm, {

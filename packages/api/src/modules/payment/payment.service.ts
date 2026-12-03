@@ -141,6 +141,10 @@ export class PaymentService {
       const m = new Map(rows.map((x: any) => [+x.id, x.contract_no]));
       items.forEach((r) => { r.contract_no = r.contract_id ? m.get(+r.contract_id) ?? null : null; });
     }
+    await this.applicantNames(items);
+  }
+
+  private async applicantNames(items: any[]): Promise<void> {
     // 申请人（2026-08-31 qiao：「用款申请看不到是哪个业务申请的」）。
     // created_by 一直在存，只是从没带出来过——财务审批时不知道该找谁核对。
     // 与上面两段一样走一次性批量查，别在循环里逐条查账号（列表最多 100 行）。
@@ -151,11 +155,11 @@ export class PaymentService {
     const nameOf = new Map<number, string>();
     if (uids.length) {
       const rows = await this.dataSource.query(
-        'SELECT id, COALESCE(NULLIF(real_name, \'\'), username) nm FROM sys_user WHERE id IN (?)', [uids]);
+        "SELECT id, NULLIF(TRIM(real_name), '') nm FROM sys_user WHERE id IN (?)", [uids]);
       for (const x of rows) nameOf.set(+x.id, x.nm);
     }
-    // 账号被删/查不到时留 null，让前端显示「—」，不要伪造成"未知用户"
-    items.forEach((r) => { r.created_by_name = r.created_by ? nameOf.get(+r.created_by) ?? null : null; });
+    // 有经办账号但档案缺姓名时，明确提示管理员维护。
+    items.forEach((r) => { r.created_by_name = r.created_by ? nameOf.get(+r.created_by) || '姓名待维护' : null; });
     items.forEach((r) => { if ('allocated_by' in r) r.allocated_by_name = nameOf.get(+r.allocated_by) ?? null; });
   }
 
@@ -703,14 +707,14 @@ export class PaymentService {
 
   // 付款申请列表检索。入参原为 10 个散参，收敛为 DTO（加 reconcile_id 反查时顺手重构）；
   // DTO 键是 snake_case（对齐前端 query），这里解构改回驼峰仅为行内可读，条件语义不变。
-  /** #167 申请人下拉：提过付款申请的人（去重，带姓名），按姓名排；没姓名的用账号 */
+  /** #167 申请人下拉：提过付款申请的人（去重，带姓名），按档案姓名排序 */
   async listApplicants(): Promise<Array<{ id: number; name: string }>> {
     const rows: any[] = (await this.dataSource.query(
-      `SELECT DISTINCT p.created_by AS id, COALESCE(NULLIF(u.real_name, ''), u.username) AS name
+      `SELECT DISTINCT p.created_by AS id, NULLIF(TRIM(u.real_name), '') AS name
          FROM payment_request p LEFT JOIN sys_user u ON u.id = p.created_by
         WHERE p.deleted = 0 AND p.created_by IS NOT NULL${companySql('p')}`)) ?? [];
     return rows
-      .map((r) => ({ id: Number(r.id), name: String(r.name ?? `#${r.id}`) }))
+      .map((r) => ({ id: Number(r.id), name: String(r.name || '姓名待维护') }))
       .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
   }
 
@@ -822,6 +826,7 @@ export class PaymentService {
     if (dt) prWhere.created_at = dt;
     const requests: any[] = await this.prRepo.find({ where: prWhere, order: { id: 'ASC' } });
 
+    await this.applicantNames(requests);
     const prepayWhere: any = { ...companyWhere(), factory_id: factoryId };
     const d = dRange();
     if (d) prepayWhere.pay_date = d;
@@ -1355,7 +1360,7 @@ export class PaymentService {
     const nameOf = new Map<number, string>();
     if (uids.length) {
       const rows = await this.dataSource.query(
-        'SELECT id, COALESCE(NULLIF(real_name, \'\'), username) nm FROM sys_user WHERE id IN (?)', [uids]);
+        "SELECT id, NULLIF(TRIM(real_name), '') nm FROM sys_user WHERE id IN (?)", [uids]);
       for (const x of rows) nameOf.set(+x.id, x.nm);
     }
     const nm = (uid: unknown) => (uid ? nameOf.get(Number(uid)) ?? null : null);
@@ -1378,7 +1383,7 @@ export class PaymentService {
       .filter((u) => !nameOf.has(u));
     if (lineUids.length) {
       const rows = await this.dataSource.query(
-        'SELECT id, COALESCE(NULLIF(real_name, \'\'), username) nm FROM sys_user WHERE id IN (?)', [lineUids]);
+        "SELECT id, NULLIF(TRIM(real_name), '') nm FROM sys_user WHERE id IN (?)", [lineUids]);
       for (const x of rows) nameOf.set(+x.id, x.nm);
     }
     const recIds = [...new Set(lines.map((l) => +l.reconcile_id).filter(Boolean))];
@@ -1390,7 +1395,7 @@ export class PaymentService {
     }
     pr.lines = lines.map((l) => ({
       ...l,
-      created_by_name: nm(l.created_by),
+      created_by_name: l.created_by ? nm(l.created_by) || '姓名待维护' : null,
       approved_by_name: nm(l.approved_by),
       reconcile_no: l.reconcile_id ? recNo.get(+l.reconcile_id)?.reconcile_no ?? null : null,
       contract_no: l.reconcile_id ? recNo.get(+l.reconcile_id)?.contract_no ?? null : null,

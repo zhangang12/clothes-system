@@ -43,6 +43,7 @@ export const reconciliationApi = {
   // #178 业务复核：deductions 不传 = 只复核不动扣款；传了就整组替换扣款行
   review: (id: number, deductions?: Array<Record<string, unknown>>) =>
     http.patch<unknown, any>(`/reconciliations/${id}/review`, deductions ? { deductions } : {}).then(notifyApprovalChanged),
+  returnContract: (id:number, reason:string, cancel_requests:boolean) => http.patch<unknown,any>(`/reconciliations/${id}/return-contract`,{reason,cancel_requests}).then(notifyApprovalChanged),
   remove: (id: number) =>
     http.delete(`/reconciliations/${id}`),
 };

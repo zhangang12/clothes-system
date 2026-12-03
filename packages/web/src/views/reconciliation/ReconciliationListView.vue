@@ -157,6 +157,7 @@
               link type="primary" size="small"
               @click="openEditDraft(row)"
             >修改</el-button>
+            <el-button v-if="isAdmin && row.type === 'CONTRACT' && row.status === 'CONFIRMED' && row.contract_id && !row.invoice_group" link type="danger" size="small" @click="openReturn(row)">退回合同</el-button>
             <!-- 无权删除时说清是谁的活，别只留一个看不见的入口 -->
             <el-tooltip v-if="row.status === 'DRAFT' && !isAdmin" placement="top"
               content="删除对账单需要管理员操作；你可以先「修改」，或请管理员删除">
@@ -522,6 +523,13 @@
     <!-- 发票等附件在页面内预览，不再靠浏览器开新标签（2026-08-10 King：能不能直接点开，不要下载）-->
     <!-- 改草稿：只放开非结构性字段 -->
     <!-- #178 业务复核：发完货才知道的扣款在这里加；改了扣款对账金额跟着变，主管批完后供应商门户才看得到 -->
+    <el-dialog v-model="returnVisible" title="退回合同重新对账" width="490px" destroy-on-close>
+      <p>{{ returnRow?.reconcile_no }} · 对账金额 {{ returnRow?.total_amount }} {{ returnRow?.currency }}</p>
+      <p>退回后，本单退出有效对账清单，原发票信息留档，发货批次回到合同等待重新审批。</p>
+      <el-input v-model="returnReason" type="textarea" maxlength="200" show-word-limit placeholder="填写退回原因" />
+      <el-checkbox v-model="cancelRequests">同时撤销仅关联本单、尚未批准的未付申请</el-checkbox>
+      <template #footer><el-button @click="returnVisible=false">取消</el-button><el-button type="danger" :loading="returnBusy" :disabled="!returnReason.trim()" @click="submitReturn">确认退回</el-button></template>
+    </el-dialog>
     <el-dialog v-model="reviewVisible" :title="`业务复核 · ${reviewRow?.reconcile_no ?? ''}`" width="760px" destroy-on-close>
       <div v-loading="reviewLoading">
         <template v-if="reviewRow?.type === 'CONTRACT'">
@@ -949,6 +957,17 @@ async function submitReview() {
   } finally { busyKey.value = null; }
 }
 
+const returnVisible=ref(false),returnBusy=ref(false),returnRow=ref<any>(),returnReason=ref(''),cancelRequests=ref(false);
+function openReturn(row:any) {returnRow.value=row;returnReason.value='';cancelRequests.value=false;returnVisible.value=true;}
+async function submitReturn() {
+  if (returnBusy.value || !returnReason.value.trim()) return;
+  returnBusy.value=true;
+  try {
+    const {data}=await reconciliationApi.returnContract(Number(returnRow.value.id),returnReason.value.trim(),cancelRequests.value);
+    ElMessage.success('已退回合同 '+data.contract_no);returnVisible.value=false;await load();
+  } catch(e:any) {errToast(e?.response?.data?.msg || '退回失败');}
+  finally {returnBusy.value=false;}
+}
 async function doRemove(id: number) {
   await reconciliationApi.remove(id);
   ElMessage.success('删除成功');

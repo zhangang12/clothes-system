@@ -1,4 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { CostSheetEdits, CostSheetSource } from '@i9/types';
 import { EntityManager } from 'typeorm';
 import { companySql } from '../../common/company-scope';
 import { readMaterialCosts } from './material-cost-report';
@@ -13,7 +14,7 @@ export async function loadOrderCosts(db: EntityManager, orderId: number, estimat
   const base = await readMaterialCosts(db, orderId, true);
   if (!base) {
     if (!savedSettlement) throw new NotFoundException('当前公司未找到该订单');
-    return {style_no:'',shipped:0,rows:[],period_freight:0,pending:[{kind:'待分配' as const,doc:'原订单',description:'历史订单资料缺失，逐料金额待核',currency:'CNY',amount:null}]};
+    return {style_no:'',order_qty:null,shipped:0,rows:[],period_freight:0,pending:[{kind:'待分配' as const,doc:'原订单',description:'历史订单资料缺失，逐料金额待核',currency:'CNY',amount:null}]};
   }
   const rows = base.rows.map((m) => {
     const estimate = estimates[m.material_id];
@@ -38,6 +39,8 @@ export async function loadOrderCosts(db: EntityManager, orderId: number, estimat
       ordered: m.ordered_qty,
       shipped: m.shipped_qty,
       price: m.unit_price,
+      usage: m.net_usage,
+      contract_price: m.contract_price,
       contracts: m.contracts,
       statements: m.statements,
       status: manual && estimate ? '财务预计' : m.status,
@@ -72,6 +75,8 @@ export async function loadOrderCosts(db: EntityManager, orderId: number, estimat
       ordered: null,
       shipped: qty,
       price,
+      usage: null,
+      contract_price: price,
       contracts: [],
       statements: [doc],
       status,
@@ -87,7 +92,7 @@ export async function loadOrderCosts(db: EntityManager, orderId: number, estimat
   };
   for (const [i, r] of base.references.entries()) {
     if (r.trial && r.currency === 'CNY')
-      addExpense('adjustment-' + i, r.description, '', r.doc, r.amount, r.tax_rate, '已对账');
+      addExpense('adjustment-' + (r.source_id ?? i), r.description, '', r.doc, r.amount, r.tax_rate, '已对账');
   }
   // 无合同的拖车、港杂等款级成本须能唯一定位订单；同款多单时保留核对记录。
   const freight = base.style_no
@@ -133,7 +138,7 @@ export async function loadOrderCosts(db: EntityManager, orderId: number, estimat
     // 只有归入本款自动期间费用的同一凭证，才在试算中抵消一次。
     if (f.header_style === base.style_no) periodFreight += Number(f.amount);
   }
-  return { style_no: base.style_no, shipped: base.shipped, rows, pending, period_freight: periodFreight };
+  return { style_no: base.style_no, order_qty: base.order_qty, shipped: base.shipped, rows, pending, period_freight: periodFreight };
 }
 
 type Report = Awaited<ReturnType<typeof loadOrderCosts>>;
@@ -158,13 +163,22 @@ export function mergeEstimate(report: Report, saved: Estimates, input: MaterialE
 
 export function publicOrderCosts(
   report: Report & { snapshot?: string; fee_rate?: number; manual_freight?: boolean; auto_period?: any },
-  finance: boolean
+  finance: boolean, allowSheet = finance, edits: CostSheetEdits = {}
 ) {
-  if (finance) return report;
+  const num = (value: unknown) => value == null ? null : Number(value);
+  const sources: CostSheetSource[] = report.rows.map(row => ({
+    key: row.key, name: row.name, category: row.category, color: row.color,
+    usage: num(row.usage), ordered: num(row.ordered), shipped: num(row.shipped),
+    price: num(row.contract_price), confirmed: num(row.confirmed), supplier: row.supplier || '',
+    documents: [...row.contracts, ...row.statements],
+  }));
+  const sheet = allowSheet ? { worksheet: {sources, order_qty: report.order_qty ?? null, shipped: report.shipped, edits} } : {};
+  if (finance) return {...report, ...sheet};
   return {
     style_no: report.style_no,
     shipped: report.shipped,
     snapshot: report.snapshot,
+    ...sheet,
     rows: report.rows.map(
       ({ key, category, name, part, color, supplier, ordered, shipped, contracts, statements, status }) => ({
         key,

@@ -9,6 +9,7 @@
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
     <template v-if="report">
+      <SettlementCostSheet v-if="report.worksheet" :data="report.worksheet" :editable="!!sheetEditable" :settlement="settlement" :model-value="sheetEdits" @update:model-value="emit('update:sheetEdits',$event)" @refresh="load" />
       <div v-if="finance" class="totals">
         <div>
           <small>已知含税成本</small><strong>{{ money(total('gross')) }}</strong>
@@ -34,7 +35,7 @@
         }}
         正式利润按结算单入账金额计算。
       </p>
-      <el-table :data="rows" border stripe size="small" max-height="390" row-key="key">
+      <el-table v-if="finance || !report.worksheet" :data="rows" border stripe size="small" max-height="390" row-key="key">
         <el-table-column label="材料／加工／费用" min-width="175" fixed
           ><template #default="{ row }"
             ><b>{{ row.name }}</b
@@ -109,17 +110,21 @@
 <script setup lang="ts">
 import { ref, computed, reactive, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import SettlementCostSheet from './SettlementCostSheet.vue';
+import type { CostSheetEdits } from '@i9/types';
 import { settlementApi } from '@/api/settlement';
 const props = defineProps<{
   orderId: number | string;
   settlement?: number | string;
   finance: boolean;
   editable: boolean;
+  sheetEditable?: boolean;
+  sheetEdits?: CostSheetEdits;
   form: any;
   modelValue?: any[];
   autoPeriod?: any;
 }>();
-const emit = defineEmits<{ (e: 'update:modelValue', value: any[]): void }>();
+const emit = defineEmits<{ (e: 'update:modelValue', value: any[]): void; (e:'update:sheetEdits', value:CostSheetEdits):void }>();
 const report = ref<any>(),
   loading = ref(false),
   error = ref(''),

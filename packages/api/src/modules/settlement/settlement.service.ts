@@ -1,5 +1,5 @@
 import { companyWhere } from '../../common/company-scope';
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Like, In, LessThan, FindOptionsWhere, DataSource, EntityManager } from 'typeorm';
 import { SettlementStatus, ReconcileType } from '@i9/types';
@@ -19,7 +19,7 @@ import { ChangeLogService } from '../../common/changelog/change-log.service';
 import { ChangeLog } from '../../common/changelog/change-log.entity';
 import { ExportInvoiceService } from '../invoice/export-invoice.service';
 import { loadOrderCosts, parseJson, Estimates, mergeEstimate, publicOrderCosts } from './order-costs';
-import { CreateSettlementDto, MaterialEstimateDto } from './dto/create-settlement.dto';
+import { CreateSettlementDto, MaterialEstimateDto, CostSheetDto } from './dto/create-settlement.dto';
 import { AddCostDto } from './dto/add-cost.dto';
 import { AddReceiptDto } from './dto/add-receipt.dto';
 import { UpdateSettlementDto } from './dto/update-settlement.dto';
@@ -338,20 +338,22 @@ export class SettlementService {
     settlement.cost_per_unit = d.costPerUnitExtax;
   }
 
-  async orderCosts(orderId: number, finance: boolean, settlementId?: number) {
+  async orderCosts(orderId: number, finance: boolean, settlementId?: number, businessSheet = false) {
     return this.dataSource.transaction('REPEATABLE READ', async manager => {
       let estimates: Estimates = {}, label = '订单当前凭证';
       let manualFreight = false;
+      let edits = {};
       if (settlementId != null) {
         const settlement = await manager.findOneBy(Settlement, { ...companyWhere(), id: settlementId, deleted: 0 });
         if (!settlement) throw new NotFoundException('当前公司未找到该结算单');
         orderId = settlement.order_id;
-        const [stored] = await manager.query('SELECT material_estimates,material_snapshot FROM settlement WHERE id=?',[settlementId]);
+        const [stored] = await manager.query('SELECT material_estimates,material_snapshot,cost_sheet_edits FROM settlement WHERE id=?',[settlementId]);
         if (settlement.status === SettlementStatus.CONFIRMED) {
           const snapshot = parseJson(stored.material_snapshot, null);
-          if (snapshot) return publicOrderCosts({ ...snapshot, snapshot: '结算确认时的快照' }, finance);
+          if (snapshot) return publicOrderCosts({ ...snapshot, snapshot: '结算确认时的快照' }, finance, finance || businessSheet, snapshot.sheet_edits || {});
           label = '历史单据 · 按现存凭证核对';
         }
+        edits = parseJson(stored.cost_sheet_edits, {});
         estimates = parseJson(stored.material_estimates, {});
         manualFreight = await this.manualFreight(manager,settlementId);
       }
@@ -361,7 +363,30 @@ export class SettlementService {
         const order = await manager.findOneBy(OrderMain,{...companyWhere(),id:orderId,deleted:0});
         auto_period = await this.aggregatePeriodExpense(order,manager);
       }
-      return publicOrderCosts({ ...report, auto_period, manual_freight:manualFreight, snapshot: label, fee_rate: await this.config.getNumber('finance_fee_rate', 7) }, finance);
+      return publicOrderCosts({ ...report, auto_period, manual_freight:manualFreight, snapshot: label, fee_rate: await this.config.getNumber('finance_fee_rate', 7) }, finance, finance || businessSheet, edits);
+    });
+  }
+
+  private async writeCostSheet(manager: EntityManager, id: number, order: number, input: CostSheetDto, operator: number) {
+    const [record] = await manager.query('SELECT cost_sheet_edits FROM settlement WHERE id=?',[id]);
+    const prev = parseJson(record.cost_sheet_edits, { revision: 0 });
+    if (input.revision !== prev.revision) throw new ConflictException('成本表已由其他人员修改，请刷新后重试');
+    const source = await loadOrderCosts(manager, order);
+    const valid = new Set(source.rows.map(row => row.key));
+    const keys = input.rows.map(row => row.key);
+    if (new Set(keys).size !== keys.length || keys.some(key => !valid.has(key))) {
+      throw new BadRequestException('部分成本行已变化，请刷新来源后核对');
+    }
+    const data = {...input, revision: prev.revision + 1, operator};
+    await manager.query('UPDATE settlement SET cost_sheet_edits=? WHERE id=?', [JSON.stringify(data), id]);
+    return { revision: data.revision };
+  }
+
+  async saveCostSheet(id: number, dto: CostSheetDto, operator: number) {
+    return this.dataSource.transaction(async manager => {
+      const record = await manager.findOne(Settlement, {where:{...companyWhere(), id, deleted:0}, lock:{mode:'pessimistic_write'}});
+      if (!record || record.status !== SettlementStatus.DRAFT) throw new BadRequestException('仅可修改当前公司的结算草稿');
+      return this.writeCostSheet(manager, id, record.order_id, dto, operator);
     });
   }
 
@@ -464,6 +489,7 @@ export class SettlementService {
 
       const settlement = await manager.save(Settlement, draft);
 
+      if (dto.cost_sheet) await this.writeCostSheet(manager, settlement.id, dto.order_id, dto.cost_sheet, createdBy);
       if (dto.material_estimates?.length) {
         const report = await loadOrderCosts(manager, dto.order_id);
         const saved: Estimates = {};
@@ -963,9 +989,9 @@ export class SettlementService {
       if (!settlement.profit_ready) {
         throw new BadRequestException('收汇金额与结算汇率齐备后才可确认（毛利/净利尚未生成，请先编辑补齐）');
       }
-      const [stored] = await manager.query('SELECT material_estimates FROM settlement WHERE id=?',[id]);
+      const [stored] = await manager.query('SELECT material_estimates,cost_sheet_edits FROM settlement WHERE id=?',[id]);
       const report = await loadOrderCosts(manager, settlement.order_id, parseJson<Estimates>(stored.material_estimates,{}), true);
-      const snapshot = { ...report, manual_freight: await this.manualFreight(manager,id), fee_rate: await this.config.getNumber('finance_fee_rate',7) };
+      const snapshot = { ...report, sheet_edits: parseJson(stored.cost_sheet_edits, {}), manual_freight: await this.manualFreight(manager,id), fee_rate: await this.config.getNumber('finance_fee_rate',7) };
       await manager.query('UPDATE settlement SET material_snapshot=? WHERE id=?',[JSON.stringify(snapshot),id]);
       settlement.status = SettlementStatus.CONFIRMED;
       settlement.confirmed_at = new Date();

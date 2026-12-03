@@ -1,4 +1,5 @@
 import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { join } from 'path';
 import { existsSync } from 'fs';
 
@@ -12,35 +13,48 @@ export interface Result {
   automatic?: boolean;
   message?: string;
 }
+interface ImportResult {
+  invoice_no?: string;
+  invoice_date?: string;
+  customer_name?: string;
+  remark?: string;
+  items?: { order_no: string; style_no: string; amount: number | null }[];
+  warnings?: string[];
+  error?: string;
+}
+const run = promisify(execFile);
 let running = false;
-export async function readInvoiceNumber(file: string): Promise<Result> {
-  if (running) return { candidates: [], message: '识别服务正在处理另一张票，请重试或手填票号' };
+async function readLocal<T>(script: string, file: string, unavailable: T, busy: T): Promise<T> {
+  if (running) return busy;
   running = true;
   try {
-    return await new Promise<Result>((resolve) => {
-      const bundled = join(__dirname, '../../../../../.venv-invoice-ocr/bin/python');
-      execFile(
-        process.env.INVOICE_OCR_PYTHON || (existsSync(bundled) ? bundled : 'python3'),
-        [join(__dirname, 'invoice-number.py'), file],
-        {
-          timeout: 45000,
-          maxBuffer: 128 * 1024,
-          env: { ...process.env, OMP_NUM_THREADS: '1', OPENBLAS_NUM_THREADS: '1' },
-        },
-        (error, stdout) => {
-          if (!error) {
-            try {
-              const parsed = JSON.parse(stdout.trim().split('\n').pop());
-              if (Array.isArray(parsed.candidates)) return resolve(parsed);
-            } catch {
-              /* manual entry remains available */
-            }
-          }
-          resolve({ candidates: [], message: '原件已保存，本次未能识别，请核对后手填或重新选择图片' });
-        }
-      );
+    const bundled = join(__dirname, '../../../../../.venv-invoice-ocr/bin/python');
+    const python = process.env.INVOICE_OCR_PYTHON || (existsSync(bundled) ? bundled : 'python3');
+    const { stdout } = await run(python, [join(__dirname, script), file], {
+      timeout: script === 'invoice-number.py' ? 45000 : 100000,
+      maxBuffer: 2 * 1024 * 1024,
+      env: { ...process.env, OMP_NUM_THREADS: '1', OPENBLAS_NUM_THREADS: '1' },
     });
+    return JSON.parse(stdout.trim().split('\n').pop());
+  } catch {
+    return unavailable;
   } finally {
     running = false;
   }
+}
+export function readInvoiceNumber(file: string): Promise<Result> {
+  return readLocal(
+    'invoice-number.py',
+    file,
+    { candidates: [], message: '原件已保存，本次未能识别，请核对后手填或重新选择图片' },
+    { candidates: [], message: '识别服务正在处理另一张票，请重试或手填票号' },
+  );
+}
+export function readExportInvoice(file: string): Promise<ImportResult> {
+  return readLocal(
+    'export-invoice.py',
+    file,
+    { error: '原件已上传，未能在限定时间内识别。请按原件填写或重试。' },
+    { error: '原件已上传，识别服务正在使用，请稍后重试或按原件填写。' },
+  );
 }

@@ -21,6 +21,7 @@ import { GenerateLaborDto } from './dto/generate-labor.dto';
 import { QueryReconciliationDto } from './dto/query-reconciliation.dto';
 import { UpdateReconciliationDraftDto } from './dto/update-reconciliation-draft.dto';
 import { CreateDeductionLineDto } from './dto/create-reconciliation.dto';
+import { returnToContract } from './return-to-contract';
 import { releasedInvoiceNo, isDupInvoiceNoError } from './invoice-no.util';
 
 // 金额统一四位小数：明细行先各自取整，再对取整后的行求和，表头总额 = 明细合计（B134）
@@ -789,6 +790,11 @@ export class ReconciliationService {
       if (dto.invoice_no && error?.code==='ER_LOCK_DEADLOCK') throw new BadRequestException('发票号码正在被其他单据登记，请刷新后核对');
       throw error;
     });
+  }
+
+  returnConfirmed(id:number, reason:string, cancelRequests:boolean, user:{id:number;role:string}) {
+    if (!isAdminRole(user.role)) throw new ForbiddenException('仅主管或管理员可退回已确认对账单');
+    return this.dataSource.transaction(db=>returnToContract(db,id,reason,cancelRequests,user.id));
   }
 
   async remove(id: number): Promise<void> {

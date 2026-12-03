@@ -28,6 +28,7 @@ export class ExportInvoiceItemDto {
 
 // 登记出口发票（B047：此前是 interface，运行时零校验——漏填发票号 NOT NULL 500、超 50 字 Data too long 500）
 export class CreateExportInvoiceDto {
+  @IsOptional() @IsString() @MaxLength(512) source_url?: string;
   @IsString()
   @IsNotEmpty({ message: '请填写发票号' })
   @MaxLength(50, { message: '发票号不能超过 50 个字符' }) // 对齐 export_invoice.invoice_no VARCHAR(50)

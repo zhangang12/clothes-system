@@ -1,3 +1,4 @@
+import { currentCompanyId } from '../company-scope';
 import { Injectable, OnModuleInit, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { diskStorage, Options } from 'multer';
@@ -148,6 +149,28 @@ export class FileService implements OnModuleInit {
    * 客户端显式声明 sensitive=1 即敏感；此外供应商账号的上传入口只有发票/发货附件等
    * 敏感业务件，即使客户端漏传 sensitive 也强制私有兜底（L9：敏感标志不可纯客户端自声明）。
    */
+  storeExportInvoice(file: Express.Multer.File) {
+    if (!file) throw new BadRequestException('请选择发票附件');
+    this.finalizeUpload(file);
+    const company = currentCompanyId();
+    if (!company) throw new BadRequestException('请先选择本司主体');
+    const dir = path.join(this.uploadRoot, 'private', 'export-invoices', String(company));
+    fs.mkdirSync(dir, {recursive:true});
+    const dest = path.join(dir, path.basename(file.path));
+    fs.renameSync(file.path, dest);
+    file.path = dest;
+    return '/api/v1/uploads/file?p=' + encodeURIComponent(path.relative(this.uploadRoot, dest).split(path.sep).join('/'));
+  }
+
+  isExportInvoiceSource(url: string): boolean {
+    try {
+      const p = new URL(url, 'http://localhost').searchParams.get('p');
+      return !!p && url === '/api/v1/uploads/file?p=' + encodeURIComponent(p) &&
+        p.startsWith('private/export-invoices/' + currentCompanyId() + '/') &&
+        /^private\/export-invoices\/\d+\/[a-f0-9-]{36}\.(?:jpe?g|png|webp|pdf|xlsx?)$/i.test(p) && this.canSign(p);
+    } catch { return false; }
+  }
+
   isSensitiveUpload(req: any): boolean {
     if (req?.query?.sensitive === '1' || req?.body?.sensitive === '1') return true;
     if (req?.user?.type === 'supplier') return true;
@@ -215,6 +238,7 @@ export class FileService implements OnModuleInit {
     const p = this.normalizeRelPath(relativePath);
     if (!p) return false; // 空 / 路径穿越一律拒绝
     if (!p.startsWith('private/')) return false; // 仅 private/ 敏感附件需要（且允许）签发
+    if (p.startsWith('private/export-invoices/') && p.split('/')[2] !== String(currentCompanyId())) return false;
     return this.resolvePath(p) !== null; // 目标文件必须真实存在
   }
 

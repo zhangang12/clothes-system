@@ -1,7 +1,11 @@
 import {
-  Controller, Get, Post, Delete, Body, Param, Query,
+  Controller, Get, Post, Delete, Body, Param, Query, BadRequestException, UploadedFile, UseInterceptors,
   ParseIntPipe, DefaultValuePipe, UseGuards, Request,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { FileService } from '../../common/services/file.service';
+import { readExportInvoice } from '../upload/invoice-ocr';
+import { MenuGuard, MenuAccess } from '../../common/guards/menu.guard';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -16,12 +20,28 @@ import { AddReceiptDto } from './dto/add-receipt.dto';
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('export-invoices')
 export class ExportInvoiceController {
-  constructor(private readonly service: ExportInvoiceService) {}
+  constructor(private readonly service: ExportInvoiceService, private readonly files: FileService) {}
+
+  @Post('import')
+  @UseGuards(MenuGuard) @MenuAccess('export-invoices')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @UseInterceptors(FileInterceptor('file',{limits:{fileSize:20 * 1024 * 1024}}))
+  async importSource(@UploadedFile() file: Express.Multer.File) {
+    const source_url = this.files.storeExportInvoice(file);
+    const result = await readExportInvoice(file.path);
+    const items = await this.service.matchImportOrders(result.items || []);
+    return { ...result, items, source_url };
+  }
+
+  @Get('order-options')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  orderOptions(@Query('keyword') keyword?: string) { return this.service.orderOptions(keyword); }
 
   @Post()
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @ApiOperation({ summary: '登记出口发票（一票多款款项行，结算Q12）' })
   create(@Body() dto: CreateExportInvoiceDto, @Request() req: any) { // B047：真 DTO，发票号必填/限长在门口拦
+    if (dto.source_url && !this.files.isExportInvoiceSource(dto.source_url)) throw new BadRequestException('请选择当前公司的出口发票附件');
     return this.service.create(dto, req.user.id);
   }
 

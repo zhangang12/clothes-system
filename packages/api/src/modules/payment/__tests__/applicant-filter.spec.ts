@@ -62,13 +62,13 @@ describe('#167 按申请人筛', () => {
     expect(prRepo.findAndCount.mock.calls[0][0].where).not.toHaveProperty('created_by');
   });
 
-  it('下拉选项：提过申请的人（id 转数字），按姓名排；没姓名的用账号兜', async () => {
+  it('下拉选项：提过申请的人（id 转数字），按档案姓名排序', async () => {
     dsQuery = jest.fn().mockResolvedValue([{ id: '9', name: '姚霜梅' }, { id: '6', name: '金小涵' }, { id: '5', name: '主管' }]);
     const svc = await build();
     const opts = await svc.listApplicants();
     expect(opts.map((o) => o.id).sort()).toEqual([5, 6, 9]);
     expect(opts.every((o) => typeof o.id === 'number')).toBe(true);
-    expect(dsQuery.mock.calls[0][0]).toMatch(/COALESCE\(NULLIF\(u\.real_name, ''\), u\.username\)/);
+    expect(dsQuery.mock.calls[0][0]).toContain("NULLIF(TRIM(u.real_name), '')");
     expect(dsQuery.mock.calls[0][0]).toMatch(/p\.deleted = 0/);
   });
 });

@@ -13,6 +13,7 @@ import { CreateReconciliationDto } from './dto/create-reconciliation.dto';
 import { GenerateLaborDto } from './dto/generate-labor.dto';
 import { QueryReconciliationDto } from './dto/query-reconciliation.dto';
 import { UpdateReconciliationDraftDto } from './dto/update-reconciliation-draft.dto';
+import { ReturnContractDto } from './dto/return-contract.dto';
 import { ReviewReconciliationDto } from './dto/review-reconciliation.dto';
 
 @ApiTags('对账管理')
@@ -89,6 +90,13 @@ export class ReconciliationController {
   @ApiOperation({ summary: '主管审批（REVIEWED→CONFIRMED，复核人不能审批）' })
   confirm(@Param('id', ParseIntPipe) id: number, @Body('over_reason') overReason: string | undefined, @Request() req: any) {
     return this.service.confirm(id, overReason, { id: req.user.id, role: req.user.role });
+  }
+
+  @Patch(':id/return-contract')
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR)
+  @MenuAccess('reconciliations')
+  returnContract(@Param('id',ParseIntPipe) id:number,@Body() dto:ReturnContractDto,@Request() req:any) {
+    return this.service.returnConfirmed(id,dto.reason,dto.cancel_requests,req.user);
   }
 
   @Patch(':id/reject')

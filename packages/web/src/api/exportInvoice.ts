@@ -2,6 +2,8 @@ import { http } from './index';
 
 // 出口发票/收汇子模块(结算Q12):订单→发票→逐笔收汇留痕;拼柜按款项金额占比分摊(Q3)
 export const exportInvoiceApi = {
+  importFile: (file: File) => { const data=new FormData(); data.append('file',file); return http.post<unknown,any>('/export-invoices/import',data,{timeout:115000}); },
+  orderOptions: (keyword:string) => http.get<unknown,any>('/export-invoices/order-options',{params:{keyword}}),
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, any>('/export-invoices', { params }),
   get: (id: number) =>

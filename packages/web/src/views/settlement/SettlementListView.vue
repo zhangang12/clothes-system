@@ -173,7 +173,7 @@
           </el-descriptions-item>
         </el-descriptions>
 
-        <OrderCostPreview :order-id="detailData.order_id" :settlement="detailData.id" :finance="canEdit" :editable="canEdit && detailData.status === 'DRAFT'" :form="detailData" />
+        <OrderCostPreview :order-id="detailData.order_id" :settlement="detailData.id" :sheet-editable="canCreate && detailData.status === 'DRAFT'" :finance="canEdit" :editable="canEdit && detailData.status === 'DRAFT'" :form="detailData" />
         <MaterialCosts v-if="detailData.material_costs" :report="detailData.material_costs" />
         <el-divider content-position="left">成本明细（对账付款汇总）</el-divider>
         <el-descriptions :column="3" border size="small">
@@ -413,7 +413,7 @@
           </div>
           <div class="hint-inline">分批结算（Q18）：勾选=只按所选批次出一次毛利（每批一张结算单）；不勾=全量累计</div>
         </el-form-item>
-        <OrderCostPreview v-if="createVisible && createForm.order_id" :key="createForm.order_id" v-model="createForm.material_estimates" :order-id="createForm.order_id" :finance="canEdit" :editable="canEdit" :form="createForm" :auto-period="costPreview?.period" />
+        <OrderCostPreview v-if="createVisible && createForm.order_id" :key="createForm.order_id" v-model="createForm.material_estimates" v-model:sheet-edits="createForm.cost_sheet" :sheet-editable="canCreate" :order-id="createForm.order_id" :finance="canEdit" :editable="canEdit" :form="createForm" :auto-period="costPreview?.period" />
         <el-form-item label="币种">
           <el-select v-model="createForm.currency" style="width:160px">
             <el-option v-for="c in CURRENCIES" :key="c.code" :label="`${c.code}（${c.symbol}）`" :value="c.code" />
@@ -864,6 +864,7 @@ const createForm = reactive({
   order_id: undefined as number | undefined,
   shipment_ids: [] as number[],
   material_estimates: [] as any[],
+  cost_sheet: undefined as import('@i9/types').CostSheetEdits | undefined,
   exchange_rate: undefined as number | undefined,
   invoice_amount_usd: undefined as number | undefined,
   receipt_usd: undefined as number | undefined,
@@ -901,6 +902,7 @@ watch(() => createForm.order_id, async (oid) => {
   orderShipments.value = [];
   createForm.shipment_ids = [];
   createForm.material_estimates = [];
+  createForm.cost_sheet = undefined;
   costPreview.value = null;
   if (!oid) return;
   try {

@@ -1353,12 +1353,12 @@ describe('付款申请列表补出申请人（#119）', () => {
     svc = m.get(PaymentService);
   });
 
-  it('UT-PR-NAME-1: 优先用真名，没真名退回账号名', async () => {
+  it('UT-PR-NAME-1: 使用档案姓名，未登记时提示维护', async () => {
     mockPrRepo.findAndCount.mockResolvedValue([[{ id: 1, created_by: 9 }, { id: 2, created_by: 10 }], 2]);
     mockDataSource.query.mockImplementation(async (sql: string) =>
-      (sql.includes('sys_user') ? [{ id: 9, nm: '姚霜梅' }, { id: 10, nm: 'business_user' }] : []));
+      (sql.includes('sys_user') ? [{ id: 9, nm: '姚霜梅' }, { id: 10, nm: null }] : []));
     const r: any = await svc.findPaymentRequests({} as any);
-    expect(r.items.map((x: any) => x.created_by_name)).toEqual(['姚霜梅', 'business_user']);
+    expect(r.items.map((x: any) => x.created_by_name)).toEqual(['姚霜梅', '姓名待维护']);
   });
 
   // #151（2026-09-24）：只读详情补齐对账单号/合同号、经办人姓名与付款流水
@@ -1392,11 +1392,11 @@ describe('付款申请列表补出申请人（#119）', () => {
     expect(userQueries[0][1][0]).toEqual([9, 10]);   // 去重后只查两个 id
   });
 
-  it('UT-PR-NAME-3: 账号被删/查不到时给 null，不伪造成「未知用户」', async () => {
+  it('UT-PR-NAME-3: 原申请人档案缺失时显示姓名待维护', async () => {
     mockPrRepo.findAndCount.mockResolvedValue([[{ id: 1, created_by: 999 }], 1]);
     mockDataSource.query.mockResolvedValue([]);
     const r: any = await svc.findPaymentRequests({} as any);
-    expect(r.items[0].created_by_name).toBeNull();
+    expect(r.items[0].created_by_name).toBe('姓名待维护');
   });
 
   it('UT-PR-NAME-4: 没有 created_by 的历史行不炸、给 null', async () => {
