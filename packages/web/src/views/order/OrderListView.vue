@@ -38,8 +38,10 @@
     <div class="table-card">
       <!-- 双击进编辑要先看权限与状态（B026）：船务/版师/打样默认带 orders 菜单，双击草稿行进了编辑表单，
            填完点保存被后端 403，工作白做 -->
-      <TableColumnScroll :table="colTableRef" />
-      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
+      <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="订单"
+        @retry="retry" @reset="reset" @first="search" />
+      <TableColumnScroll v-if="!notice" :table="colTableRef" />
+      <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
         <el-table-column type="selection" width="42" />
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
@@ -109,7 +111,7 @@
         </el-table-column>
       </el-table>
 
-      <div class="footer">
+      <div v-if="notice !== 'failed' && (!loading || total > 0)" class="footer">
         <span class="sel-info">已选 {{ selected.length }} 条 · 共 {{ total }} 条</span>
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
           :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" @change="load" />
@@ -138,6 +140,8 @@
 
 <script setup lang="ts">
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import BusinessListNotice from '@/components/BusinessListNotice.vue';
+import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
@@ -164,9 +168,6 @@ const statusLabel = (s: string) => (ORDER_STATUS_LABEL as any)[s] ?? s;
 const statusTag = (s: string) => ({ DRAFT: 'info', CONFIRMED: 'primary', CONTRACTED: 'warning', PRODUCING: 'warning', DONE: 'success' } as any)[s] ?? 'info';
 const rowClass = ({ row }: { row: any }) => (row.status === 'DONE' ? 'done-row' : '');
 
-const loading = ref(false);
-const list = ref<any[]>([]);
-const total = ref(0);
 const selected = ref<any[]>([]);
 const showAdvanced = ref(false);
 const query = reactive({ page: 1, size: 20, keyword: '', status: undefined as string | undefined });
@@ -174,14 +175,11 @@ const query = reactive({ page: 1, size: 20, keyword: '', status: undefined as st
 useListState('orders', { query, showAdvanced });
 const { tableRef: colTableRef, onHeaderDragend } = useColumnWidths('orders');
 
-async function load() {
-  loading.value = true;
-  try {
-    const res: any = await orderApi.list(query);
-    list.value = res.data ?? [];
-    total.value = res.data?.total ?? res.total ?? 0;
-  } finally { loading.value = false; }
-}
+const { list, total, loading, notice, load, retry } = useBusinessList(
+  () => query,
+  (params) => orderApi.list(params),
+  () => { selected.value = []; },
+);
 // 改了搜索条件要回第 1 页（B107 同类）：翻到第 3 页再搜，结果不足 3 页就是一张空表
 function search() { query.page = 1; load(); }
 function reset() { query.keyword = ''; query.status = undefined; query.page = 1; load(); }

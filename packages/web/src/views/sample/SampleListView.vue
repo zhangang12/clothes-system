@@ -67,8 +67,10 @@
     <div class="table-card">
       <!-- 双击进编辑要先看权限（B026）：版师/打样/船务双击行进了编辑表单，填完点保存被后端 403，工作白做。
            列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，跨页本地排序是错的 -->
-      <TableColumnScroll :table="colTableRef" />
-      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
+      <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="样衣"
+        @retry="retry" @reset="reset" @first="search" />
+      <TableColumnScroll v-if="!notice" :table="colTableRef" />
+      <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="sample_no" label="样衣编号" width="150" :sortable="sortableLocal">
           <template #default="{ row }">
@@ -117,7 +119,7 @@
         </el-table-column>
       </el-table>
 
-      <div class="footer">
+      <div v-if="notice !== 'failed' && (!loading || total > 0)" class="footer">
         <span class="sel-info">已选 {{ selected.length }} 条 · 共 {{ total }} 条</span>
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
           :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" @change="load" />
@@ -134,6 +136,8 @@
 
 <script setup lang="ts">
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import BusinessListNotice from '@/components/BusinessListNotice.vue';
+import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
@@ -168,9 +172,6 @@ async function doAbandon(row: any) {
   } catch (e: any) { errToast(e?.response?.data?.msg ?? e?.response?.data?.msg ?? '废弃失败'); }
 }
 
-const loading = ref(false);
-const list = ref<any[]>([]);
-const total = ref(0);
 const selected = ref<any[]>([]);
 const showAdvanced = ref(false);
 const query = reactive({
@@ -193,16 +194,11 @@ function buildParams() {
   return params;
 }
 
-async function load() {
-  loading.value = true;
-  try {
-    const res: any = await sampleApi.list(buildParams());
-    list.value = res.data ?? [];
-    total.value = res.data?.total ?? res.total ?? 0;
-  } finally {
-    loading.value = false;
-  }
-}
+const { list, total, loading, notice, load, retry } = useBusinessList(
+  buildParams,
+  (params) => sampleApi.list(params),
+  () => { selected.value = []; },
+);
 function reset() {
   query.keyword = ''; query.status = undefined; query.page = 1;
   query.style_no = ''; query.middleman_name = ''; query.categories = undefined;

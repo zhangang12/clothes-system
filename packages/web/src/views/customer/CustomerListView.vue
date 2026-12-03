@@ -65,8 +65,10 @@
     </div>
 
     <div class="table-card">
-      <TableColumnScroll :table="tableRef" />
-      <el-table class="business-list-table" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit" @row-click="onRowClick" ref="tableRef">
+      <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="客户"
+        @retry="retry" @reset="reset" @first="search" />
+      <TableColumnScroll v-if="!notice" :table="tableRef" />
+      <el-table v-show="!notice" class="business-list-table" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit" @row-click="onRowClick" ref="tableRef">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="customer_no" label="编号" width="100" sortable />
         <el-table-column prop="name" label="客户名称" min-width="180" show-overflow-tooltip />
@@ -105,7 +107,7 @@
         </el-table-column>
       </el-table>
 
-      <div class="footer">
+      <div v-if="notice !== 'failed' && (!loading || total > 0)" class="footer">
         <span class="sel-info">已选 {{ selected.length }} 条 · 共 {{ total }} 条</span>
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
           :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" @change="load" />
@@ -177,6 +179,8 @@
 
 <script setup lang="ts">
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import BusinessListNotice from '@/components/BusinessListNotice.vue';
+import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
@@ -198,23 +202,15 @@ const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS));
 const typeLabel = (t: string) => (CUSTOMER_TYPE_LABEL as any)[t] ?? t;
 
-const loading = ref(false);
-const list = ref<any[]>([]);
-const total = ref(0);
 const selected = ref<any[]>([]);
 const showAdvanced = ref(false);
 const query = reactive({ page: 1, size: 20, keyword: '', type: undefined as string | undefined, grade: undefined as string | undefined, status: undefined as number | undefined, trade_country: '', cooperation_level: '', customer_source: '', salesperson: '', contact: '', develop_start: '', develop_end: '' });
 
-async function load() {
-  loading.value = true;
-  try {
-    const res: any = await customerApi.list(query);
-    list.value = res.data ?? [];
-    total.value = res.data?.total ?? res.total ?? 0;
-  } finally {
-    loading.value = false;
-  }
-}
+const { list, total, loading, notice, load, retry } = useBusinessList(
+  () => query,
+  (params) => customerApi.list(params),
+  () => { selected.value = []; lastClickIndex = -1; },
+);
 // 改了搜索条件要回第 1 页（B107）：翻到第 3 页再搜，结果不足 3 页就是一张空表；翻页本身仍走 load
 function search() { query.page = 1; load(); }
 function reset() { query.keyword = ''; query.type = undefined; query.grade = undefined; query.status = undefined; query.page = 1; Object.assign(query, { trade_country: '', cooperation_level: '', customer_source: '', salesperson: '', contact: '', develop_start: '', develop_end: '' }); load(); }

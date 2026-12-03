@@ -25,8 +25,10 @@
     </div>
 
     <div class="table-card">
-      <TableColumnScroll :table="colTableRef" />
-      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @row-dblclick="viewDetail">
+      <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="合同"
+        @retry="retry" @reset="reset" @first="search" />
+      <TableColumnScroll v-if="!notice" :table="colTableRef" />
+      <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @row-dblclick="viewDetail">
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
         <el-table-column prop="contract_no" label="合同编号" width="160" :sortable="sortableLocal" />
@@ -59,7 +61,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <div class="footer">
+      <div v-if="notice !== 'failed' && (!loading || total > 0)" class="footer">
         <span class="sel-info">共 {{ total }} 条</span>
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total" :page-sizes="[10, 20, 50]" layout="sizes, prev, pager, next" @change="load" />
       </div>
@@ -235,6 +237,8 @@
 </template>
 
 <script setup lang="ts">
+import BusinessListNotice from '@/components/BusinessListNotice.vue';
+import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
@@ -296,23 +300,16 @@ const remarkAttachment = (remark?: string): string => {
 };
 const remarkText = (remark?: string): string => (remark ? remark.replace(/\s*·?\s*附件:\S+/, '').trim() : '');
 
-const loading = ref(false);
-const list = ref<any[]>([]);
-const total = ref(0);
 const factories = ref<any[]>([]);
 const query = reactive({ page: 1, size: 20, keyword: '', type: undefined as string | undefined, portal_status: undefined as string | undefined });
 // 返回列表时筛选条件、页码、调过的列宽保持原样（#139/#140，见 utils/listState.ts）
 useListState('contracts', { query });
 const { tableRef: colTableRef, onHeaderDragend } = useColumnWidths('contracts');
 
-async function load() {
-  loading.value = true;
-  try {
-    const res: any = await contractApi.list(query);
-    list.value = res.data ?? [];
-    total.value = res.data?.total ?? res.total ?? 0;
-  } finally { loading.value = false; }
-}
+const { list, total, loading, notice, load, retry } = useBusinessList(
+  () => query,
+  (params) => contractApi.list(params),
+);
 // 改了搜索条件要回第 1 页（B107 同类）：翻到第 3 页再搜，结果不足 3 页就是一张空表；翻页本身仍走 load
 function search() { query.page = 1; load(); }
 // 列头排序只在「本页即全部」时开放（B160，理由见模板注释）

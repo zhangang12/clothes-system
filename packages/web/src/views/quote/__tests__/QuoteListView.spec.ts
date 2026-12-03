@@ -1,17 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus, { ElMessage } from 'element-plus';
 import QuoteListView from '../QuoteListView.vue';
 import { useAuthStore } from '@/stores/auth';
+import { currentCompany } from '@/utils/companyScope';
 import { UserRole } from '@i9/types';
 import { commonStubs } from '@/test-utils/el-stubs';
 
 // ── Mock vue-router ─────────────────────────────────────────────────────────
 const mockPush = vi.fn();
+const mockRoute = { params: {}, query: {} as Record<string, string> };
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mockPush }),
-  useRoute: () => ({ params: {}, query: {} }),
+  useRoute: () => mockRoute,
 }));
 
 // ── API mock ────────────────────────────────────────────────────────────────
@@ -48,11 +50,12 @@ async function captureBlob(fn: () => void | Promise<void>): Promise<string> {
   return captured;
 }
 
-function mountView() {
+function mountView(companyId?: number) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const auth = useAuthStore();
   auth.setAuth({ access_token: 'tok', role: UserRole.ADMIN, real_name: '测试用户' });
+  if (companyId) currentCompany.value = { id: companyId, name: '测试公司' };
   return mount(QuoteListView, {
     global: { plugins: [pinia, ElementPlus], stubs: { ...commonStubs, RuleHint: true } },
   });
@@ -170,5 +173,71 @@ describe('QuoteListView 导出 CSV', () => {
     expect(mockQuoteCreate).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('请先在下拉里选一张样衣'));
     warn.mockRestore();
+  });
+});
+
+describe('报价列表 · 本人已收起', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    mockList.mockReset().mockResolvedValue({ data: [], total: 0 });
+  });
+  afterEach(() => {
+    mockRoute.query = {};
+    currentCompany.value = null;
+    sessionStorage.clear();
+  });
+
+  it('同公司恢复收起视图与筛选，另一主体及登出重登使用各自的状态', async () => {
+    const first = mountView(1);
+    const vm = first.vm as any;
+    vm.showHidden = true;
+    vm.query.keyword = '款号A';
+    vm.search();
+    await flushPromises();
+    first.unmount();
+
+    const other = mountView(2);
+    expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({ list_view: 'daily' }));
+    expect((other.vm as any).query.keyword).toBe('');
+    other.unmount();
+
+    const back = mountView(1);
+    expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({ list_view: 'hidden', keyword: '款号A' }));
+    back.unmount();
+    useAuthStore().clearAuth();
+    const nextLogin = mountView(1);
+    expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({ list_view: 'daily' }));
+    nextLogin.unmount();
+  });
+
+  it('带参数跳转采用日常列表，临时调整不会覆盖此前保存的收起视图', async () => {
+    sessionStorage.setItem('i9.list.quotes.company-1', JSON.stringify({ showHidden: true }));
+    mockRoute.query = { from: 'detail' };
+    const linked = mountView(1);
+    expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({ list_view: 'daily' }));
+    (linked.vm as any).query.keyword = '临时筛选';
+    await flushPromises();
+    linked.unmount();
+
+    mockRoute.query = {};
+    const back = mountView(1);
+    expect(mockList).toHaveBeenLastCalledWith({ page: 1, size: 20, list_view: 'hidden' });
+    back.unmount();
+  });
+
+  it('快速切换时，日常报价的迟到响应不能覆盖收起视图', async () => {
+    let old!: (v: unknown) => void;
+    mockList.mockImplementationOnce(() => new Promise(resolve => { old = resolve; }))
+      .mockResolvedValueOnce({ data: [{ id: 9, quote_no: 'Q-HIDDEN' }], total: 1 });
+    const w = mountView(1);
+    const vm = w.vm as any;
+    vm.showHidden = true;
+    vm.search();
+    await flushPromises();
+    old({ data: [{ id: 3, quote_no: 'Q-DAILY' }], total: 1 });
+    await flushPromises();
+    expect(mockList.mock.calls.map(([params]) => params.list_view)).toEqual(['daily', 'hidden']);
+    expect(vm.list.map((r: any) => r.quote_no)).toEqual(['Q-HIDDEN']);
+    w.unmount();
   });
 });

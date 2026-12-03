@@ -78,6 +78,40 @@ describe('FilePreviewDialog 按 URL 判类型（B021）', () => {
     expect(w.text()).toContain('docx');
   });
 
+  it('私有附件无法取得链接，原窗可主动重载；首轮失败不显示文件地址', async () => {
+    mockSignedUrl.mockRejectedValueOnce(new Error('timeout'));
+    const w = await openWith(PDF, '付款水单');
+    expect(w.text()).toContain('附件链接获取失败');
+    expect(w.find('iframe').exists()).toBe(false);
+    await w.get('.fp-failure button').trigger('click');
+    await flushPromises();
+    expect(mockSignedUrl).toHaveBeenCalledTimes(2);
+    expect(w.get('iframe').attributes('src')).toBe(`${PDF}&t=tok`);
+  });
+
+  it('图片载入失败后可在原窗重试；成功后使用新签名', async () => {
+    const w = await openWith(PNG);
+    await w.get('img').trigger('error');
+    expect(w.text()).toContain('图片读取失败');
+    mockSignedUrl.mockResolvedValueOnce(`${PNG}&t=renewed`);
+    await w.get('.fp-failure button').trigger('click');
+    await flushPromises();
+    expect(w.get('img').attributes('src')).toBe(`${PNG}&t=renewed`);
+  });
+
+  it('后台已签名的附件重载时仍使用原签名', async () => {
+    const w = await openWith(PNG);
+    mockSignedUrl.mockClear();
+    const signed = `${PNG}&t=server`;
+    await (w.vm as any).open(signed, '发票原件', true);
+    await flushPromises();
+    await w.get('img').trigger('error');
+    await w.get('.fp-failure button').trigger('click');
+    await flushPromises();
+    expect(w.get('img').attributes('src')).toBe(signed);
+    expect(mockSignedUrl).not.toHaveBeenCalled();
+  });
+
   it('B021 连点两个附件只认最后一次（慢响应不覆盖新的）', async () => {
     const w = mount(FilePreviewDialog, {
       global: { plugins: [ElementPlus], stubs: { ...commonStubs, ElTabs: ElTabsStub, ElTabPane: ElTabPaneStub } },

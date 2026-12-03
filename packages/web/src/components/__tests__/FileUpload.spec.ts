@@ -69,6 +69,11 @@ describe('FileUpload 列表型：删除常驻可见', () => {
     const w = await mountUpload({ modelValue: A, listType: 'text', disabled: true });
     expect(w.text()).toContain('a.pdf');
     expect(delButtons(w).length).toBe(0);
+    expect(w.find('input[type="file"]').exists()).toBe(false);
+    await w.get('button[aria-label="预览 a.pdf"]').trigger('click');
+    await flushPromises();
+    expect(mockSigned).toHaveBeenCalledWith(A);
+    expect(w.emitted('update:modelValue')).toBeUndefined();
   });
 
   it('picture-card 仍用 element-plus 默认的缩略图渲染，不套文字行', async () => {
@@ -201,5 +206,64 @@ describe('FileUpload 非图片缩略图与大小上限（#164）', () => {
   it('上传框下方写明单个文件上限', async () => {
     const w = await mountUpload({ modelValue: '', listType: 'picture-card' });
     expect(w.find('.fu-hint').text()).toContain('100 MB');
+  });
+});
+
+describe('附件上传状态', () => {
+  it('粘贴上传显示文件名，失败后保留原因，重新选文件后只提交一次', async () => {
+    let rejectUpload!: (reason: unknown) => void;
+    mockPost.mockImplementationOnce(() => new Promise((_, reject) => { rejectUpload = reject; }));
+    const w = await mountUpload({ modelValue: A, multiple: true, listType: 'text', sensitive: true });
+    const file = new File(['pdf'], '水单.pdf', { type: 'application/pdf' });
+    pasteFile(file);
+    await flushPromises();
+    expect(w.get('.fu-progress').text()).toContain('正在上传 水单.pdf');
+    rejectUpload({ response: { data: { msg: '服务暂时不可用' } } });
+    await flushPromises();
+    expect(w.get('.fu-failure').text()).toContain('水单.pdf · 服务暂时不可用');
+    expect(w.find('.fu-progress').exists()).toBe(false);
+    expect(w.emitted('update:modelValue')).toBeUndefined();
+
+    const input = w.get('input[type="file"]');
+    const select = vi.spyOn(input.element as HTMLInputElement, 'click').mockImplementation(() => {});
+    await w.get('.fu-failure button').trigger('click');
+    expect(select).toHaveBeenCalledOnce();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    mockPost.mockResolvedValueOnce({ data: { url: B } });
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
+    await input.trigger('change');
+    await flushPromises();
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockPost.mock.calls[1][0]).toBe('/uploads?sensitive=1');
+    expect(w.emitted('update:modelValue')).toEqual([[`${A},${B}`]]);
+    expect(w.find('.fu-failure').exists()).toBe(false);
+  });
+
+  it('同批拖入的文件同时返回时均保留，正在上传的文件计入上限', async () => {
+    const resolveUploads: Array<(response: unknown) => void> = [];
+    mockPost.mockImplementation(() => new Promise(resolve => { resolveUploads.push(resolve); }));
+    const w = await mountUpload({ modelValue: '', multiple: true, limit: 2, listType: 'text' });
+    const first = new File(['1'], 'first.pdf');
+    const second = new File(['2'], 'second.pdf');
+    await w.get('.fu-wrap').trigger('drop', { dataTransfer: { files: [first, second] } });
+    await flushPromises();
+    pasteFile(new File(['3'], 'third.pdf'));
+    await flushPromises();
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(ElMessage.warning).toHaveBeenCalledWith(expect.stringContaining('已满'));
+    resolveUploads[0]({ data: { url: A } });
+    resolveUploads[1]({ data: { url: B } });
+    await flushPromises();
+    expect(w.emitted('update:modelValue')?.at(-1)).toEqual([`${A},${B}`]);
+  });
+
+  it('一张缩略图未取得签名时仍可查看其余附件，可在预览时重新取签名', async () => {
+    mockSigned.mockRejectedValueOnce(new Error('暂时无法取签名'));
+    const w = await mountUpload({ modelValue: `${PNG},${A}`, multiple: true, disabled: true });
+    expect(w.findAll('button.fu-preview')).toHaveLength(2);
+    await w.get('button[aria-label="预览 c.png"]').trigger('click');
+    await flushPromises();
+    expect(mockSigned).toHaveBeenCalledTimes(2);
+    expect(w.emitted('update:modelValue')).toBeUndefined();
   });
 });

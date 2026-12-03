@@ -185,8 +185,9 @@
           </span>
           <span class="hint">含损金额 = 人民币单价 × 报价耗用 × (1 + 损耗%)；{{ fxLabel }} = 人民币单价 / 汇率</span>
         </div>
+        <MaterialRowFinder :rows="form.items" :table="materialLookupTable" name-key="itemName" detail-key="part" placeholder="搜索品名或部位" />
         <div class="table-scroll" v-rowdrag="itemDrag">
-          <el-table :data="form.items" size="small" border v-keynav @selection-change="(v: any[]) => selItems = v">
+          <el-table :data="form.items" ref="materialLookupTable" size="small" border v-keynav @selection-change="(v: any[]) => selItems = v">
             <el-table-column type="selection" width="38" />
             <el-table-column label="品名" min-width="150" fixed>
               <template #default="{ row }">
@@ -279,6 +280,7 @@
 </template>
 
 <script setup lang="ts">
+import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
@@ -332,6 +334,7 @@ const DictSelect = (props: any, { emit }: any) =>
     placeholder: '点击选择', style: 'width:100%', 'onUpdate:modelValue': (v: any) => emit('update:modelValue', v),
   }, () => (props.options ?? []).map((o: string) => h(ElOption, { key: o, label: o, value: o })));
 
+const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
 const route = useRoute();
 const router = useRouter();
 const sharedQuote = ref(false);

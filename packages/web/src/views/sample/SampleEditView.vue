@@ -127,8 +127,9 @@
           <span class="hint">勾选后「复制行」整行复制（品名/价格/供应商相同仅部位不同的场景）；品名每款单独录入；「实际耗用」「拉链长度」由版师填；支持上传工艺单电子表格（.xlsx/.csv）</span>
         </div>
         <!-- 拖拽调序（2026-10 #165 Nina：报价明细能拖、样衣材料只有箭头）：同报价页一样只认「排序」列里的手柄 -->
+        <MaterialRowFinder :rows="form.materials" :table="materialLookupTable" name-key="itemName" detail-key="part" placeholder="搜索品名或部位" />
         <div class="table-scroll" v-rowdrag="(from: number, to: number) => moveItem(form.materials, from, to)">
-          <el-table :data="form.materials" size="small" border v-keynav @selection-change="(v: any[]) => selMaterials = v">
+          <el-table :data="form.materials" ref="materialLookupTable" size="small" border v-keynav @selection-change="(v: any[]) => selMaterials = v">
             <el-table-column type="selection" width="38" />
             <el-table-column label="品名" min-width="130" fixed><template #default="{ row }"><el-input v-model="row.itemName" size="small" :disabled="bizDisabled" /></template></el-table-column>
             <!-- #169 daisy（2026-10-16）：克重、门幅挪到品名后面，三列放一起 -->
@@ -307,6 +308,7 @@
 </template>
 
 <script setup lang="ts">
+import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { errToast } from '@/api';
@@ -347,6 +349,7 @@ const SectionBlock = (props: { title: string; badge?: string }, { slots }: any) 
     h('div', { class: 'section-body' }, slots.default?.()),
   ]);
 
+const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
 const route = useRoute();
 const router = useRouter();
 // 单据装载失败（B106）：停在空白表单上还能编辑、能保存，一存就把材料明细清空 —— 并进 readonly，整页只读

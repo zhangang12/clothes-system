@@ -69,8 +69,10 @@
     </div>
 
     <div class="table-card">
-      <TableColumnScroll :table="colTableRef" />
-      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit">
+      <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="报价"
+        @retry="retry" @reset="reset" @first="search" />
+      <TableColumnScroll v-if="!notice" :table="colTableRef" />
+      <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="quote_no" label="报价单号" width="150" :sortable="sortableLocal">
           <template #default="{ row }"><div>{{ row.quote_no }}</div><el-tag v-if="row.company_id === null" size="small" effect="plain">历史共享</el-tag></template>
@@ -110,7 +112,7 @@
         </el-table-column>
       </el-table>
 
-      <div class="footer">
+      <div v-if="notice !== 'failed' && (!loading || total > 0)" class="footer">
         <span class="sel-info">已选 {{ selected.length }} 条 · 共 {{ total }} 条</span>
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
           :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" @change="load" />
@@ -165,6 +167,8 @@
 
 <script setup lang="ts">
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import BusinessListNotice from '@/components/BusinessListNotice.vue';
+import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
@@ -214,9 +218,6 @@ const statuses = Object.entries(QUOTE_STATUS_LABEL).map(([value, label]) => ({ v
 const statusLabel = (s: string) => (QUOTE_STATUS_LABEL as any)[s] ?? s;
 const statusTag = (s: string) => ({ DRAFT: 'info', QUOTED: 'primary', ADJUSTING: 'warning' } as any)[s] ?? 'info';
 
-const loading = ref(false);
-const list = ref<any[]>([]);
-const total = ref(0);
 const selected = ref<any[]>([]);
 const copying = ref(false);   // 复制的 in-flight 守卫（后端 copy 无幂等，点几次建几条）
 const showHidden = ref(false);
@@ -261,7 +262,7 @@ const query = reactive({
 });
 const inquiryRange = ref<[string, string] | null>(null);
 // 返回列表时筛选条件、页码、调过的列宽保持原样（#139/#140，见 utils/listState.ts）
-useListState('quotes', { query, inquiryRange, showAdvanced });
+useListState('quotes', { query, inquiryRange, showAdvanced, showHidden }, { skipDeepLinkWrites: true });
 const { tableRef: colTableRef, onHeaderDragend } = useColumnWidths('quotes');
 
 // 空串不传（后端 IsDateString/精确筛不吃空值）；导出也用同一份筛选条件
@@ -275,19 +276,11 @@ function buildParams(): Record<string, unknown> {
   if (inquiryRange.value?.[1]) params.inquiry_end = inquiryRange.value[1];
   return params;
 }
-let listRequest = 0;
-async function load() {
-  const request = ++listRequest;
-  loading.value = true;
-  try {
-    const res: any = await quoteApi.list(buildParams());
-    if (request !== listRequest) return;
-    list.value = res.data ?? [];
-    total.value = res.data?.total ?? res.total ?? 0;
-  } finally {
-    if (request === listRequest) loading.value = false;
-  }
-}
+const { list, total, loading, notice, load, retry } = useBusinessList(
+  buildParams,
+  (params) => quoteApi.list(params),
+  () => { selected.value = []; },
+);
 // 改了搜索条件要回第 1 页（B107 同类）：翻到第 3 页再搜，结果不足 3 页就是一张空表
 function search() { query.page = 1; load(); }
 // 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，

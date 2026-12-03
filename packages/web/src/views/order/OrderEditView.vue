@@ -248,12 +248,13 @@
           <el-button size="small" :disabled="!selMats.length || (!batchField.supplier && !batchField.unit && batchField.loss === '')" @click="applyBatchMats">应用到所选{{ selMats.length ? `(${selMats.length})` : '' }}</el-button>
           <span class="hint">采购量 = 大货总数 × 单件耗用 × (1+损耗%)；个/条向上取整；最终采购量偏离>±10%需确认</span>
         </div>
+        <MaterialRowFinder :rows="form.materials" :table="materialLookupTable" name-key="itemName" detail-key="part" placeholder="搜索品名或部位" />
         <div class="table-scroll">
           <!-- 【row-key 必须有】（#121）：el-table 对 :data 是 deep watch，展开面板里每敲一个字符
                （尺寸列写 row.sizeSpecs）都会触发 setData→updateExpandRows；element-plus 源码里
                无 rowKey 的分支是 expandRows=[] 直接清空——面板应声关闭、输入框连焦点一起没了，
                填 57.5 要重新点开 4 次。有 rowKey 则按键保留展开状态（store/expand.ts 实证）。 -->
-          <el-table :data="form.materials" :row-key="matRowKey" size="small" border v-keynav :row-class-name="matRowClass" @selection-change="(v: any[]) => selMats = v">
+          <el-table :data="form.materials" ref="materialLookupTable" :row-key="matRowKey" size="small" border v-keynav :row-class-name="matRowClass" @selection-change="(v: any[]) => selMats = v">
             <el-table-column type="expand" width="30">
               <template #default="{ row }">
                 <div class="split-preview">
@@ -434,6 +435,7 @@
 </template>
 
 <script setup lang="ts">
+import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
@@ -475,6 +477,7 @@ const SectionBlock = (props: { title: string; badge?: string }, { slots }: any) 
     h('div', { class: 'section-body' }, slots.default?.()),
   ]);
 
+const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();

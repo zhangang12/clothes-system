@@ -167,3 +167,32 @@ describe('#76 F 订单列表的「已结清」', () => {
     expect(tags.filter((t: string) => t === '已结清')).toHaveLength(1);
   });
 });
+
+describe('订单列表 · 原地重试', () => {
+  it('查询失败移除旧行和已选项，重试成功后可清除无结果筛选', async () => {
+    const w: any = await mountView();
+    try {
+      w.vm.selected = [w.vm.list[0]];
+      w.vm.query.keyword = '筛选样例';
+      mockList.mockRejectedValueOnce(new Error('offline'));
+      await w.vm.load();
+      expect(w.text()).toContain('订单列表加载失败');
+      expect(w.vm.selected).toEqual([]);
+      expect(w.findAll('.el-table__row')).toHaveLength(0);
+
+      mockList.mockResolvedValueOnce({ data: [], total: 0 });
+      await w.get('.list-notice button').trigger('click');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '筛选样例' }));
+      expect(w.text()).toContain('未找到符合条件的订单');
+      expect(w.get('.list-notice button').text()).toBe('清除筛选');
+      await w.get('.list-notice button').trigger('click');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(w.vm.query.keyword).toBe('');
+      expect(w.vm.list[0].order_no).toBe('O-20260805-001');
+      expect(w.find('.list-notice').exists()).toBe(false);
+    } finally {
+      w.unmount();
+    }
+  });
+});

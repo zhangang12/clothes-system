@@ -895,10 +895,17 @@
     </el-dialog>
 
     <!-- #135 挑对账单：这家工厂已确认、还没申请满的 -->
-    <el-dialog v-model="recPickerVisible" title="挑对账单" width="760px" append-to-body>
-      <el-table v-loading="recPickerLoading" :data="recPickerRows" size="small" border max-height="360" empty-text="这家工厂没有可申请付款的对账单（须已确认、还没申请满）">
+    <el-dialog v-model="recPickerVisible" title="挑对账单" width="min(820px, 96vw)" append-to-body>
+      <div class="rec-search">
+        <el-input v-model="recSearch" :prefix-icon="Search" clearable placeholder="搜索对账单号、合同号或款号" aria-label="搜索对账单号、合同号或款号" />
+        <el-checkbox v-model="recSelectedOnly">仅看本次勾选（{{ newRecSelection.length }}）</el-checkbox>
+      </div>
+      <div v-if="recLoadFailed" class="rec-retry" role="alert">对账单加载失败
+        <el-button link type="primary" @click="loadRecPicker">重新加载</el-button>
+      </div>
+      <el-table v-else v-loading="recPickerLoading" :data="visibleRecRows" size="small" border max-height="360" :empty-text="recPickerLoading ? '正在加载对账单…' : recSearch.trim() || recSelectedOnly ? '没有符合当前筛选条件的对账单' : '这家工厂没有可申请付款的对账单（须已确认、还没申请满）'">
         <el-table-column width="44" align="center">
-          <template #default="{ row }"><el-checkbox v-model="row._picked" :disabled="row._already" /></template>
+          <template #default="{ row }"><el-checkbox v-model="row._picked" :disabled="row._already" :aria-label="row.reconcile_no" :title="row._already ? '已加入本申请' : row.reconcile_no" /></template>
         </el-table-column>
         <el-table-column prop="reconcile_no" label="对账单号" min-width="130" />
         <el-table-column prop="contract_no" label="合同号" min-width="120" show-overflow-tooltip />
@@ -909,7 +916,7 @@
       </el-table>
       <template #footer>
         <el-button @click="recPickerVisible = false">取消</el-button>
-        <el-button type="primary" @click="confirmRecPicker">加入（{{ recPickerRows.filter((r) => r._picked && !r._already).length }} 张）</el-button>
+        <el-button type="primary" :disabled="recPickerLoading || recLoadFailed || !newRecSelection.length" @click="confirmRecPicker">加入（{{ newRecSelection.length }} 张）</el-button>
       </template>
     </el-dialog>
 
@@ -1782,29 +1789,53 @@ const prRecTotal = computed(() => prForm.recLines.reduce((s: number, l: any) => 
 const recPickerVisible = ref(false);
 const recPickerLoading = ref(false);
 const recPickerRows = ref<any[]>([]);
-async function openRecPicker() {
+const recSearch = ref('');
+const recSelectedOnly = ref(false);
+const recLoadFailed = ref(false);
+const newRecSelection = computed(() => recPickerRows.value.filter(row => row._picked && !row._already));
+const visibleRecRows = computed(() => {
+  const query = recSearch.value.trim().toLowerCase();
+  return (recSelectedOnly.value ? newRecSelection.value : recPickerRows.value).filter(row =>
+    [row.reconcile_no, row.contract_no, row.style_no].some(value => String(value ?? '').toLowerCase().includes(query)));
+});
+let recLoadSequence = 0;
+function openRecPicker() {
   if (!prForm.factory_id) { ElMessage.warning('请先选工厂'); return; }
+  recSearch.value = '';
+  recSelectedOnly.value = false;
   recPickerVisible.value = true;
+  return loadRecPicker();
+}
+async function loadRecPicker() {
+  const factoryId = prForm.factory_id;
+  if (!factoryId) return;
+  const sequence = ++recLoadSequence;
   recPickerLoading.value = true;
+  recLoadFailed.value = false;
   recPickerRows.value = [];
   try {
-    const factoryId = prForm.factory_id;
     const res: any = await paymentRequestApi.payableReconciliations(factoryId);
-    if (prForm.factory_id !== factoryId) return;
+    if (!recPickerVisible.value || sequence !== recLoadSequence || prForm.factory_id !== factoryId) return;
     const have = new Set(prForm.recLines.map((l: any) => Number(l.reconcile_id)));
     recPickerRows.value = ((res?.data ?? res) ?? []).map((r: any) => ({
       ...r, id: Number(r.id), _already: have.has(Number(r.id)), _picked: have.has(Number(r.id)),
     }));
-  } finally { recPickerLoading.value = false; }
+  } catch {
+    if (sequence === recLoadSequence && recPickerVisible.value && prForm.factory_id === factoryId) recLoadFailed.value = true;
+  } finally {
+    if (sequence === recLoadSequence) recPickerLoading.value = false;
+  }
 }
 function confirmRecPicker() {
-  for (const r of recPickerRows.value.filter((x) => x._picked && !x._already)) {
+  if (recPickerLoading.value || recLoadFailed.value || !newRecSelection.value.length) return;
+  for (const r of newRecSelection.value) {
     prForm.recLines.push({
       reconcile_id: r.id, reconcile_no: r.reconcile_no, contract_no: r.contract_no, style_no: r.style_no,
       total_amount: r.total_amount, remaining: Number(r.remaining), amount: Number(r.remaining),
     });
   }
   if (prForm.recLines.length) clearPrContract();
+  recPickerRows.value = [];
   recPickerVisible.value = false;
 }
 // 换工厂：已挑的对账单不是这家的了，清掉（后端也会拦，这里别让人白填）
@@ -2014,6 +2045,8 @@ function clearReconcileFilter() {
 </script>
 
 <style scoped>
+.rec-search, .rec-retry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 10px; }
+.rec-search .el-input { flex: 1 1 220px; }
 .contract-balances { display:grid; gap:6px; width:100%; min-width:0; line-height:1.6; }
 .detail-sub { margin: 14px 0 6px; font-weight: 600; color: var(--el-text-color-primary); }
 /* #157 明细行 */

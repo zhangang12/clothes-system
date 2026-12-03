@@ -61,8 +61,10 @@
 
     <!-- 列表 -->
     <div class="table-card">
-      <TableColumnScroll :table="tableRef" />
-      <el-table class="business-list-table" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass"
+      <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="工厂"
+        @retry="retry" @reset="reset" @first="search" />
+      <TableColumnScroll v-if="!notice" :table="tableRef" />
+      <el-table v-show="!notice" class="business-list-table" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass"
         @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit" @row-click="onRowClick" ref="tableRef">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="display_no" label="业务编号" width="104"><template #default="{ row }">{{ row.display_no || row.factory_no }}</template></el-table-column>
@@ -109,7 +111,7 @@
         </el-table-column>
       </el-table>
 
-      <div class="footer">
+      <div v-if="notice !== 'failed' && (!loading || total > 0)" class="footer">
         <span class="sel-info">已选 {{ selected.length }} 条 · 共 {{ total }} 条</span>
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
           :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" @change="load" />
@@ -130,6 +132,8 @@
 
 <script setup lang="ts">
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
+import BusinessListNotice from '@/components/BusinessListNotice.vue';
+import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';
@@ -154,9 +158,6 @@ const factoryTypes = Object.entries(FACTORY_TYPE_LABEL).map(([value, label]) => 
 const typeLabel = (t: string) => (FACTORY_TYPE_LABEL as any)[t] ?? t;
 const typeTag = (t: string) => ({ FABRIC: 'primary', ACCESSORY: 'success', OUTSOURCE: 'warning', FORWARDER: 'info', TESTING: 'info', EXPORT: 'danger', OTHER: 'info' } as any)[t] ?? 'info';
 
-const loading = ref(false);
-const list = ref<any[]>([]);
-const total = ref(0);
 const selected = ref<any[]>([]);
 const showAdvanced = ref(false);
 const query = reactive({ page: 1, size: 20, keyword: '', type: undefined as string | undefined, status: undefined as number | undefined, factory_no: '', name: '', bank_name: '', contact: '', develop_start: '', develop_end: '' });
@@ -167,16 +168,11 @@ function isOverdue(d?: string) {
 }
 const rowClass = ({ row }: { row: any }) => (isOverdue(row.last_trade_date) ? 'overdue-row' : '');
 
-async function load() {
-  loading.value = true;
-  try {
-    const res: any = await factoryApi.list(query);
-    list.value = res.data ?? [];
-    total.value = res.data?.total ?? res.total ?? 0;
-  } finally {
-    loading.value = false;
-  }
-}
+const { list, total, loading, notice, load, retry } = useBusinessList(
+  () => query,
+  (params) => factoryApi.list(params),
+  () => { selected.value = []; lastClickIndex = -1; },
+);
 // 改了搜索条件要回第 1 页（B107）：翻到第 3 页再搜，结果不足 3 页就是一张空表；翻页本身仍走 load
 function search() { query.page = 1; load(); }
 function reset() {

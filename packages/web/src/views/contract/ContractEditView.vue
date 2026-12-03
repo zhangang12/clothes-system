@@ -162,7 +162,8 @@
         </el-popover>
         <el-button size="small" type="primary" plain @click="openImportDialog">📥 从订单带入</el-button>
       </div>
-      <el-table :data="form.materials" border size="small" v-keynav @selection-change="(v: any[]) => (selectedLines = v)">
+      <MaterialRowFinder :rows="form.materials" :table="materialLookupTable" name-key="item_name" detail-key="style_no" placeholder="搜索品名或款号" />
+      <el-table :data="form.materials" ref="materialLookupTable" border size="small" v-keynav @selection-change="(v: any[]) => (selectedLines = v)">
         <el-table-column v-if="editable" type="selection" width="40" />
         <el-table-column type="index" label="#" width="44" />
         <template v-if="!isProcess">
@@ -354,6 +355,7 @@
 </template>
 
 <script setup lang="ts">
+import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { splitLinesOf } from '@/utils/splitLines';
@@ -384,6 +386,7 @@ import { UNIT_OPTIONS } from '@/constants/units';
 import { duplicateAt, insertAbove, duplicateSelected } from '@/utils/rowOps';
 import { checkGoodsLines } from '@/utils/lineCheck';
 
+const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();

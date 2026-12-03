@@ -1,10 +1,14 @@
 <template>
   <el-dialog
-    v-model="visible" :title="title" :width="kind === 'sheet' ? '90%' : '880px'" top="4vh" append-to-body destroy-on-close
+    v-model="visible" :title="title" :width="kind === 'sheet' ? 'min(96vw, 1400px)' : 'min(96vw, 880px)'" top="4vh" append-to-body destroy-on-close
     class="fp-dialog"
   >
     <div v-loading="loading" class="fp-body" :class="{ 'fp-body--sheet': kind === 'sheet' }">
-      <img v-if="kind === 'image' && url" :src="url" alt="预览" class="fp-img" />
+      <div v-if="failure" class="fp-failure" role="status">
+        <span>{{ failure }}</span>
+        <el-button @click="reload">重新加载</el-button>
+      </div>
+      <img v-else-if="kind === 'image' && url" :key="url" :src="url" :alt="fileName || title" class="fp-img" @error="failure = '图片读取失败。请重新加载，或下载文件查看。'" />
       <!-- PDF 用 iframe 内嵌：浏览器自带阅读器渲染，不触发下载。
            不用 <embed>/<object>：部分国产浏览器对它们的处理仍是「下载」 -->
       <iframe v-else-if="kind === 'pdf' && url" :src="url" class="fp-frame" title="预览" />
@@ -27,11 +31,12 @@
       <el-empty v-else-if="!loading" :description="emptyText" />
     </div>
     <template #footer>
-      <span class="fp-tip">看不清可点「下载」用本机软件打开</span>
-      <!-- PDF 另给「新窗口打开」：普通 <a target=_blank>，点击本身就是用户手势，不会被弹窗拦截 -->
-      <el-link v-if="kind === 'pdf' && url" :href="url" target="_blank" rel="noopener" type="primary" style="margin-right:12px">新窗口打开</el-link>
-      <el-button @click="visible = false">关闭</el-button>
-      <el-button type="primary" :icon="Download" :disabled="!url" @click="download">下载</el-button>
+      <div class="fp-actions">
+        <!-- PDF 另给「新窗口打开」：普通 <a target=_blank>，点击本身就是用户手势，不会被弹窗拦截 -->
+        <el-link v-if="kind === 'pdf' && url" :href="url" target="_blank" rel="noopener" type="primary">新窗口打开</el-link>
+        <el-button @click="visible = false">关闭</el-button>
+        <el-button type="primary" :icon="Download" :disabled="!url" @click="download">下载</el-button>
+      </div>
     </template>
   </el-dialog>
 </template>
@@ -63,29 +68,32 @@ const name = ref('');      // 弹窗标题（调用方给的业务标题，如�
 const fileName = ref('');  // 真实文件名（从 URL 解出，判类型、下载命名用）
 const loading = ref(false);
 const sheets = ref<SheetData[]>([]);
-const sheetFailed = ref(false); // xlsx 解析失败：退回「请下载」，弹窗不关、下载按钮还在
+const failure = ref('');
+let source = '';
+let serverSigned = false;
 const activeSheet = ref('0');
 const curSheet = computed(() => sheets.value[Number(activeSheet.value)] ?? null);
 let seq = 0; // 连点两个附件时只认最后一次
 
 const title = computed(() => name.value || fileName.value || '文件预览');
-const kind = computed<PreviewKind>(() => {
-  const k = kindOf(fileName.value);
-  return k === 'sheet' && sheetFailed.value ? 'other' : k;
-});
+const kind = computed<PreviewKind>(() => kindOf(fileName.value));
 const extLabel = computed(() => extOf(fileName.value) || '未知格式');
-const emptyText = computed(() => (sheetFailed.value
-  ? '这个 Excel 文件在页面里解析不了，请下载后用本机 Excel 打开'
-  : `这种文件（${extLabel.value}）没法在页面里预览，请下载后打开`));
+const emptyText = computed(() => `这种文件（${extLabel.value}）没法在页面里预览，请下载后打开`);
+
+function reload() {
+  void open(source, name.value, serverSigned);
+}
 
 async function open(raw: string, label?: string, signedByServer = false) {
   if (!raw) { ElMessage.warning('没有可预览的文件'); return; }
   const mine = ++seq;
+  source = raw;
+  serverSigned = signedByServer;
   name.value = label || '';
   fileName.value = fileNameOf(raw);
   url.value = '';
   sheets.value = [];
-  sheetFailed.value = false;
+  failure.value = '';
   activeSheet.value = '0';
   visible.value = true;
   loading.value = true;
@@ -96,8 +104,7 @@ async function open(raw: string, label?: string, signedByServer = false) {
     url.value = signed;
   } catch {
     if (mine !== seq) return;
-    ElMessage.error('取文件链接失败');
-    visible.value = false;
+    failure.value = '附件链接获取失败，请重新加载。';
     loading.value = false;
     return;
   }
@@ -108,19 +115,25 @@ async function open(raw: string, label?: string, signedByServer = false) {
       const parsed = await parseXlsx(await res.arrayBuffer());
       if (mine !== seq) return;
       sheets.value = parsed;
-    } catch (e: any) {
+    } catch {
       if (mine !== seq) return;
-      sheetFailed.value = true;
-      ElMessage.warning(`${e?.message || '预览失败'}，请点「下载」用本机 Excel 打开`);
+      failure.value = 'Excel 文件读取失败。请重新加载，或下载后用 Excel 打开。';
     }
   }
   if (mine === seq) loading.value = false;
 }
 
-function download() {
+async function download() {
   if (!url.value) return;
+  const mine = seq;
   const a = document.createElement('a');
-  a.href = url.value;
+  try {
+    a.href = serverSigned ? source : await signedUrl(source);
+  } catch {
+    if (mine === seq && visible.value) ElMessage.error('下载链接获取失败，请重新下载');
+    return;
+  }
+  if (mine !== seq || !visible.value) return;
   a.download = fileName.value || name.value || '';
   a.rel = 'noopener';
   document.body.appendChild(a);
@@ -136,8 +149,9 @@ defineExpose({ open });
 .fp-body--sheet { align-items: stretch; justify-content: stretch; background: transparent; min-height: 200px; }
 .fp-img { max-width: 100%; max-height: 74vh; object-fit: contain; }
 .fp-frame { width: 100%; height: 74vh; border: 0; background: #fff; }
-.fp-tip { font-size: 12px; color: var(--el-text-color-placeholder); margin-right: auto; margin-left: 6px; }
-:deep(.el-dialog__footer) { display: flex; align-items: center; }
+.fp-actions { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 8px; }
+.fp-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.fp-failure { flex: 1; display: flex; justify-content: center; align-items: center; flex-direction: column; gap: 12px; text-align: center; padding: 16px; }
 /* Excel 预览表格：与 FileUpload 的附件预览同一观感，宽表横向滚动不撑破弹窗 */
 .fp-sheet { width: 100%; }
 .fp-sheet-scroll { max-height: 66vh; overflow: auto; border: 1px solid var(--gray-1, #E5E2DA); border-radius: 4px; }

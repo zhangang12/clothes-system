@@ -6,7 +6,8 @@
 // 这里只把「用户手动调过的东西」存下来，重建时还原：
 //   - 筛选条件、页码 → sessionStorage（跟页签同寿命：浏览器标签页关了就清，不会串到明天）
 //   - 列宽 → localStorage（个人偏好，长期有效；只存拖过的列）
-import { watch, isRef, ref, onMounted, nextTick, type Ref } from 'vue';
+import { getCurrentInstance, provide, watch, isRef, ref, onMounted, nextTick, type Ref } from 'vue';
+import { listQuerySignature } from './listReturnPosition';
 import { companyStorageSuffix } from './companyScope';
 import { useRoute } from 'vue-router';
 
@@ -45,9 +46,9 @@ export function clearListState(): void {
  * - `states`：要记的对象，reactive 的 query 或 ref（日期范围、高级筛选展开、页签）
  * - `omit`：不记的字段——**只由跳转带入、检索区没有输入框的条件**必须排除，
  *   否则下次打开会被一个看不见的条件悄悄过滤（如付款页的 reconcile_id）
- * - 路由带了查询参数（从别的单据跳过来）时不还原：那是明确要看某个范围，以跳转为准
+ * - 路由带查询参数时按跳转条件打开。skipDeepLinkWrites 还能防止本次临时查询覆盖日常列表的记忆。
  */
-export function useListState(key: string, states: Record<string, Persistable>, opts: { omit?: string[] } = {}): void {
+export function useListState(key: string, states: Record<string, Persistable>, opts: { omit?: string[]; skipDeepLinkWrites?: boolean } = {}): void {
   const storeKey = LIST_PREFIX + key + companyStorageSuffix();
   const omit = new Set(opts.omit ?? []);
   let deepLinked = false;
@@ -75,7 +76,10 @@ export function useListState(key: string, states: Record<string, Persistable>, o
       }
     }
   }
-  watch(snapshot, (v) => writeJson(session(), storeKey, v), { deep: true });
+  if (getCurrentInstance()) provide(listQuerySignature, () => JSON.stringify(snapshot()));
+  if (!deepLinked || !opts.skipDeepLinkWrites) {
+    watch(snapshot, (v) => writeJson(session(), storeKey, v), { deep: true });
+  }
 }
 
 /**

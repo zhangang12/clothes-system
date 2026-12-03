@@ -1144,6 +1144,69 @@ describe('#135 预付挂多张合同 / 合同付款挑多张对账单', () => {
     expect(vm.prForm.recLines).toHaveLength(0);
   });
 
+  it('业务跨关键词选择对账单，保留可申请额和原草稿金额，连续确认只加入一次', async () => {
+    mockPRPayableRecs.mockResolvedValueOnce({ data: [
+      { id: 7, reconcile_no: 'DZ-7', contract_no: 'HT-001', style_no: 'AB-7', total_amount: 132, requested: 2, remaining: 130 },
+      { id: 9, reconcile_no: 'DZ-9', contract_no: 'HT-002', style_no: 'CD-9', total_amount: 38.25, requested: 0, remaining: 38.25 },
+      { id: 11, reconcile_no: 'DZ-11', contract_no: 'HT-003', style_no: 'EF-11', total_amount: 62.5, requested: 25, remaining: 37.5 },
+    ] });
+    const w = mountView(UserRole.BUSINESS);
+    try {
+      const vm = w.vm as any;
+      await w.findAll('button').find(b => b.text() === '新建付款申请')!.trigger('click');
+      vm.prForm.factory_id = 5;
+      vm.prForm.recLines = [{ reconcile_id: 7, reconcile_no: 'DZ-7', amount: 100 }];
+      await vm.openRecPicker();
+      await w.vm.$nextTick();
+      const dialog = w.findAll('.el-dialog-stub').find(d => d.get('.el-dialog__title').text() === '挑对账单')!;
+      const search = dialog.get('input[placeholder*="搜索对账单号"]');
+      expect(dialog.get('[aria-label="DZ-7"] input').attributes('disabled')).toBeDefined();
+      await search.setValue('ht-002');
+      expect(dialog.text()).toContain('38.25');
+      await dialog.get('[aria-label="DZ-9"] input').setValue(true);
+      await search.setValue(' ef-11 ');
+      expect(dialog.text()).toContain('37.50');
+      await dialog.get('[aria-label="DZ-11"] input').setValue(true);
+      await search.setValue('');
+      await dialog.get('.rec-search input[type=checkbox]').setValue(true);
+      expect(dialog.text()).not.toContain('DZ-7');
+      expect(dialog.text()).toContain('DZ-9');
+      expect(dialog.text()).toContain('DZ-11');
+      const add = dialog.findAll('button').find(b => b.text() === '加入（2 张）')!;
+      await add.trigger('click');
+      vm.confirmRecPicker();
+      expect(vm.prForm.recLines.map((line: any) => [line.reconcile_id, line.amount])).toEqual([[7, 100], [9, 38.25], [11, 37.5]]);
+      expect(vm.prRecTotal).toBe(175.75);
+      expect(mockPRCreate).not.toHaveBeenCalled();
+    } finally { w.unmount(); }
+  });
+
+  it('加载失败可重试，换工厂后的迟到结果不覆盖新工厂，不自动加入对账单', async () => {
+    const w = mountView(UserRole.FINANCE);
+    try {
+      const vm = w.vm as any;
+      vm.openCreatePR();
+      vm.prForm.factory_id = 5;
+      mockPRPayableRecs.mockRejectedValueOnce(new Error('temporary'));
+      await vm.openRecPicker();
+      await w.vm.$nextTick();
+      const error = w.get('.rec-retry');
+      expect(error.text()).toContain('加载失败');
+      let finishOld!: (data: unknown) => void;
+      mockPRPayableRecs.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+      await error.get('button').trigger('click');
+      expect(vm.recPickerLoading).toBe(true);
+      vm.prForm.factory_id = 6;
+      mockPRPayableRecs.mockResolvedValueOnce({ data: [{ id: 4, reconcile_no: 'DZ-NEW', remaining: 60 }] });
+      await vm.openRecPicker();
+      finishOld({ data: [{ id: 5, reconcile_no: 'DZ-OLD', remaining: 1000 }] });
+      await flushPromises();
+      expect(vm.visibleRecRows.map((r: any) => r.reconcile_no)).toEqual(['DZ-NEW']);
+      expect(vm.recLoadFailed).toBe(false);
+      expect(vm.prForm.recLines).toEqual([]);
+    } finally { w.unmount(); }
+  });
+
   it('改合并付款的草稿：从详情带出挑的对账单与金额', async () => {
     mockPRList.mockResolvedValue({ data: [makePR({ id: 21, type: 'CONTRACT', reconcile_id: null, approval_status: 'DRAFT', factory_id: 5 })], total: 1 });
     mockPRGetDetail.mockResolvedValue({ data: { id: 21, lines: [

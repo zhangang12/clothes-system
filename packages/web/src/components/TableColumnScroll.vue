@@ -15,8 +15,10 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import { ArrowLeft, ArrowRight } from '@element-plus/icons-vue';
+import { useListReturnTable, type ReturnTable } from '@/utils/listReturnPosition';
 
-const props = defineProps<{ table?: { $el?: HTMLElement } | null }>();
+const props = defineProps<{ table?: ReturnTable | null }>();
+useListReturnTable(() => props.table);
 const limit = ref(0);
 const position = ref(0);
 let viewport: HTMLElement | null = null;
@@ -51,6 +53,8 @@ function slide(event: Event) {
 </script>
 
 <style scoped>
+:global(.business-list-table .list-return-row > .el-table__cell) { background-color: var(--el-color-primary-light-9) !important; }
+:global(.business-list-table .list-return-row > .el-table__cell:first-child) { box-shadow: inset 3px 0 0 var(--indigo); }
 .column-scroll { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--gray-5); font-size: 12px; }
 .column-scroll input { width: clamp(64px, 9vw, 134px); accent-color: var(--indigo); cursor: pointer; margin: 0; }
 .column-scroll button { display: grid; place-items: center; width: 30px; height: 28px; padding: 0; background: var(--el-bg-color); border: 1px solid var(--gray-1); border-radius: 6px; color: var(--indigo); cursor: pointer; }

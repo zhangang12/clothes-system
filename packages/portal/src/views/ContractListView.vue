@@ -88,8 +88,14 @@
     </van-dialog>
 
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
+      <div v-if="refreshFailed" class="refresh-failed" role="status">
+        <span>刷新失败，当前显示上次的合同。</span>
+        <van-button size="small" plain type="primary" @click="loadMore">重新加载</van-button>
+      </div>
       <van-list
         v-model:loading="loading"
+        v-model:error="loadError"
+        :error-text="refreshFailed ? '' : (list.length ? '更多合同加载失败，点击重试' : '合同列表加载失败，点击重试')"
         :finished="finished"
         :finished-text="list.length ? '已显示全部合同' : ''"
         @load="loadMore"
@@ -109,7 +115,7 @@
             <span class="card-link">{{ actionable(c.portal_status) ? '进入处理' : '查看合同' }}<van-icon name="arrow" /></span>
           </div>
         </router-link>
-        <van-empty v-if="!loading && !list.length" description="暂无合同记录" image="search" />
+        <van-empty v-if="finished && !list.length" :description="activeTab ? '暂无' + statusLabel(activeTab) + '合同' : '暂无合同记录'" image="search" />
       </van-list>
     </van-pull-refresh>
   </div>
@@ -256,6 +262,9 @@ async function handleMergeInvoiceClose(action: string) {
 
 const page = ref(1);
 const PAGE_SIZE = 20;
+const loadError = ref(false);
+const refreshFailed = computed(() => loadError.value && page.value === 1 && list.value.length > 0);
+let activeRequest: symbol | null = null;
 
 function statusLabel(s: string) {
   return ({ PUSHED: '待盖章', STAMPED: '待发货', SHIPPING: '待对账', RECONCILED: '待开票', COMPLETED: '已完成' } as Record<string, string>)[s] ?? s;
@@ -265,40 +274,45 @@ function typeLabel(t: string) {
 }
 
 async function loadMore() {
+  if (activeRequest || finished.value) return;
+  const request = Symbol();
+  activeRequest = request;
+  loading.value = true;
+  loadError.value = false;
+  const requestedPage = page.value;
+  const params: Record<string, unknown> = { page: requestedPage, size: PAGE_SIZE };
+  if (activeTab.value) params.portal_status = activeTab.value;
   try {
-    const params: Record<string, unknown> = { page: page.value, size: PAGE_SIZE };
-    if (activeTab.value) params.portal_status = activeTab.value;
-    const res = await portalContractApi.list(params);
-    const body = res as any;
-    const items: any[] = body.data ?? [];
-    list.value.push(...items);
-    finished.value = list.value.length >= (body.total ?? 0);
-    page.value += 1;
+    const result: { data: any[]; total?: number } = await portalContractApi.list(params);
+    if (activeRequest !== request) return;
+    const items = result.data ?? [];
+    if (requestedPage === 1) list.value = items;
+    else list.value.push(...items);
+    finished.value = !items.length || list.value.length >= (result.total ?? 0);
+    page.value = requestedPage + 1;
+  } catch {
+    if (activeRequest === request) loadError.value = true;
   } finally {
-    loading.value = false;
+    if (activeRequest === request) {
+      activeRequest = null;
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
-async function onRefresh() {
-  list.value = [];
+function onRefresh() {
+  // 保留当前合同至第一页刷新成功。切换状态或再次刷新时，前一次响应即失效。
+  activeRequest = null;
   page.value = 1;
   finished.value = false;
-  // 先标「加载中」：清空列表后 van-list 会以为要加载下一页、同时触发 @load，跟这里的 loadMore 各拉一遍第一页，
-  // 列表就出现两遍（2026-10 合并开票/合并发货提交后刷新实测踩到）
-  loading.value = true;
-  try {
-    await loadMore();
-  } catch {
-    // 失败提示已由响应拦截器统一 toast,这里只保证刷新态复位(L28)
-  } finally {
-    refreshing.value = false;
-  }
+  return loadMore();
 }
 
 function onTabChange() {
   list.value = [];
-  page.value = 1;
-  finished.value = false;
+  refreshing.value = false;
+  return onRefresh();
 }
 
 </script>
@@ -363,6 +377,7 @@ function onTabChange() {
   color: #969799;
 }
 .card-link { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; font-weight: 600; color: var(--dx-green-d); }
+.refresh-failed { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px; padding: 10px 12px; background: #fff; border-radius: 8px; font-size: 13px; }
 .merge-bar { padding: 8px 16px 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .merge-amt { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .merge-total { padding: 8px 16px; font-size: 13px; }
