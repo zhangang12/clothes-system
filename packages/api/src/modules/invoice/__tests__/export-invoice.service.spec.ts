@@ -1,12 +1,14 @@
 // DTO 装饰器靠 reflect-metadata，单测配置没全局引入，这里显式补一句
 import 'reflect-metadata';
+import { UserRole } from '@i9/types';
+import { withCompany } from '../../../common/company-scope';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
-import { CreateExportInvoiceDto } from '../dto/create-export-invoice.dto';
+import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from '../dto/create-export-invoice.dto';
 import { AddReceiptDto } from '../dto/add-receipt.dto';
 import { ExportInvoiceService } from '../export-invoice.service';
 import { ExportInvoice } from '../export-invoice.entity';
@@ -31,8 +33,9 @@ const mockReceiptRepo = {
 let mockManager: any;
 const makeManager = () => ({
   create: jest.fn().mockImplementation((_, v) => v),
-  save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })),
+  save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { id: 1, ...v })),
   findOne: jest.fn().mockResolvedValue(null),
+  count: jest.fn().mockResolvedValue(0),
   find: jest.fn().mockResolvedValue([]),
   delete: jest.fn().mockResolvedValue({ affected: 1 }),
   query: jest.fn().mockResolvedValue([]),
@@ -99,6 +102,80 @@ describe('ExportInvoiceService', () => {
     const arg = mockRepo.findAndCount.mock.calls.at(-1)[0];
     expect(arg.where.id).toBeUndefined();
     expect(mockItemRepo.find).not.toHaveBeenCalled();
+  });
+
+  describe('出口发票修改和删除', () => {
+    const owner = { id: 12, role: UserRole.BUSINESS };
+    const invoice = { id: 8, company_id: 2, invoice_no: 'EX080', source_url: 'legacy.pdf', currency: 'EUR', total_amount: '70.0000',
+      customer_id: 18, customer_name: '原客户', created_by: '12', deleted: 0 };
+    const lines = [{ id: 11, invoice_id: 8, order_id: 40, style_no: 'A', amount: 70 }];
+    const data = { invoice_no: 'EX091', customer_id: 18, customer_name: '原客户', items: [{ order_id: 41, style_no: 'B', amount: 80 }] };
+    async function currentVersion() {
+      mockRepo.findOne.mockResolvedValue({ ...invoice });
+      mockItemRepo.find.mockResolvedValue(lines);
+      mockManager.findOne.mockResolvedValue({ ...invoice });
+      mockManager.find.mockResolvedValue(lines);
+      return (await service.findOne(8)).edit_version;
+    }
+
+    it('保留发票ID、登记人、原件与币种，替换款项、重算新旧订单，并允许保留已停用的原客户', async () => {
+      const version = await currentVersion();
+      mockManager.query.mockImplementation(async (sql: string) => sql.includes('FROM order_main WHERE id IN') ? [{id: 41}] : []);
+      await withCompany(2, () => service.update(8, { ...data, edit_version: version }, owner));
+      expect(mockManager.findOne).toHaveBeenCalledWith(ExportInvoice, expect.objectContaining({where: {id:8, company_id:2, deleted:0},lock:{mode:'pessimistic_write'}}));
+      expect(mockManager.save.mock.calls[0][1]).toMatchObject({...invoice, invoice_no: 'EX091', total_amount:80});
+      expect(mockManager.delete).toHaveBeenCalledWith(ExportInvoiceItem,{invoice_id:8});
+      expect(mockManager.query.mock.calls.find(([sql]) => sql.includes('UPDATE order_main SET settled_at'))[1]).toEqual([41,40]);
+    });
+
+    it('同秒内明细改变，旧表单不能覆盖或删除，接口缺版本不可修改', async () => {
+      const version = await currentVersion();
+      mockManager.find.mockResolvedValue([{...lines[0], amount: 100}]);
+      await expect(service.update(8, {...data, edit_version:version},owner)).rejects.toThrow('已被修改');
+      await expect(service.remove(8,owner,version)).rejects.toThrow('已被修改');
+      expect(props(await check(UpdateExportInvoiceDto, data))).toContain('edit_version');
+      expect(mockManager.delete).not.toHaveBeenCalled();
+    });
+
+    it('已有任意收汇或有效结算引用时不可操作；手工收汇和已删除的结算不应参与', async () => {
+      const version = await currentVersion();
+      mockManager.count.mockResolvedValue(1);
+      await expect(service.update(8, {...data, edit_version:version},owner)).rejects.toThrow('已有收汇记录');
+      await expect(service.remove(8,owner)).rejects.toThrow('已有收汇记录');
+      mockManager.count.mockResolvedValue(0);
+      mockManager.query.mockImplementation(async (sql:string) => sql.includes('JOIN settlement_receipt') ? [{invoice_id:8,settlement_no:'JS-123'}] : []);
+      await expect(service.remove(8,owner)).rejects.toThrow('JS-123');
+      const [sql] = mockManager.query.mock.calls.find(([q])=>q.includes('JOIN settlement_receipt'));
+      expect(sql).toContain("r.source='INVOICE'"); expect(sql).toContain('r.invoice_no=e.invoice_no'); expect(sql).toContain('s.deleted=0');
+      expect(mockManager.save).not.toHaveBeenCalled();
+    });
+
+    it('业务仅可维护本人，财务可处理当前公司其他人发票', async () => {
+      const version = await currentVersion();
+      await expect(service.update(8,{...data,edit_version:version},{id:22,role:UserRole.BUSINESS})).rejects.toThrow('本人');
+      await expect(service.remove(8,{id:22,role:UserRole.BUSINESS})).rejects.toThrow('本人');
+      await expect(service.remove(8,{id:22,role:UserRole.FINANCE})).resolves.toBeUndefined();
+    });
+
+    it('失效订单仅允许保留原行，不能修改金额或复制失效行', async () => {
+      const version = await currentVersion();
+      await withCompany(2,async () => {
+        await expect(service.update(8,{...data,edit_version:version},owner)).rejects.toThrow('当前公司');
+        await expect(service.update(8,{...data,items:[{...lines[0],amount:71}],edit_version:version},owner)).rejects.toThrow('当前公司');
+        await expect(service.update(8,{...data,items:[lines[0],lines[0]],edit_version:version},owner)).rejects.toThrow('当前公司');
+        await service.update(8,{...data,items:lines,edit_version:version},owner);
+      });
+    });
+
+    it('旧版 TypeORM 唯一键并发冲突被翻译，非票号唯一键保留原始错误', async () => {
+      const version = await currentVersion();
+      for (const key of ['uk_invoice_no','IDX_d2734d1214109b67df7b8dce6d','other_key']) {
+        const dup = Object.assign(new Error('数据库错误'), {driverError:{code:'ER_DUP_ENTRY',sqlMessage:`Duplicate entry 'Q' for key 'export_invoice.${key}'`}});
+        mockManager.save.mockRejectedValueOnce(dup);
+        await expect(service.update(8,{...data,edit_version:version},owner)).rejects.toThrow(key==='other_key'?'数据库错误':'已存在');
+      }
+      expect(mockManager.delete).not.toHaveBeenCalled();
+    });
   });
 
   // ── 2026-09-20 审查回归（B047/B048/B049/B127/B006/B069/B125/B136）──
@@ -178,16 +255,16 @@ describe('ExportInvoiceService', () => {
     });
 
     it('B069 软删发票时让出发票号（原号#del<id>），同号可重新登记', async () => {
-      mockRepo.findOne.mockResolvedValue({ id: 3, invoice_no: 'INV-001', deleted: 0 });
+      mockManager.findOne.mockResolvedValue({ id: 3, invoice_no: 'INV-001', deleted: 0 });
       mockReceiptRepo.count.mockResolvedValue(0);
-      await service.remove(3);
-      expect(mockRepo.save).toHaveBeenCalledWith(expect.objectContaining({ deleted: 1, invoice_no: 'INV-001#del3' }));
+      await service.remove(3, {id: 9, role: UserRole.ADMIN});
+      expect(mockManager.save).toHaveBeenCalledWith(ExportInvoice, expect.objectContaining({ deleted: 1, invoice_no: 'INV-001#del3' }));
     });
 
     it('B069 改写后的发票号不超列宽 50', async () => {
-      mockRepo.findOne.mockResolvedValue({ id: 987, invoice_no: 'X'.repeat(50), deleted: 0 });
-      await service.remove(987);
-      const saved = mockRepo.save.mock.calls.at(-1)[0];
+      mockManager.findOne.mockResolvedValue({ id: 987, invoice_no: 'X'.repeat(50), deleted: 0 });
+      await service.remove(987, {id: 9, role: UserRole.ADMIN});
+      const saved = mockManager.save.mock.calls.at(-1)[1];
       expect(saved.invoice_no.length).toBeLessThanOrEqual(50);
       expect(saved.invoice_no.endsWith('#del987')).toBe(true);
     });

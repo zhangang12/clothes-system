@@ -67,3 +67,8 @@ export class CreateExportInvoiceDto {
   @Type(() => ExportInvoiceItemDto)
   items: ExportInvoiceItemDto[];
 }
+
+export class UpdateExportInvoiceDto extends CreateExportInvoiceDto {
+  @Matches(/^[a-f0-9]{64}$/, { message: '请重新打开发票后修改' })
+  edit_version: string;
+}

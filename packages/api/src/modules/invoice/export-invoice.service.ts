@@ -1,17 +1,39 @@
+import { createHash } from 'node:crypto';
+import { UserRole } from '@i9/types';
 import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
-import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In, Like, DataSource, EntityManager } from 'typeorm';
+import { Repository, In, Like, DataSource, DefaultNamingStrategy, EntityManager } from 'typeorm';
 import { ExportInvoice } from './export-invoice.entity';
 import { ExportInvoiceItem } from './export-invoice-item.entity';
 import { InvoiceReceipt } from './invoice-receipt.entity';
-import { CreateExportInvoiceDto } from './dto/create-export-invoice.dto';
+import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from './dto/create-export-invoice.dto';
 import { AddReceiptDto } from './dto/add-receipt.dto';
 import { toLocalDateStr, dateColToStr } from '../../common/utils/local-date';
 import { releasedInvoiceNo, isDupInvoiceNoError } from '../reconciliation/invoice-no.util';
 import { recomputeOrderSettled, ordersOfInvoice } from '../order/order-settled';
 
+// 部分早期数据库使用 TypeORM 自动生成的索引名，正式 DDL 使用 uk_invoice_no。
+const legacyNumberIndex = new DefaultNamingStrategy().indexName('export_invoice', ['invoice_no']);
 const r4 = (n: number) => +Number(n).toFixed(4);
+
+type InvoiceActor = { id: number; role: UserRole };
+type SettlementUse = { invoice_id: string | number; settlement_no: string };
+type InvoiceQuery = Pick<EntityManager, 'query'>;
+
+// 时间戳在存量库只精确到秒；明细 ID 和原始票面值一起校验，同秒内的修改也可识别。
+function editVersion(inv: ExportInvoice, lines: ExportInvoiceItem[]): string {
+  const snapshot = [inv.id, inv.invoice_no, dateColToStr(inv.invoice_date), inv.currency, inv.total_amount,
+    inv.customer_id, inv.customer_name, inv.remark, inv.source_url,
+    lines.map(line => [line.id, line.order_id, line.style_no, line.amount])];
+  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+
+function blockReason(receiptCount: number, settlement?: SettlementUse): string | null {
+  if (receiptCount) return '该发票已有收汇记录，无法修改或删除。请在「详情/收汇」核对。';
+  if (settlement) return `结算单 ${settlement.settlement_no} 已引用该发票的收汇记录，请先在结算管理核对。`;
+  return null;
+}
 
 // B127：'2026-02-30' 这种格式对、日历上不存在的日期，Date 会滚成 03-02，MySQL 严格模式则直接报错 500；
 // 回写比对一次即拦下。格式本身由 DTO 的 @Matches 保证，这里再兜一层给接口直调/脚本用
@@ -70,72 +92,94 @@ export class ExportInvoiceService {
   }
 
   async create(dto: CreateExportInvoiceDto, createdBy: number) {
+    const dup = await this.repo.findOne({ where: { invoice_no: dto.invoice_no, deleted: 0 } });
+    if (dup) throw new ConflictException(`发票号 ${dto.invoice_no} 已存在`);
+    return this.dataSource.transaction(manager => this.saveInvoice(manager, dto, createdBy));
+  }
+
+  async update(id: number, dto: UpdateExportInvoiceDto, user: InvoiceActor) {
+    return this.dataSource.transaction(async manager => {
+      const { invoice, lines } = await this.lockMutable(manager, id, user, dto.edit_version);
+      return this.saveInvoice(manager, dto, invoice.created_by, invoice, lines);
+    });
+  }
+
+  private async saveInvoice(manager: EntityManager, dto: CreateExportInvoiceDto, createdBy: number,
+    previous?: ExportInvoice, previousLines: ExportInvoiceItem[] = []) {
     if (!dto.items?.length) throw new BadRequestException('请至少填写一行款项(款号+金额)');
     if (dto.invoice_date && !isValidDateStr(dto.invoice_date)) {
       throw new BadRequestException(`发票日期 ${dto.invoice_date} 不是有效日期`);
     }
-    const dup = await this.repo.findOne({ where: { invoice_no: dto.invoice_no, deleted: 0 } });
-    if (dup) throw new ConflictException(`发票号 ${dto.invoice_no} 已存在`);
-    const total = r4(dto.items.reduce((s, it) => s + r4(+it.amount), 0));
-    const { customerId, customerName } = await this.resolveCustomer(dto);
-    return this.dataSource.transaction(async (manager) => {
-      const ids = [...new Set(dto.items.map(item => Number(item.order_id)).filter(Boolean))];
-      if (currentCompanyId() && ids.length) {
-        const orders = await manager.query(`SELECT id FROM order_main WHERE id IN (?) AND deleted=0${companySql()} FOR SHARE`, [ids]);
-        if (orders.length !== ids.length) throw new BadRequestException('发票只能关联当前公司已归类的订单');
+    const ids = [...new Set(dto.items.map(item => Number(item.order_id)).filter(Boolean))];
+    if (currentCompanyId() && ids.length) {
+      const orders: { id: number }[] = await manager.query(`SELECT id FROM order_main WHERE id IN (?) AND deleted=0${companySql()} FOR SHARE`, [ids]);
+      if (orders.length !== ids.length) {
+        const available = new Set(orders.map(order => +order.id));
+        // 归类前的旧关联仅可原样保留或移除（包含重复行），不可为失效订单增加金额或新挂一行。
+        const key = (line: { order_id?: number; style_no?: string; amount: number }) =>
+          JSON.stringify([Number(line.order_id), line.style_no || '', r4(+line.amount)]);
+        const retained = previousLines.map(key);
+        for (const line of dto.items.filter(item => item.order_id && !available.has(+item.order_id))) {
+          const index = retained.indexOf(key(line));
+          if (index < 0) throw new BadRequestException('发票只能关联当前公司已归类的订单');
+          retained.splice(index, 1);
+        }
       }
-      let inv: ExportInvoice;
-      try {
-        inv = await manager.save(ExportInvoice, manager.create(ExportInvoice, {
-          ...companyWhere(),
-          invoice_no: dto.invoice_no,
-          source_url: dto.source_url || null,
-          invoice_date: dto.invoice_date || null, // '' 须归 NULL：'' 写 DATE 列 500（举一反三 B2）
-          currency: dto.currency ?? 'USD',
-          total_amount: total,
-          customer_name: customerName,
-          customer_id: customerId,
-          remark: dto.remark ?? null,
-          created_by: createdBy,
-          deleted: 0,
-        } as any) as any);
-      } catch (e) {
-        // 并发同号抢先落库时上面的查重看不到，撞唯一索引给中文提示（B069 同口径）
-        if (isDupInvoiceNoError(e)) throw new ConflictException(`发票号 ${dto.invoice_no} 已存在`);
-        throw e;
-      }
-      await manager.save(ExportInvoiceItem, dto.items.map((it) => manager.create(ExportInvoiceItem, {
-        invoice_id: (inv as any).id,
-        order_id: it.order_id ?? null,
-        style_no: it.style_no ?? null,
-        amount: r4(+it.amount),
-      } as any)));
-      // #76 F：订单又开了一张还没收汇的发票 → 不再算「已结清」
-      await recomputeOrderSettled(manager, dto.items.map((it) => it.order_id));
-      return inv;
-    });
+    }
+    const oldIds = new Set(previousLines.map(line => Number(line.order_id)).filter(Boolean));
+    const sameOrders = ids.length === oldIds.size && ids.every(orderId => oldIds.has(orderId));
+    const { customerId, customerName } = await this.resolveCustomer(dto, manager, previous, sameOrders);
+    const invoice = manager.create(ExportInvoice, {
+      ...previous, ...companyWhere(), invoice_no: dto.invoice_no,
+      source_url: dto.source_url === undefined ? previous?.source_url ?? null : dto.source_url || null,
+      invoice_date: dto.invoice_date || null, currency: dto.currency ?? previous?.currency ?? 'USD',
+      total_amount: r4(dto.items.reduce((sum, item) => sum + r4(+item.amount), 0)),
+      customer_name: customerName, customer_id: customerId, remark: dto.remark ?? null,
+      created_by: createdBy, deleted: 0,
+    } as ExportInvoice);
+    let saved: ExportInvoice;
+    try {
+      saved = await manager.save(ExportInvoice, invoice);
+    } catch (e) {
+      if (isDupInvoiceNoError(e, legacyNumberIndex)) throw new ConflictException(`发票号 ${dto.invoice_no} 已存在`);
+      throw e;
+    }
+    if (previous) await manager.delete(ExportInvoiceItem, { invoice_id: saved.id });
+    await manager.save(ExportInvoiceItem, dto.items.map(it => manager.create(ExportInvoiceItem, {
+      invoice_id: saved.id, order_id: it.order_id ?? null, style_no: it.style_no ?? null, amount: r4(+it.amount),
+    } as ExportInvoiceItem)));
+    await recomputeOrderSettled(manager, [...ids, ...previousLines.map(line => line.order_id)]);
+    return saved;
   }
 
   /**
    * #76 E 发票的客户：选了就用（校验存在；抬头没填时用英文全称/名称补上）；没选就看款项行的订单——
    * 都属于同一家客户才带出，跨了几家就留空（按抬头文字归组），不替人猜。
    */
-  private async resolveCustomer(dto: CreateExportInvoiceDto): Promise<{ customerId: number | null; customerName: string | null }> {
+  private async resolveCustomer(dto: CreateExportInvoiceDto, db: InvoiceQuery, previous?: ExportInvoice, sameOrders = false): Promise<{ customerId: number | null; customerName: string | null }> {
     const typed = String(dto.customer_name ?? '').trim();
+    if (previous && !previous.customer_id && !dto.customer_id && sameOrders) {
+      return { customerId: null, customerName: typed || null };
+    }
+    const keepCustomer = !!previous?.customer_id && Number(dto.customer_id) === Number(previous.customer_id);
+    if (previous && keepCustomer && (typed || !previous.customer_name)) {
+      return { customerId: Number(previous.customer_id), customerName: typed || null };
+    }
     let customerId: number | null = null;
     if (dto.customer_id) {
       customerId = Number(dto.customer_id);
     } else {
       const orderIds = [...new Set(dto.items.map((it) => Number(it.order_id)).filter((x) => x > 0))];
       if (orderIds.length) {
-        const rows: any[] = (await this.dataSource.query(
+        const rows: any[] = (await db.query(
           `SELECT DISTINCT customer_id FROM order_main WHERE deleted = 0${companySql()} AND id IN (${orderIds.map(() => '?').join(',')})`, orderIds)) ?? [];
         if (rows.length === 1 && rows[0].customer_id != null) customerId = Number(rows[0].customer_id);
       }
     }
     if (customerId == null) return { customerId: null, customerName: typed || null };
-    const c: any[] = (await this.dataSource.query('SELECT id, name, legal_name FROM customer WHERE id = ? AND deleted = 0', [customerId])) ?? [];
+    const c: any[] = (await db.query('SELECT id, name, legal_name FROM customer WHERE id = ? AND deleted = 0', [customerId])) ?? [];
     if (!c.length) {
+      if (previous && keepCustomer) return { customerId, customerName: previous.customer_name || null };
       if (dto.customer_id) throw new BadRequestException(`客户 #${customerId} 不存在`);
       return { customerId: null, customerName: typed || null }; // 订单上的客户已被删：不挂，按抬头文字归组
     }
@@ -163,15 +207,18 @@ export class ExportInvoiceService {
     // 附款项行与收汇合计
     if (items.length) {
       const ids = items.map((i) => +i.id);
-      const [lines, receipts] = await Promise.all([
-        this.itemRepo.find({ where: { invoice_id: In(ids) } }),
+      const [lines, receipts, uses] = await Promise.all([
+        this.itemRepo.find({ where: { invoice_id: In(ids) }, order: { id: 'ASC' } }),
         this.receiptRepo.find({ where: { invoice_id: In(ids) } }),
+        this.settlementUses(this.dataSource, ids),
       ]);
       for (const inv of items as any[]) {
         inv.items = lines.filter((l) => +l.invoice_id === +inv.id);
         const rs = receipts.filter((rc) => +rc.invoice_id === +inv.id);
         inv.receipt_total = r4(rs.reduce((s, rc) => s + +rc.amount, 0));
         inv.receipt_count = rs.length;
+        inv.mutation_block_reason = blockReason(rs.length, uses.find(use => +use.invoice_id === +inv.id));
+        inv.edit_version = editVersion(inv, inv.items);
       }
     }
     return { items, total, page, size };
@@ -180,12 +227,59 @@ export class ExportInvoiceService {
   async findOne(id: number) {
     const inv = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!inv) throw new NotFoundException(`出口发票 #${id} 不存在`);
-    const [items, receipts] = await Promise.all([
-      this.itemRepo.find({ where: { invoice_id: id } }),
+    const [items, receipts, uses, customers] = await Promise.all([
+      this.itemRepo.find({ where: { invoice_id: id }, order: { id: 'ASC' } }),
       this.receiptRepo.find({ where: { invoice_id: id }, order: { receipt_date: 'ASC' } }),
+      this.settlementUses(this.dataSource, [id]),
+      inv.customer_id ? this.dataSource.query('SELECT name FROM customer WHERE id=?', [inv.customer_id]) : [],
     ]);
+    const orderIds = [...new Set(items.map(item => Number(item.order_id)).filter(Boolean))];
+    const orderRows: {id: number; order_no: string}[] = orderIds.length ? await this.dataSource.query(
+      `SELECT id,order_no FROM order_main WHERE id IN (?) AND deleted=0${companySql()}`, [orderIds],
+    ) : [];
+    const orderNumbers = new Map(orderRows.map(row => [+row.id, row.order_no]));
     const receipt_total = r4(receipts.reduce((s, rc) => s + +rc.amount, 0));
-    return { ...inv, items, receipts, receipt_total, receipt_balance: r4(+inv.total_amount - receipt_total) };
+    return { ...inv, customer_label: customers[0]?.name, items: items.map(line => ({ ...line, order_no: orderNumbers.get(+line.order_id) })), receipts,
+      receipt_total, receipt_balance: r4(+inv.total_amount - receipt_total),
+      mutation_block_reason: blockReason(receipts.length, uses[0]), edit_version: editVersion(inv, items) };
+  }
+
+  private settlementUses(db: InvoiceQuery, ids: number[]): Promise<SettlementUse[]> {
+    return db.query(
+      `SELECT DISTINCT e.id AS invoice_id, s.settlement_no
+         FROM export_invoice e
+         JOIN settlement_receipt r ON r.invoice_no=e.invoice_no AND r.source='INVOICE'
+         JOIN settlement s ON s.id=r.settlement_id AND s.deleted=0 AND s.company_id <=> e.company_id
+        WHERE e.id IN (?) AND e.deleted=0${companySql('e')}
+        ORDER BY s.settlement_no`, [ids]);
+  }
+
+  private async lockInvoice(manager: EntityManager, id: number) {
+    const invoice = await manager.findOne(ExportInvoice, {
+      where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' },
+    });
+    if (!invoice) throw new NotFoundException(`出口发票 #${id} 不存在`);
+    return invoice;
+  }
+
+  private async lockMutable(manager: EntityManager, id: number, user: InvoiceActor, version?: string) {
+    const invoice = await this.lockInvoice(manager, id);
+    if (user.role === UserRole.BUSINESS && Number(invoice.created_by) !== Number(user.id)) {
+      throw new ForbiddenException('业务人员只能修改或删除本人登记的出口发票');
+    }
+    // 同步收汇在结算单行锁内生成快照；先等此前已开始的同步结束，再读取实际引用。
+    await manager.query(
+      `SELECT s.id FROM settlement s JOIN export_invoice_item i ON i.order_id=s.order_id
+        WHERE i.invoice_id=? AND s.deleted=0${companySql('s')} FOR SHARE`, [id]);
+    const receiptCount = await manager.count(InvoiceReceipt, { where: { invoice_id: id } });
+    const uses = receiptCount ? [] : await this.settlementUses(manager, [id]);
+    const reason = blockReason(receiptCount, uses[0]);
+    if (reason) throw new BadRequestException(reason);
+    const lines = await manager.find(ExportInvoiceItem, { where: { invoice_id: id }, order: { id: 'ASC' } });
+    if (version !== undefined && version !== editVersion(invoice, lines)) {
+      throw new ConflictException('该发票已被修改，请重新打开后核对');
+    }
+    return { invoice, lines };
   }
 
   // B049：发票收汇增删后，凡按该发票款项行「同步过发票收汇」的已确认结算单要打「待重算」软锁——
@@ -208,11 +302,7 @@ export class ExportInvoiceService {
     return this.dataSource.transaction(async (manager) => {
       // B048：锁发票行、事务内累计——同一水单登记两次 / 并发双击都拦在「累计收汇 ≤ 发票金额」闸门，
       // 与付款侧超付闸门同口径；此前收汇 2 倍照收，结算同步后金额与毛利跟着虚高
-      const inv = await manager.findOne(ExportInvoice, {
-        where: { ...companyWhere(), id, deleted: 0 },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!inv) throw new NotFoundException(`出口发票 #${id} 不存在`);
+      const inv = await this.lockInvoice(manager, id);
       const existed = await manager.find(InvoiceReceipt, { where: { invoice_id: id } });
       const received = r4(existed.reduce((s, rc) => s + +rc.amount, 0));
       const amount = r4(+dto.amount);
@@ -237,9 +327,7 @@ export class ExportInvoiceService {
 
   async removeReceipt(id: number, receiptId: number) {
     await this.dataSource.transaction(async (manager) => {
-      if (currentCompanyId() && !await manager.exists(ExportInvoice, { where: { ...companyWhere(), id, deleted: 0 } })) {
-        throw new NotFoundException('当前公司下未找到该出口发票');
-      }
+      await this.lockInvoice(manager, id);
       const row = await manager.findOne(InvoiceReceipt, { where: { id: receiptId, invoice_id: id } });
       if (!row) throw new NotFoundException(`收汇记录 #${receiptId} 不存在`);
       await manager.delete(InvoiceReceipt, { id: receiptId });
@@ -248,18 +336,14 @@ export class ExportInvoiceService {
     });
   }
 
-  async remove(id: number) {
-    const inv = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
-    if (!inv) throw new NotFoundException(`出口发票 #${id} 不存在`);
-    const n = await this.receiptRepo.count({ where: { invoice_id: id } });
-    if (n > 0) throw new BadRequestException('已有收汇记录的发票不可删除(先删收汇)');
-    inv.deleted = 1;
-    // B069：uk_invoice_no 不区分软删行，软删时把发票号改写为「原号#del<id>」让出该号（列宽 VARCHAR(50)），
-    // 否则同号重新登记查重看不到、落库撞唯一键 500；查重仍按 deleted:0 口径
-    inv.invoice_no = releasedInvoiceNo(inv.invoice_no, +inv.id, 50);
-    await this.repo.save(inv);
-    // #76 F：删掉的发票不再参与结清判断（只能删没收汇的，删后剩下的发票可能已收齐）
-    await recomputeOrderSettled(this.dataSource, await ordersOfInvoice(this.dataSource, id));
+  async remove(id: number, user: InvoiceActor, version?: string) {
+    await this.dataSource.transaction(async manager => {
+      const { invoice, lines } = await this.lockMutable(manager, id, user, version);
+      invoice.deleted = 1;
+      invoice.invoice_no = releasedInvoiceNo(invoice.invoice_no, +invoice.id, 50);
+      await manager.save(ExportInvoice, invoice);
+      await recomputeOrderSettled(manager, lines.map(line => line.order_id));
+    });
   }
 
   /**

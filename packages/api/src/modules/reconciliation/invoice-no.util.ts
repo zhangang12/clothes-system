@@ -9,8 +9,9 @@ export function releasedInvoiceNo(invoiceNo: string, id: number, maxLen: number)
 }
 
 /** 撞到发票号唯一索引（并发同号 / 极端存量脏数据）时识别出来给中文提示，别让业务看「服务器内部错误」 */
-export function isDupInvoiceNoError(e: any): boolean {
+export function isDupInvoiceNoError(e: any, legacyIndex?: string): boolean {
   const code = e?.code ?? e?.driverError?.code;
   const msg = String(e?.sqlMessage ?? e?.driverError?.sqlMessage ?? e?.message ?? '');
-  return code === 'ER_DUP_ENTRY' && /invoice_no/i.test(msg);
+  const key = /for key ['`]([^'`]+)['`]/i.exec(msg)?.[1]?.split('.').pop();
+  return code === 'ER_DUP_ENTRY' && (/invoice_no/i.test(key ?? msg) || (!!legacyIndex && key === legacyIndex));
 }

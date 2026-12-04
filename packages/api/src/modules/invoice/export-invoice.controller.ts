@@ -1,5 +1,5 @@
 import {
-  Controller, Get, Post, Delete, Body, Param, Query, BadRequestException, UploadedFile, UseInterceptors,
+  Controller, Get, Post, Put, Delete, Body, Param, Query, BadRequestException, UploadedFile, UseInterceptors,
   ParseIntPipe, DefaultValuePipe, UseGuards, Request,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -12,7 +12,7 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
 import { ExportInvoiceService } from './export-invoice.service';
-import { CreateExportInvoiceDto } from './dto/create-export-invoice.dto';
+import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from './dto/create-export-invoice.dto';
 import { AddReceiptDto } from './dto/add-receipt.dto';
 
 @ApiTags('出口发票')
@@ -43,6 +43,14 @@ export class ExportInvoiceController {
   create(@Body() dto: CreateExportInvoiceDto, @Request() req: any) { // B047：真 DTO，发票号必填/限长在门口拦
     if (dto.source_url && !this.files.isExportInvoiceSource(dto.source_url)) throw new BadRequestException('请选择当前公司的出口发票附件');
     return this.service.create(dto, req.user.id);
+  }
+
+  @Put(':id')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '修改出口发票及款项行' })
+  update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateExportInvoiceDto, @Request() req: any) {
+    if (dto.source_url && !this.files.isExportInvoiceSource(dto.source_url)) throw new BadRequestException('请选择当前公司的出口发票附件');
+    return this.service.update(id, dto, req.user);
   }
 
   @Get()
@@ -86,9 +94,9 @@ export class ExportInvoiceController {
   }
 
   @Delete(':id')
-  @Roles(UserRole.ADMIN)
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @ApiOperation({ summary: '删除发票（无收汇时，逻辑删除）' })
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.service.remove(id);
+  remove(@Param('id', ParseIntPipe) id: number, @Query('version') version: string | undefined, @Request() req: any) {
+    return this.service.remove(id, req.user, version);
   }
 }

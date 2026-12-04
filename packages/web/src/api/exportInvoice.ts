@@ -10,12 +10,14 @@ export const exportInvoiceApi = {
     http.get<unknown, any>(`/export-invoices/${id}`),
   create: (dto: Record<string, unknown>) =>
     http.post<unknown, any>('/export-invoices', dto),
+  update: (id: number, dto: Record<string, unknown>) =>
+    http.put<unknown, any>(`/export-invoices/${id}`, dto),
   addReceipt: (id: number, dto: Record<string, unknown>) =>
     http.post<unknown, any>(`/export-invoices/${id}/receipts`, dto),
   removeReceipt: (id: number, receiptId: number) =>
     http.delete(`/export-invoices/${id}/receipts/${receiptId}`),
-  remove: (id: number) =>
-    http.delete(`/export-invoices/${id}`),
+  remove: (id: number, version?: string) =>
+    http.delete(`/export-invoices/${id}`, { params: { version } }),
   // #76 E 按客户应收：每家（同币种）已开票、已收汇、未收汇
   receivables: () =>
     http.get<unknown, any>('/export-invoices/receivables'),

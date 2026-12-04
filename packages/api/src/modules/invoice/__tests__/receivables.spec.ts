@@ -1,6 +1,7 @@
 /**
  * #76 E 出口发票挂客户 + 按客户应收；F 收汇增删 / 建票 / 删票后重算订单「已结清」。
  */
+import { UserRole } from '@i9/types';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -36,7 +37,8 @@ beforeEach(() => {
     create: jest.fn((_e: any, v: any) => v),
     save: jest.fn(async (_e: any, v: any) => (Array.isArray(v) ? v : { id: 11, ...v })),
     findOne: jest.fn(), find: jest.fn().mockResolvedValue([]), delete: jest.fn(),
-    query: jest.fn().mockResolvedValue([]),
+    count: jest.fn().mockResolvedValue(0),
+    query: jest.fn((...args: any[]) => dsQuery(...args)),
   };
 });
 
@@ -137,11 +139,12 @@ describe('#76 F 收汇增删、删票后重算已结清', () => {
   });
 
   it('删发票（没收汇的）后重算', async () => {
-    repo.findOne.mockResolvedValue({ id: 3, invoice_no: 'INV-3', deleted: 0 });
+    manager.findOne.mockResolvedValue({ id: 3, invoice_no: 'INV-3', deleted: 0 });
     receiptRepo.count.mockResolvedValue(0);
     dsQuery = jest.fn(async (sql: string) => (sql.includes('SELECT DISTINCT order_id') ? [{ order_id: 9 }] : []));
     const svc = await build();
-    await svc.remove(3);
+    manager.find.mockResolvedValue([{id:1, invoice_id:3,order_id:9}]);
+    await svc.remove(3, {id:99, role:UserRole.ADMIN});
     expect(dsQuery.mock.calls.some((c) => /FROM settlement WHERE deleted = 0/.test(c[0]) && c[1][0] === 9)).toBe(true);
   });
 });

@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import ElementPlus from 'element-plus';
+import ElementPlus, { ElMessageBox } from 'element-plus';
 import ExportInvoiceView from '../ExportInvoiceView.vue';
 import { commonStubs } from '@/test-utils/el-stubs';
 import { useAuthStore } from '@/stores/auth';
@@ -14,10 +14,14 @@ vi.mock('vue-router', () => ({ useRoute: () => ({ params: {}, query: {} }), useR
 const mockList = vi.fn();
 const mockRec = vi.fn();
 const mockCreate = vi.fn();
+const mockGet = vi.fn();
+const mockUpdate = vi.fn();
+const mockRemove = vi.fn();
 vi.mock('@/api/exportInvoice', () => ({
   exportInvoiceApi: {
     list: (...a: any[]) => mockList(...a), receivables: (...a: any[]) => mockRec(...a), create: (...a: any[]) => mockCreate(...a),
-    orderOptions: vi.fn().mockResolvedValue({data:[]}), get: vi.fn(), addReceipt: vi.fn(), removeReceipt: vi.fn(), remove: vi.fn(),
+    orderOptions: vi.fn().mockResolvedValue({data:[]}), get: (...args: any[]) => mockGet(...args), update: (...args: any[]) => mockUpdate(...args),
+    addReceipt: vi.fn(), removeReceipt: vi.fn(), remove: (...args: any[]) => mockRemove(...args),
   },
 }));
 const mockCustomers = vi.fn();
@@ -33,7 +37,7 @@ const REC = [
 
 function mountAs(role: UserRole) {
   const pinia = createPinia(); setActivePinia(pinia);
-  useAuthStore().setAuth({ access_token: 't', role, real_name: '测试' });
+  useAuthStore().setAuth({ access_token: 't.' + btoa(JSON.stringify({ sub: 15 })) + '.t', role, real_name: '测试' });
   return mount(ExportInvoiceView, { global: { plugins: [pinia, ElementPlus], stubs: commonStubs } });
 }
 
@@ -43,6 +47,8 @@ beforeEach(() => {
   mockRec.mockResolvedValue({ data: REC });
   mockCustomers.mockResolvedValue({ data: [{ id: '21', name: 'BDS', legal_name: 'BDS TRADE LIMITED' }, { id: '30', name: 'TARCO', legal_name: null }] });
   mockCreate.mockResolvedValue({});
+  mockUpdate.mockResolvedValue({});
+  mockRemove.mockResolvedValue({});
 });
 
 describe('#76 E 按客户应收', () => {
@@ -109,5 +115,116 @@ describe('#76 E 登记发票挂客户', () => {
     Object.assign(form, { invoice_no: 'INV-9', items: [{ order_id: undefined, style_no: 'A1', amount: 100 }] });
     await w.vm.doCreate();
     expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ invoice_no: 'INV-9', customer_id: 30, customer_name: 'TARCO S.A.' }));
+  });
+});
+
+
+describe('已登记的出口发票', () => {
+  const saved = {
+    id: '88', invoice_no: 'INV-EUR-12', created_by: '15', currency: 'EUR', total_amount: '25.4321',
+    invoice_date: '2026-12-01', customer_id: '91', customer_label: '原关联客户', customer_name: 'ACME SRL',
+    source_url: '/uploads/legacy.pdf', remark: '原备注', edit_version: 'a'.repeat(64), receipt_count: 0, receipts: [],
+    items: [
+      { id: 7, order_id: '300', order_no: 'ORD-300', style_no: 'A', amount: '12.4321' },
+      { id: 8, order_id: null, style_no: '补款', amount: '13.0000' },
+    ],
+  };
+  const click = async (w: any, text: string) => {
+    const button = w.findAll('button').find((b: any) => b.text() === text);
+    expect(button, text).toBeDefined();
+    await button.trigger('click');
+    await flushPromises();
+  };
+  beforeEach(() => {
+    mockList.mockResolvedValue({ data: [saved], total: 1 });
+    mockGet.mockResolvedValue({ data: saved });
+  });
+
+  it('业务在列表修改本人登记的原票；删除多余行后保存同一 ID、币种、客户和四位金额，原附件沿用', async () => {
+    const w: any = mountAs(UserRole.BUSINESS);
+    await flushPromises();
+    await click(w, '修改');
+    expect(w.text()).toContain('修改出口发票');
+    const form = w.vm.form;
+    expect(form.items[0]).toMatchObject({ order_id: 300, order_label: 'ORD-300', amount: 12.4321 });
+    expect(form.source_url).toBe(saved.source_url);
+    await w.get('button[aria-label="删除第 2 行"]').trigger('click');
+    expect(w.vm.itemsTotal).toBe(12.4321);
+    form.remark = '已核对';
+    await click(w, '保存');
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenCalledWith(88, expect.objectContaining({
+      edit_version: saved.edit_version, currency: 'EUR', customer_id: 91, customer_name: 'ACME SRL', remark: '已核对',
+      items: [{ order_id: 300, style_no: 'A', amount: 12.4321 }],
+    }));
+    expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('source_url');
+    expect(saved.items).toHaveLength(2);
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it('已收汇和结算引用均展示锁定原因；不能从详情或列表直接改删', async () => {
+    for (const locked of [
+      { ...saved, mutation_block_reason: '', receipt_count: 1, receipt_total: '0.0000', receipts: [{ id: 15, amount: 0 }] },
+      { ...saved, mutation_block_reason: '已关联已确认结算单 ST-1' },
+    ]) {
+      mockList.mockResolvedValue({ data: [locked], total: 1 }); mockGet.mockResolvedValue({ data: locked });
+      const w: any = mountAs(UserRole.FINANCE);
+      await flushPromises();
+      expect(w.findAll('button').some((b: any) => ['修改','删除'].includes(b.text()))).toBe(false);
+      await click(w, '详情/收汇');
+      expect(w.text()).toContain(locked.mutation_block_reason || '已登记收汇');
+      expect(w.findAll('button').some((b: any) => ['修改发票','删除发票'].includes(b.text()))).toBe(false);
+      w.unmount();
+    }
+  });
+
+  it('财务从详情修改，保存失败保留已填写的原单表单；更新成功后显示最新详情', async () => {
+    mockUpdate.mockRejectedValueOnce({ response: { data: { msg: '票号重复' } } });
+    const w: any = mountAs(UserRole.FINANCE); await flushPromises();
+    await click(w, '详情/收汇'); await click(w, '修改发票');
+    w.vm.form.invoice_no = 'INV-重复';
+    await click(w, '保存');
+    expect(w.vm.createVisible).toBe(true);
+    expect(w.vm.form.invoice_no).toBe('INV-重复');
+    expect(w.vm.formError).toBe('票号重复');
+    w.vm.form.invoice_no = 'INV-改正';
+    mockGet.mockResolvedValueOnce({ data: { ...saved, invoice_no: 'INV-改正' } });
+    await click(w, '保存');
+    expect(w.vm.createVisible).toBe(false);
+    expect(w.vm.detail.invoice_no).toBe('INV-改正');
+  });
+
+  it('删除需确认票号和金额；取消和重复点击不会多发请求，成功后列表刷新', async () => {
+    const w: any = mountAs(UserRole.BUSINESS); await flushPromises();
+    const confirm = vi.spyOn(ElMessageBox, 'confirm');
+    try {
+      confirm.mockRejectedValueOnce('cancel');
+      await click(w, '删除');
+      expect(mockRemove).not.toHaveBeenCalled();
+      let proceed!: () => void;
+      confirm.mockReturnValueOnce(new Promise(resolve => { proceed = () => resolve('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>); }));
+      const first = w.vm.confirmRemove(saved);
+      await w.vm.confirmRemove(saved);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(confirm.mock.calls[1][0]).toContain('INV-EUR-12');
+      expect(confirm.mock.calls[1][0]).toContain('EUR 25.4321');
+      proceed();
+      await first;
+      expect(mockRemove).toHaveBeenCalledTimes(1);
+      expect(mockRemove).toHaveBeenCalledWith(88, saved.edit_version);
+      expect(mockList).toHaveBeenCalledTimes(2);
+    } finally { confirm.mockRestore(); }
+  });
+
+  it('按维护权限展示操作，普通业务不显示删除收汇按钮', async () => {
+    const other = { ...saved, created_by: 16 };
+    mockList.mockResolvedValue({ data: [other], total: 1 });
+    mockGet.mockResolvedValue({ data: { ...other, receipts: [{ id: 3, amount: 1 }] } });
+    const w: any = mountAs(UserRole.BUSINESS); await flushPromises();
+    expect(w.findAll('button').some((b: any) => b.text() === '修改')).toBe(false);
+    await click(w, '详情/收汇');
+    expect(w.findAll('button').some((b: any) => b.text() === '删除')).toBe(false);
+    const readOnly: any = mountAs(UserRole.PATTERNMAKER); await flushPromises();
+    expect(readOnly.findAll('button').some((b: any) => ['修改','删除','登记发票'].includes(b.text()))).toBe(false);
   });
 });
