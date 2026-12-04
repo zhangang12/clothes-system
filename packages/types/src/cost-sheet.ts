@@ -1,5 +1,6 @@
 export interface CostSheetRowEdit {
   key: string;
+  name?: string;
   usage?: number | null;
   ordered?: number | null;
   shipped?: number | null;
@@ -12,16 +13,24 @@ export interface CostSheetEdits {
   shipped_qty?: number | null;
   rows?: CostSheetRowEdit[];
 }
+export interface CostSheetDocument {
+  id: string;
+  type: 'contract' | 'reconciliation';
+}
 export interface CostSheetSource {
   key: string;
   name: string;
   category: string;
   color?: string;
+  order_no?: string;
+  source_order_qty?: number | null;
+  contract_amount?: number | null;
   usage: number | null;
   ordered: number | null;
   shipped: number | null;
   price: number | null;
   confirmed: number | null;
+  unresolved?: boolean;
   supplier: string;
   documents: string[];
 }
@@ -33,22 +42,28 @@ export function calculateCostSheet(
   edits: CostSheetEdits = {},
 ) {
   const byKey = new Map((edits.rows || []).map((row) => [row.key, row]));
-  const rows = source.map((row) => {
+  const manual: CostSheetSource[] = (edits.rows || []).filter(row => isManualCostKey(row.key)).map(row => ({
+    key: row.key, name: row.name || '其他费用', category: '手填费用', usage: null, ordered: null,
+    shipped: null, price: null, confirmed: null, supplier: '', documents: [],
+  }));
+  const rows = [...source, ...manual].map((row) => {
     const edit = byKey.get(row.key) || { key: row.key };
     const usage = edit.usage === undefined ? row.usage : edit.usage;
+    const basis = row.source_order_qty === undefined ? orderQty : row.source_order_qty;
     const ordered =
       edit.ordered !== undefined
         ? edit.ordered
         : row.category === '材料'
-          ? usage == null || orderQty == null
+          ? usage == null || basis == null
             ? null
-            : roundCost(usage * orderQty)
+            : roundCost(usage * basis)
           : row.ordered;
     const price = edit.price === undefined ? row.price : edit.price;
     const shipped = edit.shipped === undefined ? row.shipped : edit.shipped;
     let amount = row.confirmed;
     if (amount == null || edit.price !== undefined || edit.shipped !== undefined) {
-      amount = price == null || shipped == null ? null : roundCost(price * shipped);
+      amount = (row.unresolved && edit.price === undefined && edit.shipped === undefined) || price == null || shipped == null
+        ? null : roundCost(price * shipped);
     }
     if (edit.amount !== undefined) amount = edit.amount;
     const supplier = edit.supplier === undefined ? row.supplier : edit.supplier;
@@ -65,3 +80,5 @@ export function calculateCostSheet(
     unit: total != null && shipped ? roundCost(total / shipped) : null,
   };
 }
+
+export const isManualCostKey = (key: string) => /^manual-[a-f0-9]{32}$/.test(key);

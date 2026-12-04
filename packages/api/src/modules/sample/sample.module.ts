@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { SampleController } from './sample.controller';
+import { QuoteSampleImportService } from './quote-sample-import.service';
 import { SampleService } from './sample.service';
 // 样衣材料修改→同步未成单报价(P1#11);QuoteModule 不回向 imports SampleModule,无循环
 import { QuoteModule } from '../quote/quote.module';
@@ -15,7 +16,7 @@ import { Quotation } from '../quote/quotation.entity';
 @Module({
   imports: [QuoteModule, CustomerModule, TypeOrmModule.forFeature([SampleGarment, SampleMaterial, SampleVersion, SampleShipRound, Customer, Quotation])],
   controllers: [SampleController],
-  providers: [SampleService],
+  providers: [SampleService, QuoteSampleImportService],
   exports: [SampleService],
 })
 export class SampleModule {}

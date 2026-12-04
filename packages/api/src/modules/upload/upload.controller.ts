@@ -1,5 +1,5 @@
 import {
-  Controller, Post, Get, Query, Req, Res, UploadedFile, UseInterceptors, UseGuards,
+  Controller, Post, Get, Param, ParseIntPipe, Query, Req, Res, UploadedFile, UseInterceptors, UseGuards,
   BadRequestException, NotFoundException, ForbiddenException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -11,12 +11,20 @@ import { UserRole } from '@i9/types';
 import type { Response } from 'express';
 import { FileService } from '../../common/services/file.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { SupplierGuard } from '../../common/guards/supplier.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 
 @ApiTags('文件上传')
 @Controller('uploads')
 export class UploadController {
   constructor(private readonly fileService: FileService) {}
+
+  @Post('supplier-invoice/:companyId')
+  @UseGuards(JwtAuthGuard, SupplierGuard)
+  @UseInterceptors(FileInterceptor('file'))
+  supplierInvoice(@Param('companyId', ParseIntPipe) companyId: number, @UploadedFile() file: Express.Multer.File, @Req() req: any) {
+    return { url: this.fileService.storeSupplierInvoice(file, companyId, req.user.factory_id) };
+  }
 
   @Post('invoice-image')
   @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)

@@ -3,6 +3,7 @@ import { ContractShipmentItem } from '../../contract/contract-shipment-item.enti
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { FileService } from '../../../common/services/file.service';
 import { PortalService } from '../portal.service';
 import { Contract } from '../../contract/contract.entity';
 import { ContractMaterial } from '../../contract/contract-material.entity';
@@ -112,6 +113,7 @@ describe('PortalService', () => {
       create: via('create', (v) => v),
       save: via('save', (v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 99 })),
       findOne: via('findOne', () => Promise.resolve(null)),
+      findOneBy: via('findOne', () => Promise.resolve(null)),
       find: via('find', () => Promise.resolve([])),
       delete: via('delete', () => Promise.resolve({ affected: 1 })),
       update: via('update', () => Promise.resolve({ affected: 1 })),
@@ -121,6 +123,7 @@ describe('PortalService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PortalService,
+        { provide: FileService, useValue: { assertSupplierInvoiceSource: jest.fn() } },
         { provide: getRepositoryToken(Contract), useValue: contractRepo },
         { provide: getRepositoryToken(ContractMaterial), useValue: materialRepo },
         { provide: getRepositoryToken(ContractShipment), useValue: shipmentRepo },

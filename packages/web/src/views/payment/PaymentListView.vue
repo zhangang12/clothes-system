@@ -157,6 +157,7 @@
                 <el-option label="已批准" value="APPROVED" />
                 <el-option label="已驳回" value="REJECTED" />
                 <el-option label="已付款" value="PAID" />
+                <el-option label="已作废" value="VOIDED" />
               </el-select>
             </el-form-item>
             <!-- #167 YSM「申请付款中查找，申请人能筛选么」：选项是提过付款申请的人 -->
@@ -232,7 +233,7 @@
           </el-table-column>
           <el-table-column prop="actual_pay" label="应付总额" width="110" align="right">
             <template #default="{ row }">
-              <strong>{{ row.actual_pay != null ? (+row.actual_pay).toFixed(2) : '--' }}</strong>
+              <strong>{{ row.approval_status === 'VOIDED' ? '0.00' : row.actual_pay != null ? (+row.actual_pay).toFixed(2) : '--' }}</strong>
             </template>
           </el-table-column>
           <el-table-column label="账期" width="76" align="center">
@@ -349,6 +350,7 @@
                 link size="small"
                 @click="openMarkPaid(row)"
               >付款记录</el-button>
+              <el-button v-if="canVoid(row)" link type="danger" size="small" :disabled="!!busyKey" @click="voidDuplicate(row)">作废重复申请</el-button>
               <!-- #152（2026-09-24 YSM：「我咋撤回呢」）：草稿建错了自己能删；业务只看得到自己建的草稿的删除按钮 -->
               <el-popconfirm v-if="row.approval_status === 'DRAFT' && canDeleteDraft(row)" title="确认删除这张草稿？" @confirm="doPRRemove(row.id)">
                 <template #reference>
@@ -807,12 +809,24 @@
           <el-descriptions-item label="提交">{{ prDetail.submitted_by_name || '—' }}<template v-if="prDetail.submitted_at"> · {{ fmtDateTime(prDetail.submitted_at) }}</template></el-descriptions-item>
           <el-descriptions-item label="审批">{{ prDetail.approved_by_name || '—' }}<template v-if="prDetail.approved_at"> · {{ fmtDateTime(prDetail.approved_at) }}</template></el-descriptions-item>
           <el-descriptions-item label="付款">{{ prDetail.paid_by_name || '—' }}<template v-if="prDetail.slip_uploaded_at"> · {{ fmtDateTime(prDetail.slip_uploaded_at) }}</template></el-descriptions-item>
+          <el-descriptions-item v-if="prDetail.voided_at" label="作废记录" :span="2">
+            {{ prDetail.voided_by_name || '姓名待维护' }} · {{ fmtDateTime(prDetail.voided_at) }} · {{ prDetail.void_reason }}
+          </el-descriptions-item>
           <el-descriptions-item v-if="prDetail.reject_reason" label="驳回原因" :span="2">{{ prDetail.reject_reason }}</el-descriptions-item>
           <el-descriptions-item label="说明" :span="2">{{ prDetail.description || '—' }}</el-descriptions-item>
           <el-descriptions-item v-if="prDetail.closed_at" label="已结束" :span="2">{{ prDetail.closed_by_name || '—' }} · {{ fmtDateTime(prDetail.closed_at) }}（不能再追加）</el-descriptions-item>
         </el-descriptions>
         <template v-if="prDetail">
         <CompanyAssignmentHistory kind="payment_request" :doc-id="prDetail.id" />
+          <div class="detail-sub">供应商发票 · {{ prDetail.supplier_file_count || 0 }} 份原件</div>
+          <SupplierPaymentInvoices :payment="prDetail" />
+          <details class="internal-invoice" :open="!!filesOf(prDetail.invoice_url).length">
+            <summary>内部补充发票</summary>
+            <span>{{ prDetail.invoice_no || '' }}</span>
+            <el-link v-for="(u, k) in filesOf(prDetail.invoice_url)" :key="u" type="primary"
+              style="margin-left: 8px" @click="preview?.open(u, '内部补充发票')">查看原件 {{ k + 1 }}</el-link>
+            <span v-if="!prDetail.invoice_no && !filesOf(prDetail.invoice_url).length">申请表头尚未登记内部补充发票。</span>
+          </details>
           <section v-for="group in prDetail.source_groups" :key="group.id" class="source-lines">
             <div class="detail-sub">货款来源 · {{ group.reconcile_no }}</div>
             <p>{{ sourceVoucher(group) }}</p>
@@ -822,15 +836,6 @@
               </el-table-column>
             </el-table>
           </section>
-          <div class="detail-sub">供应商发票 · {{ prDetail.supplier_file_count || 0 }} 份原件</div>
-          <SupplierPaymentInvoices :payment="prDetail" :files-only="!!prDetail.source_groups?.length" />
-          <details class="internal-invoice">
-            <summary>内部补充发票</summary>
-            <span>{{ prDetail.invoice_no || '' }}</span>
-            <el-link v-for="(u, k) in filesOf(prDetail.invoice_url)" :key="u" type="primary"
-              style="margin-left: 8px" @click="preview?.open(u, '内部补充发票')">查看原件 {{ k + 1 }}</el-link>
-            <span v-if="!prDetail.invoice_no && !filesOf(prDetail.invoice_url).length">申请表头尚未登记内部补充发票。</span>
-          </details>
         </template>
         <!-- #157 明细行：非合同付款都显示（可逐行传发票、看追加与审批）；合同付款只有一行时不重复显示 -->
         <template v-if="prDetail?.lines?.length && (prDetail.type === 'NO_CONTRACT' || prDetail.lines.length > 1)">
@@ -885,6 +890,8 @@
         </template>
       </div>
       <template #footer>
+        <span v-if="prDetail && authStore.hasRole(UserRole.ADMIN) && ['APPROVED', 'PAID'].includes(prDetail.approval_status) && hasFunds(prDetail)" class="muted">已有付款凭证或预付冲抵，请由财务核对。</span>
+        <el-button v-if="prDetail && canVoid(prDetail)" type="danger" plain :disabled="!!busyKey" @click="voidDuplicate(prDetail)">作废重复申请</el-button>
         <el-button v-if="prDetail && canAppendLine(prDetail)" type="primary" plain @click="openAppendLine(prDetail)">追加一行</el-button>
         <el-popconfirm v-if="prDetail && canCloseRequest(prDetail)" title="结束后不能再追加行，确认结束这张申请？" @confirm="doCloseRequest">
           <template #reference><el-button>结束本单</el-button></template>
@@ -1028,7 +1035,7 @@ const router = useRouter();
 const activeTab = ref(authStore.role === UserRole.FINANCE ? 'request' : 'prepayment');
 
 function prStatusLabel(s: string) {
-  return { DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回', PAID: '已付款' }[s] ?? s;
+  return { DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回', PAID: '已付款', VOIDED: '已作废' }[s] ?? s;
 }
 function prTagType(s: string): any {
   return { DRAFT: 'info', PENDING: 'warning', APPROVED: 'primary', REJECTED: 'danger', PAID: 'success' }[s] ?? 'info';
@@ -1498,7 +1505,7 @@ const prBalance = (row: any) => +(payableOf(row) - (+(row.paid_total ?? 0))).toF
 // 逾期 = 到期日早于今天（按本地日期字符串比较）。别 new Date('YYYY-MM-DD')：那是 UTC 零点，
 // 当天到期从早上 8:01 起就会被标成逾期（B099）
 const isOverdue = (row: any) => {
-  if (!row?.due_date || row.approval_status === 'PAID') return false;
+  if (!row?.due_date || ['PAID','VOIDED'].includes(row.approval_status)) return false;
   const due = String(row.due_date).slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(due) && due < todayStr();
 };
@@ -1661,6 +1668,31 @@ async function openPRDetail(row: any) {
   } finally { if (seq === detailSeq) prDetailLoading.value = false; }
 }
 
+function hasFunds(row: any) {
+  return !!(Number(row.paid_total) || Number(row.prepay_offset) || row.slip_url || row.paid_by || row.slip_uploaded_at || row.records?.length);
+}
+function canVoid(row: any) {
+  return authStore.hasRole(UserRole.ADMIN) && row.approval_status === 'APPROVED' && !hasFunds(row);
+}
+async function voidDuplicate(row: any) {
+  if (busyKey.value || !canVoid(row)) return;
+  const confirmation = await ElMessageBox.prompt(
+    `请核对付款申请 ${row.pr_no}（${money(row.amount)} 元）。确认重复后填写作废原因。`,
+    '作废重复申请', {
+      inputType: 'textarea', inputPlaceholder: '填写原因，可注明保留的付款申请单号',
+      inputValidator: value => !!value?.trim() && value.trim().length <= 300 || '请填写作废原因，最多 300 字',
+      confirmButtonText: '确认作废', cancelButtonText: '取消', type: 'warning',
+    },
+  ).catch(() => null);
+  if (!confirmation) return;
+  busyKey.value = `void:${row.id}`;
+  try {
+    await paymentRequestApi.voidRequest(row.id, confirmation.value.trim());
+    ElMessage.success('付款申请已作废');
+    await Promise.all([loadPR(), reloadPRDetail()]);
+  } finally { busyKey.value = null; }
+}
+
 async function reloadPRDetail() {
   if (!prDetailVisible.value || !prDetail.value?.id) return;
   try { prDetail.value = ((await paymentRequestApi.getDetail(prDetail.value.id)) as any).data ?? prDetail.value; } catch { /* 刷不出来就保持原样 */ }
@@ -1697,10 +1729,10 @@ async function doAppendLine() {
 }
 
 // #157 撤回追加的行 / 行发票 / 结束本单
-const canWithdrawLine = (line: any) => line.line_status === 'PENDING' && !!Number(line.added_after_approval)
+const canWithdrawLine = (line: any) => prDetail.value?.approval_status !== 'VOIDED' && line.line_status === 'PENDING' && !!Number(line.added_after_approval)
   && (canEdit.value || isMine(line.created_by));
 const canLineInvoice = (line: any) => canUploadSlip.value && line.line_status !== 'REJECTED'
-  && prDetail.value?.approval_status !== 'REJECTED';
+  && !['REJECTED', 'VOIDED'].includes(prDetail.value?.approval_status);
 async function doWithdrawLine(line: any) {
   await paymentRequestApi.withdrawLine(prDetail.value.id, line.id);
   ElMessage.success('已撤回这一行');

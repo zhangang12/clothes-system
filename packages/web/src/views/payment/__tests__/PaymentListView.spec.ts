@@ -38,6 +38,7 @@ const mockPRMarkPaid = vi.fn();
 const mockPRAddRecord = vi.fn();
 const mockPRGetRecords = vi.fn().mockResolvedValue({ data: [] });
 const mockPRRemove = vi.fn();
+const mockPRVoid = vi.fn().mockResolvedValue({});
 const mockPRGetDetail = vi.fn();
 const mockPRAttachInvoice = vi.fn().mockResolvedValue({ data: {} });
 // 2026-10 #157 明细行
@@ -77,6 +78,7 @@ vi.mock('@/api/payment', () => ({
     addRecord: (...a: any[]) => mockPRAddRecord(...a),
     getRecords: (...a: any[]) => mockPRGetRecords(...a),
     remove: (...a: any[]) => mockPRRemove(...a),
+    voidRequest: (...a: any[]) => mockPRVoid(...a),
     getDetail: (...a: any[]) => mockPRGetDetail(...a),
     attachInvoice: (...a: any[]) => mockPRAttachInvoice(...a),
     appendLine: (...a: any[]) => mockPRAppendLine(...a),
@@ -311,6 +313,23 @@ describe('PaymentListView', () => {
 
     expect(wrapper.findAll('button').find((b) => b.text() === '批准')).toBeTruthy();
     expect(wrapper.findAll('button').find((b) => b.text() === '驳回')).toBeTruthy();
+  });
+
+  it('#204 主管核对单号并填写作废原因，已有实付的行没有作废入口', async () => {
+    mockPRList.mockResolvedValue({ data: [
+      makePR({ approval_status: 'APPROVED' }),
+      makePR({ id: 2, approval_status: 'APPROVED', paid_total: 2 }),
+    ], total: 2 });
+    const wrapper = mountView(UserRole.SUPERVISOR);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
+    const buttons = wrapper.findAll('button').filter(b => b.text() === '作废重复申请');
+    expect(buttons).toHaveLength(1);
+    const prompt = vi.spyOn(ElMessageBox, 'prompt').mockResolvedValue({ value: ' 保留正确原单 ', action: 'confirm' } as any);
+    try {
+      await buttons[0].trigger('click');
+      await vi.waitFor(() => expect(mockPRVoid).toHaveBeenCalledWith(1, '保留正确原单'));
+      expect(prompt.mock.calls[0][0]).toContain('PR-2024-001');
+    } finally { prompt.mockRestore(); }
   });
 
   // #159（2026-09-29 老板拍板 A）：财务也能批准/驳回（后端 approve/reject 一直是 ADMIN/FINANCE）；业务仍然不行

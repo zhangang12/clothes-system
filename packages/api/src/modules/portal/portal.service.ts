@@ -17,7 +17,8 @@ import { Factory } from '../factory/factory.entity';
 import { CompanyProfile } from '../company/company-profile.entity';
 import { ContractPortalStatus, ContractType, ReconcileType, PaymentApprovalStatus } from '@i9/types';
 import { NumberingService, NUM_PREFIX } from '../../common/services/numbering.service';
-import { UploadInvoiceDto } from './dto/upload-invoice.dto';
+import { FileService } from '../../common/services/file.service';
+import { SupplementInvoiceDto, UploadInvoiceDto } from './dto/upload-invoice.dto';
 import { MergeInvoiceDto } from './dto/merge-invoice.dto';
 import { toLocalDateStr } from '../../common/utils/local-date';
 
@@ -49,6 +50,7 @@ export class PortalService {
     @InjectRepository(CompanyProfile) private readonly companyRepo: Repository<CompanyProfile>,
     private readonly numbering: NumberingService,
     private readonly dataSource: DataSource,
+    private readonly files: FileService,
   ) {}
 
   async getContracts(factoryId: number, page = 1, size = 20, portalStatus?: string) {
@@ -89,7 +91,7 @@ export class PortalService {
       // 对账单回显（含退回批注 review_remark）：供应商可见退回原因并重新发起（门户B3/补充确认）
       this.reconcileRepo.find({
         where: { contract_id: id, deleted: 0 },
-        select: ['id', 'reconcile_no', 'status', 'review_remark', 'total_amount', 'invoice_no', 'created_at'],
+        select: ['id', 'reconcile_no', 'status', 'review_remark', 'total_amount', 'invoice_no', 'invoice_url', 'created_at'],
         order: { id: 'DESC' },
       }),
     ]);
@@ -146,7 +148,8 @@ export class PortalService {
       ? await this.dataSource.query(
         'SELECT reconcile_id, expense_name, amount FROM reconciliation_expense_item WHERE reconcile_id IN (?) ORDER BY id', [recIds])
       : [];
-    const recsOut = reconciliations.map((r) => {
+    const recsOut = reconciliations.map(({ invoice_url, ...record }) => {
+      const r = { ...record, has_invoice_original: !!invoice_url?.trim() };
       const mine = adj.filter((a) => Number(a.reconcile_id) === Number(r.id));
       const settled = r.status === ReconciliationStatus.CONFIRMED || r.status === ReconciliationStatus.PAID;
       if (settled) return { ...r, deductions: mine.map((a) => ({ reason: a.expense_name, amount: +a.amount })) };
@@ -612,6 +615,10 @@ export class PortalService {
         throw new BadRequestException('请联系业务人员确认合同和对账单属于同一家公司');
       }
 
+      if (rec.factory_id != null && Number(rec.factory_id) !== Number(factoryId)) {
+        throw new BadRequestException('对账单归属工厂与合同不一致，请联系业务处理');
+      }
+      if (dto.invoice_url) this.files.assertSupplierInvoiceSource(dto.invoice_url, contract.company_id, factoryId);
       const diff = +(dto.invoice_amount! - +rec.total_amount).toFixed(4);
       if (diff > 0.01) {
         // 2026-10-09 s160：一张发票开了两张合同，逐张上传被拦后把发票号末位改了一位才传上去（error_log #51/#52）。
@@ -644,12 +651,12 @@ export class PortalService {
       //  ② 累计申请（非驳回）+ 本次全额 ≤ 对账应付（有任何非驳回申请必然超出 → 不建）；
       //  ③ 工厂一致——对账单归属工厂须与合同一致，否则拦下，不自动往错的工厂付钱。
       const existing = await manager.find(PaymentRequest, { where: { reconcile_id: rec.id, deleted: 0 } });
-      const active = existing.filter((p) => p.approval_status !== PaymentApprovalStatus.REJECTED);
+      const active = existing.filter((p) => ![PaymentApprovalStatus.REJECTED, PaymentApprovalStatus.VOIDED].includes(p.approval_status));
       // 2026-10 #135：合并付款申请（单头不挂对账单、明细行挂）也算已申请
       const mergedRows: any[] = await manager.query(
         `SELECT COUNT(*) n FROM payment_request_line l JOIN payment_request pr ON pr.id = l.pr_id
           WHERE l.reconcile_id = ? AND l.deleted = 0 AND l.line_status <> 'REJECTED'
-            AND pr.deleted = 0 AND pr.approval_status <> 'REJECTED' AND pr.reconcile_id IS NULL`, [rec.id]);
+            AND pr.deleted = 0 AND pr.approval_status NOT IN ('REJECTED','VOIDED') AND pr.reconcile_id IS NULL`, [rec.id]);
       const mergedActive = Number(mergedRows?.[0]?.n ?? 0);
       const requested = r4(active.reduce((s, p) => s + +p.amount, 0));
       const payable = +rec.total_amount;
@@ -700,6 +707,48 @@ export class PortalService {
     });
   }
 
+  async supplementInvoice(contractId: number, recId: number, username: string, factoryId: number, dto: SupplementInvoiceDto) {
+    const invoiceUrl = dto.invoice_url;
+    await this.dataSource.transaction(async manager => {
+      const contract = await this.lockContract(manager, contractId, factoryId);
+      const company = Number(contract.company_id);
+      if (!company) throw new BadRequestException('请联系业务人员确认合同归属公司');
+      this.files.assertSupplierInvoiceSource(invoiceUrl, company, factoryId);
+      const source = await manager.findOneBy(Reconciliation, { id: recId, contract_id: contractId, company_id: company, deleted: 0 });
+      if (!source?.invoice_no) throw new BadRequestException('请选择本合同已登记发票的对账单');
+      if (source.invoice_no !== dto.invoice_no) throw new BadRequestException('原票号已变更，请刷新后核对');
+
+      // 合并开票只补传一次。按同一顺序锁整组，再核验票号及工厂，避免两人同时提交覆盖原件。
+      const rows = await manager.find(Reconciliation, {
+        where: source.invoice_group ? { invoice_group: source.invoice_group, deleted: 0 } : { id: recId, deleted: 0 },
+        order: { id: 'ASC' }, lock: { mode: 'pessimistic_write' },
+      });
+      const ids = [...new Set(rows.map(r => Number(r.contract_id)))];
+      if (!rows.some(r => Number(r.id) === recId && Number(r.contract_id) === contractId) || rows.some(r =>
+        ![ReconciliationStatus.CONFIRMED, ReconciliationStatus.PAID].includes(r.status) ||
+        r.invoice_group !== source.invoice_group || r.invoice_no !== source.invoice_no || Number(r.company_id) !== company ||
+        (r.factory_id != null && Number(r.factory_id) !== Number(factoryId)))) {
+        throw new BadRequestException('对账单归属或票号已变更，请刷新后核对');
+      }
+      if (ids.some(id => id !== contractId)) {
+        const related = await manager.find(Contract, {
+          where: { id: In(ids), company_id: company, factory_id: factoryId, deleted: 0, portal_status: In(VISIBLE_STATUSES) }, select: ['id'],
+        });
+        if (related.length !== ids.length) throw new BadRequestException('合并发票合同归属不一致，请联系业务人员');
+      }
+      if (rows.some(r => r.invoice_url && r.invoice_url !== invoiceUrl)) {
+        throw new BadRequestException('该发票已有原件，请刷新后核对');
+      }
+      const missing = rows.filter(r => !r.invoice_url);
+      if (!missing.length) return;
+      await manager.update(Reconciliation, { id: In(missing.map(r => r.id)) }, { invoice_url: invoiceUrl });
+      await manager.save(ContractPortalLog, manager.create(ContractPortalLog, {
+        contract_id: contractId, action: 'INVOICE_FILE', operator: username, operator_type: PortalOperatorType.SUPPLIER,
+        remark: '补传发票 ' + source.invoice_no + ' 原件，对账单 ' + rows.map(r => r.reconcile_no).join('、'),
+      }));
+    });
+  }
+
   // ===== 合并开票（2026-10 #135 daisy「开票是否可以统一开一张呢」）=====
 
   /**
@@ -731,7 +780,7 @@ export class PortalService {
     }
     const line: any[] = await manager.query(
       'SELECT p.pr_no FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
-      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND (l.reconcile_id IS NULL OR l.reconcile_id NOT IN (?)) LIMIT 1',
+      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND p.approval_status <> \'VOIDED\' AND (l.reconcile_id IS NULL OR l.reconcile_id NOT IN (?)) LIMIT 1',
       [no, selfRecIds.length ? selfRecIds : [0]]);
     if (line?.length) throw new BadRequestException(`发票号 ${no} 已登记在付款申请 ${line[0].pr_no}（防重复付）`);
   }
@@ -806,6 +855,7 @@ export class PortalService {
         }
         picked.push({ contract, rec: pending[0] });
       }
+      if (dto.invoice_url) this.files.assertSupplierInvoiceSource(dto.invoice_url, Number(picked[0].contract.company_id), factoryId);
       const total = r4(picked.reduce((sm, p) => sm + +p.rec.total_amount, 0));
       if (Math.abs(Number(dto.invoice_amount) - total) > 0.01) {
         throw new BadRequestException(`发票金额 ¥${dto.invoice_amount} 与所选合同对账金额合计 ¥${total.toFixed(2)} 不一致，无法提交`);
@@ -826,10 +876,10 @@ export class PortalService {
       const fresh: Array<{ contract: Contract; rec: Reconciliation }> = [];
       for (const p of picked) {
         const [{ n }] = await manager.query(
-          `SELECT (SELECT COUNT(*) FROM payment_request WHERE reconcile_id = ? AND deleted = 0 AND approval_status <> 'REJECTED')
+          `SELECT (SELECT COUNT(*) FROM payment_request WHERE reconcile_id = ? AND deleted = 0 AND approval_status NOT IN ('REJECTED','VOIDED'))
                 + (SELECT COUNT(*) FROM payment_request_line l JOIN payment_request pr ON pr.id = l.pr_id
                     WHERE l.reconcile_id = ? AND l.deleted = 0 AND l.line_status <> 'REJECTED'
-                      AND pr.deleted = 0 AND pr.approval_status <> 'REJECTED' AND pr.reconcile_id IS NULL) AS n`,
+                      AND pr.deleted = 0 AND pr.approval_status NOT IN ('REJECTED','VOIDED') AND pr.reconcile_id IS NULL) AS n`,
           [p.rec.id, p.rec.id]);
         if (!Number(n)) fresh.push(p);
       }

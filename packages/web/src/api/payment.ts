@@ -90,6 +90,8 @@ export const paymentRequestApi = {
   // 只挂水单不记账（#130：业务/船务给已批准/已付款的申请传水单，财务确认付款时自动带入）
   attachSlip: (id: number, slipUrl: string) =>
     http.patch<unknown, any>(`/payments/requests/${id}/slip`, { slip_url: slipUrl }),
+  voidRequest: (id: number, reason: string) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/void`, { reason }),
   remove: (id: number) =>
     http.delete(`/payments/requests/${id}`),
   // #135 合并付款：某工厂已确认、还没申请满的对账单（含已申请与剩余）

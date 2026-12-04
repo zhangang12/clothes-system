@@ -164,7 +164,7 @@ export class QuoteService {
     });
   }
 
-  async findAll(query: QueryQuoteDto, user?: { id: number; role?: string }) {
+  async findAll(query: QueryQuoteDto, user?: { id: number; role?: string }, excludeVoid = false) {
     const {
       page = 1, size = 20, keyword, status, customer_id,
       quote_no, style_no, middleman_name, buyer_name, salesperson, inquiry_start, inquiry_end,
@@ -199,7 +199,7 @@ export class QuoteService {
       deleted: 0,
       ...secretCond,
       ...(query.list_view && user && currentCompanyId() && { id: Raw(alias => `${query.list_view === 'hidden' ? '' : 'NOT '}EXISTS (SELECT 1 FROM quote_user_hidden h WHERE h.quote_id=${alias} AND h.user_id=:hiddenUser AND h.company_id=:hiddenCompany)`, { hiddenUser: user.id, hiddenCompany: currentCompanyId() }) }),
-      ...(status !== undefined ? { status } : query.list_view === 'daily' && !keyword && !quote_no ? { status: Not(QuoteStatus.VOID) } : {}),
+      ...(excludeVoid ? { status: Not(QuoteStatus.VOID) } : status !== undefined ? { status } : query.list_view === 'daily' && !keyword && !quote_no ? { status: Not(QuoteStatus.VOID) } : {}),
       ...customerCond,
       ...(quote_no && { quote_no: Like(`%${quote_no}%`) }),
       ...(style_no && { style_no: Like(`%${style_no}%`) }),
@@ -280,12 +280,14 @@ export class QuoteService {
     this.checkQuoteAccess(quote, await this.customerService.visibleCustomerIds(user));
   }
 
+  canReadQuote(quote: Quotation, visibleIds: number[] | null) {
+    if (visibleIds === null) return true;
+    const allowed = new Set(visibleIds.map(Number));
+    return (!quote.customer_id || allowed.has(+quote.customer_id)) && (!quote.buyer_id || allowed.has(+quote.buyer_id));
+  }
+
   private checkQuoteAccess(quote: Quotation, visibleIds: number[] | null) {
-    if (visibleIds === null) return;
-    const set = new Set(visibleIds.map(Number));
-    const hidden = (quote.customer_id && !set.has(+quote.customer_id))
-      || (quote.buyer_id && !set.has(+quote.buyer_id));
-    if (hidden) throw new NotFoundException(`报价单 #${quote.id} 不存在`);
+    if (!this.canReadQuote(quote, visibleIds)) throw new NotFoundException(`报价单 #${quote.id} 不存在`);
   }
 
   async update(id: number, dto: UpdateQuoteDto, user?: { id: number; role?: string }): Promise<Quotation> {
@@ -384,6 +386,13 @@ export class QuoteService {
     return sample;
   }
 
+  async lockForSampleImport(manager: EntityManager, id: number, visibleIds: number[] | null) {
+    const quote = await this.lockQuote(manager, id, sharedCompanyWhere());
+    this.checkQuoteAccess(quote, visibleIds);
+    if (quote.status === QuoteStatus.VOID) throw new BadRequestException('报价已作废');
+    return quote;
+  }
+
   private async lockEditableQuote(manager: EntityManager, id: number, visibleIds: number[] | null) {
     // 只在资料编辑时接受共享原单。主管审批、删除和转单仍按各自的主体范围处理。
     const quote = await this.lockQuote(manager, id, sharedCompanyWhere());
@@ -417,7 +426,7 @@ export class QuoteService {
       await manager.delete(QuotationItem, { quote_id: id });
       const items = this.buildItems(id, materials.map((m) => ({
         part: m.part, itemName: m.item_name, width: m.width, color: m.colors,
-        supplier: m.supplier_name, quoteUsage: +m.actual_usage || +m.qty || 0, lossRate: 3,
+        supplier: m.supplier_name, unit: m.unit, quoteUsage: +m.actual_usage || +m.qty || 0, lossRate: 3,
         // 拉链三件套随材料一路带下去，别让版师在样衣上填的东西到报价就断了
         puller: m.puller, zipperTeeth: m.zipper_teeth, codeBand: m.code_band,
       } as CreateQuoteItemDto)), rate);
@@ -433,9 +442,12 @@ export class QuoteService {
   // 已成单(ORDERED)报价不动；金额变化清审批（同 importFromSample 语义）。
   // 传入 manager 时在调用方的事务里跑(B075)：样衣保存与报价同步同生共死，不再出现「样衣已改、报价改了一半、接口 500」
   async syncFromSample(sampleId: number, manager?: EntityManager): Promise<number> {
-    const quotes = manager
-      ? await manager.find(Quotation, { where: { ...companyWhere(), sample_id: sampleId, deleted: 0 } })
-      : await this.quoteRepo.find({ where: { ...companyWhere(), sample_id: sampleId, deleted: 0 } });
+    // 只有在「从报价导入」中实际确认过的样衣与报价保留独立快照；浏览候选不建立关联。
+    const where: FindOptionsWhere<Quotation> = {
+      ...companyWhere(), sample_id: sampleId, deleted: 0,
+      id: Raw(alias => `NOT EXISTS (SELECT 1 FROM sample_quote_source src WHERE src.quote_id = ${alias} AND src.sample_id = :sourceSample)`, { sourceSample: sampleId }),
+    };
+    const quotes = manager ? await manager.find(Quotation, { where }) : await this.quoteRepo.find({ where });
     const targets = quotes.filter((q) => q.status !== QuoteStatus.ORDERED);
     if (!targets.length) return 0;
     const matOpts = { where: { sample_id: sampleId }, order: { sort_order: 'ASC' as const, id: 'ASC' as const } };

@@ -507,7 +507,9 @@ describe('报价机密行级安全 (H4/H6)', () => {
       expect(mockDataSource.transaction).not.toHaveBeenCalled();
       expect(mockQuoteRepo.find).not.toHaveBeenCalled();
       expect(mockSampleMaterialRepo.find).not.toHaveBeenCalled();
-      expect(mgr.find).toHaveBeenCalledWith(Quotation, expect.objectContaining({ where: { sample_id: 109, deleted: 0 } }));
+      expect(mgr.find).toHaveBeenCalledWith(Quotation, expect.objectContaining({
+        where: expect.objectContaining({ sample_id: 109, deleted: 0, id: expect.objectContaining({ _type: 'raw' }) }),
+      }));
       expect(mgr.save).toHaveBeenCalledWith(QuotationItem, expect.any(Array));
     });
   });

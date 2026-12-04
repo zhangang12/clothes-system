@@ -441,6 +441,15 @@ CREATE TABLE IF NOT EXISTS `sample_garment` (
   KEY `idx_status` (`status`,`deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='样衣管理';
 
+CREATE TABLE IF NOT EXISTS `sample_quote_source` (
+  `company_id` BIGINT NOT NULL,
+  `quote_id`   BIGINT NOT NULL,
+  `sample_id`  BIGINT NOT NULL,
+  `created_sample` TINYINT NOT NULL DEFAULT 1 COMMENT '1 本次生成样衣，0 沿用原样衣',
+  PRIMARY KEY (`company_id`,`quote_id`),
+  KEY `idx_imported_sample` (`sample_id`,`quote_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='从报价导入的本主体样衣';
+
 CREATE TABLE IF NOT EXISTS `sample_material` (
   `id`            BIGINT        NOT NULL AUTO_INCREMENT,
   `sample_id`     BIGINT        NOT NULL,
@@ -454,11 +463,12 @@ CREATE TABLE IF NOT EXISTS `sample_material` (
   `code_band`     VARCHAR(50)   DEFAULT NULL COMMENT '码带',
   `zipper_length` VARCHAR(30)   DEFAULT NULL COMMENT '拉链长度(版师)',
   `zipper_teeth`  VARCHAR(50)   DEFAULT NULL COMMENT '拉齿(如"配色")',
-  `puller`        VARCHAR(30)   DEFAULT NULL COMMENT '拉头',
-  `qty`           DECIMAL(12,2) DEFAULT NULL COMMENT '数量',
+  `puller`        VARCHAR(50)   DEFAULT NULL COMMENT '拉头',
+  `unit`          VARCHAR(20)   DEFAULT NULL COMMENT '计量单位',
+  `qty`           DECIMAL(15,4) DEFAULT NULL COMMENT '数量',
   `gram_weight`   VARCHAR(30)   DEFAULT NULL COMMENT '克重(如350gsm)',
   `size`          VARCHAR(50)   DEFAULT NULL COMMENT '尺寸(长×宽)',
-  `ref_price`     DECIMAL(12,2) DEFAULT NULL COMMENT '参考价格',
+  `ref_price`     DECIMAL(15,4) DEFAULT NULL COMMENT '参考价格',
   `actual_usage`  DECIMAL(12,4) DEFAULT NULL COMMENT '实际耗用(版师)',
   `supplier_id`   BIGINT        DEFAULT NULL COMMENT '供应商编号',
   `supplier_name` VARCHAR(100)  DEFAULT NULL COMMENT '供应商名称(自动)',
@@ -983,7 +993,10 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   `related_style_no` VARCHAR(200) DEFAULT NULL COMMENT '相关款号(结算按款号归集;宽度须>=reconciliation.style_no的200,否则带入时截断)',
   `paid_by`           BIGINT         DEFAULT NULL COMMENT '标记付款操作人',
   `slip_uploaded_at`  DATETIME       DEFAULT NULL,
-  `approval_status`   ENUM('DRAFT','PENDING','APPROVED','REJECTED','PAID') NOT NULL DEFAULT 'DRAFT',
+  `approval_status`   ENUM('DRAFT','PENDING','APPROVED','REJECTED','PAID','VOIDED') NOT NULL DEFAULT 'DRAFT',
+  `voided_by` BIGINT DEFAULT NULL,
+  `voided_at` DATETIME DEFAULT NULL,
+  `void_reason` VARCHAR(300) DEFAULT NULL,
   `submitted_by`      BIGINT         DEFAULT NULL,
   `submitted_at`      DATETIME       DEFAULT NULL,
   `approved_by`       BIGINT         DEFAULT NULL,
@@ -1707,6 +1720,16 @@ CALL _i9_sync_col('sample_garment','deleted',"TINYINT","TINYINT       NOT NULL D
 CALL _i9_add_col('sample_garment','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 CALL _i9_sync_col('sample_garment','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
+-- sample_quote_source
+CALL _i9_add_col('sample_quote_source','company_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('sample_quote_source','company_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('sample_quote_source','quote_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('sample_quote_source','quote_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('sample_quote_source','sample_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('sample_quote_source','sample_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('sample_quote_source','created_sample',"TINYINT NOT NULL DEFAULT 1 COMMENT '1 本次生成样衣，0 沿用原样衣'");
+CALL _i9_sync_col('sample_quote_source','created_sample',"TINYINT","TINYINT NOT NULL DEFAULT 1 COMMENT '1 本次生成样衣，0 沿用原样衣'");
+
 -- sample_material
 CALL _i9_add_col('sample_material','sample_id',"BIGINT        NOT NULL");
 CALL _i9_sync_col('sample_material','sample_id',"BIGINT","BIGINT        NOT NULL");
@@ -1730,16 +1753,18 @@ CALL _i9_add_col('sample_material','zipper_length',"VARCHAR(30)   DEFAULT NULL C
 CALL _i9_sync_col('sample_material','zipper_length',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL COMMENT '拉链长度(版师)'");
 CALL _i9_add_col('sample_material','zipper_teeth',"VARCHAR(50)   DEFAULT NULL COMMENT '拉齿(如\"配色\")'");
 CALL _i9_sync_col('sample_material','zipper_teeth',"VARCHAR(50)","VARCHAR(50)   DEFAULT NULL COMMENT '拉齿(如\"配色\")'");
-CALL _i9_add_col('sample_material','puller',"VARCHAR(30)   DEFAULT NULL COMMENT '拉头'");
-CALL _i9_sync_col('sample_material','puller',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL COMMENT '拉头'");
-CALL _i9_add_col('sample_material','qty',"DECIMAL(12,2) DEFAULT NULL COMMENT '数量'");
-CALL _i9_sync_col('sample_material','qty',"DECIMAL(12,2)","DECIMAL(12,2) DEFAULT NULL COMMENT '数量'");
+CALL _i9_add_col('sample_material','puller',"VARCHAR(50)   DEFAULT NULL COMMENT '拉头'");
+CALL _i9_sync_col('sample_material','puller',"VARCHAR(50)","VARCHAR(50)   DEFAULT NULL COMMENT '拉头'");
+CALL _i9_add_col('sample_material','unit',"VARCHAR(20)   DEFAULT NULL COMMENT '计量单位'");
+CALL _i9_sync_col('sample_material','unit',"VARCHAR(20)","VARCHAR(20)   DEFAULT NULL COMMENT '计量单位'");
+CALL _i9_add_col('sample_material','qty',"DECIMAL(15,4) DEFAULT NULL COMMENT '数量'");
+CALL _i9_sync_col('sample_material','qty',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL COMMENT '数量'");
 CALL _i9_add_col('sample_material','gram_weight',"VARCHAR(30)   DEFAULT NULL COMMENT '克重(如350gsm)'");
 CALL _i9_sync_col('sample_material','gram_weight',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL COMMENT '克重(如350gsm)'");
 CALL _i9_add_col('sample_material','size',"VARCHAR(50)   DEFAULT NULL COMMENT '尺寸(长×宽)'");
 CALL _i9_sync_col('sample_material','size',"VARCHAR(50)","VARCHAR(50)   DEFAULT NULL COMMENT '尺寸(长×宽)'");
-CALL _i9_add_col('sample_material','ref_price',"DECIMAL(12,2) DEFAULT NULL COMMENT '参考价格'");
-CALL _i9_sync_col('sample_material','ref_price',"DECIMAL(12,2)","DECIMAL(12,2) DEFAULT NULL COMMENT '参考价格'");
+CALL _i9_add_col('sample_material','ref_price',"DECIMAL(15,4) DEFAULT NULL COMMENT '参考价格'");
+CALL _i9_sync_col('sample_material','ref_price',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL COMMENT '参考价格'");
 CALL _i9_add_col('sample_material','actual_usage',"DECIMAL(12,4) DEFAULT NULL COMMENT '实际耗用(版师)'");
 CALL _i9_sync_col('sample_material','actual_usage',"DECIMAL(12,4)","DECIMAL(12,4) DEFAULT NULL COMMENT '实际耗用(版师)'");
 CALL _i9_add_col('sample_material','supplier_id',"BIGINT        DEFAULT NULL COMMENT '供应商编号'");
@@ -2508,8 +2533,14 @@ CALL _i9_add_col('payment_request','paid_by',"BIGINT         DEFAULT NULL COMMEN
 CALL _i9_sync_col('payment_request','paid_by',"BIGINT","BIGINT         DEFAULT NULL COMMENT '标记付款操作人'");
 CALL _i9_add_col('payment_request','slip_uploaded_at',"DATETIME       DEFAULT NULL");
 CALL _i9_sync_col('payment_request','slip_uploaded_at',"DATETIME","DATETIME       DEFAULT NULL");
-CALL _i9_add_col('payment_request','approval_status',"ENUM('DRAFT','PENDING','APPROVED','REJECTED','PAID') NOT NULL DEFAULT 'DRAFT'");
-CALL _i9_sync_col('payment_request','approval_status',"ENUM('DRAFT','PENDING','APPROVED','REJECTED','PAID')","ENUM('DRAFT','PENDING','APPROVED','REJECTED','PAID') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_add_col('payment_request','approval_status',"ENUM('DRAFT','PENDING','APPROVED','REJECTED','PAID','VOIDED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_sync_col('payment_request','approval_status',"ENUM('DRAFT','PENDING','APPROVED','REJECTED','PAID','VOIDED')","ENUM('DRAFT','PENDING','APPROVED','REJECTED','PAID','VOIDED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_add_col('payment_request','voided_by',"BIGINT DEFAULT NULL");
+CALL _i9_sync_col('payment_request','voided_by',"BIGINT","BIGINT DEFAULT NULL");
+CALL _i9_add_col('payment_request','voided_at',"DATETIME DEFAULT NULL");
+CALL _i9_sync_col('payment_request','voided_at',"DATETIME","DATETIME DEFAULT NULL");
+CALL _i9_add_col('payment_request','void_reason',"VARCHAR(300) DEFAULT NULL");
+CALL _i9_sync_col('payment_request','void_reason',"VARCHAR(300)","VARCHAR(300) DEFAULT NULL");
 CALL _i9_add_col('payment_request','submitted_by',"BIGINT         DEFAULT NULL");
 CALL _i9_sync_col('payment_request','submitted_by',"BIGINT","BIGINT         DEFAULT NULL");
 CALL _i9_add_col('payment_request','submitted_at',"DATETIME       DEFAULT NULL");
@@ -3030,6 +3061,9 @@ CALL _i9_add_unique('sample_garment','uk_sample_no','`sample_no`');
 CALL _i9_add_index('sample_garment','idx_customer','`customer_id`');
 CALL _i9_add_index('sample_garment','idx_patternmaker','`patternmaker_id`');
 CALL _i9_add_index('sample_garment','idx_status','`status`,`deleted`');
+
+-- sample_quote_source
+CALL _i9_add_index('sample_quote_source','idx_imported_sample','`sample_id`,`quote_id`');
 
 -- sample_material
 CALL _i9_add_index('sample_material','idx_sample','`sample_id`');

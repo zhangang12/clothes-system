@@ -32,6 +32,7 @@
     <el-alert v-if="locked" type="warning" show-icon :closable="false" :title="lockHint" style="margin-bottom:12px" />
 
     <!-- 关联单据快速跳转:下游·由本样衣生成的报价单(反查见 loadRelatedQuotes;版师视图不查,报价对版师不可见) -->
+    <DocLinks v-if="sourceQuote" label="来源报价" :links="[{ text: sourceQuote.quote_no, to: { name: 'QuoteView', params: { id: sourceQuote.id } } }]" />
     <DocLinks :links="docLinks" />
 
     <RuleHint>品名<b>文本录入、不从库导入</b>;颜色按<b>色组分列</b>,「＋色组」可加列;<b>参考价格对版师脱敏</b>;实际耗用/拉链长度/工时由版师在工作台填写;填「材料寄出单号」即自动推送版师转打样中。</RuleHint>
@@ -109,7 +110,7 @@
       </section-block>
 
       <!-- 材料明细 -->
-      <section-block title="▣ 材料明细" badge="17 字段">
+      <section-block title="▣ 材料明细">
         <div v-if="!readonly && !patternmaker && !statusLocked" class="subtable-ops">
           <el-button size="small" :icon="Plus" @click="addMaterial">添加行</el-button>
           <el-button size="small" :icon="CopyDocument" :disabled="!selMaterials.length" @click="copyMaterials">复制行</el-button>
@@ -158,6 +159,7 @@
             <el-table-column label="拉头" width="80"><template #default="{ row }"><el-input v-model="row.puller" size="small" :disabled="bizDisabled" /></template></el-table-column>
             <!-- 拉齿：补齐拉链三件套，随报价/订单带到供应商合同（2026-08-08） -->
             <el-table-column label="拉齿" width="80"><template #default="{ row }"><el-input v-model="row.zipperTeeth" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column label="单位" width="70"><template #default="{ row }"><el-input v-model="row.unit" size="small" maxlength="20" :disabled="bizDisabled" /></template></el-table-column>
             <el-table-column label="数量" width="90"><template #default="{ row }"><el-input v-model="row.qty" size="small" :disabled="bizDisabled" /></template></el-table-column>
             <el-table-column label="尺寸" width="110"><template #default="{ row }"><el-input v-model="row.size" size="small" :disabled="bizDisabled" /></template></el-table-column>
             <!-- 参考价格属敏感字段:版师视图隐藏(对外/版师脱敏) -->
@@ -165,7 +167,7 @@
             <el-table-column label="实际耗用" width="100"><template #default="{ row }"><el-input v-model="row.actualUsage" size="small" :disabled="!pmEnabled && bizDisabled" /></template></el-table-column>
             <el-table-column label="供应商" min-width="140">
               <template #default="{ row }">
-                <el-select v-model="row.supplierId" size="small" filterable clearable style="width:100%" :disabled="bizDisabled" @change="(v: number) => onSupplier(row, v)">
+                <el-select v-model="row.supplierId" size="small" filterable clearable :placeholder="row.supplierName || '选择供应商'" style="width:100%" :disabled="bizDisabled" @change="(v: number) => onSupplier(row, v)">
                   <el-option v-for="f in factories" :key="f.id" :label="f.name" :value="f.id" />
                 </el-select>
               </template>
@@ -386,10 +388,11 @@ const buyers = ref<any[]>([]);
 const factories = ref<any[]>([]);
 const versions = ref<any[]>([]);
 const sharedSample = ref(false);
+const sourceQuote = ref<{ id: number; quote_no: string } | null>(null);
 const pmUsers = ref<any[]>([]);       // 制版师用户(role=PATTERNMAKER)
 const pmLoadFailed = ref(false);      // 加载失败降级为文本输入
 
-const emptyMaterial = () => ({ itemName: '', arrangeDate: '', width: '', colors: '', colorGroups: [] as string[], part: '', composition: '', codeBand: '', zipperLength: '', puller: '', zipperTeeth: '', qty: '', gramWeight: '', size: '', refPrice: '', actualUsage: '', supplierId: undefined, supplierName: '', image: '', remark: '' });
+const emptyMaterial = () => ({ unit: '', itemName: '', arrangeDate: '', width: '', colors: '', colorGroups: [] as string[], part: '', composition: '', codeBand: '', zipperLength: '', puller: '', zipperTeeth: '', qty: '', gramWeight: '', size: '', refPrice: '', actualUsage: '', supplierId: undefined, supplierName: '', image: '', remark: '' });
 // 色组分列（用户反馈：四五个色组要分开录/分开看）：colorGroups 数组是编辑源,colors 逗号串同步存储
 const splitColors = (s: any): string[] => String(s ?? '').split(/[，,]/).map((x) => x.trim()).filter(Boolean);
 function syncColors(row: any) { row.colors = (row.colorGroups ?? []).map((s: string) => s.trim()).filter(Boolean).join('，'); }
@@ -755,7 +758,7 @@ async function load() {
       id: m.id, itemName: m.item_name, arrangeDate: m.arrange_date ?? '', image: m.image ?? '', width: m.width, colors: m.colors, colorGroups: splitColors(m.colors), part: m.part,
       composition: m.composition, codeBand: m.code_band, zipperLength: m.zipper_length, puller: m.puller,
       zipperTeeth: m.zipper_teeth,
-      qty: m.qty, gramWeight: m.gram_weight ?? '', size: m.size, refPrice: m.ref_price, actualUsage: m.actual_usage,
+      unit: m.unit ?? '', qty: m.qty, gramWeight: m.gram_weight ?? '', size: m.size, refPrice: m.ref_price, actualUsage: m.actual_usage,
       supplierId: m.supplier_id ?? undefined, supplierName: m.supplier_name, remark: m.remark,
     })) : [emptyMaterial()],
     // 寄样多轮(后端已把存量单值合成第一轮)
@@ -770,6 +773,10 @@ async function load() {
     ensureRefOption(middlemen.value, form.middlemanId),
     ensureRefOption(buyers.value, form.buyerId),
   ]);
+  sourceQuote.value = null;
+  if (!patternmaker.value && authStore.canMenu('quotes') && authStore.hasRole(UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE)) {
+    sampleApi.sourceQuote(id).then(res => { if (editId.value === id) sourceQuote.value = res.data; }).catch(() => { sourceQuote.value = null; });
+  }
   void loadRelatedQuotes(); // 不 await:关联单据反查不该拖住主表单
   const vs: any = await sampleApi.getVersionHistory(id);
   versions.value = (vs.data ?? vs) ?? [];

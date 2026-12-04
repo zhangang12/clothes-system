@@ -343,6 +343,7 @@ export enum PaymentApprovalStatus {
   APPROVED = 'APPROVED',
   REJECTED = 'REJECTED',
   PAID = 'PAID',
+  VOIDED = 'VOIDED',
 }
 
 // 金额阈值审批（报价/订单/合同金额超阈值需主管审批，阈值可配；设计稿 样衣确认清单·审批矩阵 rec:0）
@@ -545,6 +546,7 @@ export interface SampleMaterial {
   codeBand?: string;      // 码带
   zipperLength?: string;  // 拉链长度（版师填）
   puller?: string;        // 拉头
+  unit?: string;          // 计量单位
   qty?: number;           // 数量
   size?: string;          // 尺寸(长×宽)
   refPrice?: number;      // 参考价格

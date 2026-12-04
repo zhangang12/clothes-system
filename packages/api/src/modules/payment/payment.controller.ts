@@ -291,6 +291,13 @@ export class PaymentController {
     return this.service.updatePaymentRequest(id, dto, { id: req.user.id, role: req.user.role });
   }
 
+  @Patch('requests/:id/void')
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({ summary: '主管作废已批准且未发生付款、冲抵的重复申请' })
+  voidRequest(@Param('id', ParseIntPipe) id: number, @Body('reason') reason: string, @Request() req: any) {
+    return this.service.voidRequest(id, reason, req.user);
+  }
+
   // #152（2026-09-24）：从仅管理员放开到财务/业务；业务限本人创建的草稿（service 把关）
   @Delete('requests/:id')
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)

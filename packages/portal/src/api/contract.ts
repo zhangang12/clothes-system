@@ -14,6 +14,8 @@ export const portalContractApi = {
     http.patch<unknown, { data: any }>(`/portal/contracts/${id}/reconcile`, { shipment_ids }),
   uploadInvoice: (id: number, dto: { invoice_no?: string; invoice_amount?: number; invoice_url?: string; remark?: string }) =>
     http.patch(`/portal/contracts/${id}/invoice`, dto),
+  supplementInvoice: (contractId: number, recId: number, invoice_no: string, invoice_url: string) =>
+    http.patch('/portal/contracts/' + contractId + '/reconciliations/' + recId + '/invoice-original', { invoice_no, invoice_url }),
   // 跨合同合并发货(P3#29):同供应商勾多张合同,一套物流,明细分摊各合同
   mergeShip: (dto: {
     express_company: string; express_no: string; attach_url?: string; ship_address?: string; remark?: string;

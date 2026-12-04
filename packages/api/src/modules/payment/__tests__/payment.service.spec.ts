@@ -607,7 +607,7 @@ describe('PaymentService', () => {
       for (const st of [PaymentApprovalStatus.PENDING, PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID]) {
         mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: st }));
         const out = await service.attachInvoice(1, { invoice_no: ' 26332000001 ', invoice_url: '/uploads/a.pdf' });
-        expect((mockPrRepo as any).update).toHaveBeenLastCalledWith({ id: 1 }, { invoice_no: '26332000001', invoice_url: '/uploads/a.pdf' });
+        expect((mockPrRepo as any).update).toHaveBeenLastCalledWith(expect.objectContaining({ id: 1, approval_status: expect.anything() }), { invoice_no: '26332000001', invoice_url: '/uploads/a.pdf' });
         expect(out.invoice_no).toBe('26332000001');
       }
       expect(mockPrRepo.save).not.toHaveBeenCalled();
@@ -619,7 +619,7 @@ describe('PaymentService', () => {
       }
       mockPrRepo.findOne.mockResolvedValue(makePR({ approval_status: PaymentApprovalStatus.APPROVED }));
       await service.attachInvoice(1, { invoice_url: '' });
-      expect((mockPrRepo as any).update).toHaveBeenLastCalledWith({ id: 1 }, { invoice_url: null });
+      expect((mockPrRepo as any).update).toHaveBeenLastCalledWith(expect.objectContaining({ id: 1, approval_status: expect.anything() }), { invoice_url: null });
     });
   });
 

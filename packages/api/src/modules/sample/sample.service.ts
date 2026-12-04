@@ -54,7 +54,7 @@ export class SampleService {
       arrange_date: m.arrangeDate || null, item_name: m.itemName, width: m.width, colors: m.colors,
       part: m.part, composition: m.composition, code_band: m.codeBand, zipper_length: m.zipperLength,
       puller: m.puller, zipper_teeth: m.zipperTeeth, // 拉齿(B073)：DTO/实体都有，唯独这里漏映射，填了保存就静默丢
-      qty: num(m.qty), gram_weight: m.gramWeight || null, size: m.size, ref_price: num(m.refPrice), actual_usage: num(m.actualUsage),
+      unit: m.unit, qty: num(m.qty), gram_weight: m.gramWeight || null, size: m.size, ref_price: num(m.refPrice), actual_usage: num(m.actualUsage),
       supplier_id: num(m.supplierId), supplier_name: m.supplierName, image: m.image, remark: m.remark,
     }));
   }
@@ -579,7 +579,7 @@ export class SampleService {
       const copied = srcMaterials.map((m, idx) => manager.create(SampleMaterial, {
         sample_id: saved.id, sort_order: idx, arrange_date: m.arrange_date, item_name: m.item_name,
         width: m.width, colors: m.colors, part: m.part, composition: m.composition, code_band: m.code_band,
-        zipper_length: m.zipper_length, puller: m.puller, zipper_teeth: m.zipper_teeth, qty: m.qty,
+        zipper_length: m.zipper_length, puller: m.puller, zipper_teeth: m.zipper_teeth, qty: m.qty, unit: m.unit,
         gram_weight: m.gram_weight, // 克重与拉齿一并复制(B078)：复制面料样衣克重列变空，导入报价/工艺单缺值
         size: m.size, ref_price: m.ref_price,
         supplier_id: m.supplier_id, supplier_name: m.supplier_name, image: m.image, remark: m.remark,

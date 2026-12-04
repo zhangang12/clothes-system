@@ -7,6 +7,10 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole } from '@i9/types';
+import { MenuGuard, MenuAccess } from '../../common/guards/menu.guard';
+import { QueryQuoteDto } from '../quote/dto/query-quote.dto';
+import { ImportQuotesDto } from './dto/import-quotes.dto';
+import { QuoteSampleImportService } from './quote-sample-import.service';
 import { SampleService } from './sample.service';
 import {
   CreateSampleDto, PushPatternmakerDto, PatternmakerSaveDto, ShipSampleDto, ImportSampleDto,
@@ -19,7 +23,7 @@ import { QuerySampleDto } from './dto/query-sample.dto';
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('samples')
 export class SampleController {
-  constructor(private readonly service: SampleService) {}
+  constructor(private readonly service: SampleService, private readonly quoteImport: QuoteSampleImportService) {}
 
   @Post()
   @Roles(UserRole.ADMIN, UserRole.BUSINESS)
@@ -39,6 +43,30 @@ export class SampleController {
   @ApiOperation({ summary: '样衣列表（分页；版师默认仅自己名下+未指派）' })
   findAll(@Query() query: QuerySampleDto, @Request() req: any) {
     return this.service.findAll(query, req.user);
+  }
+
+  @Get('from-quotes')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @UseGuards(MenuGuard)
+  @MenuAccess('quotes')
+  quoteOptions(@Query() query: QueryQuoteDto, @Request() req: any) {
+    return this.quoteImport.options(query, req.user);
+  }
+
+  @Post('from-quotes')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @UseGuards(MenuGuard)
+  @MenuAccess('quotes')
+  importQuotes(@Body() dto: ImportQuotesDto, @Request() req: any) {
+    return this.quoteImport.import(dto.quoteIds, req.user);
+  }
+
+  @Get(':id/source-quote')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE)
+  @UseGuards(MenuGuard)
+  @MenuAccess('quotes')
+  sourceQuote(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.quoteImport.source(id, req.user);
   }
 
   @Get(':id')

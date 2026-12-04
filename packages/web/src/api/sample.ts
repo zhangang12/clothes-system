@@ -1,7 +1,22 @@
 import { http } from './index';
 import type { SampleGarment } from '@i9/types';
 
+export interface QuoteSampleOption {
+  id: number; quote_no: string; style_no: string; middleman_name: string; buyer_name: string; shared: boolean;
+  sample_id: number | null; sample_no: string | null;
+}
+export interface QuoteSampleResult {
+  quote_id: number; outcome: 'created' | 'existing' | 'failed'; sample_id?: number;
+  sample_no?: string; quote_no?: string; style_no?: string; reason?: string;
+}
+
 export const sampleApi = {
+  quoteOptions: (params: { page: number; size: number; keyword: string }) =>
+    http.get<unknown, { data: QuoteSampleOption[]; total: number }>('/samples/from-quotes', { params }),
+  importQuotes: (quoteIds: number[]) =>
+    http.post<unknown, { data: QuoteSampleResult[] }>('/samples/from-quotes', { quoteIds }, { timeout: 120000 }),
+  sourceQuote: (id: number) =>
+    http.get<unknown, { data: { id: number; quote_no: string } | null }>(`/samples/${id}/source-quote`),
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, { data: any }>('/samples', { params }),
   get: (id: number) =>

@@ -1,9 +1,9 @@
 <template>
-  <section v-loading="loading" class="order-costs" aria-label="按订单核对成本">
+  <section v-loading="loading" class="order-costs" aria-label="结算成本核对">
     <header>
       <div>
-        <h3>按订单核对成本</h3>
-        <small v-if="report">{{ report.style_no }} · {{ report.snapshot }} · 共 {{ rows.length }} 项</small>
+        <h3>{{ report?.worksheet ? '按款核对成本' : '按订单核对成本' }}</h3>
+        <small v-if="report">{{ report.style_no }} · {{ report.snapshot }}</small>
       </div>
       <el-button size="small" @click="load">刷新来源</el-button>
     </header>
@@ -49,7 +49,7 @@
         >
         <el-table-column label="进度及来源" min-width="145"
           ><template #default="{ row }"
-            >{{ row.status }}<small>{{ [...row.contracts, ...row.statements].join('、') }}</small></template
+            >{{ row.status }}<small v-for="doc in [...row.contracts, ...row.statements]" :key="doc"><CostDocumentLink :number="doc" :link="report.worksheet?.documents?.[doc]" /></small></template
           ></el-table-column
         >
         <template v-if="finance">
@@ -75,7 +75,7 @@
       <p v-if="finance" class="note">
         已确认部分取对账金额，剩余数量取已签合同价。缺少票款或税率依据的项目标为待核。同一笔拖车港杂费只扣一次。
       </p>
-      <p v-for="p in report.pending" :key="p.doc + p.description" class="note">{{ p.doc }} · {{ p.description }}</p>
+      <p v-for="p in (report.worksheet ? [] : report.pending)" :key="p.doc + p.description" class="note">{{ p.doc }} · {{ p.description }}</p>
     </template>
     <el-dialog v-model="editing" title="财务预计金额" width="440px" append-to-body>
       <template v-if="current"
@@ -110,6 +110,7 @@
 <script setup lang="ts">
 import { ref, computed, reactive, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import CostDocumentLink from './CostDocumentLink.vue';
 import SettlementCostSheet from './SettlementCostSheet.vue';
 import type { CostSheetEdits } from '@i9/types';
 import { settlementApi } from '@/api/settlement';

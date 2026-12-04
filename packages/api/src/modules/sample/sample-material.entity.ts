@@ -36,13 +36,16 @@ export class SampleMaterial {
   @Column({ length: 30, nullable: true })
   zipper_length: string; // 拉链长度（版师）
 
-  @Column({ length: 30, nullable: true })
+  @Column({ length: 50, nullable: true })
   puller: string; // 拉头
 
   @Column({ length: 50, nullable: true })
   zipper_teeth: string; // 拉齿（如「配色」）——补齐拉链三件套，随报价/订单带到合同
 
-  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
+  @Column({ length: 20, nullable: true })
+  unit: string;
+
+  @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
   qty: number; // 数量
 
   @Column({ length: 30, nullable: true })
@@ -51,7 +54,7 @@ export class SampleMaterial {
   @Column({ length: 50, nullable: true })
   size: string; // 尺寸(长×宽)
 
-  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
+  @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
   ref_price: number; // 参考价格
 
   @Column({ type: 'decimal', precision: 12, scale: 4, nullable: true })

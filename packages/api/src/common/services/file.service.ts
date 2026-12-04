@@ -154,7 +154,21 @@ export class FileService implements OnModuleInit {
     this.finalizeUpload(file);
     const company = currentCompanyId();
     if (!company) throw new BadRequestException('请先选择本司主体');
-    const dir = path.join(this.uploadRoot, 'private', 'export-invoices', String(company));
+    return this.moveToPrivateFolder(file, 'export-invoices', String(company));
+  }
+
+  storeSupplierInvoice(file: Express.Multer.File, companyId: number, factoryId: number): string {
+    if (!file) throw new BadRequestException('请选择发票照片或 PDF');
+    this.finalizeUpload(file);
+    if (!/\.(jpg|png|webp|pdf)$/i.test(file.path) || !(companyId > 0 && factoryId > 0)) {
+      fs.unlinkSync(file.path);
+      throw new BadRequestException('请核对公司，并选择发票照片或 PDF');
+    }
+    return this.moveToPrivateFolder(file, 'supplier-invoices', String(companyId), String(factoryId));
+  }
+
+  private moveToPrivateFolder(file: Express.Multer.File, ...folder: string[]): string {
+    const dir = path.join(this.uploadRoot, 'private', ...folder);
     fs.mkdirSync(dir, {recursive:true});
     const dest = path.join(dir, path.basename(file.path));
     fs.renameSync(file.path, dest);
@@ -169,6 +183,17 @@ export class FileService implements OnModuleInit {
         p.startsWith('private/export-invoices/' + currentCompanyId() + '/') &&
         /^private\/export-invoices\/\d+\/[a-f0-9-]{36}\.(?:jpe?g|png|webp|pdf|xlsx?)$/i.test(p) && this.canSign(p);
     } catch { return false; }
+  }
+
+  assertSupplierInvoiceSource(url: string, companyId: number, factoryId: number): void {
+    let relative = '';
+    try { relative = new URL(url, 'http://localhost').searchParams.get('p') || ''; } catch { /* invalid URL */ }
+    const folder = 'private/supplier-invoices/' + Number(companyId) + '/' + Number(factoryId) + '/';
+    if (!relative.startsWith(folder) ||
+        !/^[a-f0-9-]{36}\.(?:jpg|png|webp|pdf)$/i.test(relative.slice(folder.length)) ||
+        url !== '/api/v1/uploads/file?p=' + encodeURIComponent(relative) || !this.resolvePath(relative)) {
+      throw new BadRequestException('发票原件无效，请重新选择文件并等待上传完成');
+    }
   }
 
   isSensitiveUpload(req: any): boolean {
@@ -238,7 +263,7 @@ export class FileService implements OnModuleInit {
     const p = this.normalizeRelPath(relativePath);
     if (!p) return false; // 空 / 路径穿越一律拒绝
     if (!p.startsWith('private/')) return false; // 仅 private/ 敏感附件需要（且允许）签发
-    if (p.startsWith('private/export-invoices/') && p.split('/')[2] !== String(currentCompanyId())) return false;
+    if ((p.startsWith('private/export-invoices/') || p.startsWith('private/supplier-invoices/')) && p.split('/')[2] !== String(currentCompanyId())) return false;
     return this.resolvePath(p) !== null; // 目标文件必须真实存在
   }
 

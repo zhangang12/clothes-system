@@ -15,7 +15,7 @@ export const UPLOAD_TIMEOUT_MS = 600_000;
 
 export const uploadApi = {
   // 复用后端 /api/v1/uploads 端点（供应商 JWT 通过 JwtAuthGuard）
-  upload: (file: File, opts?: { sensitive?: boolean }) => {
+  upload: (file: File, opts?: { sensitive?: boolean; invoiceCompany?: number }) => {
     // #164：超过上限上传前就拦，说清文件多大、上限多少（各处上传框失败时只在缩略图上写「上传失败」，原因靠这条提示）
     if (file.size > UPLOAD_MAX_BYTES) {
       const msg = uploadOversizeMsg(file.name, file.size);
@@ -24,7 +24,8 @@ export const uploadApi = {
     }
     const fd = new FormData();
     fd.append('file', file);
-    return http.post<unknown, { data: UploadResult }>(opts?.sensitive ? '/uploads?sensitive=1' : '/uploads', fd, {
+    const url = opts?.invoiceCompany ? '/uploads/supplier-invoice/' + opts.invoiceCompany : opts?.sensitive ? '/uploads?sensitive=1' : '/uploads';
+    return http.post<unknown, { data: UploadResult }>(url, fd, {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: UPLOAD_TIMEOUT_MS,
     });

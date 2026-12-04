@@ -15,7 +15,7 @@ const typeLabel = (t: unknown): string =>
 
 // 与 PaymentListView.vue prStatusLabel 一致
 const prStatus = (s: unknown): string =>
-  ({ DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回', PAID: '已付款' } as Record<string, string>)[String(s)] ?? String(s ?? '');
+  ({ DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回', PAID: '已付款', VOIDED: '已作废' } as Record<string, string>)[String(s)] ?? String(s ?? '');
 
 // 与 ReconciliationListView.vue 一致（#178 起 PENDING 是「待业务复核」、REVIEWED 是「待主管审批」）
 const recStatus = (s: unknown): string =>
@@ -72,6 +72,7 @@ export async function exportFactoryStatementExcel(st: FactoryStatement, exported
       pairs: [
         ['付款申请（笔）', sm.request_count ?? 0],
         ['其中已驳回（笔）', sm.rejected_count ?? 0],
+        ['其中已作废（笔）', sm.voided_count ?? 0],
         ['申请金额合计', numCell(sm.request_amount)],
         ['冲抵预付合计', numCell(sm.prepay_offset_total)],
         // 合计口径写在标签里，免得财务把「应付」当成所有申请之和对不上账
@@ -99,7 +100,7 @@ export async function exportFactoryStatementExcel(st: FactoryStatement, exported
         const payable = payableOf(r);
         const paid = +(r.paid_sum ?? r.paid_total ?? 0);
         // 已驳回的行「应付/未付」留空而不是写 0：这笔申请根本不成立，写 0 会被当成"已结清"
-        const rejected = r.approval_status === 'REJECTED';
+        const rejected = ['REJECTED', 'VOIDED'].includes(r.approval_status);
         return [
           r.pr_no, typeLabel(r.type), prStatus(r.approval_status),
           r.reconcile_no || (r.reconcile_id ? `#${r.reconcile_id}` : ''),
@@ -113,7 +114,7 @@ export async function exportFactoryStatementExcel(st: FactoryStatement, exported
           r.bank_name || '', r.bank_account || '', r.description || '',
         ];
       }),
-      foot: ['合计（不含已驳回）', '', '', '', '', '',
+      foot: ['合计（不含已驳回、已作废）', '', '', '', '', '',
         numCell(sm.request_amount), numCell(sm.prepay_offset_total),
         numCell(sm.payable_total), numCell(sm.paid_total), numCell(sm.unpaid_total),
         '', '', '', '', '', '', ''],

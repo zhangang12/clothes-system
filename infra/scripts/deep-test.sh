@@ -573,10 +573,29 @@ test_portal() {
   expect_ok "内部对账确认(二级审批)"
   api GET "/portal/contracts/${ctid:-0}" '' "$TOKEN_SUP"
   expect_eq data.portal_status RECONCILED "对账确认后合同门户置「已对账」"
-  api PATCH "/portal/contracts/${ctid:-0}/invoice" '{"invoice_no":"INV-P1-'"$SFX"'","invoice_amount":12000,"invoice_url":"/api/v1/uploads/file?p=misc/2026/01/inv.pdf"}' "$TOKEN_SUP"
+  local invoice_company upload_tmp original signed
+  invoice_company=$(echo "$RESP" | jval data.company_id)
+  upload_tmp=$(mktemp -d)
+  node -e 'process.stdout.write(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC", "base64"))' > "$upload_tmp/invoice.png"
+  CODE=$(curl -s -o "$upload_tmp/reply" -w '%{http_code}' "$BASE_URL/uploads/supplier-invoice/$invoice_company" \
+    -H "Authorization: Bearer $TOKEN_SUP" -F "file=@$upload_tmp/invoice.png;type=image/png")
+  RESP=$(cat "$upload_tmp/reply")
+  expect_ok "供应商上传真实发票图片"
+  original=$(echo "$RESP" | jval data.url)
+  [[ -n "$original" ]] && ok "获得发票原件地址" || bad "缺少原件地址"
+  api PATCH "/portal/contracts/${ctid:-0}/invoice" '{"invoice_no":"INV-P1-'"$SFX"'","invoice_amount":12000,"invoice_url":"'"$original"'"}' "$TOKEN_SUP"
   expect_ok "供应商开票(对账后放行,含发票号/金额/附件URL)"
   api GET "/portal/contracts/${ctid:-0}" '' "$TOKEN_SUP"
-  [[ "$RESP" == *"附件:/api/v1/uploads"* ]] && ok "开票附件URL写入门户流水备注" || bad "开票备注未含附件URL ${RESP:0:160}"
+  [[ "$RESP" == *"附件:$original"* && -n "$original" ]] && ok "开票原件地址写入门户流水备注" || bad "开票流水缺少本次原件地址"
+  api GET "/uploads/sign?${original#*\?}" '' "$TOKEN_FINANCE"
+  expect_ok "财务可取得当前公司原件下载链接"
+  signed=$(echo "$RESP" | jval data.url)
+  if [[ -n "$signed" ]] && curl -fsS "${BASE_URL%/api/v1}$signed" | cmp -s - "$upload_tmp/invoice.png"; then
+    ok "下载原件与供应商上传文件逐字节一致"
+  else
+    bad "供应商发票原件下载校验失败"
+  fi
+  rm -rf "$upload_tmp"
   api PATCH "/portal/contracts/${ctid:-0}/stamp" '{"agreed":true}' "$TOKEN_SUP"
   expect_code 400 "重复盖章应400(非PUSHED)"
 }

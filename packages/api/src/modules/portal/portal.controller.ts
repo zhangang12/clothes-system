@@ -10,7 +10,7 @@ import { ConfirmShipDto } from './dto/confirm-ship.dto';
 import { MergeShipDto } from './dto/merge-ship.dto';
 import { MergeInvoiceDto } from './dto/merge-invoice.dto';
 import { CreateReconcileDto } from './dto/create-reconcile.dto';
-import { UploadInvoiceDto } from './dto/upload-invoice.dto';
+import { SupplementInvoiceDto, UploadInvoiceDto } from './dto/upload-invoice.dto';
 import { StampDto } from './dto/stamp.dto';
 
 @ApiTags('供应商门户')
@@ -96,6 +96,14 @@ export class PortalController {
     @Body() dto: CreateReconcileDto,
   ) {
     return this.service.createReconcile(id, req.user.username, req.user.factory_id, dto);
+  }
+
+  @Patch(':id/reconciliations/:recId/invoice-original')
+  supplementInvoice(
+    @Param('id', ParseIntPipe) id: number, @Param('recId', ParseIntPipe) recId: number,
+    @Request() req: any, @Body() dto: SupplementInvoiceDto,
+  ) {
+    return this.service.supplementInvoice(id, recId, req.user.username, req.user.factory_id, dto);
   }
 
   @Patch(':id/invoice')

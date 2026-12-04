@@ -303,7 +303,7 @@ export class PaymentService {
     }
     if (currentCompanyId()) {
       const linked = await manager.query(
-        `SELECT p.id FROM payment_request p WHERE p.deleted=0 AND p.approval_status<>'REJECTED'
+        `SELECT p.id FROM payment_request p WHERE p.deleted=0 AND p.approval_status NOT IN ('REJECTED','VOIDED')
            AND NOT (p.company_id <=> ?)
            AND (p.reconcile_id=? OR EXISTS (SELECT 1 FROM payment_request_line l WHERE l.pr_id=p.id
                  AND l.reconcile_id=? AND l.deleted=0 AND l.line_status<>'REJECTED')) LIMIT 1`,
@@ -315,14 +315,14 @@ export class PaymentService {
       where: { ...companyWhere(), reconcile_id: args.reconcileId, deleted: 0 },
     });
     const headerRequested = existing
-      .filter((p) => p.approval_status !== PaymentApprovalStatus.REJECTED)
+      .filter((p) => ![PaymentApprovalStatus.REJECTED, PaymentApprovalStatus.VOIDED].includes(p.approval_status))
       .filter((p) => args.excludePrId == null || Number(p.id) !== Number(args.excludePrId))
       .reduce((s, p) => s + +p.amount, 0);
     // #135 合并付款：一张申请挂多张对账单时单头 reconcile_id 为空、对账单记在明细行上，这部分也算已申请
     const merged: any[] = await manager.query(
       'SELECT COALESCE(SUM(l.amount), 0) s FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
       + ' WHERE l.reconcile_id = ? AND l.deleted = 0 AND l.line_status <> \'REJECTED\' AND p.deleted = 0'
-      + ' AND p.approval_status <> \'REJECTED\' AND p.reconcile_id IS NULL AND p.id <> ?' + companySql('p'),
+      + ' AND p.approval_status NOT IN (\'REJECTED\',\'VOIDED\') AND p.reconcile_id IS NULL AND p.id <> ?' + companySql('p'),
       [args.reconcileId, args.excludePrId ?? 0]);
     const requested = r4(headerRequested + Number(merged?.[0]?.s ?? 0));
     if (requested + args.amount > +rec.total_amount + 0.01) {
@@ -478,10 +478,10 @@ export class PaymentService {
     const rows: any[] = await this.dataSource.query(
       `SELECT r.id, r.reconcile_no, r.style_no, r.total_amount, r.invoice_no, r.created_at, c.contract_no,
               COALESCE((SELECT SUM(p.amount) FROM payment_request p
-                         WHERE p.reconcile_id = r.id AND p.deleted = 0 AND p.approval_status <> 'REJECTED'${companySql('p')}), 0)
+                         WHERE p.reconcile_id = r.id AND p.deleted = 0 AND p.approval_status NOT IN ('REJECTED','VOIDED')${companySql('p')}), 0)
             + COALESCE((SELECT SUM(l.amount) FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id
                          WHERE l.reconcile_id = r.id AND l.deleted = 0 AND l.line_status <> 'REJECTED'
-                           AND p.deleted = 0 AND p.approval_status <> 'REJECTED' AND p.reconcile_id IS NULL${companySql('p')}), 0) AS requested
+                           AND p.deleted = 0 AND p.approval_status NOT IN ('REJECTED','VOIDED') AND p.reconcile_id IS NULL${companySql('p')}), 0) AS requested
          FROM reconciliation r LEFT JOIN contract c ON c.id = r.contract_id${companySql('c')}
         WHERE r.factory_id = ?${companySql('r')} AND r.status = 'CONFIRMED' AND r.deleted = 0
         ORDER BY r.id DESC LIMIT 300`, [factoryId]);
@@ -537,7 +537,7 @@ export class PaymentService {
     if (!no) return;
     const other = await manager.query(
       'SELECT p.pr_no,p.company_id FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
-      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND l.pr_id <> ? LIMIT 1', [no, prId]);
+      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND p.approval_status <> \'VOIDED\' AND l.pr_id <> ? LIMIT 1', [no, prId]);
     if (other?.length && currentCompanyId() && Number(other[0].company_id) !== currentCompanyId()) throw new BadRequestException('该发票已登记在其他付款申请，请核对');
     if (other?.length) throw new BadRequestException(`发票号 ${no} 已登记在付款申请 ${other[0].pr_no}（防重复付款）`);
     const rec = await manager.query(
@@ -595,6 +595,7 @@ export class PaymentService {
   async withdrawLine(id: number, lineId: number, user: { id: number; role?: string }): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       const pr = await this._lockPr(manager, id);
+      if (pr.approval_status === PaymentApprovalStatus.VOIDED) throw new BadRequestException('已作废的申请不能撤回明细');
       const line = await manager.findOne(PaymentRequestLine, { where: { id: lineId, pr_id: id, deleted: 0 } });
       if (!line) throw new NotFoundException(`明细行 #${lineId} 不存在`);
       if (line.line_status !== PrLineStatus.PENDING || !line.added_after_approval) {
@@ -615,7 +616,7 @@ export class PaymentService {
   async attachLineInvoice(id: number, lineId: number, dto: AttachLineInvoiceDto): Promise<PaymentRequestLine> {
     return this.dataSource.transaction(async (manager) => {
       const pr = await this._lockPr(manager, id);
-      if (pr.approval_status === PaymentApprovalStatus.REJECTED) throw new BadRequestException('已驳回的申请不能传发票');
+      if ([PaymentApprovalStatus.REJECTED, PaymentApprovalStatus.VOIDED].includes(pr.approval_status)) throw new BadRequestException('已驳回或已作废的申请不能传发票');
       const line = await manager.findOne(PaymentRequestLine, { where: { id: lineId, pr_id: id, deleted: 0 } });
       if (!line) throw new NotFoundException(`明细行 #${lineId} 不存在`);
       if (line.line_status === PrLineStatus.REJECTED) throw new BadRequestException('已驳回的行不能传发票');
@@ -903,7 +904,7 @@ export class PaymentService {
 
     const n = (v: unknown) => Number(v) || 0;
     const r2 = (x: number) => +x.toFixed(2);
-    const notRejected = requests.filter((r) => r.approval_status !== PaymentApprovalStatus.REJECTED);
+    const activeRequests = requests.filter(r => ![PaymentApprovalStatus.REJECTED, PaymentApprovalStatus.VOIDED].includes(r.approval_status));
     const owed = requests.filter(
       (r) => r.approval_status === PaymentApprovalStatus.APPROVED || r.approval_status === PaymentApprovalStatus.PAID,
     );
@@ -915,9 +916,10 @@ export class PaymentService {
       range: { start_date: startDate ?? null, end_date: endDate ?? null },
       summary: {
         request_count: requests.length,
-        rejected_count: requests.length - notRejected.length,
-        request_amount: r2(notRejected.reduce((sm, r) => sm + n(r.amount), 0)),
-        prepay_offset_total: r2(notRejected.reduce((sm, r) => sm + n(r.prepay_offset), 0)),
+        rejected_count: requests.filter(r => r.approval_status === PaymentApprovalStatus.REJECTED).length,
+        voided_count: requests.filter(r => r.approval_status === PaymentApprovalStatus.VOIDED).length,
+        request_amount: r2(activeRequests.reduce((sm, r) => sm + n(r.amount), 0)),
+        prepay_offset_total: r2(activeRequests.reduce((sm, r) => sm + n(r.prepay_offset), 0)),
         payable_total: payableTotal,
         paid_total: paidTotal,
         unpaid_total: r2(payableTotal - paidTotal),
@@ -1310,6 +1312,30 @@ export class PaymentService {
     });
   }
 
+  async voidRequest(id: number, reason: string, operator: { id: number; role?: string }): Promise<PaymentRequest> {
+    if (!isAdminRole(operator.role)) throw new ForbiddenException('仅主管和管理员可作废付款申请');
+    if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 300) {
+      throw new BadRequestException('请填写作废原因，最多 300 字');
+    }
+    return this.dataSource.transaction('READ COMMITTED', async manager => {
+      const pr = await this._lockPr(manager, id);
+      if (pr.approval_status !== PaymentApprovalStatus.APPROVED) {
+        throw new BadRequestException('仅已批准、尚未付款的申请可作废');
+      }
+      await this.assertSourceCompany(manager, 'payment_request', id);
+      if (+pr.prepay_offset || +pr.paid_total || pr.slip_url || pr.slip_uploaded_at || pr.paid_by ||
+          await manager.existsBy(PaymentRecord, { pr_id: id })) {
+        throw new BadRequestException('已有付款记录、银行水单或预付冲抵，请由财务核对');
+      }
+      pr.approval_status = PaymentApprovalStatus.VOIDED;
+      pr.voided_by = operator.id;
+      pr.voided_at = new Date();
+      pr.void_reason = reason.trim();
+      pr.pending_line_count = 0;
+      return manager.save(PaymentRequest, pr);
+    });
+  }
+
   async removePaymentRequest(id: number, user: { id: number; role?: string }): Promise<void> {
     const pr = await this.prRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
@@ -1344,7 +1370,10 @@ export class PaymentService {
     const patch: Partial<PaymentRequest> = {};
     if (dto.invoice_no !== undefined) patch.invoice_no = String(dto.invoice_no).trim() || (null as any);
     if (dto.invoice_url !== undefined) patch.invoice_url = String(dto.invoice_url).trim() || (null as any);
-    if (Object.keys(patch).length) await this.prRepo.update({ id }, patch);
+    if (Object.keys(patch).length) {
+      const changed = await this.prRepo.update({ ...companyWhere(), id, deleted: 0, approval_status: In(allowed) }, patch);
+      if (!changed.affected) throw new BadRequestException('申请状态已变更，请刷新后核对');
+    }
     return { ...pr, ...patch } as PaymentRequest;
   }
 
@@ -1356,7 +1385,7 @@ export class PaymentService {
     const pr: any = await this.prRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!pr) throw new NotFoundException(`付款申请 #${id} 不存在`);
     await this.enrichNames([pr]); // factory_name / created_by_name
-    const uids = [...new Set([pr.submitted_by, pr.approved_by, pr.paid_by].map(Number).filter(Boolean))];
+    const uids = [...new Set([pr.submitted_by, pr.approved_by, pr.paid_by, pr.voided_by].map(Number).filter(Boolean))];
     const nameOf = new Map<number, string>();
     if (uids.length) {
       const rows = await this.dataSource.query(
@@ -1367,6 +1396,7 @@ export class PaymentService {
     pr.submitted_by_name = nm(pr.submitted_by);
     pr.approved_by_name = nm(pr.approved_by);
     pr.paid_by_name = nm(pr.paid_by);
+    pr.voided_by_name = nm(pr.voided_by);
     pr.reconcile_no = null;
     pr.contract_no ??= null;
     if (pr.reconcile_id) {

@@ -78,6 +78,15 @@ export class PaymentRequest {
   approval_status: PaymentApprovalStatus;
 
   @Column({ type: 'bigint', nullable: true })
+  voided_by: number | null;
+
+  @Column({ type: 'datetime', nullable: true })
+  voided_at: Date | null;
+
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  void_reason: string | null;
+
+  @Column({ type: 'bigint', nullable: true })
   submitted_by: number;
 
   @Column({ type: 'datetime', nullable: true })

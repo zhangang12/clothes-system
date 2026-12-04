@@ -136,7 +136,7 @@ const target = ref<number>(), note = ref('');
 const loading = ref(false), inspecting = ref(false), saving = ref(false), open = ref(false);
 const preview = ref<InstanceType<typeof FilePreviewDialog>>();
 const fallbackLabels: Record<string,string> = {
-  DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已退回', PAID: '已付清', PARTIAL: '部分付款',
+  DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已退回', PAID: '已付清', VOIDED: '已作废', PARTIAL: '部分付款',
   PUSHED: '已推送', STAMPED: '已盖章', SHIPPING: '出货中', RECONCILED: '已对账', REVIEWED: '待主管审批',
   CONFIRMED: '已确认', COMPLETED: '已完成', ISSUED: '已开票', CANCELLED: '已取消', UNUSED: '未冲抵', USED: '已冲抵',
 };

@@ -16,7 +16,7 @@ const typeLabel = (t: unknown): string =>
 
 // 与 PaymentListView.vue prStatusLabel 一致
 const statusLabel = (s: unknown): string =>
-  ({ DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回', PAID: '已付款' } as Record<string, string>)[String(s)] ?? String(s ?? '');
+  ({ DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回', PAID: '已付款', VOIDED: '已作废' } as Record<string, string>)[String(s)] ?? String(s ?? '');
 
 // 与 PaymentListView.vue payMethodLabel 一致
 const payMethodLabel = (m: unknown): string =>
@@ -28,7 +28,7 @@ const uid = (v: unknown): string => (v ? `#${v}` : '');
 /** 应付总额：后端建单时 actual_pay = amount − prepay_offset；老单 actual_pay 为空时按同一口径回退，
  *  与后端汇总、工厂账单一致——只退回 amount 会把冲抵掉的预付又算成未付（B146）。 */
 export const payableOf = (r: any): number =>
-  (r?.actual_pay != null ? +r.actual_pay : (+(r?.amount ?? 0) - +(r?.prepay_offset ?? 0)));
+  r?.approval_status === 'VOIDED' ? 0 : (r?.actual_pay != null ? +r.actual_pay : (+(r?.amount ?? 0) - +(r?.prepay_offset ?? 0)));
 
 function paymentRequestDocument(detail: any) {
   // 调用方从 GET /payments/requests/:id/records 拉来挂上;列表页里这份数据叫 payRecords
@@ -70,6 +70,9 @@ function paymentRequestDocument(detail: any) {
     ['备注说明', detail.description],
   ];
 
+  if (detail.voided_at) {
+    pairs.push(['作废人', detail.voided_by_name || uid(detail.voided_by)], ['作废时间', d10(detail.voided_at)], ['作废原因', detail.void_reason]);
+  }
   const blocks: Block[] = [{ kind: 'kv', title: `付款申请 · ${no}`, pairs }];
 
   // #157 明细行：非合同付款按行填的费用（含批准后追加的行）；合同付款只有一行时不重复列
@@ -167,6 +170,9 @@ export function exportPrepaymentExcel(detail: any): void {
     ['备注', detail.remark],
   ];
 
+  if (detail.voided_at) {
+    pairs.push(['作废人', detail.voided_by_name || uid(detail.voided_by)], ['作废时间', d10(detail.voided_at)], ['作废原因', detail.void_reason]);
+  }
   const blocks: Block[] = [{ kind: 'kv', title: `预付款 · #${no}`, pairs }];
 
   exportDocExcel({

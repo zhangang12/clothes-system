@@ -5,7 +5,8 @@
       <div class="toolbar">
         <div class="tools-left">
           <el-button v-if="canEdit" type="primary" :icon="Plus" @click="goCreate">新建</el-button>
-          <el-button v-if="canEdit" plain :icon="Upload" @click="showImport = true">导入</el-button>
+          <el-button v-if="canEdit && authStore.canMenu('quotes')" plain @click="showQuoteImport = true">从报价导入</el-button>
+          <el-button v-if="canEdit" plain :icon="Upload" @click="showImport = true">导入文件</el-button>
           <el-button plain :icon="Download" :loading="exporting" @click="exportCsv">导出</el-button>
           <el-button v-if="canEdit" plain :icon="CopyDocument" :loading="copying" :disabled="copying || selected.length !== 1" @click="copyOne">复制</el-button>
           <el-button v-if="isAdmin" type="danger" plain :icon="Delete" :disabled="!selected.length" @click="batchRemove">
@@ -127,6 +128,7 @@
       <div class="tip">🟢「已成单」= 被客户报价转销售合同后自动置，绿色加粗显示（B1）。</div>
     </div>
 
+    <QuoteSampleImportDialog v-if="showQuoteImport" @close="showQuoteImport = false" @done="search" />
     <csv-import-dialog v-model="showImport" title="历史样衣"
       :template-headers="importHeaders" :parse-row="parseSampleRow" :submit="submitImport" @done="load" />
   </div>
@@ -135,6 +137,7 @@
 </template>
 
 <script setup lang="ts">
+import QuoteSampleImportDialog from './QuoteSampleImportDialog.vue';
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
@@ -270,6 +273,7 @@ async function exportRow(row: any) {
 }
 
 // ── 历史样衣 CSV 批量导入 ──
+const showQuoteImport = ref(false);
 const showImport = ref(false);
 const importHeaders = ['客户款号', '样衣类别', '中间商名称', '制版师', '制单人', '材料品名(分号分隔)'];
 function parseSampleRow(c: Record<string, string>) {

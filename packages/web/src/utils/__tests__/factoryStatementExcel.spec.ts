@@ -204,7 +204,7 @@ describe('付款申请的「申请人」列（#119）', () => {
       return { cells: cells.length, last };
     };
     const head = rowStartingWith(ws, '申请编号').filter((c) => String(c.text ?? '').trim() !== '').length;
-    const foot = width('合计（不含已驳回）').cells;
+    const foot = width('合计（不含已驳回、已作废）').cells;
     expect(foot).toBeGreaterThanOrEqual(head);   // 合计行至少铺满表头宽度
     // 明细行的申请人格必须落在表头「申请人」那一列上
     const headCells = rowStartingWith(ws, '申请编号').map((c) => String(c.text ?? '').trim());

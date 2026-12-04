@@ -25,7 +25,7 @@
       title="🧾 合并开票"
       show-cancel-button
       confirm-button-text="提交发票"
-      :confirm-button-disabled="invoiceSubmitting"
+      :confirm-button-disabled="invoiceSubmitting || !!invoiceHint"
       :before-close="handleMergeInvoiceClose"
     >
       <div class="merge-form">
@@ -50,8 +50,9 @@
         <van-field v-model="invoiceForm.invoice_amount" label="发票金额" type="number" placeholder="须等于合计" required />
         <div class="invoice-upload">
           <span class="upload-label">发票附件</span>
-          <van-uploader v-model="invoiceFiles" :after-read="onMergeInvoiceRead" :max-count="1" accept="image/*,.pdf" upload-text="发票照片/PDF" @delete="invoiceForm.invoice_url = ''" />
+          <van-uploader v-model="invoiceFiles" :after-read="onMergeInvoiceRead" :max-count="1" accept="image/*,.pdf" result-type="file" upload-text="发票照片/PDF" :disabled="invoiceSubmitting || !invoiceCompany" />
         </div>
+        <div v-if="invoiceHint || !invoiceCompany" class="rec-hint" role="status">{{ invoiceHint || '请先选择开票合同，再添加原件。' }}</div>
         <van-field v-model="invoiceForm.remark" label="备注" placeholder="可选" />
       </div>
     </van-dialog>
@@ -125,7 +126,7 @@
 import { ref, computed } from 'vue';
 import { showConfirmDialog, showSuccessToast } from 'vant';
 import { portalContractApi } from '../api/contract';
-import { uploadApi } from '../api/upload';
+import { useInvoiceOriginal } from '../utils/invoiceOriginal';
 import { pickedTotal, mergeInvoiceError, type InvoiceableContract } from '../utils/mergeInvoice';
 
 const list = ref<any[]>([]);
@@ -197,15 +198,16 @@ const showInvoiceDialog = ref(false);
 const invoiceSubmitting = ref(false);
 const invoiceCandidates = ref<InvoiceableContract[]>([]);
 const invoiceSelected = ref<number[]>([]);
-const invoiceFiles = ref<any[]>([]);
-const invoiceForm = ref({ invoice_no: '', invoice_amount: '', invoice_url: '', remark: '' });
+const invoiceCompany = computed(() => invoiceCandidates.value.find(c => invoiceSelected.value.includes(c.contract_id))?.company_id);
+const { files: invoiceFiles, url: invoiceUrl, hint: invoiceHint, upload: onMergeInvoiceRead } = useInvoiceOriginal(() => Number(invoiceCompany.value));
+const invoiceForm = ref({ invoice_no: '', invoice_amount: '', remark: '' });
 const invoiceTotal = computed(() => pickedTotal(invoiceCandidates.value, invoiceSelected.value));
 async function openMergeInvoice() {
   const res: any = await portalContractApi.invoiceable();
   invoiceCandidates.value = ((res?.data ?? res) ?? []).map((c: any) => ({ ...c, contract_id: Number(c.contract_id) }));
   invoiceSelected.value = [];
   invoiceFiles.value = [];
-  invoiceForm.value = { invoice_no: '', invoice_amount: '', invoice_url: '', remark: '' };
+  invoiceForm.value = { invoice_no: '', invoice_amount: '', remark: '' };
   showInvoiceDialog.value = true;
 }
 function differentInvoiceCompany(contract: InvoiceableContract) {
@@ -219,21 +221,9 @@ function toggleInvoice(id: number) {
   // 金额默认跟着合计走，供应商核对发票上的数字即可
   invoiceForm.value.invoice_amount = invoiceTotal.value ? invoiceTotal.value.toFixed(2) : '';
 }
-async function onMergeInvoiceRead(item: any) {
-  const f = Array.isArray(item) ? item[0] : item;
-  f.status = 'uploading'; f.message = '上传中...';
-  try {
-    // 发票含税号金额，与单张开票一样按敏感附件上传
-    const res = await uploadApi.upload(f.file, { sensitive: true });
-    invoiceForm.value.invoice_url = ((res as any).data ?? res).url;
-    f.status = 'done'; f.message = '';
-  } catch {
-    f.status = 'failed'; f.message = '上传失败'; invoiceForm.value.invoice_url = '';
-  }
-}
 async function handleMergeInvoiceClose(action: string) {
   if (action === 'cancel') return true;
-  if (invoiceSubmitting.value) return false;
+  if (invoiceSubmitting.value || invoiceHint.value) return false;
   const err = mergeInvoiceError({
     picked: invoiceSelected.value, invoiceNo: invoiceForm.value.invoice_no,
     invoiceAmount: invoiceForm.value.invoice_amount, total: invoiceTotal.value,
@@ -245,7 +235,7 @@ async function handleMergeInvoiceClose(action: string) {
       contract_ids: invoiceSelected.value.map(Number),
       invoice_no: invoiceForm.value.invoice_no.trim(),
       invoice_amount: Number(invoiceForm.value.invoice_amount),
-      invoice_url: invoiceForm.value.invoice_url || undefined,
+      invoice_url: invoiceUrl.value || undefined,
       remark: invoiceForm.value.remark || undefined,
     });
     const d = res?.data ?? res;

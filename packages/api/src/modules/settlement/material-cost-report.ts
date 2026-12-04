@@ -36,6 +36,7 @@ export interface MaterialCostRow {
   confirmed_net?: number | null;
   remaining_net?: number | null;
   order_no: string;
+  source_order_qty?: number;
   name: string;
   part: string;
   color: string;
@@ -149,12 +150,13 @@ async function paymentAmounts(db: EntityManager, recIds: string[]) {
 }
 
 /** 经营分析读视图。一份事务快照同时读取原始用料、已签合同、已确认对账及成衣实发。 */
-export async function readMaterialCosts(db: EntityManager, orderId: number, orderOnly = false) {
-  const orders: { id: string; order_no: string; style_no: string; customer_id: string; qty_total: number; shipped: number }[] = await db.query(
+export async function readMaterialCosts(db: EntityManager, orderId: number, orderOnly = false, wholeStyle = false) {
+  const orders: { id: string; order_no: string; style_no: string; customer_id: string; qty_total: number; shipped: number; style_orders: number }[] = await db.query(
     `SELECT o.id,o.order_no,o.style_no,o.customer_id,o.qty_total,
+        (SELECT COUNT(*) FROM order_main peer WHERE peer.deleted=0 AND peer.company_id <=> base.company_id AND peer.style_no=base.style_no AND peer.customer_id=base.customer_id${companySql('peer')}) style_orders,
         (SELECT COALESCE(SUM(s.qty),0) FROM order_shipment s WHERE s.order_id=o.id) shipped
-     FROM order_main base JOIN order_main o ON o.deleted=0${companySql('o')} AND
-       (o.id=base.id ${orderOnly ? '' : "OR (base.style_no<>'' AND o.style_no=base.style_no AND o.customer_id=base.customer_id)"})
+     FROM order_main base JOIN order_main o ON o.deleted=0 AND o.company_id <=> base.company_id${companySql('o')} AND
+       (o.id=base.id ${orderOnly && !wholeStyle ? '' : "OR (base.style_no<>'' AND o.style_no=base.style_no AND o.customer_id=base.customer_id)"})
      WHERE base.id=? AND base.deleted=0${companySql('base')} ORDER BY o.id`,
     [orderId],
   );
@@ -168,12 +170,13 @@ export async function readMaterialCosts(db: EntityManager, orderId: number, orde
       [orderIds],
     );
   const orderNos = new Map(orders.map((o) => [id(o.id), o.order_no]));
+  const orderQty = new Map(orders.map(o => [id(o.id), o.qty_total == null ? null : Number(o.qty_total)]));
   const material = new Map<string, MaterialCostRow>(
     original.map((m) => [
       id(m.id),
       {
         order_no: orderNos.get(id(m.order_id)),
-        ...(orderOnly ? { material_id: id(m.id), category: '材料', net_usage: m.net_usage, ordered_qty: m.ordered_qty, unit_price: m.unit_price, shipped_qty: null, confirmed_net: 0, remaining_net: 0 } : {}),
+        ...(orderOnly ? { material_id: id(m.id), source_order_qty: orderQty.get(id(m.order_id)), category: '材料', net_usage: m.net_usage, ordered_qty: m.ordered_qty, unit_price: m.unit_price, shipped_qty: null, confirmed_net: 0, remaining_net: 0 } : {}),
         name: m.item_name,
         part: m.part,
         color: m.color,
@@ -207,28 +210,33 @@ export async function readMaterialCosts(db: EntityManager, orderId: number, orde
     [style, orderIds, orderIds, style, style],
   );
   // 旧行仅用明确的行款号和合同已有的客户关系定位核对范围，不用料名或款号反推材料金额。
-  // 加工合同的明细本身就是成本行。跨订单材料以来源行归属，缺少来源时才核对表头和行款号。
-  if (orderOnly) for (const l of lines) {
-    if (l.type !== 'PROCESS' || (l.source_order ? !owns.has(id(l.source_order)) : !owns.has(id(l.owner_id)) || (+l.has_line_style && !+l.matches_style))) continue;
-    l.material_id = 'process-' + (l.line_id || 'c' + l.contract_id);
-    material.set(l.material_id, {
-      material_id: l.material_id, category: '加工', order_no: orderNos.get(id(l.source_order || l.owner_id)),
-      name: l.item_name || '加工费', part: '', color: l.color, supplier: l.supplier,
-      ordered_qty: l.qty, shipped_qty: null, unit_price: l.price,
-      contracts: [], statements: [], status: '', contract_amount: 0, confirmed_amount: 0,
-      estimated_amount: 0, paid_amount: 0, confirmed_net: 0, remaining_net: 0,
-    });
-    if (!l.line_id) l.amount = l.contract_total;
-  }
   const currentCustomer = id(orders[0].customer_id);
+  const coversStyle = !!style && orders.length === Number(orders[0].style_orders);
   const unresolvedHere = new Set<ContractLine>();
   const contracts = new Map<string, ContractLine[]>();
   for (const [contractId, contractLines] of groupBy(lines, (r) => r.contract_id)) {
     const customers = new Set(contractLines.flatMap((l) => [l.owner_customer, l.source_customer]).filter(Boolean).map(id));
-    const sameCustomer = customers.size === 1 && customers.has(currentCustomer);
+    const sameCustomer = !!currentCustomer && customers.size === 1 && customers.has(currentCustomer);
     for (const l of contractLines) {
-      if (!l.source_order && (!orderOnly || owns.has(id(l.owner_id))) && (+l.has_line_style ? +l.matches_style && sameCustomer : owns.has(id(l.owner_id))))
+      const ownsHeader = owns.has(id(l.owner_id));
+      const styleMatch = !!Number(l.matches_style) && sameCustomer;
+      const headerMatch = ownsHeader && (!Number(l.has_line_style) || styleMatch);
+      // 有来源的明细只认来源订单。跨款合同可由明确的行款号及同一客户归入本款。
+      const processHere = l.source_order ? owns.has(id(l.source_order)) :
+        !l.material_id && (headerMatch || (styleMatch && coversStyle));
+      if (orderOnly && l.type === 'PROCESS' && processHere) {
+        l.material_id = 'process-' + (l.line_id || 'c' + l.contract_id);
+        material.set(l.material_id, {
+          material_id: l.material_id, category: '加工', order_no: orderNos.get(id(l.source_order || l.owner_id)) || '',
+          name: l.item_name || '加工费', part: '', color: l.color, supplier: l.supplier,
+          ordered_qty: l.qty, shipped_qty: null, unit_price: l.price,
+          contracts: [], statements: [], status: '', contract_amount: 0, confirmed_amount: 0,
+          estimated_amount: 0, paid_amount: 0, confirmed_net: 0, remaining_net: 0,
+        });
+        if (!l.line_id) l.amount = l.contract_total;
+      } else if (!l.source_order && (headerMatch || styleMatch)) {
         unresolvedHere.add(l);
+      }
     }
     if (contractLines.some((l) => material.has(id(l.material_id)) || unresolvedHere.has(l)))
       contracts.set(contractId, contractLines);
@@ -365,9 +373,10 @@ export async function readMaterialCosts(db: EntityManager, orderId: number, orde
       }
       for (const p of matched) {
         const m = material.get(id(p.line.material_id));
-        if (!m || c.currency !== 'CNY') {
-          if (unresolvedHere.has(p.line) || (m && c.currency !== 'CNY'))
-            flag('待分配', r.reconcile_no, '材料来源或人民币折算待核 · ' + c.contract_no, c.currency, p.amount);
+        if (!m || c.currency !== 'CNY' || r.currency !== 'CNY') {
+          if (m) unknownRemainder.add(m);
+          if (unresolvedHere.has(p.line) || m)
+            flag('待分配', r.reconcile_no, '材料来源或人民币折算待核 · ' + c.contract_no, r.currency, p.amount);
           otherShare = true;
           continue;
         }
@@ -403,16 +412,21 @@ export async function readMaterialCosts(db: EntityManager, orderId: number, orde
         goods,
       );
     }
-    for (const e of extras)
-      if (!e.style_no || e.style_no === style)
-        flag(
-          +e.amount < 0 ? '扣款' : '费用',
-          r.reconcile_no,
-          e.expense_name + (otherShare ? '（跨款对账，归属待核）' : ''),
-          r.currency,
-          e.amount,
-          !otherShare && rs.length > 0 && rs.every(b => (contracts.get(id(b.cid || r.header_contract)) || []).every(l => material.has(id(l.material_id)))), r.tax_rate, e.id,
-        );
+    const batchContracts = rs.map(b => contracts.get(id(b.cid || r.header_contract)) || []);
+    const allLinesBelong = rs.length > 0 && !otherShare && batchContracts.every(lines =>
+      lines.length > 0 && lines.every(line => material.has(id(line.material_id))));
+    const commonCustomer = batchContracts.length > 0 && batchContracts.every(lines => {
+      const customers = lines.flatMap(line => [line.owner_customer, line.source_customer]).filter(Boolean);
+      return customers.length > 0 && customers.every(customer => id(customer) === currentCustomer);
+    });
+    for (const e of extras) {
+      if (e.style_no && e.style_no !== style) continue;
+      const attributed = allLinesBelong || (orderOnly && coversStyle && commonCustomer && e.style_no === style);
+      const pending = orderOnly && (!attributed || r.currency !== 'CNY');
+      flag(pending ? '待分配' : +e.amount < 0 ? '扣款' : '费用', r.reconcile_no,
+        e.expense_name + (pending ? '（归属或人民币折算待核）' : otherShare && !attributed ? '（跨款对账，归属待核）' : ''),
+        r.currency, e.amount, attributed, r.tax_rate, e.id);
+    }
     if (!credited.size) continue;
     eligibleRecs.add(id(r.id));
     const money = cash.get(id(r.id)) || 0;
@@ -513,7 +527,9 @@ export async function readMaterialCosts(db: EntityManager, orderId: number, orde
   return {
     style_no: style,
     order_count: orders.length,
-    order_qty: orders[0].qty_total == null ? null : Number(orders[0].qty_total),
+    order_qty: orders.some(o => o.qty_total == null) ? null : orders.reduce((sum, o) => sum + Number(o.qty_total), 0),
+    style_orders: Number(orders[0].style_orders),
+    customer_id: orders[0].customer_id,
     shipped,
     rows,
     references,

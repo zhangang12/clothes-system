@@ -152,6 +152,12 @@
             <van-tag v-else plain>草稿</van-tag>
           </template>
         </van-cell>
+        <van-cell v-if="r.invoice_no && ['CONFIRMED', 'PAID'].includes(r.status)" title="发票原件">
+          <template #value>
+            <span v-if="r.has_invoice_original">已上传</span>
+            <van-button v-else type="primary" plain size="small" @click="openInvoiceDialog(r)">补传原件</van-button>
+          </template>
+        </van-cell>
         <div v-if="r.status === 'DRAFT' && r.review_remark" class="reject-remark">
           ⚠️ 退回原因：{{ r.review_remark }}——批次已释放，请修正后重新勾选发起对账
         </div>
@@ -244,7 +250,7 @@
         block
         round
         size="large"
-        @click="showInvoiceDialog = true"
+        @click="openInvoiceDialog()"
       >
         上传发票
       </van-button>
@@ -357,26 +363,32 @@
     <!-- Invoice Upload Dialog -->
     <van-dialog
       v-model:show="showInvoiceDialog"
-      title="上传发票信息"
+      :title="originalTarget ? '补传发票原件' : '上传发票信息'"
+      :confirm-button-disabled="invoiceSubmitting || !!invoiceHint || (!!originalTarget && !invoiceUrl)"
       show-cancel-button
       :before-close="handleInvoiceClose"
     >
       <div class="invoice-form">
-        <van-field v-model="invoiceForm.invoice_no" label="发票号" placeholder="请输入发票号（必填）" required />
-        <van-field v-model="invoiceForm.invoice_amount" label="发票金额" type="number" placeholder="请输入发票金额（必填）" required />
-        <van-field v-model="invoiceForm.remark" label="备注" placeholder="可选备注" />
-        <!-- 2026-10-09 s160 一张发票开了两张合同在这里逐张传，被拦后改了发票号末位：入口就说清楚 -->
-        <div class="invoice-merge-tip">一张发票开了几张合同？请回到合同列表，用上方的「合并开票（一张发票）」一起提交，不要拆开逐张上传。</div>
+        <van-cell v-if="originalTarget" :title="originalTarget.invoice_no" :label="originalTarget.reconcile_no" />
+        <template v-else>
+          <van-field v-model="invoiceForm.invoice_no" label="发票号" placeholder="请输入发票号（必填）" required />
+          <van-field v-model="invoiceForm.invoice_amount" label="发票金额" type="number" placeholder="请输入发票金额（必填）" required />
+          <van-field v-model="invoiceForm.remark" label="备注" placeholder="可选备注" />
+          <!-- 2026-10-09 s160 一张发票开了两张合同在这里逐张传，被拦后改了发票号末位：入口就说清楚 -->
+          <div class="invoice-merge-tip">一张发票开了几张合同？请回到合同列表，用上方的「合并开票（一张发票）」一起提交，不要拆开逐张上传。</div>
+        </template>
         <div class="invoice-upload">
           <span class="upload-label">发票附件</span>
           <van-uploader
             v-model="invoiceFiles"
             :after-read="onInvoiceRead"
+            :disabled="invoiceSubmitting"
             :max-count="1"
             accept="image/*,.pdf"
             upload-text="发票照片/PDF"
-            @delete="invoiceForm.invoice_url = ''"
+            result-type="file"
           />
+          <span v-if="invoiceHint" role="status">{{ invoiceHint }}</span>
         </div>
       </div>
     </van-dialog>
@@ -398,6 +410,7 @@ import { useRoute } from 'vue-router';
 import { showConfirmDialog, showSuccessToast } from 'vant';
 import { portalContractApi } from '../api/contract';
 import { uploadApi } from '../api/upload';
+import { useInvoiceOriginal } from '../utils/invoiceOriginal';
 import { printContract } from '../utils/contractPrint';
 import { exportPortalContractExcel } from '../utils/contractExcel';
 
@@ -475,26 +488,17 @@ async function onShipAttachRead(item: any) {
   }
 }
 const showInvoiceDialog = ref(false);
-const invoiceForm = ref({ invoice_no: '', invoice_amount: '', remark: '', invoice_url: '' });
-const invoiceFiles = ref<any[]>([]);
+const invoiceForm = ref({ invoice_no: '', invoice_amount: '', remark: '' });
+const originalTarget = ref<{ id: number; invoice_no: string; reconcile_no: string }>();
+const invoiceSubmitting = ref(false);
+const { files: invoiceFiles, url: invoiceUrl, hint: invoiceHint, upload: onInvoiceRead } =
+  useInvoiceOriginal(() => Number(contract.value?.company_id));
 
-// 发票附件上传：走后端 /uploads 端点，成功后写入 invoice_url
-async function onInvoiceRead(item: any) {
-  const f = Array.isArray(item) ? item[0] : item;
-  f.status = 'uploading';
-  f.message = '上传中...';
-  try {
-    // 发票含税号金额，按敏感附件上传（对齐发货附件，落私有目录）(M10)
-    const res = await uploadApi.upload(f.file, { sensitive: true });
-    const data = (res as any).data ?? res;
-    invoiceForm.value.invoice_url = data.url;
-    f.status = 'done';
-    f.message = '';
-  } catch {
-    f.status = 'failed';
-    f.message = '上传失败';
-    invoiceForm.value.invoice_url = '';
-  }
+function openInvoiceDialog(target?: typeof originalTarget.value) {
+  originalTarget.value = target;
+  invoiceForm.value = { invoice_no: '', invoice_amount: '', remark: '' };
+  invoiceFiles.value = [];
+  showInvoiceDialog.value = true;
 }
 
 const currentStep = computed(() => {
@@ -514,7 +518,7 @@ function portalStatusLabel(s: string) {
 
 function logActionLabel(action: string) {
   return (
-    { PUSH: '已推送', RECALL: '撤销推送', STAMP: '供应商盖章', SHIP: '确认出货', SHIP_DONE: '发货完成', WITHDRAW_SHIP: '撤回发货批次', INVOICE: '上传发票', RECONCILE: '对账完成' } as Record<string, string>
+    { PUSH: '已推送', RECALL: '撤销推送', STAMP: '供应商盖章', SHIP: '确认出货', SHIP_DONE: '发货完成', WITHDRAW_SHIP: '撤回发货批次', INVOICE: '上传发票', INVOICE_FILE: '补传发票原件', RECONCILE: '对账完成' } as Record<string, string>
   )[action] ?? action;
 }
 
@@ -687,26 +691,31 @@ async function doWithdrawBatch(batch: any) {
 }
 
 async function handleInvoiceClose(action: string) {
+  if (invoiceSubmitting.value) return false;
   if (action === 'cancel') return true;
-  // 发票号/金额后端必填（缺一 400），前端先校验，与后端口径一致(L30)
-  if (!invoiceForm.value.invoice_no.trim() || !(Number(invoiceForm.value.invoice_amount) > 0)) {
+  if (invoiceHint.value || (originalTarget.value && !invoiceUrl.value)) return false;
+  if (!originalTarget.value && (!invoiceForm.value.invoice_no.trim() || !(Number(invoiceForm.value.invoice_amount) > 0))) {
     showConfirmDialog({ title: '提示', message: '请填写发票号与发票金额（均为必填）', showCancelButton: false });
     return false;
   }
+  invoiceSubmitting.value = true;
   try {
-    await portalContractApi.uploadInvoice(contract.value.id, {
-      invoice_no: invoiceForm.value.invoice_no || undefined,
-      invoice_amount: invoiceForm.value.invoice_amount ? Number(invoiceForm.value.invoice_amount) : undefined,
-      invoice_url: invoiceForm.value.invoice_url || undefined,
-      remark: invoiceForm.value.remark || undefined,
-    });
-    showSuccessToast('发票信息已提交');
-    invoiceForm.value = { invoice_no: '', invoice_amount: '', remark: '', invoice_url: '' };
-    invoiceFiles.value = [];
+    if (originalTarget.value) {
+      await portalContractApi.supplementInvoice(contract.value.id, originalTarget.value.id, originalTarget.value.invoice_no, invoiceUrl.value);
+      showSuccessToast('发票原件已补传');
+    } else {
+      await portalContractApi.uploadInvoice(contract.value.id, {
+        invoice_no: invoiceForm.value.invoice_no, invoice_amount: Number(invoiceForm.value.invoice_amount),
+        invoice_url: invoiceUrl.value || undefined, remark: invoiceForm.value.remark || undefined,
+      });
+      showSuccessToast('发票信息已提交');
+    }
     await load();
     return true;
   } catch {
     return false;
+  } finally {
+    invoiceSubmitting.value = false;
   }
 }
 

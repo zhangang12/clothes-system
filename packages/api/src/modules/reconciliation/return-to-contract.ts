@@ -86,7 +86,7 @@ export async function returnToContract(
     ) {
       throw new BadRequestException('已有审批通过、实付、预付冲抵或银行水单，请由财务核对');
     }
-    if (pr.approval_status === 'REJECTED') continue;
+    if (['REJECTED', 'VOIDED'].includes(pr.approval_status)) continue;
     const children = await db.query(
       'SELECT reconcile_id,line_status,line_type FROM payment_request_line WHERE deleted=0 AND pr_id=? FOR UPDATE',
       [pr.id],

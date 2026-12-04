@@ -35,6 +35,7 @@ export class MaterialEstimateDto {
 
 export class SheetRowDto {
   @IsString() @MaxLength(80) key: string;
+  @IsOptional() @IsString() @MaxLength(100) name?: string;
   @IsOptional() @IsNumber({maxDecimalPlaces:4}) @Min(0) @Max(99999999999) usage?: number;
   @IsOptional() @IsNumber({maxDecimalPlaces:4}) @Min(0) @Max(99999999999) ordered?: number;
   @IsOptional() @IsNumber({maxDecimalPlaces:4}) @Min(0) @Max(99999999999) shipped?: number;

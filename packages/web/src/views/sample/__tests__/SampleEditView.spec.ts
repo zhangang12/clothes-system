@@ -27,6 +27,7 @@ const mockPmSave = vi.fn().mockResolvedValue({ data: {} });
 vi.mock('@/api/sample', () => ({
   sampleApi: {
     get: (...a: any[]) => mockSampleGet(...a),
+    sourceQuote: vi.fn().mockResolvedValue({ data: null }),
     getVersionHistory: (...a: any[]) => mockVersionHistory(...a),
     listPatternmakers: (...a: any[]) => mockListPatternmakers(...a),
     purchaseMaterial: (...a: any[]) => mockPurchase(...a),
