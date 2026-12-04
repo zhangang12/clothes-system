@@ -128,6 +128,34 @@ describe('ExportInvoiceService', () => {
       expect(mockManager.query.mock.calls.find(([sql]) => sql.includes('UPDATE order_main SET settled_at'))[1]).toEqual([41,40]);
     });
 
+    it('ETD 与开票日期独立：可新增、修改和清空，编辑时省略保留原船期', async () => {
+      const payload = { ...data, invoice_date:'2026-12-02', etd:'2028-02-29' };
+      mockRepo.findOne.mockResolvedValue(null);
+      mockManager.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM customer WHERE id') ? [{id:18,name:'原客户'}] : []);
+      await service.create(payload, owner.id);
+      expect(mockManager.save.mock.calls[0][1]).toMatchObject({ invoice_date:payload.invoice_date, etd:payload.etd });
+      const before = await currentVersion();
+      mockRepo.findOne.mockResolvedValue({ ...invoice, etd: payload.etd });
+      mockManager.findOne.mockResolvedValue({ ...invoice, etd: payload.etd });
+      const { edit_version } = await service.findOne(8);
+      expect(edit_version).not.toBe(before);
+      await expect(service.update(8, {...data, edit_version:before},owner)).rejects.toThrow('已被修改');
+      for (const [change,expected] of [[{},payload.etd],[{etd:'2029-01-31'},'2029-01-31'],[{etd:''},null],[{etd:null},null]] as const) {
+        mockManager.save.mockClear();
+        await service.update(8, {...data,...change,edit_version}, owner);
+        expect(mockManager.save.mock.calls[0][1].etd).toBe(expected);
+      }
+    });
+
+    it('ETD 日期格式与日历合法性在落库前校验，旧请求可不填', async () => {
+      for (const etd of [null, '', undefined, '2028-02-29']) expect(await check(CreateExportInvoiceDto,{...data,etd})).toHaveLength(0);
+      for (const etd of ['2026/12/03', 0, false]) expect(props(await check(CreateExportInvoiceDto,{...data,etd}))).toContain('etd');
+      mockRepo.findOne.mockResolvedValue(null);
+      await expect(service.create({...data,etd:'2026-02-29'},owner.id)).rejects.toThrow('不是有效日期');
+      expect(mockManager.save).not.toHaveBeenCalled();
+    });
+
     it('同秒内明细改变，旧表单不能覆盖或删除，接口缺版本不可修改', async () => {
       const version = await currentVersion();
       mockManager.find.mockResolvedValue([{...lines[0], amount: 100}]);

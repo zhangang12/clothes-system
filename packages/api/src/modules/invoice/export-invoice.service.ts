@@ -26,6 +26,7 @@ function editVersion(inv: ExportInvoice, lines: ExportInvoiceItem[]): string {
   const snapshot = [inv.id, inv.invoice_no, dateColToStr(inv.invoice_date), inv.currency, inv.total_amount,
     inv.customer_id, inv.customer_name, inv.remark, inv.source_url,
     lines.map(line => [line.id, line.order_id, line.style_no, line.amount])];
+  if (inv.etd) snapshot.push(dateColToStr(inv.etd));
   return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
 }
 
@@ -110,6 +111,9 @@ export class ExportInvoiceService {
     if (dto.invoice_date && !isValidDateStr(dto.invoice_date)) {
       throw new BadRequestException(`发票日期 ${dto.invoice_date} 不是有效日期`);
     }
+    if (dto.etd && !isValidDateStr(dto.etd)) {
+      throw new BadRequestException(`ETD 船期 ${dto.etd} 不是有效日期`);
+    }
     const ids = [...new Set(dto.items.map(item => Number(item.order_id)).filter(Boolean))];
     if (currentCompanyId() && ids.length) {
       const orders: { id: number }[] = await manager.query(`SELECT id FROM order_main WHERE id IN (?) AND deleted=0${companySql()} FOR SHARE`, [ids]);
@@ -132,6 +136,7 @@ export class ExportInvoiceService {
     const invoice = manager.create(ExportInvoice, {
       ...previous, ...companyWhere(), invoice_no: dto.invoice_no,
       source_url: dto.source_url === undefined ? previous?.source_url ?? null : dto.source_url || null,
+      etd: dto.etd === undefined ? previous?.etd ?? null : dto.etd || null,
       invoice_date: dto.invoice_date || null, currency: dto.currency ?? previous?.currency ?? 'USD',
       total_amount: r4(dto.items.reduce((sum, item) => sum + r4(+item.amount), 0)),
       customer_name: customerName, customer_id: customerId, remark: dto.remark ?? null,

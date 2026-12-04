@@ -68,6 +68,9 @@
         <el-table-column prop="invoice_date" label="开票日期" width="110">
           <template #default="{ row }">{{ row.invoice_date || '—' }}</template>
         </el-table-column>
+        <el-table-column prop="etd" label="预计开船日期（ETD）" width="158">
+          <template #default="{ row }">{{ row.etd || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="customer_name" label="抬头客户" width="140" show-overflow-tooltip>
           <template #default="{ row }">{{ row.customer_name || '—' }}</template>
         </el-table-column>
@@ -124,15 +127,18 @@
       </div>
       <el-alert v-if="formError" type="error" :title="formError" :closable="false" show-icon class="form-error" />
       <el-form :model="form" label-width="90px" :disabled="importing || saving">
+        <el-form-item label="发票号" required>
+          <el-input v-model="form.invoice_no" placeholder="唯一" />
+        </el-form-item>
         <el-row :gutter="16">
-          <el-col :span="12">
-            <el-form-item label="发票号" required>
-              <el-input v-model="form.invoice_no" placeholder="唯一" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="开票日期">
               <el-date-picker v-model="form.invoice_date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item class="etd-field" label="船期（ETD）" label-width="100px" title="预计开船日期（ETD）">
+              <el-date-picker v-model="form.etd" aria-label="预计开船日期（ETD）" type="date" value-format="YYYY-MM-DD" placeholder="选填" clearable style="width:100%" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -202,6 +208,8 @@
         </div>
         <el-descriptions :column="3" border size="small">
           <el-descriptions-item label="发票号">{{ detail.invoice_no }}</el-descriptions-item>
+          <el-descriptions-item label="开票日期">{{ detail.invoice_date || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="预计开船日期（ETD）">{{ detail.etd || '—' }}</el-descriptions-item>
           <el-descriptions-item v-if="detail.source_url" label="发票原件"><el-link type="primary" @click="preview?.open(detail.source_url,'出口发票原件')">查看附件</el-link></el-descriptions-item>
           <el-descriptions-item label="发票总额">{{ detail.currency || 'USD' }} {{ amountText(Number(detail.total_amount)) }}</el-descriptions-item>
           <el-descriptions-item :label="'已收/差额（' + (detail.currency || 'USD') + '）'">
@@ -414,7 +422,7 @@ function newItem(item?: { order_id?: number | string; style_no?: string; amount?
 }
 type InvoiceItemForm = ReturnType<typeof newItem>;
 const form = reactive({
-  source_url: '', invoice_no: '', invoice_date: '', currency: 'USD', customer_name: '', customer_id: undefined as number | undefined, remark: '',
+  source_url: '', invoice_no: '', invoice_date: '', etd: '', currency: 'USD', customer_name: '', customer_id: undefined as number | undefined, remark: '',
   items: [newItem()],
 });
 const itemsTotal = computed(() => form.items.reduce((s, it) => s + Math.round((Number(it.amount) || 0) * 10000), 0) / 10000);
@@ -437,7 +445,7 @@ function resetForm() {
   formError.value = '';
   importNotes.value = [];
   checkedImport.value = false;
-  Object.assign(form, { source_url: '', invoice_no: '', invoice_date: '', currency: 'USD', customer_name: '', customer_id: undefined, remark: '', items: [newItem()] });
+  Object.assign(form, { source_url: '', invoice_no: '', invoice_date: '', etd: '', currency: 'USD', customer_name: '', customer_id: undefined, remark: '', items: [newItem()] });
 }
 function openCreate() {
   if (!canEdit.value) return;
@@ -465,7 +473,7 @@ async function openEdit(row: any) {
     editing.value = { id, version: invoice.edit_version, source: invoice.source_url || '' };
     const customerId = invoice.customer_id ? Number(invoice.customer_id) : undefined;
     selectedCustomerLabel.value = invoice.customer_label || '';
-    Object.assign(form, { invoice_no: invoice.invoice_no, invoice_date: invoice.invoice_date || '', currency: invoice.currency || 'USD',
+    Object.assign(form, { invoice_no: invoice.invoice_no, invoice_date: invoice.invoice_date || '', etd: invoice.etd || '', currency: invoice.currency || 'USD',
       customer_name: invoice.customer_name || '', customer_id: customerId, remark: invoice.remark || '', source_url: invoice.source_url || '',
       items: (invoice.items || []).map(newItem),
     });
@@ -485,7 +493,7 @@ async function importSource(event:Event) {
   if (!file || importing.value) return;
   if (file.size>20*1024*1024) {ElMessage.warning('附件超过 20 MB');return;}
   const version = ++importVersion;
-  if (form.source_url || form.invoice_no || form.invoice_date || form.customer_id || form.customer_name || form.remark || form.items.some(r=>r.order_id || r.style_no || r.amount!=null)) {
+  if (form.source_url || form.invoice_no || form.invoice_date || form.etd || form.customer_id || form.customer_name || form.remark || form.items.some(r=>r.order_id || r.style_no || r.amount!=null)) {
     try {await ElMessageBox.confirm('使用本次附件替换已填写的票头和款项行？','更换发票附件',{confirmButtonText:'替换',cancelButtonText:'取消'});} catch { return; }
   }
   if (version !== importVersion || !createVisible.value) return;
@@ -496,7 +504,7 @@ async function importSource(event:Event) {
     form.source_url=data.source_url;
     checkedImport.value=false;
     importNotes.value=[...new Set<string>(data.error ? [data.error] : (data.warnings || []))];
-    Object.assign(form,{invoice_no:data.invoice_no || '',invoice_date:data.invoice_date || '',customer_name:data.customer_name || '',customer_id:undefined,remark:data.remark || ''});
+    Object.assign(form,{invoice_no:data.invoice_no || '',invoice_date:data.invoice_date || '',etd:data.etd || '',customer_name:data.customer_name || '',customer_id:undefined,remark:data.remark || ''});
     const rows=(data.items || []).map((r:any,i:number)=>{
       if (r.order_id && !orders.value.some(o=>Number(o.id)===Number(r.order_id))) orders.value.push({id:Number(r.order_id),order_no:r.order_label,style_no:r.style_no});
       if (!r.order_id) importNotes.value.push('第 '+(i+1)+' 行未关联订单'+(r.order_no||r.style_no?'（'+[r.order_no,r.style_no].filter(Boolean).join(' / ')+'）':'')+'，请核对。');
@@ -527,7 +535,7 @@ async function doCreate() {
     const current = editing.value;
     formError.value = '';
     const { source_url, ...header } = form;
-    const dto = { ...header, items: items.map(({ order_id, style_no, amount }) => ({ order_id, style_no, amount })) };
+    const dto = { ...header, etd: form.etd || null, items: items.map(({ order_id, style_no, amount }) => ({ order_id, style_no, amount })) };
     if (current) {
       await exportInvoiceApi.update(current.id, { ...dto, edit_version: current.version, ...(source_url !== current.source && { source_url }) });
     } else {
@@ -641,6 +649,7 @@ async function doRemoveReceipt(rid: number) {
 .rec-total-item { margin-right: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .pagination { margin-top: 16px; display: flex; justify-content: flex-end; }
 .invoice-import{display:grid;gap:8px;background:#f2f5f6;border:1px solid #dce4e7;padding:14px;margin-bottom:16px;border-radius:6px}.invoice-import small{display:block;color:#546775;margin-top:5px}.import-notes{color:#885321;max-height:150px;overflow:auto;font-size:13px}
+.etd-field :deep(.el-form-item__label) { white-space: nowrap; }
 .form-error { margin-bottom: 12px; }
 .invoice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .locked-label { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }

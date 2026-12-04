@@ -1146,6 +1146,7 @@ CREATE TABLE IF NOT EXISTS `export_invoice` (
   `invoice_no`     VARCHAR(50)   NOT NULL COMMENT '出口发票号',
   `source_url`     VARCHAR(512) DEFAULT NULL COMMENT '出口发票原件私有附件',
   `invoice_date`   DATE          DEFAULT NULL,
+  `etd`            DATE         DEFAULT NULL COMMENT '预计开船日期',
   `currency`       VARCHAR(5)    NOT NULL DEFAULT 'USD',
   `total_amount`   DECIMAL(15,4) NOT NULL DEFAULT 0 COMMENT '发票总额(=Σ款项行,拼柜一票多款)',
   `customer_name`  VARCHAR(100)  DEFAULT NULL COMMENT '抬头客户',
@@ -2742,6 +2743,8 @@ CALL _i9_add_col('export_invoice','source_url',"VARCHAR(512) DEFAULT NULL COMMEN
 CALL _i9_sync_col('export_invoice','source_url',"VARCHAR(512)","VARCHAR(512) DEFAULT NULL COMMENT '出口发票原件私有附件'");
 CALL _i9_add_col('export_invoice','invoice_date',"DATE          DEFAULT NULL");
 CALL _i9_sync_col('export_invoice','invoice_date',"DATE","DATE          DEFAULT NULL");
+CALL _i9_add_col('export_invoice','etd',"DATE         DEFAULT NULL COMMENT '预计开船日期'");
+CALL _i9_sync_col('export_invoice','etd',"DATE","DATE         DEFAULT NULL COMMENT '预计开船日期'");
 CALL _i9_add_col('export_invoice','currency',"VARCHAR(5)    NOT NULL DEFAULT 'USD'");
 CALL _i9_sync_col('export_invoice','currency',"VARCHAR(5)","VARCHAR(5)    NOT NULL DEFAULT 'USD'");
 CALL _i9_add_col('export_invoice','total_amount',"DECIMAL(15,4) NOT NULL DEFAULT 0 COMMENT '发票总额(=Σ款项行,拼柜一票多款)'");

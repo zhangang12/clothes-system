@@ -41,6 +41,11 @@ export class CreateExportInvoiceDto {
   invoice_date?: string;
 
   @IsOptional()
+  @ValidateIf((_dto, value) => value !== '')
+  @Matches(DATE_STR_RE, { message: 'ETD 船期格式须为 YYYY-MM-DD' })
+  etd?: string | null;
+
+  @IsOptional()
   @IsString()
   @MaxLength(5)
   currency?: string;

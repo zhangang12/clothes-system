@@ -16,6 +16,7 @@ export interface Result {
 interface ImportResult {
   invoice_no?: string;
   invoice_date?: string;
+  etd?: string;
   customer_name?: string;
   remark?: string;
   items?: { order_no: string; style_no: string; amount: number | null }[];

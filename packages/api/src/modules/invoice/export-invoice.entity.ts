@@ -20,6 +20,9 @@ export class ExportInvoice {
   @Column({ type: 'date', nullable: true })
   invoice_date: string;
 
+  @Column({ type: 'date', nullable: true, comment: '预计开船日期' })
+  etd: string | null;
+
   @Column({ length: 5, default: 'USD' })
   currency: string;
 

@@ -17,8 +17,10 @@ const mockCreate = vi.fn();
 const mockGet = vi.fn();
 const mockUpdate = vi.fn();
 const mockRemove = vi.fn();
+const mockImport = vi.fn();
 vi.mock('@/api/exportInvoice', () => ({
   exportInvoiceApi: {
+    importFile: (...args: any[]) => mockImport(...args),
     list: (...a: any[]) => mockList(...a), receivables: (...a: any[]) => mockRec(...a), create: (...a: any[]) => mockCreate(...a),
     orderOptions: vi.fn().mockResolvedValue({data:[]}), get: (...args: any[]) => mockGet(...args), update: (...args: any[]) => mockUpdate(...args),
     addReceipt: vi.fn(), removeReceipt: vi.fn(), remove: (...args: any[]) => mockRemove(...args),
@@ -148,18 +150,67 @@ describe('已登记的出口发票', () => {
     const form = w.vm.form;
     expect(form.items[0]).toMatchObject({ order_id: 300, order_label: 'ORD-300', amount: 12.4321 });
     expect(form.source_url).toBe(saved.source_url);
+    expect(form.etd).toBe('');
     await w.get('button[aria-label="删除第 2 行"]').trigger('click');
     expect(w.vm.itemsTotal).toBe(12.4321);
     form.remark = '已核对';
     await click(w, '保存');
     expect(mockUpdate).toHaveBeenCalledTimes(1);
     expect(mockUpdate).toHaveBeenCalledWith(88, expect.objectContaining({
-      edit_version: saved.edit_version, currency: 'EUR', customer_id: 91, customer_name: 'ACME SRL', remark: '已核对',
+      edit_version: saved.edit_version, etd: null, currency: 'EUR', customer_id: 91, customer_name: 'ACME SRL', remark: '已核对',
       items: [{ order_id: 300, style_no: 'A', amount: 12.4321 }],
     }));
     expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('source_url');
     expect(saved.items).toHaveLength(2);
     expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it('预计开船日期在列表和详情显示；修改时可单独清空，开票日期保留', async () => {
+    const dated = { ...saved, etd: '2026-12-25' };
+    mockList.mockResolvedValue({ data: [dated], total: 1 });
+    mockGet.mockResolvedValue({ data: dated });
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    expect(w.get('.el-table__row').text()).toContain('2026-12-25');
+    await click(w, '详情/收汇');
+    expect(w.get('.el-descriptions').text()).toContain('预计开船日期（ETD）');
+    expect(w.get('.el-descriptions').text()).toContain('2026-12-25');
+    await click(w, '修改发票');
+    const picker = w.findAllComponents({ name: 'ElDatePicker' }).find((c: any) => c.props('modelValue') === '2026-12-25');
+    expect(picker.props('valueFormat')).toBe('YYYY-MM-DD');
+    picker.vm.$emit('update:modelValue', null);
+    await click(w, '保存');
+    expect(mockUpdate).toHaveBeenCalledWith(88, expect.objectContaining({ invoice_date: saved.invoice_date, etd: null }));
+  });
+
+  it('从附件登记取 ETD；用无 ETD 附件替换时留空，不沿用上一份或误取 ETA、开票日期', async () => {
+    const w: any = mountAs(UserRole.BUSINESS);
+    await flushPromises();
+    await click(w, '登记发票');
+    const parsed = {
+      invoice_no: 'EXPORT-ETD', invoice_date: '2026-12-04', eta: '2026-12-28',
+      items: [{order_id: 40, amount: 10, style_no: 'A'}], source_url: '/uploads/test.pdf',
+    };
+    const fileEvent = () => ({ target: { files: [new File(['test'], 'invoice.pdf')], value: '' } });
+    mockImport.mockResolvedValueOnce({ data: { ...parsed, etd: '2026-12-16' } });
+    await w.vm.importSource(fileEvent());
+    expect(w.vm.form.etd).toBe('2026-12-16');
+    await click(w, '保存');
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ invoice_date: parsed.invoice_date, etd: '2026-12-16' }));
+
+    await click(w, '登记发票');
+    expect(w.vm.form.etd).toBe('');
+    w.vm.form.etd = '2026-12-15';
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);
+    try {
+      mockImport.mockResolvedValueOnce({ data: parsed });
+      await w.vm.importSource(fileEvent());
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(w.vm.form.invoice_date).toBe(parsed.invoice_date);
+      expect(w.vm.form.etd).toBe('');
+      await click(w, '保存');
+      expect(mockCreate).toHaveBeenLastCalledWith(expect.objectContaining({ invoice_date: parsed.invoice_date, etd: null }));
+    } finally { confirm.mockRestore(); }
   });
 
   it('已收汇和结算引用均展示锁定原因；不能从详情或列表直接改删', async () => {

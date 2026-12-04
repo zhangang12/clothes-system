@@ -13,6 +13,7 @@ from pathlib import Path
 HEADERS = {
     "invoice_no": ("发票号", "发票号码", "商业发票号", "invoice no", "invoice number"),
     "invoice_date": ("开票日期", "发票日期", "invoice date", "date"),
+    "etd": ("船期", "船期（ETD）", "ETD（船期）", "预计开船日期", "预计开船日期（ETD）", "ETD", "ETD date", "estimated date of departure", "estimated time of departure"),
     "customer_name": ("抬头客户", "客户名称", "客户", "buyer", "bill to", "sold to", "consignee"),
     "remark": ("备注", "remark", "remarks"),
     "order_no": (
@@ -40,6 +41,20 @@ HEADERS = {
 }
 ID = re.compile(r"[A-Z0-9][A-Z0-9./_-]{0,59}", re.I)
 
+ETD = r"(?<![A-Za-z0-9])E\.?T\.?D\.?(?![A-Za-z0-9])(?:\s+date\b)?"
+ETD_ZH = r"(?:预计开船日期|船期)"
+DATE_LABEL = re.compile(
+    rf"(?P<etd>{ETD_ZH}\s*\(\s*{ETD}\s*\)|{ETD}\s*\(\s*{ETD_ZH}\s*\)|{ETD_ZH}|{ETD}|\bestimated\s+(?:date|time)\s+of\s+departure\b)"
+    r"|(?P<other>(?<![A-Za-z0-9])E\.?T\.?A\.?(?![A-Za-z0-9])(?:\s+date\b)?|预计到港日期|到港日期|\bestimated\s+(?:date|time)\s+of\s+arrival\b)"
+    r"|(?P<invoice>开票日期|发票日期|\binvoice\s+date\b|\bdate\b)", re.I,
+)
+# Match a whole printed date. Numeric month/day/year is intentionally left for review.
+PRINTED_DATE = re.compile(
+    r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日?"
+    r"|\d{1,2}[- ][A-Za-z]{3,9}[- ]\d{4}|[A-Za-z]{3,9}\s+\d{1,2},\s*\d{4})"
+    r"(?![A-Za-z0-9])", re.I,
+)
+
 
 def clean(v):
     return unicodedata.normalize("NFKC", str(v if v is not None else "")).strip()
@@ -66,6 +81,35 @@ def date(v):
     return ""
 
 
+def dates_on_line(text):
+    labels = list(DATE_LABEL.finditer(text))
+    for i, label in enumerate(labels):
+        key = label.lastgroup
+        if key == "other":
+            continue
+        end = labels[i + 1].start() if i + 1 < len(labels) else len(text)
+        value = text[label.end():end].strip().lstrip(":#").strip()
+        match = PRINTED_DATE.match(value)
+        if key == "etd":
+            parsed = date(match.group()) if match else ""
+            if match:
+                tail = value[match.end():].strip()
+                if PRINTED_DATE.match(tail) or re.match(
+                    r"(?:[~,;/、–—-]\s*(?:\d|[A-Za-z]{3,9}\s+\d)|(?:or|to|through)\b|[至或到])", tail, re.I
+                ):
+                    parsed = ""
+            yield "etd", parsed
+        elif match:
+            yield "invoice_date", date(match.group())
+
+
+def set_etd(result, values):
+    if len(values) == 1 and "" not in values:
+        result["etd"] = next(iter(values))
+    elif values:
+        result["warnings"].append("船期（ETD）不明确或存在不同日期，请按原件核对后填写。")
+
+
 def amount(v):
     s = re.sub(r"^(?:US\$|USD|\$)\s*", "", clean(v), flags=re.I)
     if not re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?", s):
@@ -81,6 +125,7 @@ def empty():
     return {
         "invoice_no": "",
         "invoice_date": "",
+        "etd": "",
         "customer_name": "",
         "remark": "",
         "items": [],
@@ -134,10 +179,13 @@ def spreadsheet(path):
     keys = [k for k in cols if k]
     if len(set(keys)) != len(keys):
         fail("同一字段出现了两列表头，请核对模板。")
+    etd_values = set()
     for lineno, row in enumerate(rows[i + 1 :], i + 2):
         values = {k: v for k, v in zip(cols, row) if k and clean(v)}
         if not values:
             continue
+        if "etd" in values:
+            etd_values.add(date(values["etd"]))
         for key in ("invoice_no", "invoice_date", "customer_name", "remark"):
             if key not in values:
                 continue
@@ -160,6 +208,7 @@ def spreadsheet(path):
         result["items"].append(item)
     if not result["items"]:
         fail("模板中尚无款项行。")
+    set_etd(result, etd_values)
     return result
 
 
@@ -251,6 +300,7 @@ def document(path):
             pages = [group(ocr(ImageOps.exif_transpose(image)))]
     result = empty()
     seen = {k: set() for k in ("invoice_no", "invoice_date", "customer_name")}
+    etd_values = set()
     totals = set()
     single_style = set()
     single_order = set()
@@ -258,6 +308,11 @@ def document(path):
         anchors = {}
         for line in page:
             text = " ".join(clean(t[4]) for t in line)
+            for key, value in dates_on_line(text):
+                if key == "etd":
+                    etd_values.add(value)
+                elif value:
+                    seen[key].add(value)
             for pattern, values in (
                 (r"(?:款号|style\s*(?:no\.?|number|code))\s*[:：#]\s*([\w./-]+)", single_style),
                 (r"(?:订单号|order\s*(?:no\.?|number)|p\.?o\.?\s*no\.?)\s*[:：#]\s*([\w./-]+)", single_order),
@@ -271,10 +326,6 @@ def document(path):
                     r"(?:发票号码?|invoice\s*(?:number|no\.?|#))\s*[:：#]?\s*([A-Z0-9][A-Z0-9_./-]{0,49})",
                 ),
                 (
-                    "invoice_date",
-                    r"(?:开票日期|发票日期|\bdate)\s*[:：]?\s*([0-9A-Za-z][0-9A-Za-z ./年月日,-]{3,22}?)\s*(?=$|\s{2}|发票号|invoice\s+no)",
-                ),
-                (
                     "customer_name",
                     r"(?:抬头客户|客户名称|购方名称|\bbuyer\b|bill\s+to|sold\s+to|consignee)(?:\s*[:：]\s*|\s+)(.{2,100})$",
                 ),
@@ -282,8 +333,6 @@ def document(path):
                 match = re.search(regex, text, re.I)
                 if match:
                     v = clean(match.group(1)).strip(" :#")
-                    if key == "invoice_date":
-                        v = date(v)
                     if key == "invoice_no" and not any(c.isdigit() for c in v):
                         v = ""
                     if v:
@@ -323,6 +372,7 @@ def document(path):
             result["items"].append(item)
     if len(seen["invoice_no"]) > 1:
         fail("原件含多个发票号，请每次上传一张发票。")
+    set_etd(result, etd_values)
     for k, vs in seen.items():
         if len(vs) == 1:
             result[k] = vs.pop()
