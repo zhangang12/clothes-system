@@ -10,20 +10,23 @@
         <el-tag v-if="statusLabel" size="small" :type="form.status === 'ORDERED' ? 'success' : 'warning'">{{ statusLabel }}</el-tag>
       </div>
       <div class="ops">
+        <el-button v-if="route.meta.readonly && canEdit && sharedQuote && !statusLocked && form.status" type="primary" @click="router.push({ name: 'QuoteEdit', params: { id: editId } })">编辑原单</el-button>
         <!-- 编辑已有报价时，状态加载出来之前不给保存：那一瞬间 statusLocked 还算不出来，点了会把空表单存上去 -->
-        <el-button v-if="!readonly && !statusLocked && (!editId || !!form.status)" type="primary" :icon="Check" :loading="saving" @click="save">保存</el-button>
+        <el-button v-if="!contentDisabled" type="primary" :icon="Check" :loading="saving" @click="save">保存</el-button>
         <el-button v-if="editId" :icon="Printer" @click="printDialog = true">打印/PDF</el-button>
         <el-button v-if="editId" :icon="Download" @click="exportExcel">导出Excel</el-button>
-        <el-button v-if="!readonly && !statusLocked && editId" :icon="Download" :loading="importing" @click="importDialog = true">从样衣导入</el-button>
+        <el-button v-if="!contentDisabled && editId" :icon="Download" :loading="importing" @click="importDialog = true">从样衣导入</el-button>
         <!-- 状态流转按钮一律带 loading（B110）：这些接口后端多数没有锁，网络慢时用户再点一次就会走两遍 -->
-        <el-button v-if="!readonly && editId && ['DRAFT', 'ADJUSTING'].includes(form.status)" type="warning" :loading="acting === 'submit'" @click="submitQuote">发出报价</el-button>
-        <el-button v-if="!readonly && editId && form.status === 'QUOTED'" plain :loading="acting === 'adjust'" @click="adjustQuote">客户调整</el-button>
-        <el-button v-if="!readonly && editId && ['QUOTED', 'ADJUSTING'].includes(form.status)" type="success" :icon="Promotion" :loading="acting === 'contract'" @click="toContract">转销售合同</el-button>
-        <el-button v-if="editId && (authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS))" :icon="CopyDocument" :loading="copying" @click="copy">{{ sharedQuote ? '复制为本公司报价' : '复制' }}</el-button>
+        <el-button v-if="canProcess && ['DRAFT', 'ADJUSTING'].includes(form.status)" type="warning" :loading="acting === 'submit'" @click="submitQuote">发出报价</el-button>
+        <el-button v-if="canProcess && form.status === 'QUOTED'" plain :loading="acting === 'adjust'" @click="adjustQuote">客户调整</el-button>
+        <el-button v-if="canProcess && ['QUOTED', 'ADJUSTING'].includes(form.status)" type="success" :icon="Promotion" :loading="acting === 'contract'" @click="toContract">转销售合同</el-button>
+        <el-button v-if="editId && canEdit" :icon="CopyDocument" :loading="copying" @click="copy">{{ sharedQuote ? '复制为本公司报价' : '复制' }}</el-button>
       </div>
     </div>
 
-    <el-alert v-if="statusLocked" :type="sharedQuote ? 'info' : 'warning'" show-icon :closable="false" :title="lockHint" style="margin-bottom:12px" />
+    <el-alert v-if="statusLocked" type="warning" show-icon :closable="false" :title="lockHint" style="margin-bottom:12px" />
+
+    <el-alert v-else-if="sharedQuote" type="info" show-icon :closable="false" title="这张报价由两家公司共享。原单保存后，双方均可查看最新内容。需以本公司名义发出报价或建单时，使用「复制为本公司报价」。" style="margin-bottom:12px" />
 
     <CompanyAssignmentHistory v-if="editId && form.quoteNo && !sharedQuote" kind="quotation" :doc-id="editId" />
 
@@ -95,9 +98,9 @@
               <!-- 同一页里有三处选样衣，都必须是远程搜索（#108）：只写 filterable 就是本地过滤，等于没改 -->
               <el-select
                 v-model="form.sampleId" filterable remote reserve-keyword :remote-method="searchSamples"
-                :loading="sampleSearching" clearable placeholder="输入款号 / 样衣编号搜索" style="width:100%" @change="onSample"
+                :loading="sampleSearching" clearable :placeholder="sharedQuote ? '搜索共享样衣的款号或编号' : '输入款号 / 样衣编号搜索'" style="width:100%" @change="onSample"
               >
-                <el-option v-for="s in samples" :key="s.id" :label="`${s.sample_no} · ${s.style_no}`" :value="s.id" />
+                <el-option v-for="s in samples" :key="s.id" :label="`${s.sample_no} · ${s.style_no}`" :value="s.id" :disabled="sharedQuote && s.company_id !== null" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -265,9 +268,9 @@
            第 101 条之后的款号在这儿永远搜不出来，而样衣管理页是走后端搜的，所以那边找得到。 -->
       <el-select
         v-model="importSampleId" filterable remote reserve-keyword :remote-method="searchSamples"
-        :loading="sampleSearching" placeholder="输入款号 / 样衣编号搜索" style="width:100%"
+        :loading="sampleSearching" :placeholder="sharedQuote ? '搜索共享样衣的款号或编号' : '输入款号 / 样衣编号搜索'" style="width:100%"
       >
-        <el-option v-for="s in samples" :key="s.id" :label="`${s.sample_no} · ${s.style_no}`" :value="s.id" />
+        <el-option v-for="s in importableSamples" :key="s.id" :label="`${s.sample_no} · ${s.style_no}`" :value="s.id" />
       </el-select>
       <p class="hint" style="margin-top:6px">全库按款号或样衣编号搜索，不再只看最近 100 条。</p>
       <p class="hint" style="margin-top:8px">将把样衣材料明细复制到报价明细（部位/品名/门幅/颜色/供应商/耗用），覆盖现有明细。</p>
@@ -337,18 +340,21 @@ const DictSelect = (props: any, { emit }: any) =>
 const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
 const route = useRoute();
 const router = useRouter();
+const authStore = useAuthStore();
+const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN, UserRole.BUSINESS));
 const sharedQuote = ref(false);
-const readonly = computed(() => !!route.meta.readonly || sharedQuote.value);
+const readonly = computed(() => !!route.meta.readonly || !canEdit.value);
 // 状态锁（2026-09-09 老板拍板）：已报价/已成单的报价单后端一律拒改（quote.service 与这里共用 QUOTE_EDITABLE_STATUSES）。
 // 以前页面照样让填、点保存才报 400「只有草稿/客户调整状态的报价单可以编辑」，一个月被撞了 47 次。
 // 现在直接置只读，顶部说清出路；「客户调整」「转销售合同」等状态动作不受影响。
-const statusLocked = computed(() => sharedQuote.value || (!!editId.value && !!form.status && !(QUOTE_EDITABLE_STATUSES as readonly string[]).includes(form.status)));
-const contentDisabled = computed(() => readonly.value || statusLocked.value || loadFailed.value);
+const statusLocked = computed(() => !!editId.value && !!form.status && !(QUOTE_EDITABLE_STATUSES as readonly string[]).includes(form.status));
+const contentDisabled = computed(() => readonly.value || statusLocked.value || loadFailed.value || (!!editId.value && !form.status));
+const canProcess = computed(() => !!editId.value && !!form.status && !readonly.value && !sharedQuote.value && !loadFailed.value);
 const lockHint = computed(() => {
   if (loadFailed.value) return '报价单没有加载成功，本页只能看——请刷新页面重试。';
-  if (sharedQuote.value) return '这张历史报价由两家公司共享。办理新业务时，复制为本公司报价后即可修改、发出或转单。';
   if (!statusLocked.value) return '';
   const st = statusLabel.value || form.status;
+  if (sharedQuote.value) return `共享报价当前状态为「${st}」，原单已锁定。需要另行报价时，可复制为本公司草稿。`;
   if (form.status === 'QUOTED') return `报价单已「${st}」，内容不可修改；要改价请点右上角「客户调整」，改完再「发出报价」。`;
   if (form.status === 'ORDERED') return `报价单已「${st}」（已转销售合同），不可修改；后续改动请在订单里做。`;
   return `报价单当前「${st}」，不可修改。`;
@@ -360,6 +366,7 @@ const tradeCountries = TRADE_COUNTRIES, dictPriceTerms = DICT_PRICE_TERMS, dictS
 const middlemen = ref<any[]>([]);
 const buyers = ref<any[]>([]);
 const samples = ref<any[]>([]);
+const importableSamples = computed(() => sharedQuote.value ? samples.value.filter(s => s.company_id === null) : samples.value);
 
 // 统一损耗%（用户反馈 2026-08-07 daisy：「需要在上面加一个统一的，不需要每行都填」）。
 // 它是「新行默认值 + 一键刷全表」，**不取消**每行那列——拉链/织带跟面料的损耗本就可能不同，
@@ -379,7 +386,6 @@ function applyBulkLoss() {
 
 const emptyItem = () => ({ part: '', itemName: '', width: '', color: '', supplier: '', unit: '', quoteUsage: '', rmbPrice: '', lossRate: Number(bulkLoss.value) || DEFAULT_LOSS, remark: '' });
 const emptyFee = (n = '') => ({ feeName: n, defaultName: n, rmbPrice: '', quoteUsage: 1 });
-const authStore = useAuthStore();
 // 客户下拉为空时说清原因（#141，非管理员多半是还没被授权客户）
 const customerEmpty = computed(() => customerEmptyText(authStore.hasRole(UserRole.ADMIN)));
 const form = reactive<any>({
@@ -726,11 +732,12 @@ async function exportExcel() {
  * 结果直接写回 samples（三个下拉共用同一份），但要认 useRemoteOptions 的请求序号——
  * 快速连打几个字时，先发的慢响应后到不能覆盖后发的（B147）。
  */
+const sampleParams = (keyword: string) => ({ ...listParams(keyword), ...(sharedQuote.value && { scope: 'shared' }) });
 let sampleSeq = 0;
 const { loading: sampleSearching, search: searchSamples } = useRemoteOptions<any>({
   fetch: async (kw) => {
     const mine = ++sampleSeq;
-    const rows = ((await sampleApi.list(listParams(kw))) as any).data ?? [];
+    const rows = ((await sampleApi.list(sampleParams(kw))) as any).data ?? [];
     if (mine !== sampleSeq) return samples.value;   // 已有更新的搜索发出，这批结果作废
     samples.value = rows;
     return rows;
@@ -748,7 +755,7 @@ async function loadRefs() {
   const [ms, bs, ss] = await Promise.all([
     customerApi.list({ page: 1, size: 100, type: 'MIDDLEMAN' }).catch(() => { failed.push('中间商'); return { data: [] }; }),
     customerApi.list({ page: 1, size: 100, type: 'BUYER' }).catch(() => { failed.push('最终买家'); return { data: [] }; }),
-    sampleApi.list({ page: 1, size: 100 }).catch(() => { failed.push('样衣'); return { data: [] }; }),
+    sampleApi.list(sampleParams('')).catch(() => { failed.push('样衣'); return { data: [] }; }),
   ]);
   middlemen.value = (ms as any).data ?? [];
   buyers.value = (bs as any).data ?? [];
@@ -817,11 +824,15 @@ async function loadSampleNo() {
   } catch { /* 反查失败就不显示样衣 chip,不阻断页面 */ }
 }
 
-async function load() {
-  if (!editId.value) return;
+async function load(initial = false) {
+  if (!editId.value) {
+    if (initial) await loadRefs();
+    return;
+  }
   const res: any = await quoteApi.get(editId.value);
   const d = res.data ?? res;
   sharedQuote.value = d.company_id === null;
+  if (initial) await loadRefs();
   relatedOrders.value = d.related_orders ?? [];
   occupiedByDraft.value = !!d.occupied_by_draft;
   sampleNo.value = d.sample_no ?? '';
@@ -835,6 +846,7 @@ async function load() {
     attachments: d.attachments ?? '',
     items: d.items?.length ? d.items.map((i: any) => ({
       part: i.part, itemName: i.item_name, width: i.width, color: i.color, supplier: i.supplier,
+      puller: i.puller, zipperTeeth: i.zipper_teeth, codeBand: i.code_band,
       unit: i.unit, quoteUsage: i.quote_usage, rmbPrice: i.rmb_price, lossRate: i.loss_rate, remark: i.remark,
       usageIsEstimate: !!i.usage_is_estimate, deviatedFromSample: !!i.deviated_from_sample, sampleUsage: i.sample_usage,
     })) : [emptyItem()],
@@ -879,6 +891,7 @@ function buildDto() {
     attachments: txt(form.attachments), // #161/#162：删光发空串才清得掉
     items: form.items.filter((i: any) => i.itemName).map((i: any, idx: number) => ({
       part: i.part, itemName: i.itemName, width: i.width, color: i.color, supplier: i.supplier, unit: i.unit,
+      puller: i.puller, zipperTeeth: i.zipperTeeth, codeBand: i.codeBand,
       quoteUsage: num(i.quoteUsage), rmbPrice: num(i.rmbPrice), lossRate: num(i.lossRate) ?? 3, remark: i.remark, sortOrder: idx,
     })),
     fees: form.fees.filter((f: any) => f.feeName).map((f: any, idx: number) => ({
@@ -889,7 +902,7 @@ function buildDto() {
 
 async function save() {
   // 防连点：必须在任何 await 之前早退（saving 原本置位在 validate() 之后，有窗口）
-  if (saving.value) return;
+  if (saving.value || contentDisabled.value) return;
   saving.value = true;
   try { await formRef.value?.validate(); } catch { saving.value = false; return; }
   // 数值列自检：非数字会变 NaN → 序列化成 null → 静默丢值，必须拦在提交前
@@ -935,7 +948,7 @@ async function save() {
   } finally { saving.value = false; }
 }
 async function doImport() {
-  if (!editId.value || !importSampleId.value || importing.value) return;
+  if (contentDisabled.value || !editId.value || !importSampleId.value || importing.value) return;
   importing.value = true;
   try { await quoteApi.importFromSample(editId.value, importSampleId.value); ElMessage.success('已从样衣导入'); importDialog.value = false; await load(); }
   catch (e: any) { errToast(e?.response?.data?.msg ?? '导入失败'); }
@@ -943,7 +956,7 @@ async function doImport() {
 }
 // 发出报价（草稿/客户调整→已报价；超阈值转待审批并提示）——此前 UI 缺此入口,状态机断链
 async function submitQuote() {
-  if (!editId.value) return;
+  if (!canProcess.value) return;
   await runAction('submit', async () => {
     try { await quoteApi.submit(editId.value!); ElMessage.success('已发出报价'); await load(); }
     catch (e: any) {
@@ -955,14 +968,14 @@ async function submitQuote() {
 }
 // 客户调整（已报价→客户调整，改完可再次发出）
 async function adjustQuote() {
-  if (!editId.value) return;
+  if (!canProcess.value) return;
   await runAction('adjust', async () => {
     try { await quoteApi.adjust(editId.value!); ElMessage.success('已进入客户调整，修改后可再次发出'); await load(); }
     catch (e: any) { errToast(e?.response?.data?.msg ?? '操作失败'); }
   });
 }
 async function toContract() {
-  if (!editId.value || acting.value) return;
+  if (!canProcess.value || acting.value) return;
   // 客户调整状态建单:提示后放行(总览走查P2#28/ORD A7)
   if (form.status === 'ADJUSTING') {
     try {
@@ -1013,16 +1026,16 @@ async function copy() {
 }
 function goBack() { router.push({ name: 'Quotes' }); }
 onMounted(async () => {
-  await loadRefs();
   // 单据本体装不进来就转只读（B106）：空白表单还能编辑、能保存，一存就把明细清空
   try {
-    await load();
+    await load(true);
   } catch (e: any) {
     loadFailed.value = true;
     errToast(`${e?.response?.data?.msg ?? e?.message ?? '报价单装载失败'}——请刷新页面重试，未加载完的单据不能编辑`);
     return;   // 没装进来就别问草稿了，恢复上去等于往空表单里灌旧数据
   }
-  await draft.restorePrompt();
+  if (contentDisabled.value) draft.markClean();
+  else await draft.restorePrompt();
 });
 </script>
 

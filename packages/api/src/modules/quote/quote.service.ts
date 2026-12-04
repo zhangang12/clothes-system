@@ -98,7 +98,10 @@ export class QuoteService {
   // 建/改报价引用的客户必须对当前用户可见(B062)：不可见与「不存在」同一响应(同 customer.service.assertVisible 口径)，
   // 否则无授权业务循环 POST {middlemanId:N} 就能按「不存在/成功」两种响应枚举出机密客户 id
   private async assertCustomerVisible(customerId: number, user: { id: number; role?: string } | undefined, label: string): Promise<void> {
-    const visible = await this.customerService.visibleCustomerIds(user);
+    this.checkCustomerAccess(customerId, await this.customerService.visibleCustomerIds(user), label);
+  }
+
+  private checkCustomerAccess(customerId: number, visible: number[] | null, label: string) {
     if (visible !== null && !visible.map(Number).includes(+customerId)) {
       // 2026-09-21 Amanda 选了别人建的样衣（挂在她没被授权的 DATEX 下）建报价，原提示「客户 #31 不存在」让人摸不着头脑。
       // 改成说清出路；「不存在或未授权」并列，不向未授权者确认该客户存在（防枚举口径不变）
@@ -225,17 +228,8 @@ export class QuoteService {
 
   async findOne(id: number, user?: { id: number; role?: string }) {
     const quote = await this.quoteRepo.findOne({ where: { ...sharedCompanyWhere(), id, deleted: 0 } });
-    // 机密守卫：报价关联客户不可见 → 与不存在同响应（防探测）
-    if (quote) {
-      const visibleIds = await this.customerService.visibleCustomerIds(user);
-      if (visibleIds !== null) {
-        const set = new Set(visibleIds.map(Number));
-        const hidden = (quote.customer_id && !set.has(+quote.customer_id))
-          || (quote.buyer_id && !set.has(+quote.buyer_id));
-        if (hidden) throw new NotFoundException(`报价单 #${id} 不存在`);
-      }
-    }
     if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
+    await this.assertVisible(quote, user);
     const [items, fees] = await Promise.all([
       this.itemRepo.find({ where: { quote_id: id }, order: { sort_order: 'ASC' } }),
       this.feeRepo.find({ where: { quote_id: id }, order: { sort_order: 'ASC' } }),
@@ -283,7 +277,10 @@ export class QuoteService {
 
   // 机密可见性断言(H6):所有写操作与 findOne 同一防线——中间商/最终买家任一不可见 → 与「不存在」同响应(防探测,不抛 403 暴露存在性)
   private async assertVisible(quote: Quotation, user?: { id: number; role?: string }): Promise<void> {
-    const visibleIds = await this.customerService.visibleCustomerIds(user);
+    this.checkQuoteAccess(quote, await this.customerService.visibleCustomerIds(user));
+  }
+
+  private checkQuoteAccess(quote: Quotation, visibleIds: number[] | null) {
     if (visibleIds === null) return;
     const set = new Set(visibleIds.map(Number));
     const hidden = (quote.customer_id && !set.has(+quote.customer_id))
@@ -292,59 +289,58 @@ export class QuoteService {
   }
 
   async update(id: number, dto: UpdateQuoteDto, user?: { id: number; role?: string }): Promise<Quotation> {
-    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
-    if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
-    await this.assertVisible(quote, user);
-    await this.checkSampleCompany(dto.sampleId);
-    // 允许状态与前端 QuoteEditView 共用 @i9/types.QUOTE_EDITABLE_STATUSES（页面在其它状态直接只读）
-    if (!QUOTE_EDITABLE_STATUSES.includes(quote.status)) {
-      throw new BadRequestException('只有草稿/客户调整状态的报价单可以编辑');
-    }
-    const map: Array<[keyof CreateQuoteDto, keyof Quotation]> = [
-      ['inquiryDate', 'inquiry_date'], ['sampleId', 'sample_id'],
-      ['styleNo', 'style_no'], ['middlemanContact', 'middleman_contact'], ['currency', 'currency'],
-      ['exchangeRate', 'exchange_rate'], ['tradeCountry', 'trade_country'],
-      ['settlementMethod', 'settlement_method'], ['priceTerms', 'price_terms'], ['salesperson', 'salesperson'],
-      ['profitRate', 'profit_rate'], ['quoteQty', 'quote_qty'], ['image1', 'image1'], ['image2', 'image2'],
-      ['attachments', 'attachments'], ['totalRemark', 'total_remark'],
-    ];
-    // 改值留痕(P2#21):汇率/利润率/数量 原值→新值
-    const before = { exchange_rate: quote.exchange_rate, profit_rate: quote.profit_rate, quote_qty: quote.quote_qty };
-    for (const [k, col] of map) if (dto[k] !== undefined) (quote as any)[col] = dto[k];
-    // 客户变更联动刷新名称/编号快照（用户反馈：编辑页改了最终客户，列表仍显示旧名称——buyer_name 是快照列）
-    if (dto.middlemanId !== undefined) {
-      quote.customer_id = dto.middlemanId as any;
-      if (dto.middlemanId) {
-        const m = await this.customerRepo.findOne({ where: { id: dto.middlemanId, deleted: 0 } });
-        if (!m) throw new BadRequestException(`中间商客户 #${dto.middlemanId} 不存在`);
-        await this.assertCustomerVisible(dto.middlemanId, user, '中间商客户'); // B062
-        quote.middleman_name = m.name;
+    const visibleIds = await this.customerService.visibleCustomerIds(user);
+    const saved = await this.dataSource.transaction(async manager => {
+      const quote = await this.lockEditableQuote(manager, id, visibleIds);
+      if (quote.company_id === null) {
+        // 存量报价可能曾关联单一公司的样衣。沿用原值可保存其他资料，新关联须选共享样衣。
+        if (dto.sampleId !== undefined && String(dto.sampleId) !== String(quote.sample_id)) {
+          const sample = dto.sampleId == null ? null : await this.sampleForEdit(manager, quote, dto.sampleId);
+          quote.sample_no = sample?.sample_no ?? null;
+        }
+      } else if (currentCompanyId() && dto.sampleId) {
+        await this.sampleForEdit(manager, quote, dto.sampleId);
       }
-    }
-    if (dto.buyerId !== undefined) {
-      quote.buyer_id = (dto.buyerId ?? null) as any;
-      if (dto.buyerId) {
-        const b = await this.customerRepo.findOne({ where: { id: dto.buyerId, deleted: 0 } });
-        if (!b) throw new BadRequestException(`最终买家客户 #${dto.buyerId} 不存在`);
-        await this.assertCustomerVisible(dto.buyerId, user, '最终买家客户'); // B062
-        quote.buyer_name = b.name;
-        quote.buyer_no = b.customer_no;
-      } else {
-        quote.buyer_name = null as any;
-        quote.buyer_no = null as any;
+      const map: Array<[keyof CreateQuoteDto, keyof Quotation]> = [
+        ['inquiryDate', 'inquiry_date'], ['sampleId', 'sample_id'],
+        ['styleNo', 'style_no'], ['middlemanContact', 'middleman_contact'], ['currency', 'currency'],
+        ['exchangeRate', 'exchange_rate'], ['tradeCountry', 'trade_country'],
+        ['settlementMethod', 'settlement_method'], ['priceTerms', 'price_terms'], ['salesperson', 'salesperson'],
+        ['profitRate', 'profit_rate'], ['quoteQty', 'quote_qty'], ['image1', 'image1'], ['image2', 'image2'],
+        ['attachments', 'attachments'], ['totalRemark', 'total_remark'],
+      ];
+      // 改值留痕(P2#21):汇率/利润率/数量 原值→新值
+      const before = { exchange_rate: quote.exchange_rate, profit_rate: quote.profit_rate, quote_qty: quote.quote_qty };
+      for (const [k, col] of map) if (dto[k] !== undefined) (quote as any)[col] = dto[k];
+      // 客户变更联动刷新名称/编号快照（用户反馈：编辑页改了最终客户，列表仍显示旧名称——buyer_name 是快照列）
+      if (dto.middlemanId !== undefined) {
+        quote.customer_id = dto.middlemanId as any;
+        if (dto.middlemanId) {
+          const m = await manager.findOne(Customer, { where: { id: dto.middlemanId, deleted: 0 } });
+          if (!m) throw new BadRequestException(`中间商客户 #${dto.middlemanId} 不存在`);
+          this.checkCustomerAccess(dto.middlemanId, visibleIds, '中间商客户'); // B062
+          quote.middleman_name = m.name;
+        }
       }
-    }
-    await this.changeLog.record('QUOTE', id, (Object.keys(before) as Array<keyof typeof before>)
-      .map((k) => ({ field: k, old: before[k], new: (quote as any)[k] })));
-    // 编辑会重算金额:清除已有审批状态,避免「审批通过后改高金额再提交」绕过阈值校验
-    quote.approval_status = ApprovalStatus.NONE;
-    quote.content_updated_at = new Date(); // 内容级修改——下游订单「源报价已变更」标记依据(P2#20)
-    const rate = +quote.exchange_rate;
-    const rateChanged = dto.exchangeRate !== undefined && +before.exchange_rate !== rate;
+      if (dto.buyerId !== undefined) {
+        quote.buyer_id = (dto.buyerId ?? null) as any;
+        if (dto.buyerId) {
+          const b = await manager.findOne(Customer, { where: { id: dto.buyerId, deleted: 0 } });
+          if (!b) throw new BadRequestException(`最终买家客户 #${dto.buyerId} 不存在`);
+          this.checkCustomerAccess(dto.buyerId, visibleIds, '最终买家客户'); // B062
+          quote.buyer_name = b.name;
+          quote.buyer_no = b.customer_no;
+        } else {
+          quote.buyer_name = null as any;
+          quote.buyer_no = null as any;
+        }
+      }
+      // 编辑会重算金额:清除已有审批状态,避免「审批通过后改高金额再提交」绕过阈值校验
+      quote.approval_status = ApprovalStatus.NONE;
+      quote.content_updated_at = new Date(); // 内容级修改——下游订单「源报价已变更」标记依据(P2#20)
+      const rate = +quote.exchange_rate;
+      const rateChanged = dto.exchangeRate !== undefined && +before.exchange_rate !== rate;
 
-    return this.dataSource.transaction(async (manager) => {
-      const current = await this.lockQuote(manager,id);
-      if (current.status !== quote.status) throw new BadRequestException('报价状态已改变，请刷新后办理');
       await manager.save(Quotation, quote);
       // 事务内一律走 manager(B084 同类)：用 this.xxxRepo 会再从连接池借一条连接，多人同时保存会互相等到超时
       let items: QuotationItem[] = await manager.find(QuotationItem, { where: { quote_id: id } });
@@ -371,24 +367,41 @@ export class QuoteService {
         }
       }
       await this.persistTotals(manager, quote, items, fees);
-      return quote;
+      return { quote, before };
     });
+    const { quote, before } = saved;
+    await this.changeLog.record('QUOTE', id, (Object.keys(before) as Array<keyof typeof before>)
+      .map(k => ({ field: k, old: before[k], new: quote[k] })), user?.id);
+    return quote;
+  }
+
+  private async sampleForEdit(manager: EntityManager, quote: Quotation, sampleId: number) {
+    const shared = quote.company_id === null;
+    const sample = await manager.findOne(SampleGarment, {
+      where: { id: sampleId, deleted: 0, ...(shared ? { company_id: IsNull() } : sampleCompanyWhere()) },
+    });
+    if (!sample) throw new BadRequestException(shared ? '共享报价请选择历史共享样衣' : '请选择当前公司的样衣');
+    return sample;
+  }
+
+  private async lockEditableQuote(manager: EntityManager, id: number, visibleIds: number[] | null) {
+    // 只在资料编辑时接受共享原单。主管审批、删除和转单仍按各自的主体范围处理。
+    const quote = await this.lockQuote(manager, id, sharedCompanyWhere());
+    this.checkQuoteAccess(quote, visibleIds);
+    if (!QUOTE_EDITABLE_STATUSES.includes(quote.status)) {
+      throw new BadRequestException('只有草稿/客户调整状态的报价单可以编辑');
+    }
+    return quote;
   }
 
   // 从样衣导入：材料明细 → 报价明细（部位/品名/门幅/颜色/供应商/耗用），独立快照
   async importFromSample(id: number, sampleId: number, user?: { id: number; role?: string }): Promise<Quotation> {
-    const quote = await this.quoteRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
-    if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
-    await this.assertVisible(quote, user);
-    if (![QuoteStatus.DRAFT, QuoteStatus.ADJUSTING].includes(quote.status)) {
-      throw new BadRequestException('只有草稿/客户调整状态可从样衣导入');
-    }
-    const sample = await this.sampleRepo.findOne({ where: { ...sampleCompanyWhere(), id: sampleId, deleted: 0 } });
-    if (!sample) throw new BadRequestException(`样衣 #${sampleId} 不存在`);
-    const materials = await this.sampleMaterialRepo.find({ where: { sample_id: sampleId }, order: { sort_order: 'ASC' } });
-    const rate = +quote.exchange_rate;
-
-    return this.dataSource.transaction(async (manager) => {
+    const visibleIds = await this.customerService.visibleCustomerIds(user);
+    return this.dataSource.transaction(async manager => {
+      const quote = await this.lockEditableQuote(manager, id, visibleIds);
+      const sample = await this.sampleForEdit(manager, quote, sampleId);
+      const materials = await manager.find(SampleMaterial, { where: { sample_id: sampleId }, order: { sort_order: 'ASC', id: 'ASC' } });
+      const rate = +quote.exchange_rate;
       quote.sample_id = sampleId;
       quote.sample_no = sample.sample_no;
       if (!quote.style_no) quote.style_no = sample.style_no;
@@ -398,6 +411,7 @@ export class QuoteService {
         .filter(Boolean).find((u) => /\.(png|jpe?g|webp|gif)$/i.test(u));
       if (!quote.image1 && firstImg(sample.image1)) quote.image1 = firstImg(sample.image1);
       if (!quote.image2 && (firstImg(sample.image2) || firstImg(sample.image3))) quote.image2 = firstImg(sample.image2) || firstImg(sample.image3);
+      if (quote.company_id === null) quote.content_updated_at = new Date();
       quote.approval_status = ApprovalStatus.NONE; // 导入改金额:清审批,避免绕过阈值
       await manager.save(Quotation, quote);
       await manager.delete(QuotationItem, { quote_id: id });
@@ -540,8 +554,8 @@ export class QuoteService {
 
   // 状态流转统一在事务内加行锁后再判断再写(B065，同 payment.service markPaid 范式)：
   // 原来「先查后 save」无锁，两人(或双击)同时操作同一张单都能过状态判断，后写的把先写的字段(含 approval_status)盖回去
-  private async lockQuote(manager: EntityManager, id: number): Promise<Quotation> {
-    const quote = await manager.findOne(Quotation, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+  private async lockQuote(manager: EntityManager, id: number, scope: FindOptionsWhere<Quotation> = companyWhere()): Promise<Quotation> {
+    const quote = await manager.findOne(Quotation, { where: { ...scope, id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
     if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
     return quote;
   }

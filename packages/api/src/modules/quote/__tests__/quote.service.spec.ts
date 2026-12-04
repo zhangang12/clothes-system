@@ -6,7 +6,7 @@
 import { Test } from '@nestjs/testing';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource, In, Like, And } from 'typeorm';
+import { DataSource, In, Like, And, Or, Equal, IsNull } from 'typeorm';
 import { QuoteService } from '../quote.service';
 import { Quotation } from '../quotation.entity';
 import { QuotationItem } from '../quotation-item.entity';
@@ -22,6 +22,7 @@ import { NumberingService } from '../../../common/services/numbering.service';
 import { SysConfigService } from '../../../common/config/sys-config.service';
 import { toLocalDateStr } from '../../../common/utils/local-date';
 import { QuoteStatus } from '@i9/types';
+import { withCompany } from '../../../common/company-scope';
 
 const mockQuoteRepo = {
   findOne: jest.fn(),
@@ -79,10 +80,11 @@ describe('报价机密行级安全 (H4/H6)', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockTxManager.find.mockReset().mockResolvedValue([]);
-    mockTxManager.findOne.mockReset().mockImplementation(async (entity) => {
-      if (entity !== Quotation) return null;
-      const last = mockQuoteRepo.findOne.mock.results.at(-1);
-      return last ? await last.value : null;
+    mockTxManager.findOne.mockReset().mockImplementation(async (entity, options) => {
+      if (entity === Quotation) return mockQuoteRepo.findOne(options);
+      if (entity === Customer) return mockCustomerRepo.findOne(options);
+      if (entity === SampleGarment) return mockSampleRepo.findOne(options);
+      return null;
     });
     mockTxManager.save.mockReset().mockImplementation((_: any, v: any) => Promise.resolve(v));
     mockCustomerService.visibleCustomerIds.mockResolvedValue([1, 2, 3]);
@@ -146,6 +148,42 @@ describe('报价机密行级安全 (H4/H6)', () => {
       mockQuoteRepo.findOne.mockResolvedValue(quote);
       await service.remove(7, BIZ_USER);
       expect(mockQuoteRepo.save).toHaveBeenCalledWith(expect.objectContaining({ deleted: 1 }));
+    });
+  });
+
+  describe('共享报价原单编辑', () => {
+    const sharedDraft = () => ({ id: 45, company_id: null, quote_no: 'Q-SHARED', customer_id: 1,
+      status: QuoteStatus.DRAFT, exchange_rate: 2, profit_rate: 0, sample_id: '75', sample_no: 'S-75' });
+
+    it.each([11, 22])('公司 %s 可编辑相同原单和旧样衣关联，保存后仍共享', async company => {
+      mockQuoteRepo.findOne.mockResolvedValue(sharedDraft());
+      const result = await withCompany(company, () => service.update(45, {
+        sampleId: 75, items: [{ itemName: '面布', quoteUsage: 2, rmbPrice: 7, lossRate: 0 }],
+        fees: [{ feeName: '加工费', rmbPrice: 3, quoteUsage: 2 }],
+      }, BIZ_USER));
+      expect(mockTxManager.findOne).toHaveBeenCalledWith(Quotation, {
+        where: { id: 45, deleted: 0, company_id: Or(Equal(company), IsNull()) }, lock: { mode: 'pessimistic_write' },
+      });
+      expect(mockSampleRepo.findOne).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ id: 45, quote_no: 'Q-SHARED', company_id: null, rmb_total: 20, usd_total: 10 });
+    });
+
+    it.each([QuoteStatus.QUOTED, QuoteStatus.ORDERED, QuoteStatus.VOID])('共享单在 %s 时仍锁定明细', async status => {
+      mockQuoteRepo.findOne.mockResolvedValue({ ...sharedDraft(), status });
+      await expect(withCompany(11, () => service.update(45, { items: [] }, BIZ_USER))).rejects.toThrow('只有草稿/客户调整');
+      expect(mockTxManager.delete).not.toHaveBeenCalled();
+    });
+
+    it('共享单只允许新关联/导入共享样衣', async () => {
+      mockQuoteRepo.findOne.mockResolvedValue(sharedDraft());
+      mockSampleRepo.findOne.mockResolvedValue(null);
+      await expect(withCompany(11, () => service.update(45, { sampleId: 76 }, BIZ_USER))).rejects.toThrow('共享样衣');
+      await expect(withCompany(11, () => service.importFromSample(45, 76, BIZ_USER))).rejects.toThrow('共享样衣');
+      expect(mockSampleRepo.findOne).toHaveBeenCalledWith({ where: { id: 76, deleted: 0, company_id: IsNull() } });
+      expect(mockTxManager.save).not.toHaveBeenCalled();
+      mockSampleRepo.findOne.mockResolvedValue({ id: 77, sample_no: 'S-77', company_id: null });
+      const result = await withCompany(22, () => service.importFromSample(45, 77, BIZ_USER));
+      expect(result).toMatchObject({ id: 45, company_id: null, sample_id: 77, sample_no: 'S-77' });
     });
   });
 
@@ -321,7 +359,9 @@ describe('报价机密行级安全 (H4/H6)', () => {
       await expect(service.update(40, { middlemanId: 99 } as any, BIZ_USER)).rejects.toThrow('中间商客户 #99 不存在');
       mockQuoteRepo.findOne.mockResolvedValue(quote());
       await expect(service.update(40, { buyerId: 99 } as any, BIZ_USER)).rejects.toThrow('最终买家客户 #99 不存在');
-      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+      expect(mockTxManager.save).not.toHaveBeenCalled();
+      expect(mockTxManager.delete).not.toHaveBeenCalled();
+      expect(mockTxManager.update).not.toHaveBeenCalled();
     });
 
     it('B062 可见客户照常放行（回归防误伤）', async () => {

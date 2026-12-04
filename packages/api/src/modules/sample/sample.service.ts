@@ -178,7 +178,7 @@ export class SampleService {
     const makeDateCond = dateRange(make_start, make_end);
     const shipDateCond = dateRange(ship_start, ship_end);
     const base: FindOptionsWhere<SampleGarment> = {
-      ...sampleCompanyWhere(),
+      ...(query.scope === 'shared' ? { company_id: IsNull() } : sampleCompanyWhere()),
       deleted: 0,
       ...(status !== undefined && { status }),
       ...(customer_id !== undefined && { customer_id }),

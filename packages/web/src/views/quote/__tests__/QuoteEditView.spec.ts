@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus from 'element-plus';
 import QuoteEditView from '../QuoteEditView.vue';
+import { quoteApi } from '@/api/quote';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
 import { commonStubs } from '@/test-utils/el-stubs';
@@ -67,11 +68,11 @@ const detail = {
   items: [], fees: [], related_orders: [],
 };
 
-function mountView() {
+function mountView(role = UserRole.ADMIN) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const auth = useAuthStore();
-  auth.setAuth({ access_token: 'tok', role: UserRole.ADMIN, real_name: '测试用户' });
+  auth.setAuth({ access_token: 'tok', role, real_name: '测试用户' });
   return mount(QuoteEditView, {
     global: {
       plugins: [pinia, ElementPlus],
@@ -448,7 +449,7 @@ describe('QuoteEditView 报价明细颜色按色组分格（#168）', () => {
     const dto = vm.buildDto();
     expect(dto.items[0].color).toBe('深咖色，黑色');
     expect(Object.keys(dto.items[0]).sort()).toEqual(
-      ['color', 'itemName', 'lossRate', 'part', 'quoteUsage', 'remark', 'rmbPrice', 'sortOrder', 'supplier', 'unit', 'width']);
+      ['codeBand', 'color', 'itemName', 'lossRate', 'part', 'puller', 'quoteUsage', 'remark', 'rmbPrice', 'sortOrder', 'supplier', 'unit', 'width', 'zipperTeeth']);
   });
 
   it('已报价锁定后色组格只读：不出「＋色组」和 ✕', async () => {
@@ -462,5 +463,71 @@ describe('QuoteEditView 报价明细颜色按色组分格（#168）', () => {
     expect(cell.props('disabled')).toBe(true);
     expect(cell.text()).not.toContain('＋色组');
     expect(cell.findAll('.cg-x')).toHaveLength(0);
+  });
+});
+
+describe('历史共享报价原单编辑', () => {
+  beforeEach(() => {
+    mockCustomerList.mockResolvedValue({ data: [{ id: 999, name: '中间商' }], total: 1 });
+    mockSampleList.mockResolvedValue({ data: [{ id: 91, company_id: null, sample_no: 'S-091' }], total: 1 });
+    mockSampleGet.mockResolvedValue({ data: { id: 777, company_id: 8, sample_no: 'S-777' } });
+    mockCustomerGet.mockResolvedValue({ data: { id: 999 } });
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.meta = {}; });
+
+  function shared(status = 'DRAFT') {
+    mockQuoteGet.mockResolvedValue({ data: {
+      ...detail, company_id: null, status, style_no: 'S-1', buyer_id: null,
+      items: [{ item_name: '拉链', rmb_price: 8, quote_usage: 1, puller: '方形', zipper_teeth: '金属', code_band: '黑' }],
+    } });
+  }
+  it.each(['DRAFT', 'ADJUSTING'])('%s 业务修改原单，保留原样衣和拉链规格；发出和转单仍走本公司报价', async status => {
+    shared(status);
+    const w = mountView(UserRole.BUSINESS);
+    try {
+      const vm = w.vm as any;
+      await vi.waitFor(() => expect(vm.form.status).toBe(status));
+      const buttons = w.findAll('.ops button').map(b => b.text());
+      expect(buttons).toContain('保存');
+      expect(buttons).not.toContain('发出报价');
+      expect(buttons).not.toContain('转销售合同');
+      expect(vm.form.sampleId).toBe(777);
+      expect(vm.importableSamples.map((s: any) => s.id)).toEqual([91]);
+      expect(mockSampleList).toHaveBeenCalledWith({ page: 1, size: 100, scope: 'shared' });
+      await vm.searchSamples('S-091');
+      expect(mockSampleList).toHaveBeenLastCalledWith({ page: 1, size: 100, scope: 'shared', keyword: 'S-091' });
+      vm.form.items[0].rmbPrice = 10;
+      await vm.save();
+      expect(quoteApi.update).toHaveBeenCalledWith(7, expect.objectContaining({
+        sampleId: 777, items: [expect.objectContaining({ rmbPrice: 10, puller: '方形', zipperTeeth: '金属', codeBand: '黑' })],
+      }));
+      expect(mockQuoteCreate).not.toHaveBeenCalled();
+      expect(quoteApi.copy).not.toHaveBeenCalled();
+    } finally { w.unmount(); }
+  });
+  it.each([
+    [UserRole.BUSINESS, 'QUOTED'], [UserRole.BUSINESS, 'ORDERED'],
+    [UserRole.BUSINESS, 'VOID'], [UserRole.FINANCE, 'DRAFT'],
+  ] as const)('%s 打开 %s 时按权限和状态保持只读', async (role, status) => {
+    shared(status);
+    const w = mountView(role);
+    try {
+      const vm = w.vm as any;
+      await vi.waitFor(() => expect(vm.form.status).toBe(status));
+      expect(vm.contentDisabled).toBe(true);
+      expect(w.findAll('.ops button').map(b => b.text())).not.toContain('保存');
+      await vm.save();
+      expect(quoteApi.update).not.toHaveBeenCalled();
+    } finally { w.unmount(); }
+  });
+  it('业务在查看页可以打开同一张可改的共享原单', async () => {
+    shared();
+    mockRoute.meta = { readonly: true };
+    const w = mountView(UserRole.BUSINESS);
+    try {
+      await vi.waitFor(() => expect(w.text()).toContain('编辑原单'));
+      await w.findAll('.ops button').find(b => b.text() === '编辑原单')!.trigger('click');
+      expect(mockPush).toHaveBeenCalledWith({ name: 'QuoteEdit', params: { id: 7 } });
+    } finally { w.unmount(); }
   });
 });

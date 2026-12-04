@@ -50,11 +50,11 @@ async function captureBlob(fn: () => void | Promise<void>): Promise<string> {
   return captured;
 }
 
-function mountView(companyId?: number) {
+function mountView(companyId?: number, role = UserRole.ADMIN) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const auth = useAuthStore();
-  auth.setAuth({ access_token: 'tok', role: UserRole.ADMIN, real_name: '测试用户' });
+  auth.setAuth({ access_token: 'tok', role, real_name: '测试用户' });
   if (companyId) currentCompany.value = { id: companyId, name: '测试公司' };
   return mount(QuoteListView, {
     global: { plugins: [pinia, ElementPlus], stubs: { ...commonStubs, RuleHint: true } },
@@ -239,5 +239,28 @@ describe('报价列表 · 本人已收起', () => {
     expect(mockList.mock.calls.map(([params]) => params.list_view)).toEqual(['daily', 'hidden']);
     expect(vm.list.map((r: any) => r.quote_no)).toEqual(['Q-HIDDEN']);
     w.unmount();
+  });
+});
+
+describe('历史共享报价列表入口', () => {
+  it.each([
+    [UserRole.BUSINESS, 'DRAFT', 'QuoteEdit'], [UserRole.ADMIN, 'ADJUSTING', 'QuoteEdit'],
+    [UserRole.BUSINESS, 'ORDERED', 'QuoteView'], [UserRole.FINANCE, 'DRAFT', 'QuoteView'],
+  ] as const)('%s 打开 %s 跳转到 %s', async (role, status, expected) => {
+    const row = { id: 8, company_id: null, quote_no: 'Q-SHARED', status };
+    mockList.mockResolvedValue({ data: [row], total: 1 });
+    const w = mountView(undefined, role);
+    try {
+      await vi.waitFor(() => expect(w.text()).toContain('Q-SHARED'));
+      const edit = w.findAll('button').find(b => b.text() === '编辑');
+      if (expected === 'QuoteEdit') {
+        expect(edit).toBeDefined();
+        await edit!.trigger('click');
+      } else {
+        expect(edit).toBeUndefined();
+        (w.vm as any).goEdit(row);
+      }
+      expect(mockPush).toHaveBeenLastCalledWith({ name: expected, params: { id: 8 } });
+    } finally { w.unmount(); }
   });
 });

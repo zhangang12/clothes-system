@@ -3,7 +3,8 @@ import { QuoteService } from '../../quote/quote.service';
 import { CustomerService } from '../../customer/customer.service';
 import { NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, Or, Equal, IsNull } from 'typeorm';
+import { withCompany } from '../../../common/company-scope';
 import { SampleGarment } from '../sample-garment.entity';
 import { SampleMaterial } from '../sample-material.entity';
 import { SampleVersion } from '../sample-version.entity';
@@ -81,6 +82,18 @@ describe('SampleService', () => {
       ],
     }).compile();
     service = module.get(SampleService);
+  });
+
+  it('选择历史共享样衣仅查询共享记录，普通列表仍含当前主体样衣', async () => {
+    mockRepo.findAndCount.mockResolvedValue([[], 0]);
+    for (const scope of ['shared', undefined] as const) {
+      await withCompany(12, () => service.findAll({ keyword: '测试', scope }));
+      const where = mockRepo.findAndCount.mock.calls.at(-1)[0].where;
+      expect(where.length).toBeGreaterThan(0);
+      for (const clause of where) {
+        expect(clause.company_id).toEqual(scope ? IsNull() : Or(Equal(12), IsNull()));
+      }
+    }
   });
 
   describe('create()', () => {

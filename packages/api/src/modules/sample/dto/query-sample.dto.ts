@@ -1,9 +1,13 @@
-import { IsOptional, IsEnum, IsInt, IsString, IsDateString, Min, Max } from 'class-validator';
+import { IsOptional, IsIn, IsEnum, IsInt, IsString, IsDateString, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { SampleStatus } from '@i9/types';
 
 export class QuerySampleDto {
+  @ApiPropertyOptional({ description: '仅列出历史共享样衣' })
+  @IsOptional() @IsIn(['shared'])
+  scope?: 'shared';
+
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
   @Type(() => Number)

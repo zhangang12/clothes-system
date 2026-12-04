@@ -1,6 +1,6 @@
 <template>
   <div class="list-page">
-    <RuleHint>标有「历史共享」的报价在两家公司均可查阅。需要继续报价或接单时，可复制为本公司报价。报价超过审批阈值须先经主管审批。</RuleHint>
+    <RuleHint>历史共享报价处于草稿或客户调整时，可直接编辑原单。保存后两家公司均可查看修改。需要以本公司名义发出报价或建单时，使用「复制为本公司报价」。报价超过审批阈值须先经主管审批。</RuleHint>
     <div class="toolbar-card">
       <div class="toolbar">
         <div class="tools-left">
@@ -96,7 +96,7 @@
         <el-table-column prop="salesperson" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
         <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" v-if="row.company_id !== null" @click="goEdit(row)">编辑</el-button>
+            <el-button link type="primary" size="small" v-if="canOpenEdit(row)" @click="goEdit(row)">编辑</el-button>
             <el-button link size="small" @click="goView(row)">查看</el-button>
             <el-button v-if="canReview && row.company_id && ['ADJUSTING','VOID'].includes(row.status)" link type="warning" @click="setVoid(row)">{{ row.status==='VOID'?'恢复副本':'作废副本' }}</el-button>
             <el-button v-if="row.status==='ORDERED' || showHidden" link @click="sourceLinks(row)">关联单据</el-button>
@@ -186,7 +186,7 @@ import { quoteApi } from '@/api/quote';
 import { sampleApi } from '@/api/sample';
 import { useRemoteOptions, listParams } from '@/utils/remoteOptions';
 import { useAuthStore } from '@/stores/auth';
-import { UserRole, QUOTE_STATUS_LABEL } from '@i9/types';
+import { UserRole, QUOTE_EDITABLE_STATUSES, QUOTE_STATUS_LABEL } from '@i9/types';
 import { currencySymbol } from '@/utils/currency';
 
 const router = useRouter();
@@ -293,7 +293,10 @@ function reset() {
   load();
 }
 function goCreate() { router.push({ name: 'QuoteCreate' }); }
-function goEdit(row: any) { router.push({ name: row.company_id === null ? 'QuoteView' : 'QuoteEdit', params: { id: row.id } }); }
+function canOpenEdit(row: any) {
+  return canEdit.value && (row.company_id !== null || QUOTE_EDITABLE_STATUSES.includes(row.status));
+}
+function goEdit(row: any) { router.push({ name: canOpenEdit(row) ? 'QuoteEdit' : 'QuoteView', params: { id: row.id } }); }
 function goView(row: any) { router.push({ name: 'QuoteView', params: { id: row.id } }); }
 async function copyRow(row: any) {
   // 复制方式三选：确认=含明细/取消按钮=仅基本信息/右上关闭=不复制

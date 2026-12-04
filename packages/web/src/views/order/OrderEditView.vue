@@ -424,7 +424,7 @@
              ——列一个必然被拒的选项还不说原因，等于给人挖坑（error_log id=16 实证）-->
         <el-option v-for="q in importableQuotes" :key="q.id" :label="`${q.quote_no} · ${q.style_no || ''}（${QUOTE_STATUS_LABEL[q.status as QuoteStatus] ?? q.status}）`" :value="q.id" />
       </el-select>
-      <p class="hint" style="margin-top:6px">按报价单号或款号查找本公司报价。需要沿用历史共享报价时，请先在「客户报价」复制为本公司报价。</p>
+      <p class="hint" style="margin-top:6px">按报价单号或款号查找本公司报价。新订单需引用历史共享报价时，请在「客户报价」复制为本公司报价。</p>
       <p class="hint" style="margin-top:8px">带出款号/客户/中间商/最终买家 + 复制报价明细到材料明细（单件耗用=报价耗用），快照。新建页导入会先按该报价建立草稿订单。只列「已报价」及之后状态的报价；草稿报价请先在报价页发出。</p>
       <template #footer>
         <el-button @click="importDialog = false">取消</el-button>
