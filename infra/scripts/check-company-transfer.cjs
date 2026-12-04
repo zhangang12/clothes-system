@@ -67,6 +67,15 @@ async function run() {
     assert.equal(plan.documents.length, 7);
     assert.deepEqual(plan.documents.filter(d => d.kind === 'order_main').map(d => d.id), orders);
     assert.deepEqual((await preview('payment_request', pr, business)).documents, plan.documents);
+    const pendingNo = tag + '待归类';
+    const pendingRec = await doc('reconciliation', {company_id: null, created_by: 1, reconcile_no: pendingNo,
+      factory_id: factory, contract_id: contracts[0], total_amount: 10});
+    const held = await preview('order_main', orders[0], admin);
+    assert(held.blockers.some(message => message.includes(pendingNo)));
+    const limited = await preview('order_main', orders[0], business);
+    assert(limited.blockers.length && !limited.blockers.some(message => message.includes(pendingNo)));
+    await apply('order_main', orders[0], admin, held.version, 409);
+    await db.query('UPDATE reconciliation SET deleted=1 WHERE id=?', [pendingRec]);
     // 部分单据原本已经正确：合并付款仍可用于查出第二笔订单，其自身无需再修改。
     await db.query('UPDATE payment_request SET company_id=? WHERE id=?', [target, pr]);
     const partial = await preview('order_main', orders[0], admin);

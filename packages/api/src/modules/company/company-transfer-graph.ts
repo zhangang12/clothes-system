@@ -163,6 +163,7 @@ export async function buildTransferGraph(manager: EntityManager, root: DocRef, a
   const seen = new Set<string>();
   const documents: TransferDocument[] = [];
   const issues = new Set<string>();
+  const pendingReview = new Set<string>();
   const nodes: string[] = [];
   const edges = new Set<string>();
   let pending = [root];
@@ -185,8 +186,13 @@ export async function buildTransferGraph(manager: EntityManager, root: DocRef, a
         if (groupedMembers[row.kind]) targetGroups.push(row);
         continue;
       }
+      if (row.companyId == null) {
+        if (permitted(row, actor, visible)) pendingReview.add(row.label + ' ' + (row.no || '#' + row.id));
+        else issues.add(restricted);
+        continue;
+      }
       if (row.companyId !== fromId) {
-        issues.add(row.companyId == null ? '关联单据中有待归类记录，请先在历史单据待归类清单中核实归属。' : '关联单据涉及其他公司，请先核实原单的关联关系。');
+        issues.add('关联单据涉及其他公司，请先核实原单的关联关系。');
         continue;
       }
       if (!permitted(row, actor, visible)) {
@@ -214,5 +220,8 @@ export async function buildTransferGraph(manager: EntityManager, root: DocRef, a
     pending = [...next.values()];
   }
   documents.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || a.id - b.id);
+  if (pendingReview.size) {
+    issues.add('请先在工作台「历史单据待归类」核实以下单据，再更正主体。' + [...pendingReview].sort().join('、'));
+  }
   return { documents, blockers: [...issues].sort(), signature: [nodes.sort(), [...edges].sort()] };
 }
