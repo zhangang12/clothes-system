@@ -18,12 +18,15 @@ const mockGet = vi.fn();
 const mockUpdate = vi.fn();
 const mockRemove = vi.fn();
 const mockImport = vi.fn();
+const mockReceipt = vi.fn();
+const mockConversion = vi.fn();
+const mockOrders = vi.fn();
 vi.mock('@/api/exportInvoice', () => ({
   exportInvoiceApi: {
     importFile: (...args: any[]) => mockImport(...args),
     list: (...a: any[]) => mockList(...a), receivables: (...a: any[]) => mockRec(...a), create: (...a: any[]) => mockCreate(...a),
-    orderOptions: vi.fn().mockResolvedValue({data:[]}), get: (...args: any[]) => mockGet(...args), update: (...args: any[]) => mockUpdate(...args),
-    addReceipt: vi.fn(), removeReceipt: vi.fn(), remove: (...args: any[]) => mockRemove(...args),
+    orderOptions: (...a: any[]) => mockOrders(...a), get: (...args: any[]) => mockGet(...args), update: (...args: any[]) => mockUpdate(...args),
+    addReceipt: (...a: any[]) => mockReceipt(...a), updateConversion: (...a: any[]) => mockConversion(...a), removeReceipt: vi.fn(), remove: (...args: any[]) => mockRemove(...args),
   },
 }));
 const mockCustomers = vi.fn();
@@ -48,6 +51,9 @@ beforeEach(() => {
   mockList.mockResolvedValue({ data: [], total: 0 });
   mockRec.mockResolvedValue({ data: REC });
   mockCustomers.mockResolvedValue({ data: [{ id: '21', name: 'BDS', legal_name: 'BDS TRADE LIMITED' }, { id: '30', name: 'TARCO', legal_name: null }] });
+  mockOrders.mockResolvedValue({data:[]});
+  mockReceipt.mockResolvedValue({});
+  mockConversion.mockResolvedValue({});
   mockCreate.mockResolvedValue({});
   mockUpdate.mockResolvedValue({});
   mockRemove.mockResolvedValue({});
@@ -158,7 +164,7 @@ describe('已登记的出口发票', () => {
     expect(mockUpdate).toHaveBeenCalledTimes(1);
     expect(mockUpdate).toHaveBeenCalledWith(88, expect.objectContaining({
       edit_version: saved.edit_version, etd: null, currency: 'EUR', customer_id: 91, customer_name: 'ACME SRL', remark: '已核对',
-      items: [{ order_id: 300, style_no: 'A', amount: 12.4321 }],
+      items: [{ order_id: 300, style_no: 'A', amount: 12.4321, po_no: null, quantity: null, unit_price: null, freight: null }],
     }));
     expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('source_url');
     expect(saved.items).toHaveLength(2);
@@ -277,5 +283,76 @@ describe('已登记的出口发票', () => {
     expect(w.findAll('button').some((b: any) => b.text() === '删除')).toBe(false);
     const readOnly: any = mountAs(UserRole.PATTERNMAKER); await flushPromises();
     expect(readOnly.findAll('button').some((b: any) => ['修改','删除','登记发票'].includes(b.text()))).toBe(false);
+  });
+});
+
+describe('出口发票的款项与分段收款', () => {
+  const invoice = {
+    id: 101, invoice_no: 'TEST-PO-1', deposit_rate: 30, total_amount: 14136, deposit_due: 4240.8, balance_due: 9895.2,
+    deposit_received: 0, balance_received: 0, receipt_balance: 14136, currency: 'USD', receipt_total: 0, receipts: [],
+    items: [{ order_no: 'O-100', order_qty: 4000, style_no: 'STYLE-A', po_no: '05959280', quantity: 2976, unit_price: 4.75, amount: 14136, freight: 150 }],
+  };
+  beforeEach(() => mockGet.mockResolvedValue({ data: invoice }));
+  it('带出订单数量，分批开票只按本票件数算货值；运费单列，保存件数、PO及预付约定', async () => {
+    mockOrders.mockResolvedValue({ data: [{ id: '7', order_no: 'O-100', order_qty: 4000, style_no: 'A', po_no: '05959280', unit_price: 4.75, currency: 'USD' }] });
+    const w: any = mountAs(UserRole.BUSINESS); await flushPromises();
+    w.vm.openCreate(); const line = w.vm.form.items[0]; w.vm.form.invoice_no = 'TEST-PO-1';
+    line.order_id = 7; w.vm.onPickOrder(line, 7); w.vm.setPaymentTerms('split');
+    expect(line).toMatchObject({ order_qty: 4000, po_no: '05959280', unit_price: 4.75, quantity: undefined });
+    line.quantity = 2976; line.freight = 150; w.vm.suggestAmount(line);
+    expect(w.vm.itemsTotal).toBe(14136);
+    expect(w.vm.plannedDeposit).toBe(4240.8); expect(w.vm.plannedBalance).toBe(9895.2);
+    await w.vm.doCreate();
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ deposit_rate: 30, items: [
+      { order_id: 7, style_no: 'A', po_no: '05959280', quantity: 2976, unit_price: 4.75, freight: 150, amount: 14136 },
+    ] }));
+  });
+  it('船务可登记收汇、补充结汇，不能登记或删除发票及删除收汇；版师不可登记收汇', async () => {
+    const withReceipt = { ...invoice, receipts: [{id:71, amount:100, receipt_date:'2026-12-01', receipt_type:'DEPOSIT'}] };
+    mockGet.mockResolvedValue({data:withReceipt});
+    const shipping: any = mountAs(UserRole.SHIPPING); await flushPromises(); await shipping.vm.viewDetail(101); await flushPromises();
+    const buttons = shipping.findAll('button').map((b: any) => b.text());
+    expect(buttons).toContain('登记收汇'); expect(buttons).toContain('登记结汇');
+    for (const forbidden of ['登记发票','修改发票','删除发票','删除']) expect(buttons).not.toContain(forbidden);
+    shipping.vm.openReceipt(); expect(shipping.vm.receiptVisible).toBe(true);
+    const pattern: any = mountAs(UserRole.PATTERNMAKER); await flushPromises(); await pattern.vm.viewDetail(101); await flushPromises();
+    expect(pattern.findAll('button').some((b: any) => ['登记收汇','登记结汇'].includes(b.text()))).toBe(false);
+    pattern.vm.openReceipt(); expect(pattern.vm.receiptVisible).toBe(false);
+  });
+  it('同票预付款、尾款分次登记；切换阶段重填实收金额且不能超过本项剩余金额', async () => {
+    const w: any = mountAs(UserRole.BUSINESS); await flushPromises(); await w.vm.viewDetail(101);
+    expect(w.text()).toContain('4000'); expect(w.text()).toContain('2976'); expect(w.text()).toContain('预付款（30%）');
+    w.vm.openReceipt(); expect(w.vm.receiptForm.receipt_type).toBe('DEPOSIT');
+    Object.assign(w.vm.receiptForm, { amount: 4500, receipt_date: '2026-12-04' }); await w.vm.doAddReceipt();
+    expect(mockReceipt).not.toHaveBeenCalled(); expect(w.vm.receiptError).toContain('超过');
+    w.vm.receiptForm.amount = 2000; await w.vm.doAddReceipt();
+    expect(mockReceipt).toHaveBeenCalledWith(101, expect.objectContaining({ amount: 2000, receipt_type: 'DEPOSIT', receipt_date: '2026-12-04' }));
+    w.vm.openReceipt(); w.vm.receiptForm.receipt_type = 'BALANCE'; w.vm.onReceiptType();
+    expect(w.vm.receiptForm.amount).toBeUndefined(); Object.assign(w.vm.receiptForm, { amount: 6000, receipt_date: '2026-12-05' });
+    await w.vm.doAddReceipt(); expect(mockReceipt).toHaveBeenLastCalledWith(101, expect.objectContaining({ amount: 6000, receipt_type: 'BALANCE' }));
+  });
+  it('补登记结汇只更新原收款；水单可用人民币独立填写，四位汇率折算到分', async () => {
+    const w: any = mountAs(UserRole.FINANCE); await flushPromises(); await w.vm.viewDetail(101);
+    w.vm.openReceipt({ id: 65, receipt_type: 'GENERAL', amount: 14124, receipt_date: '2026-02-24' });
+    Object.assign(w.vm.receiptForm, { conversion_amount: 14124, conversion_rate: 6.8534, available_cny: 96485.07 });
+    await w.vm.doAddReceipt(); expect(mockConversion).not.toHaveBeenCalled(); expect(w.vm.receiptError).toContain('日期');
+    w.vm.receiptForm.conversion_date = '2026-02-25'; expect(w.vm.conversionCny).toBe(96797.42);
+    await w.vm.doAddReceipt();
+    expect(mockReceipt).not.toHaveBeenCalled(); expect(mockConversion).toHaveBeenCalledWith(101, 65, {
+      conversion_amount: 14124, conversion_rate: 6.8534, conversion_date: '2026-02-25', available_cny: 96485.07,
+    });
+    Object.assign(w.vm.receiptForm, { conversion_amount: 1, conversion_rate: 1.005 });
+    expect(w.vm.conversionCny).toBe(1.01);
+  });
+  it('替换旧欧元票时发现美元附件，保留已填币种、原件及金额', async () => {
+    const w: any = mountAs(UserRole.BUSINESS); await flushPromises(); w.vm.openCreate();
+    Object.assign(w.vm.form, { currency: 'EUR', source_url: '/original.pdf' });
+    mockImport.mockResolvedValueOnce({ data: { currency: 'USD', source_url: '/new.xlsx', invoice_no: 'OTHER', items: [{amount:200}] } });
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);
+    try {
+      await w.vm.importSource({target:{files:[new File(['test'], 'new.xlsx')],value:''}});
+      expect(w.vm.form.source_url).toBe('/original.pdf'); expect(w.vm.formError).toContain('USD');
+      expect(w.vm.form.items[0].amount).toBeUndefined();
+    } finally {confirm.mockRestore();}
   });
 });

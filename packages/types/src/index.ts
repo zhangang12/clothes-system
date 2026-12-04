@@ -875,3 +875,10 @@ export function uploadOversizeMsg(name: string | undefined, size: number): strin
 /** 服务器回 413（文件太大）时的提示；拦截器与各上传处用同一句，提示去重后只弹一次 */
 export const UPLOAD_413_MSG = `文件超过 ${UPLOAD_MAX_MB} MB 的上限，没有上传。请压缩后再传，或拆成几个文件。`;
 export * from './cost-sheet';
+
+/** 发票预付款与银行结汇的金额保留到分。两个因子均最多四位小数，避免 1.005 的二进制舍入误差。 */
+export function invoiceMoneyProduct(first: number, second: number, percent = false): number {
+  const scaled = (value: number) => BigInt(Math.round(Number(value) * 10000));
+  const divisor = BigInt(percent ? 100000000 : 1000000);
+  return Number((scaled(first) * scaled(second) + divisor / BigInt(2)) / divisor) / 100;
+}

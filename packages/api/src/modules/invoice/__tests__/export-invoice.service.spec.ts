@@ -9,7 +9,7 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from '../dto/create-export-invoice.dto';
-import { AddReceiptDto } from '../dto/add-receipt.dto';
+import { AddReceiptDto, ReceiptConversionDto } from '../dto/add-receipt.dto';
 import { ExportInvoiceService } from '../export-invoice.service';
 import { ExportInvoice } from '../export-invoice.entity';
 import { ExportInvoiceItem } from '../export-invoice-item.entity';
@@ -74,6 +74,106 @@ describe('ExportInvoiceService', () => {
     }).compile();
 
     service = module.get<ExportInvoiceService>(ExportInvoiceService);
+  });
+
+  describe('出口发票货值、预尾款及银行结汇', () => {
+    it('可关联订单回传真实订单数量，单据件数独立，失效或其他主体的订单不带数量', async () => {
+      mockRepo.findOne.mockResolvedValue({ id: 7, company_id: 2, total_amount: 80 });
+      mockItemRepo.find.mockResolvedValue([{ id: 1, order_id: 51, quantity: 4 }, { id: 2, order_id: 60 }, { id: 3 }]);
+      mockDataSource.query.mockImplementation(async (sql: string) => sql.includes('qty_total') ? [{ id: '51', order_no: 'O-1', order_qty: 200 }] : []);
+      const result = await withCompany(2, () => service.findOne(7));
+      expect(result.items.map(item => item.order_qty)).toEqual([200, null, null]);
+      expect(result.items[0].quantity).toBe(4);
+      const [query, params] = mockDataSource.query.mock.calls.find(([q]) => q.includes('qty_total'));
+      expect(query).toContain('deleted=0 AND company_id <=> ? AND company_id = 2');
+      expect(params).toEqual([[51,60], 2]);
+    });
+
+    it('附件同时有PO及款号时交叉核对，同名PO不能借用其他款号', async () => {
+      mockDataSource.query.mockResolvedValue([{ id: 4, style_no: 'A', order_no: 'O1', customer_po: 'P', matrix_pos: ['X','Y','X'], order_qty: 100 },
+        { id: 5, style_no: 'B', order_no: 'O2', customer_po: 'P', matrix_pos: '["Y"]', order_qty: 8 }]);
+      const input = (order_no: string, po_no: string, style_no: string) => ({ order_no, po_no, style_no, amount: 8 });
+      const result = await service.matchImportOrders([input('O2', 'P', 'B'),input('O2', 'X', 'B'),input('', 'P', ''),input('', 'x', 'A'),input('', 'Y', '')]);
+      expect(result.map(row => row.order_id)).toEqual([5,null,null,4,null]);
+      expect(result[3].po_no).toBe('x');
+      expect(result[0].order_qty).toBe(8);
+      mockDataSource.query.mockReset().mockResolvedValue([]);
+    });
+
+    it('按件数乘单价登记货值，运费单列，普通旧格式可混填，多款总额不重复计入运费', async () => {
+      mockRepo.findOne.mockResolvedValue(null);
+      await service.create({invoice_no:'EX1',deposit_rate:30,items:[
+        {quantity:2976,unit_price:4.75,freight:150,po_no:'005959280',amount:999},
+        {amount:100},
+      ]}, 1);
+      expect(mockManager.save.mock.calls[0][1]).toMatchObject({ total_amount:14236, deposit_rate:30 });
+      expect(mockManager.save.mock.calls[1][1]).toEqual([
+        expect.objectContaining({ quantity:2976,unit_price:4.75,freight:150,po_no:'005959280',amount:14136 }),
+        expect.objectContaining({ quantity:null,unit_price:null,freight:null,amount:100 }),
+      ]);
+      await expect(service.create({invoice_no:'EX2',items:[{quantity:2147483647,unit_price:999999999,amount:1}]}, 1)).rejects.toThrow('有效范围');
+    });
+
+    it('旧客户端不可静默覆盖款项资料；新版显式传null允许清空', async () => {
+      const invoice = { id:7, created_by:1, total_amount:40, deposit_rate:30 };
+      const lines = [{ id:2, invoice_id:7, amount:40, po_no:'A',quantity:10,unit_price:4 }];
+      mockRepo.findOne.mockResolvedValue(invoice);
+      mockItemRepo.find.mockResolvedValue(lines);
+      mockManager.findOne.mockResolvedValue(invoice);
+      mockManager.find.mockResolvedValue(lines);
+      const { edit_version } = await service.findOne(7);
+      const data = { invoice_no:'E7', edit_version,items:[{amount:40}] };
+      const user = {id:1,role:UserRole.BUSINESS};
+      await expect(service.update(7,data,user)).rejects.toThrow('请刷新');
+      await service.update(7,{...data,items:[{amount:40,po_no:null,quantity:null,unit_price:null,freight:null}]},user);
+      expect(mockManager.save.mock.calls[0][1].deposit_rate).toBe(30);
+      expect(mockManager.save.mock.calls[1][1][0]).toMatchObject({po_no:null,quantity:null,unit_price:null,freight:null});
+    });
+
+    it('分期收汇须标明预尾款，分两次收预付且分别限额，普通收汇仍支持多次到账', async () => {
+      mockManager.findOne.mockResolvedValue({ id:1, deposit_rate:30, total_amount:14136 });
+      mockManager.find.mockResolvedValue([{receipt_type:'DEPOSIT',amount:1000},{receipt_type:'BALANCE',amount:100}]);
+      const receipt = {receipt_date:'2026-02-25',amount:3240.8,receipt_type:'DEPOSIT' as const};
+      await expect(service.addReceipt(1,receipt)).resolves.toMatchObject({ amount:3240.8, receipt_type:'DEPOSIT' });
+      await expect(service.addReceipt(1,{...receipt,amount:3240.8001})).rejects.toThrow('预付款待收');
+      await expect(service.addReceipt(1,{...receipt,receipt_type:'BALANCE',amount:9800})).rejects.toThrow('尾款待收');
+      await expect(service.addReceipt(1,{...receipt,receipt_type:'GENERAL'})).rejects.toThrow('请选择预付款或尾款');
+      mockManager.findOne.mockResolvedValue({ id:1, total_amount:14136 });
+      await expect(service.addReceipt(1,receipt)).rejects.toThrow('普通收汇');
+      await expect(service.addReceipt(1,{...receipt,receipt_type:undefined})).resolves.toMatchObject({receipt_type:'GENERAL'});
+
+      mockRepo.findOne.mockResolvedValue({ id:1, total_amount:14136, deposit_rate:30 });
+      mockReceiptRepo.find.mockResolvedValue([{receipt_type:'DEPOSIT',amount:2000,receipt_date:'2026-02-04'},{receipt_type:'DEPOSIT',amount:2240.8,receipt_date:'2026-02-10'}]);
+      expect(await service.findOne(1)).toMatchObject({ deposit_due:4240.8,balance_due:9895.2,deposit_received:4240.8,balance_received:0,receipt_total:4240.8 });
+    });
+
+    it('银行结汇独立于到账、原汇率及结算，按两位计算，允许更正和清空，拒绝串票与金额超收汇', async () => {
+      const stored={id:9,invoice_id:1,amount:14136,receipt_type:'GENERAL',exchange_rate:6.7,receipt_date:'2026-02-22'};
+      mockManager.findOne.mockImplementation(async (entity: unknown, options: any) => entity === ExportInvoice ? {id:1} : options.where.id === 9 ? {...stored} : null);
+      const conversion={conversion_amount:14124,conversion_rate:6.8534,conversion_date:'2026-02-25',available_cny:96485.07};
+      const updated=await service.updateConversion(1,9,conversion);
+      expect(updated).toMatchObject({...stored,...conversion,conversion_cny:96797.42});
+      expect(mockManager.save).toHaveBeenCalledTimes(1);
+      expect(mockManager.query).not.toHaveBeenCalled();
+      await expect(service.updateConversion(1,9,{...conversion,conversion_amount:14136.0001})).rejects.toThrow('超过');
+      await expect(service.updateConversion(1,9,{...conversion,conversion_date:'2026-02-30'})).rejects.toThrow('结汇日期');
+      await expect(service.updateConversion(1,9,{conversion_rate:6.8})).rejects.toThrow('同时填写');
+      await expect(service.updateConversion(1,10,conversion)).rejects.toThrow(NotFoundException);
+      await expect(service.updateConversion(1,9,{})).rejects.toThrow('请提交');
+      mockManager.findOne.mockImplementation(async (entity: unknown) => entity === ExportInvoice ? {id:1} : {...stored,...conversion});
+      await expect(service.updateConversion(1,9,{available_cny:null})).resolves.toMatchObject({...conversion,available_cny:null,conversion_cny:96797.42});
+      await expect(service.updateConversion(1,9,{available_cny:96000})).resolves.toMatchObject({...conversion,available_cny:96000,conversion_cny:96797.42});
+      await expect(service.updateConversion(1,9,{conversion_date:null})).rejects.toThrow('同时填写');
+      await expect(service.updateConversion(1,9,{conversion_amount:null,conversion_rate:null,conversion_date:null,available_cny:null})).resolves.toMatchObject({ ...stored,conversion_cny:null,conversion_amount:null,available_cny:null });
+    });
+
+    it('校验数值列精度和范围，清空可选数字保留 NULL', async () => {
+      expect(await check(CreateExportInvoiceDto,{invoice_no:'T',deposit_rate:null,items:[{quantity:2,unit_price:4.45}]})).toHaveLength(0);
+      expect(await check(CreateExportInvoiceDto,{invoice_no:'T',items:[{}]})).not.toHaveLength(0);
+      for (const deposit_rate of [0,100,101,0.001]) expect(props(await check(CreateExportInvoiceDto,{invoice_no:'T',deposit_rate,items:[{amount:1}]}))).toContain('deposit_rate');
+      expect(plainToInstance(ReceiptConversionDto,{conversion_amount:null,conversion_rate:null,available_cny:null})).toMatchObject({conversion_amount:null,conversion_rate:null,available_cny:null});
+      expect(props(await check(ReceiptConversionDto,{conversion_rate:1.00001,conversion_amount:1e11,available_cny:1e13}))).toEqual(expect.arrayContaining(['conversion_rate','conversion_amount','available_cny']));
+    });
   });
 
   // ── 关联单据（单据间跳转）：订单→出口发票反查 ──

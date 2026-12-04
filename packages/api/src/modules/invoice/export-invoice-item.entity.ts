@@ -15,6 +15,18 @@ export class ExportInvoiceItem {
   @Column({ length: 60, nullable: true })
   style_no: string;
 
+  @Column({ length: 100, nullable: true })
+  po_no: string | null;
+
+  @Column({ type: 'int', nullable: true })
+  quantity: number | null;
+
+  @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
+  unit_price: number | null;
+
+  @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
+  freight: number | null;
+
   @Column({ type: 'decimal', precision: 15, scale: 4 })
   amount: number; // 该款发票金额（分摊基数）
 }

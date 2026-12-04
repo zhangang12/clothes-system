@@ -1,5 +1,5 @@
 import {
-  Controller, Get, Post, Put, Delete, Body, Param, Query, BadRequestException, UploadedFile, UseInterceptors,
+  Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, BadRequestException, UploadedFile, UseInterceptors,
   ParseIntPipe, DefaultValuePipe, UseGuards, Request,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -13,7 +13,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
 import { ExportInvoiceService } from './export-invoice.service';
 import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from './dto/create-export-invoice.dto';
-import { AddReceiptDto } from './dto/add-receipt.dto';
+import { AddReceiptDto, ReceiptConversionDto } from './dto/add-receipt.dto';
 
 @ApiTags('出口发票')
 @ApiBearerAuth()
@@ -84,6 +84,13 @@ export class ExportInvoiceController {
   @ApiOperation({ summary: '登记逐笔收汇（多笔多汇率+水单，结算Q12/Q13）' })
   addReceipt(@Param('id', ParseIntPipe) id: number, @Body() dto: AddReceiptDto) { // B006/B127：不再 any 绕过校验
     return this.service.addReceipt(id, dto);
+  }
+
+  @Patch(':id/receipts/:receiptId/conversion')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  @ApiOperation({ summary: '补登或更正本笔收汇的结汇资料' })
+  updateConversion(@Param('id', ParseIntPipe) id: number, @Param('receiptId', ParseIntPipe) receiptId: number, @Body() dto: ReceiptConversionDto) {
+    return this.service.updateConversion(id, receiptId, dto);
   }
 
   @Delete(':id/receipts/:receiptId')

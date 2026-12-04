@@ -1,6 +1,6 @@
 import {
   ArrayNotEmpty, IsArray, IsNotEmpty, IsNumber, IsOptional, IsPositive, IsString,
-  Matches, MaxLength, ValidateIf, ValidateNested,
+  IsInt, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 
@@ -20,6 +20,19 @@ export class ExportInvoiceItemDto {
   @MaxLength(60) // 对齐 export_invoice_item.style_no 列宽
   style_no?: string;
 
+  @IsOptional() @IsString() @MaxLength(100)
+  po_no?: string | null;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(2147483647)
+  quantity?: number | null;
+
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 4 }) @IsPositive() @Max(99999999999.9999)
+  unit_price?: number | null;
+
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 4 }) @Min(0) @Max(99999999999.9999)
+  freight?: number | null;
+
+  @ValidateIf((line, value) => value != null || line.quantity == null || line.unit_price == null)
   @Type(() => Number)
   @IsNumber()
   @IsPositive({ message: '款项金额须大于 0' }) // B136 同类：金额无下限会把总额算成 0/负数，分摊时除出 Infinity
@@ -44,6 +57,9 @@ export class CreateExportInvoiceDto {
   @ValidateIf((_dto, value) => value !== '')
   @Matches(DATE_STR_RE, { message: 'ETD 船期格式须为 YYYY-MM-DD' })
   etd?: string | null;
+
+  @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99.99)
+  deposit_rate?: number | null;
 
   @IsOptional()
   @IsString()

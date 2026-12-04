@@ -1147,6 +1147,7 @@ CREATE TABLE IF NOT EXISTS `export_invoice` (
   `source_url`     VARCHAR(512) DEFAULT NULL COMMENT '出口发票原件私有附件',
   `invoice_date`   DATE          DEFAULT NULL,
   `etd`            DATE         DEFAULT NULL COMMENT '预计开船日期',
+  `deposit_rate`   DECIMAL(5,2) DEFAULT NULL COMMENT '约定预付款比例(%)',
   `currency`       VARCHAR(5)    NOT NULL DEFAULT 'USD',
   `total_amount`   DECIMAL(15,4) NOT NULL DEFAULT 0 COMMENT '发票总额(=Σ款项行,拼柜一票多款)',
   `customer_name`  VARCHAR(100)  DEFAULT NULL COMMENT '抬头客户',
@@ -1168,6 +1169,10 @@ CREATE TABLE IF NOT EXISTS `export_invoice_item` (
   `invoice_id`  BIGINT        NOT NULL,
   `order_id`    BIGINT        DEFAULT NULL COMMENT '关联订单(结算按订单拉收汇)',
   `style_no`    VARCHAR(60)   DEFAULT NULL COMMENT '款号',
+  `po_no`       VARCHAR(100)  DEFAULT NULL COMMENT '本次发票的客户PO号',
+  `quantity`    INT           DEFAULT NULL COMMENT '本票件数',
+  `unit_price`  DECIMAL(15,4) DEFAULT NULL COMMENT '客人单价(发票币种)',
+  `freight`     DECIMAL(15,4) DEFAULT NULL COMMENT '运费(发票币种)',
   `amount`      DECIMAL(15,4) NOT NULL COMMENT '该款发票金额(拼柜分摊基数,Q3)',
   PRIMARY KEY (`id`),
   KEY `idx_invoice` (`invoice_id`),
@@ -1178,6 +1183,11 @@ CREATE TABLE IF NOT EXISTS `invoice_receipt` (
   `id`             BIGINT        NOT NULL AUTO_INCREMENT,
   `invoice_id`     BIGINT        NOT NULL,
   `amount`         DECIMAL(15,4) NOT NULL COMMENT '该笔收汇金额(USD)',
+  `receipt_type`   VARCHAR(12)   NOT NULL DEFAULT 'GENERAL' COMMENT '收汇类型：普通、预付款、尾款',
+  `conversion_amount` DECIMAL(15,4) DEFAULT NULL COMMENT '结汇外币金额',
+  `conversion_rate` DECIMAL(10,4) DEFAULT NULL COMMENT '银行结汇汇率',
+  `conversion_date` DATE          DEFAULT NULL COMMENT '结汇日期',
+  `available_cny`  DECIMAL(15,2) DEFAULT NULL COMMENT '银行实际可用人民币',
   `exchange_rate`  DECIMAL(10,4) DEFAULT NULL COMMENT '该笔汇率(水单)',
   `receipt_date`   DATE          NOT NULL,
   `slip_url`       VARCHAR(500)  DEFAULT NULL COMMENT '银行水单',
@@ -2745,6 +2755,8 @@ CALL _i9_add_col('export_invoice','invoice_date',"DATE          DEFAULT NULL");
 CALL _i9_sync_col('export_invoice','invoice_date',"DATE","DATE          DEFAULT NULL");
 CALL _i9_add_col('export_invoice','etd',"DATE         DEFAULT NULL COMMENT '预计开船日期'");
 CALL _i9_sync_col('export_invoice','etd',"DATE","DATE         DEFAULT NULL COMMENT '预计开船日期'");
+CALL _i9_add_col('export_invoice','deposit_rate',"DECIMAL(5,2) DEFAULT NULL COMMENT '约定预付款比例(%)'");
+CALL _i9_sync_col('export_invoice','deposit_rate',"DECIMAL(5,2)","DECIMAL(5,2) DEFAULT NULL COMMENT '约定预付款比例(%)'");
 CALL _i9_add_col('export_invoice','currency',"VARCHAR(5)    NOT NULL DEFAULT 'USD'");
 CALL _i9_sync_col('export_invoice','currency',"VARCHAR(5)","VARCHAR(5)    NOT NULL DEFAULT 'USD'");
 CALL _i9_add_col('export_invoice','total_amount',"DECIMAL(15,4) NOT NULL DEFAULT 0 COMMENT '发票总额(=Σ款项行,拼柜一票多款)'");
@@ -2773,6 +2785,14 @@ CALL _i9_add_col('export_invoice_item','order_id',"BIGINT        DEFAULT NULL CO
 CALL _i9_sync_col('export_invoice_item','order_id',"BIGINT","BIGINT        DEFAULT NULL COMMENT '关联订单(结算按订单拉收汇)'");
 CALL _i9_add_col('export_invoice_item','style_no',"VARCHAR(60)   DEFAULT NULL COMMENT '款号'");
 CALL _i9_sync_col('export_invoice_item','style_no',"VARCHAR(60)","VARCHAR(60)   DEFAULT NULL COMMENT '款号'");
+CALL _i9_add_col('export_invoice_item','po_no',"VARCHAR(100)  DEFAULT NULL COMMENT '本次发票的客户PO号'");
+CALL _i9_sync_col('export_invoice_item','po_no',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL COMMENT '本次发票的客户PO号'");
+CALL _i9_add_col('export_invoice_item','quantity',"INT           DEFAULT NULL COMMENT '本票件数'");
+CALL _i9_sync_col('export_invoice_item','quantity',"INT","INT           DEFAULT NULL COMMENT '本票件数'");
+CALL _i9_add_col('export_invoice_item','unit_price',"DECIMAL(15,4) DEFAULT NULL COMMENT '客人单价(发票币种)'");
+CALL _i9_sync_col('export_invoice_item','unit_price',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL COMMENT '客人单价(发票币种)'");
+CALL _i9_add_col('export_invoice_item','freight',"DECIMAL(15,4) DEFAULT NULL COMMENT '运费(发票币种)'");
+CALL _i9_sync_col('export_invoice_item','freight',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL COMMENT '运费(发票币种)'");
 CALL _i9_add_col('export_invoice_item','amount',"DECIMAL(15,4) NOT NULL COMMENT '该款发票金额(拼柜分摊基数,Q3)'");
 CALL _i9_sync_col('export_invoice_item','amount',"DECIMAL(15,4)","DECIMAL(15,4) NOT NULL COMMENT '该款发票金额(拼柜分摊基数,Q3)'");
 
@@ -2781,6 +2801,16 @@ CALL _i9_add_col('invoice_receipt','invoice_id',"BIGINT        NOT NULL");
 CALL _i9_sync_col('invoice_receipt','invoice_id',"BIGINT","BIGINT        NOT NULL");
 CALL _i9_add_col('invoice_receipt','amount',"DECIMAL(15,4) NOT NULL COMMENT '该笔收汇金额(USD)'");
 CALL _i9_sync_col('invoice_receipt','amount',"DECIMAL(15,4)","DECIMAL(15,4) NOT NULL COMMENT '该笔收汇金额(USD)'");
+CALL _i9_add_col('invoice_receipt','receipt_type',"VARCHAR(12)   NOT NULL DEFAULT 'GENERAL' COMMENT '收汇类型：普通、预付款、尾款'");
+CALL _i9_sync_col('invoice_receipt','receipt_type',"VARCHAR(12)","VARCHAR(12)   NOT NULL DEFAULT 'GENERAL' COMMENT '收汇类型：普通、预付款、尾款'");
+CALL _i9_add_col('invoice_receipt','conversion_amount',"DECIMAL(15,4) DEFAULT NULL COMMENT '结汇外币金额'");
+CALL _i9_sync_col('invoice_receipt','conversion_amount',"DECIMAL(15,4)","DECIMAL(15,4) DEFAULT NULL COMMENT '结汇外币金额'");
+CALL _i9_add_col('invoice_receipt','conversion_rate',"DECIMAL(10,4) DEFAULT NULL COMMENT '银行结汇汇率'");
+CALL _i9_sync_col('invoice_receipt','conversion_rate',"DECIMAL(10,4)","DECIMAL(10,4) DEFAULT NULL COMMENT '银行结汇汇率'");
+CALL _i9_add_col('invoice_receipt','conversion_date',"DATE          DEFAULT NULL COMMENT '结汇日期'");
+CALL _i9_sync_col('invoice_receipt','conversion_date',"DATE","DATE          DEFAULT NULL COMMENT '结汇日期'");
+CALL _i9_add_col('invoice_receipt','available_cny',"DECIMAL(15,2) DEFAULT NULL COMMENT '银行实际可用人民币'");
+CALL _i9_sync_col('invoice_receipt','available_cny',"DECIMAL(15,2)","DECIMAL(15,2) DEFAULT NULL COMMENT '银行实际可用人民币'");
 CALL _i9_add_col('invoice_receipt','exchange_rate',"DECIMAL(10,4) DEFAULT NULL COMMENT '该笔汇率(水单)'");
 CALL _i9_sync_col('invoice_receipt','exchange_rate',"DECIMAL(10,4)","DECIMAL(10,4) DEFAULT NULL COMMENT '该笔汇率(水单)'");
 CALL _i9_add_col('invoice_receipt','receipt_date',"DATE          NOT NULL");

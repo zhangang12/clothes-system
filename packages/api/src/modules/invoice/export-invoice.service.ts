@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { UserRole } from '@i9/types';
+import { UserRole, invoiceMoneyProduct } from '@i9/types';
 import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -8,7 +8,7 @@ import { ExportInvoice } from './export-invoice.entity';
 import { ExportInvoiceItem } from './export-invoice-item.entity';
 import { InvoiceReceipt } from './invoice-receipt.entity';
 import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from './dto/create-export-invoice.dto';
-import { AddReceiptDto } from './dto/add-receipt.dto';
+import { AddReceiptDto, ReceiptConversionDto } from './dto/add-receipt.dto';
 import { toLocalDateStr, dateColToStr } from '../../common/utils/local-date';
 import { releasedInvoiceNo, isDupInvoiceNoError } from '../reconciliation/invoice-no.util';
 import { recomputeOrderSettled, ordersOfInvoice } from '../order/order-settled';
@@ -16,6 +16,43 @@ import { recomputeOrderSettled, ordersOfInvoice } from '../order/order-settled';
 // 部分早期数据库使用 TypeORM 自动生成的索引名，正式 DDL 使用 uk_invoice_no。
 const legacyNumberIndex = new DefaultNamingStrategy().indexName('export_invoice', ['invoice_no']);
 const r4 = (n: number) => +Number(n).toFixed(4);
+
+function paymentPlan(invoice: ExportInvoice, receipts: InvoiceReceipt[]) {
+  const split = invoice.deposit_rate != null;
+  const deposit = split ? Math.min(+invoice.total_amount, invoiceMoneyProduct(invoice.total_amount, invoice.deposit_rate, true)) : null;
+  return {
+    deposit_due: deposit,
+    balance_due: split ? r4(+invoice.total_amount - deposit) : null,
+    deposit_received: r4(receipts.filter(r => r.receipt_type === 'DEPOSIT').reduce((sum, r) => sum + +r.amount, 0)),
+    balance_received: r4(receipts.filter(r => r.receipt_type === 'BALANCE').reduce((sum, r) => sum + +r.amount, 0)),
+  };
+}
+
+function receiptWithConversion(receipt: InvoiceReceipt) {
+  const { conversion_amount: amount, conversion_rate: rate } = receipt;
+  return { ...receipt, conversion_cny: amount != null && rate != null ? invoiceMoneyProduct(amount, rate) : null };
+}
+
+function lineDetails(line: { po_no?: string; quantity?: number; unit_price?: number; freight?: number }) {
+  return [line.po_no ?? null, line.quantity ?? null, line.unit_price == null ? null : +line.unit_price, line.freight == null ? null : +line.freight];
+}
+
+type InvoiceOrderOption = {
+  id: string; order_no: string; style_no: string; customer_po: string;
+  matrix_pos: unknown; order_qty: number; unit_price: number; currency: string;
+};
+
+// PO 可登记在订单头，也可分别登记在尺码矩阵的各批次列。仅取 PO 号，不读取尺码行。
+const orderOptionSelect = `SELECT o.id,o.order_no,o.style_no,o.customer_po,o.qty_total AS order_qty,o.unit_price,o.currency,
+  JSON_EXTRACT(mx.matrix_data, '$.pos[*].po_no') AS matrix_pos
+  FROM order_main o LEFT JOIN order_size_matrix mx ON mx.order_id=o.id`;
+const matrixPoTable = "JSON_TABLE(mx.matrix_data, '$.pos[*]' COLUMNS(po_no VARCHAR(100) PATH '$.po_no')) AS batch";
+
+function orderPoNumbers(order: InvoiceOrderOption): string[] {
+  const batches = typeof order.matrix_pos === 'string' ? JSON.parse(order.matrix_pos) : order.matrix_pos;
+  return [...new Set([order.customer_po, ...(Array.isArray(batches) ? batches : [])]
+    .map(po => String(po ?? '').trim()).filter(Boolean))];
+}
 
 type InvoiceActor = { id: number; role: UserRole };
 type SettlementUse = { invoice_id: string | number; settlement_no: string };
@@ -27,6 +64,9 @@ function editVersion(inv: ExportInvoice, lines: ExportInvoiceItem[]): string {
     inv.customer_id, inv.customer_name, inv.remark, inv.source_url,
     lines.map(line => [line.id, line.order_id, line.style_no, line.amount])];
   if (inv.etd) snapshot.push(dateColToStr(inv.etd));
+  if (inv.deposit_rate != null || lines.some(line => lineDetails(line).some(value => value != null))) {
+    snapshot.push(JSON.stringify([inv.deposit_rate, lines.map(lineDetails)]));
+  }
   return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
 }
 
@@ -56,39 +96,46 @@ export class ExportInvoiceService {
   ) {}
 
   async orderOptions(keyword = '') {
-    const term = '%' + String(keyword).trim().slice(0, 100) + '%';
-    return this.dataSource.query(
-      `SELECT id,order_no,style_no FROM order_main WHERE deleted=0${companySql()}
-       AND (order_no LIKE ? OR style_no LIKE ? OR customer_po LIKE ?) ORDER BY id DESC LIMIT 50`,
-      [term, term, term],
+    const search = String(keyword).trim().slice(0, 100), term = '%' + search + '%';
+    const batchFilter = search ? ` OR EXISTS (SELECT 1 FROM ${matrixPoTable} WHERE batch.po_no LIKE ?)` : '';
+    const rows: InvoiceOrderOption[] = await this.dataSource.query(
+      `${orderOptionSelect} WHERE o.deleted=0${companySql('o')}
+       AND (o.order_no LIKE ? OR o.style_no LIKE ? OR o.customer_po LIKE ?${batchFilter}) ORDER BY o.id DESC LIMIT 50`,
+      search ? [term, term, term, term] : [term, term, term],
     );
+    return rows.map(order => {
+      const pos = orderPoNumbers(order);
+      const exact = pos.find(po => po.toUpperCase() === search.toUpperCase());
+      return { id: order.id, order_no: order.order_no, style_no: order.style_no, order_qty: order.order_qty,
+        unit_price: order.unit_price, currency: order.currency, po_no: exact || order.customer_po || (pos.length === 1 ? pos[0] : null) };
+    });
   }
 
-  async matchImportOrders(items: {order_no: string; style_no: string; amount: number | null}[]) {
+  async matchImportOrders(items: {order_no: string; po_no?: string; style_no: string; amount: number | null}[]) {
     const norm = (value: string) => String(value || '').trim().toUpperCase();
-    const terms = [...new Set(items.flatMap(row => [norm(row.order_no), norm(row.style_no)]).filter(Boolean))];
-    const orders: {id: string; order_no: string; style_no: string; customer_po: string}[] = terms.length
-      ? await this.dataSource.query(
-          `SELECT id,order_no,style_no,customer_po FROM order_main WHERE deleted=0${companySql()}
-           AND (order_no IN (?) OR customer_po IN (?) OR style_no IN (?))`,
-          [terms, terms, terms],
-        )
-      : [];
-    const matches = new Map<string, typeof orders>();
+    const terms = [...new Set(items.flatMap(row => [norm(row.order_no), norm(row.po_no), norm(row.style_no)]).filter(Boolean))];
+    const orders: InvoiceOrderOption[] = terms.length ? await this.dataSource.query(
+      `${orderOptionSelect} WHERE o.deleted=0${companySql('o')}
+       AND (o.order_no IN (?) OR o.customer_po IN (?) OR o.style_no IN (?)
+         OR EXISTS (SELECT 1 FROM ${matrixPoTable} WHERE batch.po_no IN (?)))`,
+      [terms, terms, terms, terms],
+    ) : [];
+    const matches = new Map<string, InvoiceOrderOption[]>();
+    const poById = new Map(orders.map(order => [order.id, orderPoNumbers(order).map(norm)]));
     for (const order of orders) {
-      for (const value of new Set([order.order_no, order.customer_po, order.style_no].map(norm).filter(Boolean))) {
+      for (const value of new Set([norm(order.order_no), norm(order.style_no), ...poById.get(order.id)].filter(Boolean))) {
         const bucket = matches.get(value) || [];
         bucket.push(order);
         matches.set(value, bucket);
       }
     }
     return items.map(row => {
-      const number = norm(row.order_no), style = norm(row.style_no);
-      const candidates = (matches.get(number || style) || []).filter(order =>
-        (!number || norm(order.order_no) === number || norm(order.customer_po) === number) &&
-        (!style || norm(order.style_no) === style));
+      const number = norm(row.order_no), po = norm(row.po_no), style = norm(row.style_no);
+      const candidates = (matches.get(number || po || style) || []).filter(order =>
+        (!number || norm(order.order_no) === number || poById.get(order.id).includes(number)) &&
+        (!po || poById.get(order.id).includes(po)) && (!style || norm(order.style_no) === style));
       const order = candidates.length === 1 ? candidates[0] : null;
-      return {...row, order_id: order ? Number(order.id) : null, order_label: order?.order_no, style_no: row.style_no || order?.style_no || ''};
+      return {...row, order_id: order ? Number(order.id) : null, order_label: order?.order_no, order_qty: order?.order_qty ?? null, style_no: row.style_no || order?.style_no || ''};
     });
   }
 
@@ -114,16 +161,32 @@ export class ExportInvoiceService {
     if (dto.etd && !isValidDateStr(dto.etd)) {
       throw new BadRequestException(`ETD 船期 ${dto.etd} 不是有效日期`);
     }
+    const depositRate = dto.deposit_rate === undefined ? previous?.deposit_rate ?? null : dto.deposit_rate;
+    if (depositRate != null && !(+depositRate > 0 && +depositRate < 100)) {
+      throw new BadRequestException('预付款比例须大于 0 且小于 100');
+    }
+    if (previousLines.some(line => lineDetails(line).some(value => value != null))
+      && dto.items.every(line => line.po_no === undefined && line.quantity === undefined && line.unit_price === undefined && line.freight === undefined)) {
+      throw new ConflictException('发票含有件数、单价或运费资料，请刷新页面后修改');
+    }
+    const lines = dto.items.map(item => {
+      const amount = r4(item.quantity != null && item.unit_price != null ? item.quantity * item.unit_price : item.amount);
+      if (!(amount > 0 && amount <= 99999999999.9999)) throw new BadRequestException('款项金额超出有效范围');
+      return { order_id: item.order_id ?? null, style_no: item.style_no ?? null, amount,
+        po_no: item.po_no?.trim() || null, quantity: item.quantity ?? null, unit_price: item.unit_price ?? null, freight: item.freight ?? null };
+    });
+    const totalAmount = r4(lines.reduce((sum, line) => sum + line.amount, 0));
+    if (totalAmount > 99999999999.9999) throw new BadRequestException('发票总额超出有效范围');
     const ids = [...new Set(dto.items.map(item => Number(item.order_id)).filter(Boolean))];
     if (currentCompanyId() && ids.length) {
       const orders: { id: number }[] = await manager.query(`SELECT id FROM order_main WHERE id IN (?) AND deleted=0${companySql()} FOR SHARE`, [ids]);
       if (orders.length !== ids.length) {
         const available = new Set(orders.map(order => +order.id));
         // 归类前的旧关联仅可原样保留或移除（包含重复行），不可为失效订单增加金额或新挂一行。
-        const key = (line: { order_id?: number; style_no?: string; amount: number }) =>
-          JSON.stringify([Number(line.order_id), line.style_no || '', r4(+line.amount)]);
+        const key = (line: typeof lines[number] | ExportInvoiceItem) =>
+          JSON.stringify([Number(line.order_id), line.style_no || '', r4(+line.amount), ...lineDetails(line)]);
         const retained = previousLines.map(key);
-        for (const line of dto.items.filter(item => item.order_id && !available.has(+item.order_id))) {
+        for (const line of lines.filter(item => item.order_id && !available.has(+item.order_id))) {
           const index = retained.indexOf(key(line));
           if (index < 0) throw new BadRequestException('发票只能关联当前公司已归类的订单');
           retained.splice(index, 1);
@@ -138,7 +201,7 @@ export class ExportInvoiceService {
       source_url: dto.source_url === undefined ? previous?.source_url ?? null : dto.source_url || null,
       etd: dto.etd === undefined ? previous?.etd ?? null : dto.etd || null,
       invoice_date: dto.invoice_date || null, currency: dto.currency ?? previous?.currency ?? 'USD',
-      total_amount: r4(dto.items.reduce((sum, item) => sum + r4(+item.amount), 0)),
+      total_amount: totalAmount, deposit_rate: depositRate,
       customer_name: customerName, customer_id: customerId, remark: dto.remark ?? null,
       created_by: createdBy, deleted: 0,
     } as ExportInvoice);
@@ -150,8 +213,8 @@ export class ExportInvoiceService {
       throw e;
     }
     if (previous) await manager.delete(ExportInvoiceItem, { invoice_id: saved.id });
-    await manager.save(ExportInvoiceItem, dto.items.map(it => manager.create(ExportInvoiceItem, {
-      invoice_id: saved.id, order_id: it.order_id ?? null, style_no: it.style_no ?? null, amount: r4(+it.amount),
+    await manager.save(ExportInvoiceItem, lines.map(line => manager.create(ExportInvoiceItem, {
+      invoice_id: saved.id, ...line,
     } as ExportInvoiceItem)));
     await recomputeOrderSettled(manager, [...ids, ...previousLines.map(line => line.order_id)]);
     return saved;
@@ -222,6 +285,7 @@ export class ExportInvoiceService {
         const rs = receipts.filter((rc) => +rc.invoice_id === +inv.id);
         inv.receipt_total = r4(rs.reduce((s, rc) => s + +rc.amount, 0));
         inv.receipt_count = rs.length;
+        Object.assign(inv, paymentPlan(inv, rs));
         inv.mutation_block_reason = blockReason(rs.length, uses.find(use => +use.invoice_id === +inv.id));
         inv.edit_version = editVersion(inv, inv.items);
       }
@@ -239,12 +303,16 @@ export class ExportInvoiceService {
       inv.customer_id ? this.dataSource.query('SELECT name FROM customer WHERE id=?', [inv.customer_id]) : [],
     ]);
     const orderIds = [...new Set(items.map(item => Number(item.order_id)).filter(Boolean))];
-    const orderRows: {id: number; order_no: string}[] = orderIds.length ? await this.dataSource.query(
-      `SELECT id,order_no FROM order_main WHERE id IN (?) AND deleted=0${companySql()}`, [orderIds],
+    const orderRows: {id: number; order_no: string; order_qty: number}[] = orderIds.length ? await this.dataSource.query(
+      `SELECT id,order_no,qty_total AS order_qty FROM order_main
+        WHERE id IN (?) AND deleted=0 AND company_id <=> ?${companySql()}`, [orderIds, inv.company_id ?? null],
     ) : [];
-    const orderNumbers = new Map(orderRows.map(row => [+row.id, row.order_no]));
+    const orders = new Map(orderRows.map(row => [+row.id, row]));
     const receipt_total = r4(receipts.reduce((s, rc) => s + +rc.amount, 0));
-    return { ...inv, customer_label: customers[0]?.name, items: items.map(line => ({ ...line, order_no: orderNumbers.get(+line.order_id) })), receipts,
+    return { ...inv, ...paymentPlan(inv, receipts), customer_label: customers[0]?.name, items: items.map(line => {
+        const order = orders.get(+line.order_id);
+        return { ...line, order_no: order?.order_no, order_qty: order?.order_qty ?? null };
+      }), receipts: receipts.map(receiptWithConversion),
       receipt_total, receipt_balance: r4(+inv.total_amount - receipt_total),
       mutation_block_reason: blockReason(receipts.length, uses[0]), edit_version: editVersion(inv, items) };
   }
@@ -299,6 +367,37 @@ export class ExportInvoiceService {
     );
   }
 
+  private conversion(dto: ReceiptConversionDto, receiptAmount: number) {
+    const amount = dto.conversion_amount ?? null, rate = dto.conversion_rate ?? null;
+    const date = dto.conversion_date ?? null, available = dto.available_cny ?? null;
+    if ([amount, rate, date, available].some(value => value != null)) {
+      if (!(amount > 0 && rate > 0 && date && isValidDateStr(date))) {
+        throw new BadRequestException('请同时填写结汇外币金额、汇率和有效的结汇日期');
+      }
+      if (amount > receiptAmount) throw new BadRequestException('结汇外币金额不能超过本笔收汇金额');
+    }
+    return { conversion_amount: amount, conversion_rate: rate, conversion_date: date, available_cny: available };
+  }
+
+  async updateConversion(id: number, receiptId: number, dto: ReceiptConversionDto) {
+    if (dto.conversion_amount === undefined && dto.conversion_rate === undefined && dto.conversion_date === undefined && dto.available_cny === undefined) {
+      throw new BadRequestException('请提交要登记或清空的结汇资料');
+    }
+    return this.dataSource.transaction(async manager => {
+      await this.lockInvoice(manager, id);
+      const receipt = await manager.findOne(InvoiceReceipt, { where: { id: receiptId, invoice_id: id } });
+      if (!receipt) throw new NotFoundException('收汇记录不存在');
+      const changes = {
+        conversion_amount: dto.conversion_amount === undefined ? receipt.conversion_amount : dto.conversion_amount,
+        conversion_rate: dto.conversion_rate === undefined ? receipt.conversion_rate : dto.conversion_rate,
+        conversion_date: dto.conversion_date === undefined ? receipt.conversion_date : dto.conversion_date,
+        available_cny: dto.available_cny === undefined ? receipt.available_cny : dto.available_cny,
+      };
+      Object.assign(receipt, this.conversion(changes, +receipt.amount));
+      return receiptWithConversion(await manager.save(InvoiceReceipt, receipt));
+    });
+  }
+
   // 逐笔收汇登记（多笔多汇率，Q12/Q13）
   async addReceipt(id: number, dto: AddReceiptDto) {
     if (!(+dto.amount > 0)) throw new BadRequestException('收汇金额须大于 0');
@@ -311,6 +410,17 @@ export class ExportInvoiceService {
       const existed = await manager.find(InvoiceReceipt, { where: { invoice_id: id } });
       const received = r4(existed.reduce((s, rc) => s + +rc.amount, 0));
       const amount = r4(+dto.amount);
+      if (!(amount > 0)) throw new BadRequestException('收汇金额须大于 0');
+      const type = dto.receipt_type ?? 'GENERAL';
+      if (inv.deposit_rate == null && type !== 'GENERAL') throw new BadRequestException('普通发票请选择普通收汇');
+      if (inv.deposit_rate != null) {
+        if (type !== 'DEPOSIT' && type !== 'BALANCE') throw new BadRequestException('请选择预付款或尾款');
+        const plan = paymentPlan(inv, existed);
+        const isDeposit = type === 'DEPOSIT';
+        const limit = isDeposit ? plan.deposit_due : plan.balance_due;
+        const prior = isDeposit ? plan.deposit_received : plan.balance_received;
+        if (r4(prior + amount) > limit) throw new BadRequestException(`本次收汇超过${isDeposit ? '预付款' : '尾款'}待收金额 ${r4(limit - prior)}`);
+      }
       if (received + amount > +inv.total_amount + 0.01) {
         throw new BadRequestException(
           `累计收汇 ${(received + amount).toFixed(2)} 超过发票金额 ${(+inv.total_amount).toFixed(2)}（已收 ${received.toFixed(2)}，本次 ${amount.toFixed(2)}）`,
@@ -318,7 +428,7 @@ export class ExportInvoiceService {
       }
       const saved = await manager.save(InvoiceReceipt, manager.create(InvoiceReceipt, {
         invoice_id: id,
-        amount,
+        amount, receipt_type: type, ...this.conversion(dto, amount),
         exchange_rate: dto.exchange_rate || null, // '' 须归 NULL（举一反三 B9）
         receipt_date: dto.receipt_date,
         slip_url: dto.slip_url ?? null,
@@ -326,7 +436,7 @@ export class ExportInvoiceService {
       } as any));
       await recomputeOrderSettled(manager, await ordersOfInvoice(manager, id)); // #76 F：收齐了可能就结清了
       await this.markSettlementsRecalc(manager, id);
-      return saved;
+      return receiptWithConversion(saved);
     });
   }
 

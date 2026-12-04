@@ -23,6 +23,9 @@ export class ExportInvoice {
   @Column({ type: 'date', nullable: true, comment: '预计开船日期' })
   etd: string | null;
 
+  @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true })
+  deposit_rate: number | null;
+
   @Column({ length: 5, default: 'USD' })
   currency: string;
 

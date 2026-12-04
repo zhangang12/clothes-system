@@ -89,7 +89,8 @@
             <el-tag v-else type="success" size="small">已收齐</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="收款约定" width="125"><template #default="{ row }">{{ row.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.deposit_rate) + '% ＋ 尾款' }}</template></el-table-column>
+        <el-table-column label="操作" width="210" :fixed="smallScreen ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="viewDetail(row.id)">详情/收汇</el-button>
             <template v-if="canMaintain(row)">
@@ -112,7 +113,7 @@
     </el-card>
 
     <!-- 登记发票 -->
-    <el-dialog v-model="createVisible" :title="editing ? '修改出口发票' : '登记出口发票'" width="min(700px, 96vw)"
+    <el-dialog v-model="createVisible" :title="editing ? '修改出口发票' : '登记出口发票'" width="min(1080px, 96vw)"
       :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" append-to-body @close="invalidateImport">
       <div class="invoice-import">
         <div><b>发票附件</b><small>支持 Excel、图片和 PDF，单个文件最大 20 MB。上传后可核对、修改识别结果。</small></div>
@@ -143,7 +144,7 @@
           </el-col>
         </el-row>
         <el-row :gutter="16">
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <!-- #76 E：挂上客户才进得了「按客户应收」；不选时按款项行订单的客户带出（订单都属于同一家时） -->
             <el-form-item label="客户">
               <el-select v-model="form.customer_id" filterable remote clearable :remote-method="searchCustomers" :loading="customersLoading"
@@ -154,7 +155,7 @@
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12">
+          <el-col :xs="24" :sm="12">
             <el-form-item label="抬头客户">
               <el-input v-model="form.customer_name" placeholder="不填用客户的英文全称" />
             </el-form-item>
@@ -165,29 +166,45 @@
             </el-form-item>
           </el-col>
         </el-row>
-        <el-divider>款项行（拼柜一票多款：每款一行，金额为该款发票金额）</el-divider>
-        <div v-for="(it, idx) in form.items" :key="it.key" class="item-row">
-          <el-row :gutter="8" align="middle">
-            <el-col :span="10">
-              <!-- 远程搜索（B102）：原来只拉前 100 张当「全部」，订单超过 100 张后最老的从下拉里消失 -->
-              <el-select
-                v-model="it.order_id" filterable remote reserve-keyword clearable :remote-method="searchOrders" :loading="ordersLoading"
-                placeholder="关联订单(输入款号/订单号搜索)" style="width:100%" @change="(v: any) => onPickOrder(it, v)"
-              >
-                <el-option v-if="it.order_id && !orders.some(o => Number(o.id) === Number(it.order_id))"
-                  :value="it.order_id" :label="it.order_label || ('已关联订单 #' + it.order_id)" />
-                <el-option v-for="o in orders" :key="o.id" :label="`${o.style_no || '无款号'} · ${o.order_no}`" :value="o.id" />
-              </el-select>
-            </el-col>
-            <el-col :span="6"><el-input v-model="it.style_no" placeholder="款号" /></el-col>
-            <el-col :span="5">
-              <el-input-number v-model="it.amount" :min="editing ? 0.0001 : 0.01" :precision="editing ? 4 : 2" :controls="false" :placeholder="'金额 ' + form.currency" style="width:100%" />
-            </el-col>
-            <el-col :span="3"><el-button link type="danger" :aria-label="'删除第 ' + (idx + 1) + ' 行'" @click="form.items.splice(idx, 1)">删除行</el-button></el-col>
-          </el-row>
+        <h3 class="section-title">款项明细 <small>{{ form.currency }}</small></h3>
+        <div class="line-grid line-head" aria-hidden="true">
+          <span>关联订单 / 订单数量</span><span>款号 / PO号</span><span>开票件数</span><span>客人单价</span><span>货值总价</span><span>运费</span><span></span>
         </div>
-        <el-button style="width:100%;margin-top:8px" @click="form.items.push(newItem())">+ 加款项行</el-button>
-        <div class="hint" style="margin-top:6px">发票总额（{{ form.currency }}） <b>{{ amountText(itemsTotal) }}</b></div>
+        <div v-for="(it, idx) in form.items" :key="it.key" class="line-grid item-row">
+          <div class="order-cell">
+            <label class="mobile-label">关联订单</label>
+            <el-select v-model="it.order_id" filterable remote reserve-keyword clearable :remote-method="searchOrders" :loading="ordersLoading"
+              aria-label="关联订单" placeholder="关联订单(输入款号/订单号搜索)" @change="(v: any) => onPickOrder(it, v)">
+              <el-option v-if="it.order_id && !orders.some(o => Number(o.id) === Number(it.order_id))"
+                :value="it.order_id" :label="it.order_label || '已关联订单'" />
+              <el-option v-for="o in orders" :key="o.id" :label="(o.style_no || '无款号') + ' · ' + o.order_no" :value="o.id" />
+            </el-select>
+            <small class="order-qty">订单数量　{{ it.order_qty ?? '—' }}</small>
+          </div>
+          <div class="item-refs"><label class="mobile-label">款号 / PO号</label>
+            <el-input v-model="it.style_no" aria-label="款号" placeholder="款号" />
+            <el-input v-model="it.po_no" aria-label="PO号" placeholder="PO号" />
+          </div>
+          <div><label class="mobile-label">开票件数</label><el-input-number v-model="it.quantity" aria-label="开票件数" placeholder="本票件数" :min="1" :precision="0" :controls="false" @change="suggestAmount(it)" /></div>
+          <div><label class="mobile-label">客人单价</label><el-input-number v-model="it.unit_price" aria-label="客人单价" placeholder="单价" :min="0.0001" :precision="4" :controls="false" @change="suggestAmount(it)" /></div>
+          <div><label class="mobile-label">货值总价</label><el-input-number v-model="it.amount" aria-label="货值总价" :disabled="Number(it.quantity) > 0 && Number(it.unit_price) > 0" :placeholder="'金额 ' + form.currency" :min="0.0001" :precision="4" :controls="false" /></div>
+          <div><label class="mobile-label">运费</label><el-input-number v-model="it.freight" aria-label="运费" placeholder="选填" :min="0" :precision="4" :controls="false" /></div>
+          <div class="line-action"><el-button link type="danger" :aria-label="'删除第 ' + (idx + 1) + ' 行'" @click="form.items.splice(idx, 1)">删除行</el-button></div>
+        </div>
+        <p class="entry-note">货值按本票件数和客人单价计算，运费单列。仅有开票金额时，可直接填写货值总价。</p>
+        <div class="invoice-total"><el-button @click="form.items.push(newItem())">+ 加款项行</el-button>
+          <span>发票总额（{{ form.currency }}） <b>{{ amountText(itemsTotal) }}</b></span>
+        </div>
+        <h3 class="section-title">收款约定</h3>
+        <el-radio-group :model-value="splitPayment ? 'split' : 'regular'" aria-label="收款约定" @change="setPaymentTerms">
+          <el-radio-button value="regular">普通收款</el-radio-button><el-radio-button value="split">预付款和尾款</el-radio-button>
+        </el-radio-group>
+        <div v-if="splitPayment" class="terms-fields">
+          <el-form-item label="预付比例" label-width="80px">
+            <el-input-number v-model="form.deposit_rate" aria-label="预付比例" :min="0.01" :max="99.99" :precision="2" :controls="false" /><span class="percent-unit">%</span>
+          </el-form-item>
+          <span>应收预付款 <b>{{ amountText(plannedDeposit) }}</b></span><span>应收尾款 <b>{{ amountText(plannedBalance) }}</b></span>
+        </div>
       </el-form>
       <template #footer>
         <el-button :disabled="saving" @click="createVisible = false">取消</el-button>
@@ -196,7 +213,7 @@
     </el-dialog>
 
     <!-- 详情/收汇 -->
-    <el-dialog v-model="detailVisible" title="发票详情 · 逐笔收汇" width="760px" destroy-on-close>
+    <el-dialog v-model="detailVisible" title="发票详情 · 逐笔收汇" width="min(1100px, 96vw)" destroy-on-close>
       <template v-if="detail">
         <CompanyAssignmentHistory kind="export_invoice" :doc-id="detail.id" />
         <div v-if="canEdit" class="invoice-actions">
@@ -206,7 +223,7 @@
           </template>
           <span v-else class="hint">{{ blockReason(detail) || '此发票由其他人员登记，可联系经办人或财务修改。' }}</span>
         </div>
-        <el-descriptions :column="3" border size="small">
+        <el-descriptions :column="smallScreen ? 1 : 3" border size="small">
           <el-descriptions-item label="发票号">{{ detail.invoice_no }}</el-descriptions-item>
           <el-descriptions-item label="开票日期">{{ detail.invoice_date || '—' }}</el-descriptions-item>
           <el-descriptions-item label="预计开船日期（ETD）">{{ detail.etd || '—' }}</el-descriptions-item>
@@ -216,41 +233,55 @@
             {{ amountText(Number(detail.receipt_total)) }} / <span :class="{ 'text-danger': +detail.receipt_balance > 0.01 }">{{ amountText(Number(detail.receipt_balance)) }}</span>
           </el-descriptions-item>
         </el-descriptions>
-        <el-divider content-position="left">款项行（收汇按金额占比分摊到各款）</el-divider>
-        <el-table :data="detail.items" border size="small">
-          <el-table-column prop="style_no" label="款号" width="130" />
-          <el-table-column prop="order_id" label="订单ID" width="90" align="center">
-            <template #default="{ row }">{{ row.order_id ?? '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="amount" :label="'金额（' + (detail.currency || 'USD') + '）'" width="110" align="right">
-            <template #default="{ row }">{{ amountText(Number(row.amount)) }}</template>
-          </el-table-column>
-          <el-table-column label="占比" align="right">
+        <h3 class="section-title">款项明细 <small>{{ detail.currency || 'USD' }}</small></h3>
+        <TableColumnScroll :table="detailItemTable" />
+        <el-table ref="detailItemTable" :data="detail.items" border size="small" empty-text="暂无款项">
+          <el-table-column prop="style_no" label="款号" min-width="133" />
+          <el-table-column label="订单号" min-width="135"><template #default="{ row }">{{ row.order_no || '—' }}</template></el-table-column>
+          <el-table-column label="订单数量" width="94" align="right"><template #default="{ row }">{{ row.order_qty ?? '—' }}</template></el-table-column>
+          <el-table-column label="PO号" min-width="102"><template #default="{ row }">{{ row.po_no || '—' }}</template></el-table-column>
+          <el-table-column label="开票件数" width="84" align="right"><template #default="{ row }">{{ row.quantity ?? '—' }}</template></el-table-column>
+          <el-table-column label="客人单价" width="90" align="right"><template #default="{ row }">{{ optionalAmount(row.unit_price) }}</template></el-table-column>
+          <el-table-column label="货值总价" width="110" align="right"><template #default="{ row }">{{ amountText(Number(row.amount)) }}</template></el-table-column>
+          <el-table-column label="运费" width="88" align="right"><template #default="{ row }">{{ optionalAmount(row.freight) }}</template></el-table-column>
+          <el-table-column label="占比" min-width="64" align="right">
             <template #default="{ row }">{{ +detail.total_amount ? ((+row.amount / +detail.total_amount) * 100).toFixed(1) + '%' : '—' }}</template>
           </el-table-column>
         </el-table>
-        <el-divider content-position="left">逐笔收汇（多笔多汇率）</el-divider>
-        <div class="detail-toolbar" v-if="canEdit">
-          <el-button size="small" type="primary" @click="receiptVisible = true">+ 登记收汇</el-button>
+        <template v-if="detail.deposit_rate != null">
+          <h3 class="section-title">收款约定 <small>{{ detail.currency || 'USD' }}</small></h3>
+          <el-table :data="paymentStages" border size="small">
+            <el-table-column prop="name" label="款项" min-width="125" />
+            <el-table-column label="约定应收" align="right"><template #default="{ row }">{{ optionalAmount(row.due) }}</template></el-table-column>
+            <el-table-column label="实际已收" align="right"><template #default="{ row }">{{ optionalAmount(row.received) }}</template></el-table-column>
+            <el-table-column label="尚未收取" align="right"><template #default="{ row }">{{ optionalAmount(row.remaining) }}</template></el-table-column>
+          </el-table>
+        </template>
+        <div class="section-toolbar">
+          <h3 class="section-title">逐笔收汇与结汇</h3>
+          <el-button v-if="canRecordReceipt" size="small" type="primary" @click="openReceipt()">登记收汇</el-button>
         </div>
-        <el-table :data="detail.receipts" border size="small">
-          <el-table-column prop="receipt_date" label="日期" width="110" />
-          <el-table-column prop="amount" :label="'金额（' + (detail.currency || 'USD') + '）'" width="110" align="right">
+        <TableColumnScroll :table="receiptTable" />
+        <el-table ref="receiptTable" :data="detail.receipts" border size="small" empty-text="尚未登记收汇">
+          <el-table-column label="款项" width="90"><template #default="{ row }">{{ receiptName(row.receipt_type) }}</template></el-table-column>
+          <el-table-column prop="receipt_date" label="收款日期" width="105" />
+          <el-table-column :label="'实收（' + (detail.currency || 'USD') + '）'" min-width="110" align="right">
             <template #default="{ row }">{{ amountText(Number(row.amount)) }}</template>
           </el-table-column>
-          <el-table-column prop="exchange_rate" label="汇率" width="90" align="right">
-            <template #default="{ row }">{{ row.exchange_rate != null ? (+row.exchange_rate).toFixed(4) : '—' }}</template>
+          <el-table-column label="收汇汇率" min-width="86" align="right"><template #default="{ row }">{{ row.exchange_rate != null ? Number(row.exchange_rate).toFixed(4) : '—' }}</template></el-table-column>
+          <el-table-column label="结汇日期" width="105"><template #default="{ row }">{{ row.conversion_date || '—' }}</template></el-table-column>
+          <el-table-column :label="'结汇（' + (detail.currency || 'USD') + '）'" min-width="105" align="right"><template #default="{ row }">{{ optionalAmount(row.conversion_amount) }}</template></el-table-column>
+          <el-table-column label="结汇汇率" min-width="87" align="right"><template #default="{ row }">{{ row.conversion_rate != null ? Number(row.conversion_rate) : '—' }}</template></el-table-column>
+          <el-table-column label="折合人民币" min-width="110" align="right"><template #default="{ row }">{{ optionalAmount(row.conversion_cny) }}</template></el-table-column>
+          <el-table-column label="可用人民币" min-width="110" align="right"><template #default="{ row }">{{ optionalAmount(row.available_cny) }}</template></el-table-column>
+          <el-table-column label="水单" width="65" align="center">
+            <template #default="{ row }"><el-link v-if="row.slip_url" type="primary" @click="preview?.open(row.slip_url, '收汇水单')">查看</el-link><span v-else>—</span></template>
           </el-table-column>
-          <el-table-column label="水单" width="70" align="center">
+          <el-table-column prop="remark" label="备注" min-width="100" show-overflow-tooltip />
+          <el-table-column v-if="canRecordReceipt" label="操作" :fixed="smallScreen ? false : 'right'" :width="canSeeReceivables ? 116 : 83">
             <template #default="{ row }">
-              <el-link v-if="row.slip_url" type="primary" @click="preview?.open(row.slip_url, '付款水单')">查看</el-link>
-              <span v-else>—</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="remark" label="备注" show-overflow-tooltip />
-          <el-table-column v-if="canSeeReceivables" label="操作" width="70" align="center">
-            <template #default="{ row }">
-              <el-popconfirm title="删除该笔收汇？" @confirm="doRemoveReceipt(row.id)">
+              <el-button link type="primary" size="small" @click="openReceipt(row)">{{ row.conversion_amount != null ? '修改结汇' : '登记结汇' }}</el-button>
+              <el-popconfirm v-if="canSeeReceivables" title="删除该笔收汇？" @confirm="doRemoveReceipt(row.id)">
                 <template #reference><el-button link type="danger" size="small">删除</el-button></template>
               </el-popconfirm>
             </template>
@@ -259,28 +290,45 @@
       </template>
     </el-dialog>
 
-    <!-- 登记收汇 -->
-    <el-dialog v-model="receiptVisible" title="登记收汇" width="440px">
-      <el-form :model="receiptForm" label-width="90px">
-        <el-form-item :label="'金额（' + (detail?.currency || 'USD') + '）'" required>
-          <el-input-number v-model="receiptForm.amount" :min="0.01" :precision="2" style="width:100%" />
-        </el-form-item>
-        <el-form-item label="该笔汇率">
-          <el-input-number v-model="receiptForm.exchange_rate" :min="0" :precision="4" placeholder="按银行水单" style="width:100%" />
-        </el-form-item>
-        <el-form-item label="收汇日期" required>
-          <el-date-picker v-model="receiptForm.receipt_date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
-        </el-form-item>
-        <el-form-item label="银行水单">
-          <FileUpload v-model="receiptForm.slip_url" :limit="1" accept="image/*,.pdf" list-type="text" sensitive />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="receiptForm.remark" />
-        </el-form-item>
+    <el-dialog v-model="receiptVisible" :title="conversionReceipt ? '登记或修改结汇' : '登记收汇'" width="min(580px, 96vw)"
+      :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" append-to-body>
+      <el-alert v-if="receiptError" type="error" :title="receiptError" :closable="false" show-icon class="form-error" />
+      <el-form :model="receiptForm" :disabled="saving" label-width="125px">
+        <template v-if="!conversionReceipt">
+          <el-form-item v-if="detail?.deposit_rate != null" label="款项类型" required>
+            <el-radio-group v-model="receiptForm.receipt_type" @change="onReceiptType">
+              <el-radio-button value="DEPOSIT">预付款</el-radio-button><el-radio-button value="BALANCE">尾款</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item :label="'实收（' + (detail?.currency || 'USD') + '）'" required>
+            <el-input-number v-model="receiptForm.amount" :min="0.0001" :precision="4" :controls="false" style="width:100%" />
+            <small v-if="stageRemaining != null" class="input-help">本项尚未收取 {{ detail?.currency || 'USD' }} {{ amountText(stageRemaining) }}</small>
+          </el-form-item>
+          <el-form-item label="收款日期" required>
+            <el-date-picker v-model="receiptForm.receipt_date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
+          </el-form-item>
+          <el-form-item label="收汇汇率">
+            <el-input-number v-model="receiptForm.exchange_rate" :min="0" :precision="4" :controls="false" placeholder="按收汇水单填写" style="width:100%" />
+          </el-form-item>
+          <el-form-item label="银行水单"><FileUpload v-model="receiptForm.slip_url" :limit="1" accept="image/*,.pdf" list-type="text" sensitive /></el-form-item>
+          <el-form-item label="备注"><el-input v-model="receiptForm.remark" /></el-form-item>
+          <el-form-item><el-checkbox v-model="recordConversion">同时登记银行结汇</el-checkbox></el-form-item>
+        </template>
+        <p v-else class="conversion-context">{{ receiptName(conversionReceipt.receipt_type) }} · {{ conversionReceipt.receipt_date }} · 实收 {{ detail?.currency }} {{ amountText(Number(conversionReceipt.amount)) }}</p>
+        <template v-if="recordConversion">
+          <el-form-item :label="'结汇（' + (detail?.currency || 'USD') + '）'" required><el-input-number v-model="receiptForm.conversion_amount" :min="0.0001" :precision="4" :controls="false" /></el-form-item>
+          <el-form-item label="结汇汇率" required><el-input-number v-model="receiptForm.conversion_rate" :min="0.0001" :precision="4" :controls="false" /></el-form-item>
+          <el-form-item label="折合人民币"><output>{{ optionalAmount(conversionCny) }}</output></el-form-item>
+          <el-form-item label="结汇日期" required><el-date-picker v-model="receiptForm.conversion_date" type="date" value-format="YYYY-MM-DD" style="width:100%" /></el-form-item>
+          <el-form-item label="可用人民币"><el-input-number v-model="receiptForm.available_cny" :min="0" :precision="2" :controls="false" placeholder="按银行水单填写" /></el-form-item>
+        </template>
       </el-form>
       <template #footer>
-        <el-button @click="receiptVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="doAddReceipt">确认</el-button>
+        <el-popconfirm v-if="conversionReceipt?.conversion_amount != null" title="清除本笔结汇资料？收款记录将保留。" @confirm="clearConversion">
+          <template #reference><el-button type="danger" plain :disabled="saving">清除结汇</el-button></template>
+        </el-popconfirm>
+        <el-button :disabled="saving" @click="receiptVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="doAddReceipt">{{ conversionReceipt ? '保存结汇' : '确认收汇' }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -303,14 +351,22 @@ import { exportInvoiceApi } from '@/api/exportInvoice';
 import { customerApi } from '@/api/customer';
 import { useRemoteOptions } from '@/utils/remoteOptions';
 import { useAuthStore } from '@/stores/auth';
-import { UserRole } from '@i9/types';
+import { invoiceMoneyProduct, PAYMENT_SLIP_ROLES, UserRole } from '@i9/types';
 import FileUpload from '@/components/FileUpload.vue';
 
 const invoiceTable = ref();
+const detailItemTable = ref();
+const receiptTable = ref();
+const mobileViewport = window.matchMedia?.('(max-width: 620px)');
+const smallScreen = ref(!!mobileViewport?.matches);
+function syncScreenSize() { smallScreen.value = !!mobileViewport?.matches; }
+onMounted(() => mobileViewport?.addEventListener('change', syncScreenSize));
+onBeforeUnmount(() => mobileViewport?.removeEventListener('change', syncScreenSize));
 const receivableTable = ref();
 const authStore = useAuthStore();
 const preview = ref<any>(null);
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
+const canRecordReceipt = computed(() => authStore.hasRole(...PAYMENT_SLIP_ROLES));
 const canEdit = computed(() => isAdmin.value || authStore.hasRole(UserRole.FINANCE) || authStore.hasRole(UserRole.BUSINESS));
 // 按客户应收接口只给管理员/财务（后端 @Roles 同口径），别人不显示入口
 const canSeeReceivables = computed(() => isAdmin.value || authStore.hasRole(UserRole.FINANCE));
@@ -388,9 +444,21 @@ const { options: orders, loading: ordersLoading, search: searchOrders } = useRem
 const loadOrders = () => searchOrders('');
 const loadCustomers = () => searchCustomers('');
 function onPickOrder(it: InvoiceItemForm, id?: number) {
-  const o = orders.value.find((x: any) => x.id === id);
-  it.order_label = o?.order_no || '';
-  if (o?.style_no && !it.style_no) it.style_no = o.style_no;
+  const order = orders.value.find(o => o.id === id);
+  const from = it.suggested;
+  if (!it.style_no || it.style_no === from.style_no) it.style_no = order?.style_no || '';
+  if (!it.po_no || it.po_no === from.po_no) it.po_no = order?.po_no || '';
+  const price = order?.currency === form.currency ? optionalNumber(order?.unit_price) : undefined;
+  if (it.unit_price == null || it.unit_price === from.unit_price) it.unit_price = price;
+  it.suggested = { style_no: order?.style_no || '', po_no: order?.po_no || '', unit_price: price };
+  it.order_label = order?.order_no || '';
+  it.order_qty = optionalNumber(order?.order_qty);
+  suggestAmount(it);
+}
+function suggestAmount(it: InvoiceItemForm) {
+  if (Number(it.quantity) > 0 && Number(it.unit_price) > 0) {
+    it.amount = Math.round(Number(it.quantity) * Number(it.unit_price) * 10000) / 10000;
+  }
 }
 onMounted(async () => {
   await Promise.all([load(), ...(canEdit.value ? [loadOrders(), loadCustomers()] : [])]);
@@ -411,22 +479,40 @@ const selectedCustomerLabel = ref('');
 let recordRequest = 0;
 let lineKey = 0;
 let mounted = true;
-function newItem(item?: { order_id?: number | string; style_no?: string; amount?: number | string; order_no?: string }) {
+type NumericInput = string | number | null;
+interface InvoiceItemData {
+  order_id?: NumericInput; order_no?: string; order_qty?: NumericInput; style_no?: string;
+  po_no?: string; quantity?: NumericInput; unit_price?: NumericInput; freight?: NumericInput; amount?: NumericInput;
+}
+function optionalNumber(value?: NumericInput): number | undefined {
+  return value == null || value === '' ? undefined : Number(value);
+}
+function newItem(item: InvoiceItemData = {}) {
   return {
-    key: ++lineKey,
-    order_id: item?.order_id ? Number(item.order_id) : undefined,
-    order_label: item?.order_no || '',
-    style_no: item?.style_no || '',
-    amount: item?.amount != null ? Number(item.amount) : undefined,
+    key: ++lineKey, suggested: { style_no: '', po_no: '', unit_price: undefined as number | undefined },
+    order_id: optionalNumber(item.order_id), order_label: item.order_no || '', order_qty: optionalNumber(item.order_qty),
+    style_no: item.style_no || '', po_no: item.po_no || '', quantity: optionalNumber(item.quantity),
+    unit_price: optionalNumber(item.unit_price), freight: optionalNumber(item.freight), amount: optionalNumber(item.amount),
   };
 }
 type InvoiceItemForm = ReturnType<typeof newItem>;
 const form = reactive({
   source_url: '', invoice_no: '', invoice_date: '', etd: '', currency: 'USD', customer_name: '', customer_id: undefined as number | undefined, remark: '',
-  items: [newItem()],
+  deposit_rate: null as number | null, items: [newItem()],
 });
-const itemsTotal = computed(() => form.items.reduce((s, it) => s + Math.round((Number(it.amount) || 0) * 10000), 0) / 10000);
+const itemsTotal = computed(() => form.items.reduce((sum, it) => sum + Math.round((Number(it.amount) || 0) * 10000), 0) / 10000);
+const splitPayment = ref(false);
+const plannedDeposit = computed(() => Math.min(itemsTotal.value, invoiceMoneyProduct(itemsTotal.value, form.deposit_rate || 0, true)));
+const plannedBalance = computed(() => Math.round((itemsTotal.value - plannedDeposit.value) * 10000) / 10000);
 const amountText = (value: number) => value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+function optionalAmount(value?: NumericInput) {
+  const number = optionalNumber(value);
+  return number == null ? '—' : amountText(number);
+}
+function setPaymentTerms(mode: unknown) {
+  splitPayment.value = mode === 'split';
+  form.deposit_rate = splitPayment.value ? 30 : null;
+}
 function canMaintain(invoice: any) {
   return canSeeReceivables.value || (canEdit.value && !!authStore.userId && Number(invoice.created_by) === authStore.userId);
 }
@@ -444,8 +530,9 @@ function resetForm() {
   selectedCustomerLabel.value = '';
   formError.value = '';
   importNotes.value = [];
+  splitPayment.value = false;
   checkedImport.value = false;
-  Object.assign(form, { source_url: '', invoice_no: '', invoice_date: '', etd: '', currency: 'USD', customer_name: '', customer_id: undefined, remark: '', items: [newItem()] });
+  Object.assign(form, { source_url: '', invoice_no: '', invoice_date: '', etd: '', currency: 'USD', customer_name: '', customer_id: undefined, remark: '', deposit_rate: null, items: [newItem()] });
 }
 function openCreate() {
   if (!canEdit.value) return;
@@ -472,10 +559,11 @@ async function openEdit(row: any) {
     resetForm();
     editing.value = { id, version: invoice.edit_version, source: invoice.source_url || '' };
     const customerId = invoice.customer_id ? Number(invoice.customer_id) : undefined;
+    splitPayment.value = invoice.deposit_rate != null;
     selectedCustomerLabel.value = invoice.customer_label || '';
     Object.assign(form, { invoice_no: invoice.invoice_no, invoice_date: invoice.invoice_date || '', etd: invoice.etd || '', currency: invoice.currency || 'USD',
       customer_name: invoice.customer_name || '', customer_id: customerId, remark: invoice.remark || '', source_url: invoice.source_url || '',
-      items: (invoice.items || []).map(newItem),
+      deposit_rate: optionalNumber(invoice.deposit_rate) ?? null, items: (invoice.items || []).map(newItem),
     });
     createVisible.value = true;
   } catch (e: any) {
@@ -493,7 +581,7 @@ async function importSource(event:Event) {
   if (!file || importing.value) return;
   if (file.size>20*1024*1024) {ElMessage.warning('附件超过 20 MB');return;}
   const version = ++importVersion;
-  if (form.source_url || form.invoice_no || form.invoice_date || form.etd || form.customer_id || form.customer_name || form.remark || form.items.some(r=>r.order_id || r.style_no || r.amount!=null)) {
+  if (form.source_url || form.invoice_no || form.invoice_date || form.etd || form.customer_id || form.customer_name || form.remark || form.deposit_rate != null || form.items.some(r=>r.order_id || r.style_no || r.po_no || r.amount!=null || r.quantity!=null || r.unit_price!=null || r.freight!=null)) {
     try {await ElMessageBox.confirm('使用本次附件替换已填写的票头和款项行？','更换发票附件',{confirmButtonText:'替换',cancelButtonText:'取消'});} catch { return; }
   }
   if (version !== importVersion || !createVisible.value) return;
@@ -501,12 +589,18 @@ async function importSource(event:Event) {
   try {
     const {data}=await exportInvoiceApi.importFile(file);
     if (version!==importVersion || !createVisible.value) return;
+    if (data.currency && data.currency !== form.currency) {
+      formError.value = '附件币种为 ' + data.currency + '，与本票 ' + form.currency + ' 不同。请核对附件或按票面手工填写。';
+      return;
+    }
+    formError.value = '';
     form.source_url=data.source_url;
     checkedImport.value=false;
+    splitPayment.value = data.deposit_rate != null;
     importNotes.value=[...new Set<string>(data.error ? [data.error] : (data.warnings || []))];
-    Object.assign(form,{invoice_no:data.invoice_no || '',invoice_date:data.invoice_date || '',etd:data.etd || '',customer_name:data.customer_name || '',customer_id:undefined,remark:data.remark || ''});
+    Object.assign(form,{invoice_no:data.invoice_no || '',invoice_date:data.invoice_date || '',etd:data.etd || '',deposit_rate:optionalNumber(data.deposit_rate) ?? null,customer_name:data.customer_name || '',customer_id:undefined,remark:data.remark || ''});
     const rows=(data.items || []).map((r:any,i:number)=>{
-      if (r.order_id && !orders.value.some(o=>Number(o.id)===Number(r.order_id))) orders.value.push({id:Number(r.order_id),order_no:r.order_label,style_no:r.style_no});
+      if (r.order_id && !orders.value.some(o=>Number(o.id)===Number(r.order_id))) orders.value.push({id:Number(r.order_id),order_no:r.order_label,style_no:r.style_no,order_qty:r.order_qty,po_no:r.po_no,unit_price:r.unit_price,currency:r.currency});
       if (!r.order_id) importNotes.value.push('第 '+(i+1)+' 行未关联订单'+(r.order_no||r.style_no?'（'+[r.order_no,r.style_no].filter(Boolean).join(' / ')+'）':'')+'，请核对。');
       return newItem({ ...r, order_no: r.order_label });
     });
@@ -525,9 +619,12 @@ async function doCreate() {
   // 是人没填完，静默扔掉等于丢数据——原来只有"一行都不剩"时才提示，部分行被丢时一声不吭
   //（8-26 深度审查：同类问题一周内已在合同/报价/样衣上各踩一次）
   const dropped = droppedMessage('款项明细',
-    droppedButFilledRows(form.items as any[], (it: any) => Number(it.amount) > 0, ['order_id', 'style_no']),
+    droppedButFilledRows(form.items as any[], (it: any) => Number(it.amount) > 0, ['order_id', 'style_no', 'po_no', 'quantity', 'unit_price', 'freight']),
     '金额没填或不大于 0');
   if (dropped) { ElMessage.error(dropped); return; }
+  if (splitPayment.value && !(Number(form.deposit_rate) > 0 && Number(form.deposit_rate) < 100)) {
+    ElMessage.warning('预付比例须大于 0 且小于 100'); return;
+  }
   const items = form.items.filter((it) => Number(it.amount) > 0);
   if (!items.length) { ElMessage.warning('请至少填写一行款项(金额>0)'); return; }
   saving.value = true;
@@ -535,7 +632,7 @@ async function doCreate() {
     const current = editing.value;
     formError.value = '';
     const { source_url, ...header } = form;
-    const dto = { ...header, etd: form.etd || null, items: items.map(({ order_id, style_no, amount }) => ({ order_id, style_no, amount })) };
+    const dto = { ...header, deposit_rate: splitPayment.value ? form.deposit_rate : null, etd: form.etd || null, items: items.map(({ order_id, style_no, po_no, quantity, unit_price, freight, amount }) => ({ order_id, style_no, amount, po_no: po_no || null, quantity: quantity ?? null, unit_price: unit_price ?? null, freight: freight ?? null })) };
     if (current) {
       await exportInvoiceApi.update(current.id, { ...dto, edit_version: current.version, ...(source_url !== current.source && { source_url }) });
     } else {
@@ -611,24 +708,100 @@ async function confirmRemove(invoice: any) {
   } finally { deletingId.value = null; }
 }
 
-const receiptVisible = ref(false);
-const receiptForm = reactive({
-  amount: undefined as number | undefined, exchange_rate: undefined as number | undefined,
-  receipt_date: '', slip_url: '', remark: '',
+type ReceiptType = 'GENERAL' | 'DEPOSIT' | 'BALANCE';
+const receiptName = (type?: ReceiptType) => type === 'DEPOSIT' ? '预付款' : type === 'BALANCE' ? '尾款' : type === 'GENERAL' ? '普通收款' : '未分类';
+const paymentStages = computed(() => {
+  const inv = detail.value;
+  if (!inv || inv.deposit_rate == null) return [];
+  return [
+    { type: 'DEPOSIT', name: '预付款（' + Number(inv.deposit_rate) + '%）', due: inv.deposit_due, received: inv.deposit_received },
+    { type: 'BALANCE', name: '尾款', due: inv.balance_due, received: inv.balance_received },
+  ].map(row => ({ ...row, remaining: row.due == null || row.received == null ? null : Math.round((Number(row.due) - Number(row.received)) * 10000) / 10000 }));
 });
+const receiptVisible = ref(false);
+const conversionReceipt = ref<any>(null);
+const recordConversion = ref(false);
+const receiptError = ref('');
+function emptyReceipt() {
+  return {
+    receipt_type: 'GENERAL' as ReceiptType, amount: undefined as number | undefined, exchange_rate: undefined as number | undefined,
+    receipt_date: '', slip_url: '', remark: '', conversion_amount: undefined as number | undefined, conversion_rate: undefined as number | undefined,
+    conversion_date: '', available_cny: undefined as number | undefined,
+  };
+}
+const receiptForm = reactive(emptyReceipt());
+const stageRemaining = computed(() => detail.value?.deposit_rate != null
+  ? paymentStages.value.find(row => row.type === receiptForm.receipt_type)?.remaining
+  : optionalNumber(detail.value?.receipt_balance));
+const conversionCny = computed(() => receiptForm.conversion_amount != null && receiptForm.conversion_rate != null
+  ? invoiceMoneyProduct(receiptForm.conversion_amount, receiptForm.conversion_rate) : null);
+function onReceiptType() {
+  receiptForm.amount = undefined;
+}
+function openReceipt(row?: any) {
+  if (!canRecordReceipt.value || !detail.value || saving.value) return;
+  Object.assign(receiptForm, emptyReceipt());
+  receiptError.value = '';
+  conversionReceipt.value = row || null;
+  recordConversion.value = !!row;
+  if (row) {
+    Object.assign(receiptForm, {
+      conversion_amount: optionalNumber(row.conversion_amount), conversion_rate: optionalNumber(row.conversion_rate),
+      conversion_date: row.conversion_date || '', available_cny: optionalNumber(row.available_cny),
+    });
+  } else if (detail.value.deposit_rate != null) {
+    receiptForm.receipt_type = paymentStages.value[0]?.remaining === 0 ? 'BALANCE' : 'DEPOSIT';
+  }
+  receiptVisible.value = true;
+}
 async function doAddReceipt() {
-  if (!(Number(receiptForm.amount) > 0) || !receiptForm.receipt_date) { ElMessage.warning('请填写金额与日期'); return; }
+  if (saving.value || !canRecordReceipt.value || !detail.value) return;
+  receiptError.value = '';
+  const existing = conversionReceipt.value;
+  if (!existing && (!(Number(receiptForm.amount) > 0) || !receiptForm.receipt_date)) {
+    receiptError.value = '请填写实收金额及收款日期。'; return;
+  }
+  if (!existing && detail.value.deposit_rate != null && stageRemaining.value != null && Number(receiptForm.amount) > stageRemaining.value) {
+    receiptError.value = '本次收款超过该项尚未收取的金额。'; return;
+  }
+  const { conversion_amount, conversion_rate, conversion_date, available_cny, ...receipt } = receiptForm;
+  if (recordConversion.value && (!(Number(conversion_amount) > 0) || !(Number(conversion_rate) > 0) || !conversion_date)) {
+    receiptError.value = '请填写结汇外币金额、汇率和日期。'; return;
+  }
+  if (recordConversion.value && Number(conversion_amount) > Number(existing?.amount ?? receipt.amount)) {
+    receiptError.value = '结汇外币金额不能超过本笔实收金额。'; return;
+  }
+  const conversion = { conversion_amount, conversion_rate, conversion_date, available_cny: available_cny ?? null };
   saving.value = true;
+  const invoiceId = detail.value.id;
   try {
-    const dto: any = { ...receiptForm };
-    if (!dto.exchange_rate) delete dto.exchange_rate;
-    if (!dto.slip_url) delete dto.slip_url;
-    await exportInvoiceApi.addReceipt(detail.value.id, dto);
-    ElMessage.success('收汇已登记');
+    if (existing) {
+      await exportInvoiceApi.updateConversion(invoiceId, existing.id, conversion);
+    } else {
+      await exportInvoiceApi.addReceipt(invoiceId, { ...receipt, exchange_rate: receipt.exchange_rate || undefined, slip_url: receipt.slip_url || undefined,
+        ...(recordConversion.value && conversion) });
+    }
+    ElMessage.success(existing ? '结汇已保存' : '收汇已登记');
     receiptVisible.value = false;
-    Object.assign(receiptForm, { amount: undefined, exchange_rate: undefined, receipt_date: '', slip_url: '', remark: '' });
-    await reloadDetail();
-    load();
+    await refreshAfterChange(Number(invoiceId));
+  } catch (e: any) {
+    receiptError.value = e?.response?.data?.msg || '登记失败，请重试。';
+  } finally { saving.value = false; }
+}
+async function clearConversion() {
+  if (saving.value || !canRecordReceipt.value || !conversionReceipt.value || !detail.value) return;
+  const invoiceId = Number(detail.value.id);
+  saving.value = true;
+  receiptError.value = '';
+  try {
+    await exportInvoiceApi.updateConversion(invoiceId, conversionReceipt.value.id, {
+      conversion_amount: null, conversion_rate: null, conversion_date: null, available_cny: null,
+    });
+    receiptVisible.value = false;
+    ElMessage.success('结汇资料已清除');
+    await refreshAfterChange(invoiceId);
+  } catch (e: any) {
+    receiptError.value = e?.response?.data?.msg || '清除结汇失败，请重试。';
   } finally { saving.value = false; }
 }
 async function doRemoveReceipt(rid: number) {
@@ -653,8 +826,34 @@ async function doRemoveReceipt(rid: number) {
 .form-error { margin-bottom: 12px; }
 .invoice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .locked-label { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
-.item-row { margin-bottom: 8px; }
-.detail-toolbar { margin-bottom: 8px; }
+.section-title { display: flex; gap: 8px; align-items: baseline; margin: 20px 0 10px; font-size: 15px; color: var(--el-text-color-primary); }
+.section-title small, .order-qty, .input-help, .entry-note { color: var(--el-text-color-secondary); font-size: 12px; font-weight: normal; }
+.line-grid { display: grid; grid-template-columns: minmax(158px, 1.65fr) minmax(125px, 1.35fr) repeat(4, minmax(75px, 1fr)) 48px; gap: 8px; align-items: start; }
+.line-grid > div { min-width: 0; }
+.line-head { padding: 7px 9px; background: var(--el-fill-color-light); font-size: 13px; font-weight: 600; }
+.item-row { padding: 9px; border-bottom: 1px solid var(--el-border-color-lighter); }
+.item-refs { display: grid; gap: 4px; }
+.item-row :deep(.el-input-number), .item-row :deep(.el-select), .item-row :deep(.el-input) { width: 100%; }
+.order-qty { display: block; margin-top: 5px; }
+.mobile-label { display: none; }
+.invoice-total, .section-toolbar, .terms-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; }
+.invoice-total, .section-toolbar { justify-content: space-between; }
+.invoice-total b, .terms-fields b, output { font-variant-numeric: tabular-nums; }
+.terms-fields { margin-top: 12px; }
+.terms-fields :deep(.el-form-item) { margin: 0; }
+.terms-fields :deep(.el-input-number) { width: 92px; }
+.percent-unit { margin-left: 5px; }
+.entry-note { margin: 7px 0 10px; }
+.section-toolbar { margin: 18px 0 8px; }
+.section-toolbar .section-title { margin: 0; }
+.conversion-context { margin: 0 0 18px; }
+.input-help { width: 100%; line-height: 1.4; margin-top: 4px; }
+@media (max-width: 850px) {
+  .line-head { display: none; }
+  .line-grid.item-row { grid-template-columns: repeat(2, minmax(0,1fr)); padding: 12px 0; }
+  .mobile-label { display: block; margin-bottom: 4px; font-size: 12px; }
+  .line-action { grid-column: 1 / -1; justify-self: end; }
+}
 .text-danger { color: #f56c6c; }
 .hint { font-size: 13px; color: var(--el-text-color-secondary); }
 </style>

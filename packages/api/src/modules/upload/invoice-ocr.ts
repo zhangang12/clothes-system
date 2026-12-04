@@ -17,9 +17,12 @@ interface ImportResult {
   invoice_no?: string;
   invoice_date?: string;
   etd?: string;
+  currency?: string;
+  deposit_rate?: number | null;
   customer_name?: string;
   remark?: string;
-  items?: { order_no: string; style_no: string; amount: number | null }[];
+  items?: { order_no: string; po_no?: string; style_no: string; quantity?: number | null;
+    unit_price?: number | null; freight?: number | null; amount: number | null }[];
   warnings?: string[];
   error?: string;
 }

@@ -21,6 +21,11 @@ HEADERS = {
         "订单编号",
         "order no",
         "order number",
+    ),
+    "po_no": (
+        "PO号",
+        "PO",
+        "客户PO号",
         "客户po",
         "采购订单号",
         "po no",
@@ -28,11 +33,19 @@ HEADERS = {
         "purchase order no",
     ),
     "style_no": ("款号", "style", "style no", "style number", "style code"),
+    "quantity": ("件数", "本票件数", "本次开票件数", "数量", "qty", "quantity", "pieces"),
+    "unit_price": ("客人单价", "客户单价", "客人单价（USD）", "unit price", "unit price usd"),
+    "freight": ("运费", "运费（USD）", "freight", "freight usd"),
+    "deposit_rate": ("预付款比例", "预付比例", "预付款比例（%）", "deposit rate", "deposit %"),
+    "currency": ("币种", "货币", "currency"),
     "amount": (
         "金额",
         "金额usd",
         "金额美元",
         "款项金额",
+        "总价",
+        "票面货值",
+        "总价（USD）",
         "amount",
         "amountusd",
         "line amount",
@@ -40,6 +53,11 @@ HEADERS = {
     ),
 }
 ID = re.compile(r"[A-Z0-9][A-Z0-9./_-]{0,59}", re.I)
+BANK_FIELD = re.compile(r"^(?:(?:[0-9.]+%)?预付款?金额|预付收款时间|预付收款日期|尾款金额|尾款付款时间|尾款收款时间|尾款收款日期|结汇金额.*|结汇时间|结汇日期|汇率|折算人民币可用金额|人民币可用金额|实际收汇金额|收汇金额)$", re.I)
+BANK_NOTICE = "原件含收款或结汇数据。请在发票详情按银行水单逐笔登记，并核对预付款与尾款。"
+BANK_ENTRY = re.compile(r"(预付款?金额|预付收款(?:时间|日期)|尾款(?:金额|[付收]款时间)|结汇(?:金额|时间|日期)|折算人民币可用金额)\s*[:：]?\s*(?:(?:USD|CNY|[$¥￥])\s*)?\d", re.I)
+LINE_FIELDS = ("order_no", "po_no", "style_no", "quantity", "unit_price", "freight", "amount")
+OTHER_CURRENCY = re.compile(r"\b(?:EUR|CNY|RMB|GBP|JPY|HKD|AUD|CAD)\b|人民币|欧元|英镑|[€£¥￥]", re.I)
 
 ETD = r"(?<![A-Za-z0-9])E\.?T\.?D\.?(?![A-Za-z0-9])(?:\s+date\b)?"
 ETD_ZH = r"(?:预计开船日期|船期)"
@@ -64,9 +82,11 @@ def compact(v):
     return re.sub(r"[\s.:：#()（）$￥/-]", "", clean(v)).lower()
 
 
+HEADER_KEYS = {compact(label): key for key, labels in HEADERS.items() for label in labels}
+
+
 def header(v):
-    key = compact(v)
-    return next((k for k, labels in HEADERS.items() if key and any(compact(l) == key for l in labels)), None)
+    return HEADER_KEYS.get(compact(v))
 
 
 def date(v):
@@ -110,13 +130,13 @@ def set_etd(result, values):
         result["warnings"].append("船期（ETD）不明确或存在不同日期，请按原件核对后填写。")
 
 
-def amount(v):
+def amount(v, allow_zero=False):
     s = re.sub(r"^(?:US\$|USD|\$)\s*", "", clean(v), flags=re.I)
-    if not re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?", s):
+    if not re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,4})?", s):
         return None
     try:
         d = Decimal(s.replace(",", ""))
-        return float(d) if 0 < d < 10**11 else None
+        return float(d) if (d > 0 or (allow_zero and d == 0)) and d < 10**11 else None
     except InvalidOperation:
         return None
 
@@ -126,6 +146,8 @@ def empty():
         "invoice_no": "",
         "invoice_date": "",
         "etd": "",
+        "currency": "USD",
+        "deposit_rate": None,
         "customer_name": "",
         "remark": "",
         "items": [],
@@ -135,6 +157,60 @@ def empty():
 
 def fail(s):
     raise ValueError(s)
+
+
+def rate(v):
+    value = re.fullmatch(r"(\d{1,3}(?:\.\d{1,2})?)\s*%?", clean(v))
+    if value:
+        percent = float(value.group(1))
+        if 0 < percent < 100:
+            return percent
+    return None
+
+
+def set_deposit_rate(result, rates):
+    if len(rates) == 1 and None not in rates:
+        result["deposit_rate"] = rates.pop()
+    elif rates:
+        result["warnings"].append("预付款比例无效或前后不一致，请核对收款约定。")
+
+
+def invoice_line(values, label, warnings):
+    item = {k: clean(values.get(k)) for k in ("style_no", "order_no", "po_no")}
+    for k in ("po_no", "order_no"):
+        raw = values.get(k)
+        if isinstance(raw, (int, float)):
+            if raw != int(raw) or abs(raw) >= 10**15:
+                item[k] = ""
+            else:
+                item[k] = str(int(raw))
+            warnings.append(f"{label}的{'PO 号' if k == 'po_no' else '订单号'}为数字单元格，请核对前导零及位数。")
+    for key, field in (("quantity", "件数"), ("unit_price", "客户单价"), ("freight", "运费"), ("amount", "总价")):
+        value = amount(values.get(key), allow_zero=key == "freight")
+        if key == "quantity" and value is not None:
+            value = int(value) if value.is_integer() and value <= 2147483647 else None
+        if key in values and clean(values[key]) and value is None:
+            warnings.append(f"{label}{field}格式或数值有误，请核对。")
+        item[key] = value
+    if item["quantity"] and item["unit_price"]:
+        subtotal = Decimal(str(item["unit_price"])) * item["quantity"]
+        if item["amount"] is None and not clean(values.get("amount")) and subtotal < 10**11:
+            item["amount"] = float(subtotal)
+        elif item["amount"] is None or subtotal != Decimal(str(item["amount"])):
+            item["unit_price"] = None
+            warnings.append(f"{label}件数乘以单价与总价不符，已保留原件总价，请核对单价。")
+    if item["amount"] is None:
+        warnings.append(f"{label}金额待核对。")
+    return item
+
+
+def cell_value(value, format_code):
+    if isinstance(value, (float, int)):
+        if "%" in format_code:
+            return format((Decimal(str(value)) * 100).normalize(), "f") + "%"
+        if OTHER_CURRENCY.search(format_code):
+            return "非美元 " + str(value)
+    return value
 
 
 def spreadsheet(path):
@@ -152,18 +228,19 @@ def spreadsheet(path):
         for cells in ws.iter_rows(max_col=100):
             if len(rows) > 5000:
                 fail("单张发票最多支持 5000 行。")
-            rows.append([c.value for c in cells])
+            rows.append([cell_value(c.value, c.number_format or "") for c in cells])
         wb.close()
     else:
         import xlrd
 
-        wb = xlrd.open_workbook(str(path), on_demand=True)
+        wb = xlrd.open_workbook(str(path), on_demand=True, formatting_info=True)
         ws = wb.sheet_by_name("发票登记") if "发票登记" in wb.sheet_names() else wb.sheet_by_index(0)
         if ws.nrows > 5001 or ws.ncols > 100:
             fail("模板最多支持 5000 行、100 列。")
         rows = [
             [
-                xlrd.xldate_as_datetime(c.value, wb.datemode) if c.ctype == xlrd.XL_CELL_DATE else c.value
+                xlrd.xldate_as_datetime(c.value, wb.datemode) if c.ctype == xlrd.XL_CELL_DATE
+                else cell_value(c.value, wb.format_map[wb.xf_list[c.xf_index].format_key].format_str)
                 for c in ws.row(i)
             ]
             for i in range(ws.nrows)
@@ -172,20 +249,36 @@ def spreadsheet(path):
     result = empty()
     for i, row in enumerate(rows[:15]):
         cols = [header(v) for v in row]
-        if "invoice_no" in cols and "amount" in cols:
+        if "invoice_no" in cols and ("amount" in cols or ("quantity" in cols and "unit_price" in cols)):
             break
     else:
         fail("未找到“发票号”和“金额”表头，请按下载模板填写。")
     keys = [k for k in cols if k]
     if len(set(keys)) != len(keys):
         fail("同一字段出现了两列表头，请核对模板。")
+    for title in rows[i]:
+        if OTHER_CURRENCY.search(clean(title)) and header(OTHER_CURRENCY.sub("", clean(title))) in ("amount", "unit_price", "freight"):
+            fail("原件的货值、单价或运费含其他币种，请按原币核对后登记。")
     etd_values = set()
+    rates = set()
+    bank_headers = [(j, compact(v)) for j, v in enumerate(rows[i]) if BANK_FIELD.fullmatch(compact(v))]
     for lineno, row in enumerate(rows[i + 1 :], i + 2):
         values = {k: v for k, v in zip(cols, row) if k and clean(v)}
+        for col, title in bank_headers:
+            if col < len(row) and clean(row[col]):
+                if BANK_NOTICE not in result["warnings"]:
+                    result["warnings"].append(BANK_NOTICE)
+                implied_rate = re.match(r"([\d.]+%)预付款?金额", title)
+                if implied_rate and amount(row[col]) is not None:
+                    rates.add(rate(implied_rate.group(1)))
         if not values:
             continue
         if "etd" in values:
             etd_values.add(date(values["etd"]))
+        if "deposit_rate" in values:
+            rates.add(rate(values["deposit_rate"]))
+        if "currency" in values and clean(values["currency"]).upper() not in ("USD", "US$", "美元"):
+            fail(f"第 {lineno} 行币种与美元模板不符。请核对币种，在发票登记页面按原件填写。")
         for key in ("invoice_no", "invoice_date", "customer_name", "remark"):
             if key not in values:
                 continue
@@ -201,14 +294,12 @@ def spreadsheet(path):
             if result[key] and v and result[key] != v:
                 fail(f"第 {lineno} 行票头与前文不一致，请每次仅导入一张发票。")
             result[key] = v or result[key]
-        item = {k: clean(values.get(k)) for k in ("order_no", "style_no")}
-        item["amount"] = amount(values.get("amount"))
-        if not item["amount"]:
-            result["warnings"].append(f"第 {lineno} 行金额待核对。")
-        result["items"].append(item)
+        if any(k in values for k in LINE_FIELDS):
+            result["items"].append(invoice_line(values, f"第 {lineno} 行", result["warnings"]))
     if not result["items"]:
         fail("模板中尚无款项行。")
     set_etd(result, etd_values)
+    set_deposit_rate(result, rates)
     return result
 
 
@@ -304,10 +395,34 @@ def document(path):
     totals = set()
     single_style = set()
     single_order = set()
+    single_po = set()
+    rates = set()
     for page in pages:
         anchors = {}
         for line in page:
             text = " ".join(clean(t[4]) for t in line)
+            headings = {}
+            for j, t in enumerate(line):
+                for width in (3, 2, 1):
+                    cells = line[j : j + width]
+                    title = " ".join(x[4] for x in cells)
+                    key = header(title)
+                    if compact(title) == "p0号":  # OCR can confuse O with zero in this heading.
+                        key = "po_no"
+                    if BANK_FIELD.fullmatch(compact(title)):
+                        key = "bank_" + str(j)
+                    if key:
+                        headings.setdefault(key, (t[0], cells[-1][2]))
+                        break
+            if "amount" in headings and any(k in headings for k in ("order_no", "po_no", "style_no")):
+                anchors = headings
+                continue
+            if BANK_ENTRY.search(text) and BANK_NOTICE not in result["warnings"]:
+                result["warnings"].append(BANK_NOTICE)
+            for pattern in (r"(?:预付款?比例|deposit\s+rate)\s*[:：]?\s*([\d.]+\s*%)",
+                            r"([\d.]+\s*%)\s*(?:预付款?(?:金额\s*[:：]?\s*(?=\d)|\b)|deposit\b)"):
+                for value in re.findall(pattern, text, re.I):
+                    rates.add(rate(value))
             for key, value in dates_on_line(text):
                 if key == "etd":
                     etd_values.add(value)
@@ -315,7 +430,8 @@ def document(path):
                     seen[key].add(value)
             for pattern, values in (
                 (r"(?:款号|style\s*(?:no\.?|number|code))\s*[:：#]\s*([\w./-]+)", single_style),
-                (r"(?:订单号|order\s*(?:no\.?|number)|p\.?o\.?\s*no\.?)\s*[:：#]\s*([\w./-]+)", single_order),
+                (r"(?:订单号|order\s*(?:no\.?|number))\s*[:：#]\s*([\w./-]+)", single_order),
+                (r"(?:客户PO号?|PO号|p\.?o\.?\s*no\.?)\s*[:：#]\s*([\w./-]+)", single_po),
             ):
                 for value in re.findall(pattern, text, re.I):
                     if ID.fullmatch(value):
@@ -337,18 +453,6 @@ def document(path):
                         v = ""
                     if v:
                         seen[key].add(v)
-            # Column positions let us distinguish quantity and unit price from line amounts.
-            headings = {}
-            for j, t in enumerate(line):
-                for width in (3, 2, 1):
-                    cells = line[j : j + width]
-                    k = header(" ".join(x[4] for x in cells))
-                    if k in ("order_no", "style_no", "amount"):
-                        headings.setdefault(k, (t[0], cells[-1][2]))
-                        break
-            if "amount" in headings and ("order_no" in headings or "style_no" in headings):
-                anchors = headings
-                continue
             if re.search(r"\b(?:sub)?total\b|合计|总计", text, re.I):
                 a = amount(line[-1][4])
                 if a is not None and not re.search(r"subtotal|小计", text, re.I):
@@ -361,39 +465,61 @@ def document(path):
             for k, (left, right) in anchors.items():
                 # Text columns are usually left aligned; amounts are often right aligned.
                 height = max(3, line[0][3] - line[0][1])
-                compare = lambda t: min(abs(t[0] - left), abs(t[2] - right))
-                matches = [t for t in line if compare(t) < max(height * 2.5, (right - left) * 0.75)]
+                def distance(t, span):
+                    l, r = span
+                    return min(abs(t[0] - l), abs(t[2] - r), abs((t[0] + t[2] - l - r) / 2))
+                compare = lambda t: distance(t, (left, right))
+                matches = [t for t in line if compare(t) < max(height * 2.5, (right - left) * 0.75)
+                           and k == min(anchors, key=lambda field: distance(t, anchors[field]))]
                 if matches:
                     fields[k] = min(matches, key=compare)[4]
-            item = {k: fields.get(k, "") for k in ("order_no", "style_no")}
-            if not any(ID.fullmatch(s) and any(c.isdigit() for c in s) for s in item.values()):
+            if not any(ID.fullmatch(fields[k]) and any(c.isdigit() for c in fields[k])
+                       for k in ("order_no", "po_no", "style_no") if k in fields):
                 continue
-            item["amount"] = amount(fields.get("amount"))
-            result["items"].append(item)
+            if fields.get("invoice_no") and ID.fullmatch(fields["invoice_no"]):
+                seen["invoice_no"].add(fields["invoice_no"])
+            if "invoice_date" in fields and date(fields["invoice_date"]):
+                seen["invoice_date"].add(date(fields["invoice_date"]))
+            if "etd" in fields:
+                etd_values.add(date(fields["etd"]))
+            if "deposit_rate" in fields:
+                rates.add(rate(fields["deposit_rate"]))
+            if any(k.startswith("bank_") for k in fields) and BANK_NOTICE not in result["warnings"]:
+                result["warnings"].append(BANK_NOTICE)
+            result["items"].append(invoice_line(fields, "票面款项", result["warnings"]))
     if len(seen["invoice_no"]) > 1:
         fail("原件含多个发票号，请每次上传一张发票。")
     set_etd(result, etd_values)
+    set_deposit_rate(result, rates)
     for k, vs in seen.items():
         if len(vs) == 1:
             result[k] = vs.pop()
         if len(vs) > 1:
             result["warnings"].append("票头识别到多个值，请按原件核对。")
     whole = " ".join(" ".join(t[4] for t in line) for page in pages for line in page)
-    if re.search(r"\b(?:EUR|CNY|RMB|GBP|JPY|HKD|AUD|CAD)\b|人民币|欧元|英镑|[€£¥￥]", whole, re.I):
+    if engine and result["items"] and re.search(r"[0O1Il]", (result["invoice_no"] or "") + "".join(
+        v for row in result["items"] for k, v in row.items() if k in ("po_no", "order_no", "style_no")), re.I):
+        result["warnings"].append("请按原件核对票号、款号和 PO 号中的数字与字母，特别是 0 与 O、1 与 I。")
+    # The bank's RMB balance column does not specify the currency of the goods.
+    currency_text = re.sub(r"(?:折算\s*)?人民币\s*可\s*用\s*金额", "", whole)
+    if OTHER_CURRENCY.search(currency_text):
         for item in result["items"]:
             item["amount"] = None
+            item["unit_price"] = item["freight"] = None
         result["warnings"].append("原件含其他币种，美元款项待核对。")
     elif (
         not result["items"]
         and len(totals) == 1
-        and 0 < len(single_style) + len(single_order)
+        and 0 < len(single_style) + len(single_order) + len(single_po)
         and len(single_style) <= 1
         and len(single_order) <= 1
+        and len(single_po) <= 1
     ):
         result["items"].append(
             {
                 "style_no": next(iter(single_style), ""),
                 "order_no": next(iter(single_order), ""),
+                "po_no": next(iter(single_po), ""),
                 "amount": next(iter(totals)),
             }
         )

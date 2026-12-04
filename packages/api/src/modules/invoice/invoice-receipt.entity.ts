@@ -15,6 +15,21 @@ export class InvoiceReceipt {
   @Column({ type: 'decimal', precision: 10, scale: 4, nullable: true })
   exchange_rate: number; // 该笔汇率（银行水单）
 
+  @Column({ length: 12, default: 'GENERAL' })
+  receipt_type: 'GENERAL' | 'DEPOSIT' | 'BALANCE';
+
+  @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
+  conversion_amount: number | null;
+
+  @Column({ type: 'decimal', precision: 10, scale: 4, nullable: true })
+  conversion_rate: number | null;
+
+  @Column({ type: 'date', nullable: true })
+  conversion_date: string | null;
+
+  @Column({ type: 'decimal', precision: 15, scale: 2, nullable: true })
+  available_cny: number | null;
+
   @Column({ type: 'date' })
   receipt_date: string;
 
