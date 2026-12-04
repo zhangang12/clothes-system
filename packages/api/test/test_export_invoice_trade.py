@@ -28,11 +28,22 @@ class ExportInvoiceTradeTest(unittest.TestCase):
             ["发票号", "款号", "PO号", "运费", "船期", "客人单价", "件数", "总价", "结汇金额", "汇率", "结汇金额", "结汇时间", "折算人民币可用金额"],
             [["INV-01", "STYLE-01", "0005959280", 150, "2025-12-22", 4.75, 2976, 14136, 14124, 6.8534, 96797.42, "2026-02-25", 96485.07]],
         )
-        self.assertEqual(result["items"], [dict(order_no="", style_no="STYLE-01", po_no="0005959280",
+        self.assertEqual(result["items"], [dict(order_no="", style_no="STYLE-01", po_no="0005959280", bds_order_no="",
                                                unit_price=4.75, quantity=2976, amount=14136, freight=150)])
         self.assertEqual(result["warnings"], [parser["BANK_NOTICE"]])
         self.assertEqual(result["etd"], "2025-12-22")
         self.assertIsNone(result["deposit_rate"])
+        self.assertNotIn("receipts", result)
+
+    def test_bds_reference_and_conversion_columns(self):
+        columns = ["发票号", "款号", "PO号", "BDS订单号", "船期", "运费", "件数", "客人单价", "总价",
+                   "预收结汇金额", "汇率", "预收结汇时间", "尾款结汇金额", "汇率", "尾款结汇时间"]
+        result = self.parse_sheet(columns, [["A-05", "S-59", "PO-02", "000593", "", 8, 10, 5, 50,
+                                             15, 7, "2026-10-12", 35, 7.1, "2026-12-02"]])
+        item = result["items"][0]
+        self.assertEqual((item["po_no"], item["bds_order_no"], item["order_no"], item["amount"]),
+                         ("PO-02", "000593", "", 50))
+        self.assertEqual(result["warnings"], [parser["BANK_NOTICE"]])
         self.assertNotIn("receipts", result)
 
     def test_native_percent_and_staged_cash_columns(self):

@@ -67,6 +67,9 @@ function editVersion(inv: ExportInvoice, lines: ExportInvoiceItem[]): string {
   if (inv.deposit_rate != null || lines.some(line => lineDetails(line).some(value => value != null))) {
     snapshot.push(JSON.stringify([inv.deposit_rate, lines.map(lineDetails)]));
   }
+  if (lines.some(line => line.bds_order_no != null)) {
+    snapshot.push(JSON.stringify(lines.map(line => line.bds_order_no ?? null)));
+  }
   return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
 }
 
@@ -169,11 +172,15 @@ export class ExportInvoiceService {
       && dto.items.every(line => line.po_no === undefined && line.quantity === undefined && line.unit_price === undefined && line.freight === undefined)) {
       throw new ConflictException('发票含有件数、单价或运费资料，请刷新页面后修改');
     }
+    if (previousLines.some(line => line.bds_order_no != null) && dto.items.some(line => line.bds_order_no === undefined)) {
+      throw new ConflictException('发票含有 BDS 订单号，请刷新页面后修改');
+    }
     const lines = dto.items.map(item => {
       const amount = r4(item.quantity != null && item.unit_price != null ? item.quantity * item.unit_price : item.amount);
       if (!(amount > 0 && amount <= 99999999999.9999)) throw new BadRequestException('款项金额超出有效范围');
       return { order_id: item.order_id ?? null, style_no: item.style_no ?? null, amount,
-        po_no: item.po_no?.trim() || null, quantity: item.quantity ?? null, unit_price: item.unit_price ?? null, freight: item.freight ?? null };
+        po_no: item.po_no?.trim() || null, bds_order_no: item.bds_order_no?.trim() || null,
+        quantity: item.quantity ?? null, unit_price: item.unit_price ?? null, freight: item.freight ?? null };
     });
     const totalAmount = r4(lines.reduce((sum, line) => sum + line.amount, 0));
     if (totalAmount > 99999999999.9999) throw new BadRequestException('发票总额超出有效范围');
@@ -184,7 +191,7 @@ export class ExportInvoiceService {
         const available = new Set(orders.map(order => +order.id));
         // 归类前的旧关联仅可原样保留或移除（包含重复行），不可为失效订单增加金额或新挂一行。
         const key = (line: typeof lines[number] | ExportInvoiceItem) =>
-          JSON.stringify([Number(line.order_id), line.style_no || '', r4(+line.amount), ...lineDetails(line)]);
+          JSON.stringify([Number(line.order_id), line.style_no || '', r4(+line.amount), ...lineDetails(line), line.bds_order_no ?? null]);
         const retained = previousLines.map(key);
         for (const line of lines.filter(item => item.order_id && !available.has(+item.order_id))) {
           const index = retained.indexOf(key(line));
@@ -272,12 +279,16 @@ export class ExportInvoiceService {
     const [items, total] = await this.repo.findAndCount({
       where, skip: (page - 1) * size, take: size, order: { id: 'DESC' },
     });
-    // 附款项行与收汇合计
+    // 先按发票分页，再读取本页的款项和收汇，同一笔结汇只随所属发票返回一次。
     if (items.length) {
       const ids = items.map((i) => +i.id);
       const [lines, receipts, uses] = await Promise.all([
         this.itemRepo.find({ where: { invoice_id: In(ids) }, order: { id: 'ASC' } }),
-        this.receiptRepo.find({ where: { invoice_id: In(ids) } }),
+        this.receiptRepo.find({
+          where: { invoice_id: In(ids) },
+          select: ['id', 'invoice_id', 'receipt_type', 'amount', 'conversion_amount', 'conversion_rate', 'conversion_date', 'available_cny'],
+          order: { conversion_date: 'ASC', id: 'ASC' },
+        }),
         this.settlementUses(this.dataSource, ids),
       ]);
       for (const inv of items as any[]) {
@@ -285,6 +296,12 @@ export class ExportInvoiceService {
         const rs = receipts.filter((rc) => +rc.invoice_id === +inv.id);
         inv.receipt_total = r4(rs.reduce((s, rc) => s + +rc.amount, 0));
         inv.receipt_count = rs.length;
+        inv.conversions = rs.filter(r => r.conversion_amount != null && r.conversion_rate != null && r.conversion_date)
+          .map(r => ({
+            id: r.id, receipt_type: r.receipt_type,
+            conversion_amount: r.conversion_amount, conversion_rate: r.conversion_rate, conversion_date: r.conversion_date,
+            conversion_cny: invoiceMoneyProduct(r.conversion_amount, r.conversion_rate), available_cny: r.available_cny,
+          }));
         Object.assign(inv, paymentPlan(inv, rs));
         inv.mutation_block_reason = blockReason(rs.length, uses.find(use => +use.invoice_id === +inv.id));
         inv.edit_version = editVersion(inv, inv.items);

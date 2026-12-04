@@ -1078,6 +1078,7 @@ CREATE TABLE IF NOT EXISTS `export_invoice_item` (
   `order_id`    BIGINT        DEFAULT NULL COMMENT '关联订单(结算按订单拉收汇)',
   `style_no`    VARCHAR(60)   DEFAULT NULL COMMENT '款号',
   `po_no`       VARCHAR(100)  DEFAULT NULL COMMENT '本次发票的客户PO号',
+  `bds_order_no` VARCHAR(100) DEFAULT NULL COMMENT '本次发票的BDS订单号',
   `quantity`    INT           DEFAULT NULL COMMENT '本票件数',
   `unit_price`  DECIMAL(15,4) DEFAULT NULL COMMENT '客人单价(发票币种)',
   `freight`     DECIMAL(15,4) DEFAULT NULL COMMENT '运费(发票币种)',

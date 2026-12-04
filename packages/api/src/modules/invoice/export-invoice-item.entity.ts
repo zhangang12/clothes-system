@@ -18,6 +18,9 @@ export class ExportInvoiceItem {
   @Column({ length: 100, nullable: true })
   po_no: string | null;
 
+  @Column({ length: 100, nullable: true })
+  bds_order_no: string | null;
+
   @Column({ type: 'int', nullable: true })
   quantity: number | null;
 

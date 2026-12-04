@@ -23,6 +23,9 @@ export class ExportInvoiceItemDto {
   @IsOptional() @IsString() @MaxLength(100)
   po_no?: string | null;
 
+  @IsOptional() @IsString() @MaxLength(100)
+  bds_order_no?: string | null;
+
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(2147483647)
   quantity?: number | null;
 

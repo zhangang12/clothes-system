@@ -164,7 +164,7 @@ describe('已登记的出口发票', () => {
     expect(mockUpdate).toHaveBeenCalledTimes(1);
     expect(mockUpdate).toHaveBeenCalledWith(88, expect.objectContaining({
       edit_version: saved.edit_version, etd: null, currency: 'EUR', customer_id: 91, customer_name: 'ACME SRL', remark: '已核对',
-      items: [{ order_id: 300, style_no: 'A', amount: 12.4321, po_no: null, quantity: null, unit_price: null, freight: null }],
+      items: [{ order_id: 300, style_no: 'A', amount: 12.4321, po_no: null, bds_order_no: null, quantity: null, unit_price: null, freight: null }],
     }));
     expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('source_url');
     expect(saved.items).toHaveLength(2);
@@ -195,14 +195,15 @@ describe('已登记的出口发票', () => {
     await click(w, '登记发票');
     const parsed = {
       invoice_no: 'EXPORT-ETD', invoice_date: '2026-12-04', eta: '2026-12-28',
-      items: [{order_id: 40, amount: 10, style_no: 'A'}], source_url: '/uploads/test.pdf',
+      items: [{order_id: 40, amount: 10, style_no: 'A', bds_order_no: '0007A'}], source_url: '/uploads/test.pdf',
     };
     const fileEvent = () => ({ target: { files: [new File(['test'], 'invoice.pdf')], value: '' } });
     mockImport.mockResolvedValueOnce({ data: { ...parsed, etd: '2026-12-16' } });
     await w.vm.importSource(fileEvent());
     expect(w.vm.form.etd).toBe('2026-12-16');
     await click(w, '保存');
-    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ invoice_date: parsed.invoice_date, etd: '2026-12-16' }));
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ invoice_date: parsed.invoice_date, etd: '2026-12-16',
+      items: [expect.objectContaining({bds_order_no:'0007A'})] }));
 
     await click(w, '登记发票');
     expect(w.vm.form.etd).toBe('');
@@ -299,12 +300,12 @@ describe('出口发票的款项与分段收款', () => {
     w.vm.openCreate(); const line = w.vm.form.items[0]; w.vm.form.invoice_no = 'TEST-PO-1';
     line.order_id = 7; w.vm.onPickOrder(line, 7); w.vm.setPaymentTerms('split');
     expect(line).toMatchObject({ order_qty: 4000, po_no: '05959280', unit_price: 4.75, quantity: undefined });
-    line.quantity = 2976; line.freight = 150; w.vm.suggestAmount(line);
+    line.quantity = 2976; line.bds_order_no = 'BDS-0007'; line.freight = 150; w.vm.suggestAmount(line);
     expect(w.vm.itemsTotal).toBe(14136);
     expect(w.vm.plannedDeposit).toBe(4240.8); expect(w.vm.plannedBalance).toBe(9895.2);
     await w.vm.doCreate();
     expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ deposit_rate: 30, items: [
-      { order_id: 7, style_no: 'A', po_no: '05959280', quantity: 2976, unit_price: 4.75, freight: 150, amount: 14136 },
+      { order_id: 7, style_no: 'A', po_no: '05959280', bds_order_no: 'BDS-0007', quantity: 2976, unit_price: 4.75, freight: 150, amount: 14136 },
     ] }));
   });
   it('船务可登记收汇、补充结汇，不能登记或删除发票及删除收汇；版师不可登记收汇', async () => {
@@ -354,5 +355,47 @@ describe('出口发票的款项与分段收款', () => {
       expect(w.vm.form.source_url).toBe('/original.pdf'); expect(w.vm.formError).toContain('USD');
       expect(w.vm.form.items[0].amount).toBeUndefined();
     } finally {confirm.mockRestore();}
+  });
+});
+
+describe('出口发票逐款、逐笔结汇列表', () => {
+  it('搜索表单阻止浏览器默认跳转，并按关键词查询第一页', async () => {
+    const w: any = mountAs(UserRole.FINANCE); await flushPromises();
+    await w.get('input[placeholder="发票号 / 客户"]').setValue('ACME');
+    w.vm.$.setupState.page = 3;
+    const form = w.get('.search-card form');
+    expect(form.get('button[type="submit"]').text()).toBe('搜索');
+    const event = new Event('submit', { bubbles: true, cancelable: true });
+    form.element.dispatchEvent(event); await flushPromises();
+    expect(event.defaultPrevented).toBe(true);
+    expect(mockList).toHaveBeenCalledTimes(2);
+    expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({page:1, keyword:'ACME'}));
+  });
+  it('保留发票分页，一票多款合并整票栏位，分别呈现各阶段真实结汇', async () => {
+    const fx = (id: number, receipt_type: string, conversion_amount: number, conversion_rate: number, conversion_date: string) => ({
+      id, receipt_type, conversion_amount, conversion_rate, conversion_date, conversion_cny: conversion_amount * conversion_rate,
+    });
+    const first = {
+      id: 1, invoice_no: 'I-01', customer_name: 'ACME LOGISTICS', invoice_date: '2026-10-05', currency: 'EUR', total_amount: 1500, receipt_total: 300, deposit_rate: 30,
+      items: [{ id: 1, style_no: 'A', po_no: '001', bds_order_no: 'B-77', amount: 500 }, { id: 2, style_no: 'B', amount: 1000 }],
+      conversions: [fx(1, 'DEPOSIT', 60, 7.1, '2026-10-14'),fx(2, 'DEPOSIT', 40, 7.2, '2026-10-16'),fx(3, 'BALANCE', 90, 7.3, '2026-11-27')],
+    };
+    mockList.mockResolvedValue({data:[first, {id:2, invoice_no:'I-02', total_amount: 0, items: [], conversions:[fx(4, 'GENERAL', 10, 6.8, '2026-10-03')]}],total:32});
+    const w: any = mountAs(UserRole.FINANCE); await flushPromises();
+    const rows = w.vm.registerRows;
+    expect(rows.map((r:any) => [r.id, r.item?.style_no, r.rowspan])).toEqual([[1,'A',2],[1,'B',0],[2,undefined,1]]);
+    expect(w.vm.total).toBe(32);
+    expect(w.vm.registerSpan({row:rows[1],column:{property:'item.bds_order_no'}})).toEqual([1,1]);
+    for (const column of [{property:'invoice.etd'},{}]) {
+      expect(w.vm.registerSpan({row:rows[0],column})).toEqual([2,1]);
+      expect(w.vm.registerSpan({row:rows[1],column})).toEqual([0,0]);
+    }
+    expect(w.vm.conversionColumns.map((g:any)=>g.type)).toEqual(['DEPOSIT','BALANCE','GENERAL']);
+    expect(rows[0].conversions.DEPOSIT.map((r:any)=>[r.conversion_amount,r.conversion_rate,r.conversion_date])).toEqual([
+      [60,7.1,'2026-10-14'],[40,7.2,'2026-10-16']]);
+    expect(rows[0].conversions.GENERAL).toEqual([]);
+    const visible = w.get('.invoice-register').text();
+    for (const label of ['ACME LOGISTICS','2026-10-05','EUR 1,500.00','EUR 300.00','A:500.00 / B:1,000.00','预付 30%','B-77','001','EUR 60.00','CNY 426.00','7.2000','2026-10-16','2026-11-27','2026-10-03']) expect(visible).toContain(label);
+    expect(mockGet).not.toHaveBeenCalled();
   });
 });

@@ -21,7 +21,7 @@ interface ImportResult {
   deposit_rate?: number | null;
   customer_name?: string;
   remark?: string;
-  items?: { order_no: string; po_no?: string; style_no: string; quantity?: number | null;
+  items?: { order_no: string; po_no?: string; bds_order_no?: string; style_no: string; quantity?: number | null;
     unit_price?: number | null; freight?: number | null; amount: number | null }[];
   warnings?: string[];
   error?: string;

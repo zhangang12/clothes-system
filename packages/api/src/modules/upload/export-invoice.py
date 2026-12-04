@@ -22,6 +22,7 @@ HEADERS = {
         "order no",
         "order number",
     ),
+    "bds_order_no": ("BDS订单号", "BDS订单编号", "BDS order no", "BDS order number", "BDS order #"),
     "po_no": (
         "PO号",
         "PO",
@@ -53,10 +54,10 @@ HEADERS = {
     ),
 }
 ID = re.compile(r"[A-Z0-9][A-Z0-9./_-]{0,59}", re.I)
-BANK_FIELD = re.compile(r"^(?:(?:[0-9.]+%)?预付款?金额|预付收款时间|预付收款日期|尾款金额|尾款付款时间|尾款收款时间|尾款收款日期|结汇金额.*|结汇时间|结汇日期|汇率|折算人民币可用金额|人民币可用金额|实际收汇金额|收汇金额)$", re.I)
+BANK_FIELD = re.compile(r"^(?:(?:[0-9.]+%)?预付款?金额|预付收款时间|预付收款日期|尾款金额|尾款付款时间|尾款收款时间|尾款收款日期|(?:预收|尾款)?结汇(?:金额.*|时间|日期)|汇率|折算人民币可用金额|人民币可用金额|实际收汇金额|收汇金额)$", re.I)
 BANK_NOTICE = "原件含收款或结汇数据。请在发票详情按银行水单逐笔登记，并核对预付款与尾款。"
 BANK_ENTRY = re.compile(r"(预付款?金额|预付收款(?:时间|日期)|尾款(?:金额|[付收]款时间)|结汇(?:金额|时间|日期)|折算人民币可用金额)\s*[:：]?\s*(?:(?:USD|CNY|[$¥￥])\s*)?\d", re.I)
-LINE_FIELDS = ("order_no", "po_no", "style_no", "quantity", "unit_price", "freight", "amount")
+LINE_FIELDS = ("order_no", "po_no", "bds_order_no", "style_no", "quantity", "unit_price", "freight", "amount")
 OTHER_CURRENCY = re.compile(r"\b(?:EUR|CNY|RMB|GBP|JPY|HKD|AUD|CAD)\b|人民币|欧元|英镑|[€£¥￥]", re.I)
 
 ETD = r"(?<![A-Za-z0-9])E\.?T\.?D\.?(?![A-Za-z0-9])(?:\s+date\b)?"
@@ -176,15 +177,15 @@ def set_deposit_rate(result, rates):
 
 
 def invoice_line(values, label, warnings):
-    item = {k: clean(values.get(k)) for k in ("style_no", "order_no", "po_no")}
-    for k in ("po_no", "order_no"):
+    item = {k: clean(values.get(k)) for k in ("style_no", "order_no", "po_no", "bds_order_no")}
+    for k, name in (("po_no", "PO 号"), ("order_no", "订单号"), ("bds_order_no", "BDS 订单号")):
         raw = values.get(k)
         if isinstance(raw, (int, float)):
             if raw != int(raw) or abs(raw) >= 10**15:
                 item[k] = ""
             else:
                 item[k] = str(int(raw))
-            warnings.append(f"{label}的{'PO 号' if k == 'po_no' else '订单号'}为数字单元格，请核对前导零及位数。")
+            warnings.append(f"{label}的{name}为数字单元格，请核对前导零及位数。")
     for key, field in (("quantity", "件数"), ("unit_price", "客户单价"), ("freight", "运费"), ("amount", "总价")):
         value = amount(values.get(key), allow_zero=key == "freight")
         if key == "quantity" and value is not None:
@@ -396,14 +397,18 @@ def document(path):
     single_style = set()
     single_order = set()
     single_po = set()
+    single_bds = set()
     rates = set()
     for page in pages:
         anchors = {}
         for line in page:
             text = " ".join(clean(t[4]) for t in line)
             headings = {}
+            next_token = 0
             for j, t in enumerate(line):
-                for width in (3, 2, 1):
+                if j < next_token:
+                    continue
+                for width in range(min(3, len(line) - j), 0, -1):
                     cells = line[j : j + width]
                     title = " ".join(x[4] for x in cells)
                     key = header(title)
@@ -413,8 +418,10 @@ def document(path):
                         key = "bank_" + str(j)
                     if key:
                         headings.setdefault(key, (t[0], cells[-1][2]))
+                        if key == "bds_order_no":
+                            next_token = j + width  # “BDS Order No” spans one column, including its “Order No” suffix.
                         break
-            if "amount" in headings and any(k in headings for k in ("order_no", "po_no", "style_no")):
+            if "amount" in headings and any(k in headings for k in ("order_no", "po_no", "style_no", "bds_order_no")):
                 anchors = headings
                 continue
             if BANK_ENTRY.search(text) and BANK_NOTICE not in result["warnings"]:
@@ -430,12 +437,14 @@ def document(path):
                     seen[key].add(value)
             for pattern, values in (
                 (r"(?:款号|style\s*(?:no\.?|number|code))\s*[:：#]\s*([\w./-]+)", single_style),
-                (r"(?:订单号|order\s*(?:no\.?|number))\s*[:：#]\s*([\w./-]+)", single_order),
                 (r"(?:客户PO号?|PO号|p\.?o\.?\s*no\.?)\s*[:：#]\s*([\w./-]+)", single_po),
             ):
                 for value in re.findall(pattern, text, re.I):
                     if ID.fullmatch(value):
                         values.add(value)
+            for match in re.finditer(r"(?:(BDS)\s*)?(?:订单(?:号|编号)|order\s*(?:no\.?|number))\s*[:：#]\s*([\w./-]+)", text, re.I):
+                if ID.fullmatch(match[2]):
+                    (single_bds if match[1] else single_order).add(match[2])
             for key, regex in (
                 (
                     "invoice_no",
@@ -474,7 +483,7 @@ def document(path):
                 if matches:
                     fields[k] = min(matches, key=compare)[4]
             if not any(ID.fullmatch(fields[k]) and any(c.isdigit() for c in fields[k])
-                       for k in ("order_no", "po_no", "style_no") if k in fields):
+                       for k in ("order_no", "po_no", "style_no", "bds_order_no") if k in fields):
                 continue
             if fields.get("invoice_no") and ID.fullmatch(fields["invoice_no"]):
                 seen["invoice_no"].add(fields["invoice_no"])
@@ -498,8 +507,8 @@ def document(path):
             result["warnings"].append("票头识别到多个值，请按原件核对。")
     whole = " ".join(" ".join(t[4] for t in line) for page in pages for line in page)
     if engine and result["items"] and re.search(r"[0O1Il]", (result["invoice_no"] or "") + "".join(
-        v for row in result["items"] for k, v in row.items() if k in ("po_no", "order_no", "style_no")), re.I):
-        result["warnings"].append("请按原件核对票号、款号和 PO 号中的数字与字母，特别是 0 与 O、1 与 I。")
+        v for row in result["items"] for k, v in row.items() if k in ("po_no", "order_no", "style_no", "bds_order_no")), re.I):
+        result["warnings"].append("请按原件核对各编号中的数字与字母，特别是 0 与 O、1 与 I。")
     # The bank's RMB balance column does not specify the currency of the goods.
     currency_text = re.sub(r"(?:折算\s*)?人民币\s*可\s*用\s*金额", "", whole)
     if OTHER_CURRENCY.search(currency_text):
@@ -510,16 +519,18 @@ def document(path):
     elif (
         not result["items"]
         and len(totals) == 1
-        and 0 < len(single_style) + len(single_order) + len(single_po)
+        and any((single_style, single_order, single_po, single_bds))
         and len(single_style) <= 1
         and len(single_order) <= 1
         and len(single_po) <= 1
+        and len(single_bds) <= 1
     ):
         result["items"].append(
             {
                 "style_no": next(iter(single_style), ""),
                 "order_no": next(iter(single_order), ""),
                 "po_no": next(iter(single_po), ""),
+                "bds_order_no": next(iter(single_bds), ""),
                 "amount": next(iter(totals)),
             }
         )
