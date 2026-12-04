@@ -22,7 +22,7 @@ describe('历史归类原单资料（MySQL 事务）', () => {
     await runner.startTransaction();
     const manager = runner.manager;
     service = new CompanyQueueService({manager,query:manager.query.bind(manager)} as unknown as DataSource,
-      {visibleCustomerIds:async (actor:InternalUser) => actor.role===UserRole.ADMIN ? null : []} as unknown as CustomerService,{} as FileService);
+      {visibleCustomerIds:async (actor:InternalUser) => actor.role===UserRole.ADMIN ? null : []} as unknown as CustomerService,Object.create(FileService.prototype) as FileService);
     code = 'E' + Date.now().toString(36);
     creator = await insert("INSERT INTO sys_user(username,password,real_name) VALUES (?,'x','制单员甲')",[code]);
     customer = await insert('INSERT INTO customer(customer_no,name) VALUES (?,?)',[code,code+'客户']);

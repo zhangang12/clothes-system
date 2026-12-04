@@ -69,13 +69,14 @@ export class UploadController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: '签发敏感附件短时访问链接（5分钟有效）' })
-  sign(@Query('p') relativePath: string) {
+  async sign(@Query('p') relativePath: string) {
     if (!relativePath) throw new BadRequestException('缺少文件路径');
-    if (!this.fileService.canSign(relativePath)) {
+    const token = await this.fileService.issueToken(relativePath);
+    if (!token) {
       throw new NotFoundException('文件不存在或不可签发访问链接');
     }
     return {
-      url: `/api/v1/uploads/file?p=${encodeURIComponent(relativePath)}&t=${this.fileService.signToken(relativePath)}`,
+      url: `/api/v1/uploads/file?p=${encodeURIComponent(relativePath)}&t=${token}`,
     };
   }
 
@@ -89,9 +90,9 @@ export class UploadController {
   // 浏览器不带 Authorization 头，这里一加 JwtAuthGuard 全站图片就裂；要收口得改成 cookie 会话或全量签名链接（见修复报告 needs）。
   @Get('file')
   @ApiOperation({ summary: '读取已上传文件（敏感附件须带签名令牌）' })
-  getFile(@Query('p') relativePath: string, @Query('t') token: string | undefined, @Res() res: Response) {
+  async getFile(@Query('p') relativePath: string, @Query('t') token: string | undefined, @Res() res: Response) {
     if (!relativePath) throw new BadRequestException('缺少文件路径');
-    if (this.fileService.isPrivate(relativePath) && !this.fileService.verifyToken(relativePath, token)) {
+    if (this.fileService.isPrivate(relativePath) && !await this.fileService.verifyToken(relativePath, token)) {
       throw new ForbiddenException('敏感附件需授权访问，请在系统内通过「查看」打开');
     }
     const full = this.fileService.resolvePath(relativePath);
@@ -109,7 +110,7 @@ export class UploadController {
         'X-Content-Type-Options': 'nosniff',
         'Content-Disposition': inline ? 'inline' : 'attachment',
         'Cache-Control': this.fileService.isPrivate(relativePath)
-          ? 'private, max-age=300'          // 与签名令牌 5 分钟有效期对齐，过期后重新取签名
+          ? (this.fileService.isCompanyFilePath(relativePath) ? 'private, no-store' : 'private, max-age=300')
           : 'public, max-age=31536000, immutable',
       },
     });

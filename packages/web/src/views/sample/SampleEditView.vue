@@ -11,6 +11,7 @@
         <el-tag v-if="statusLabel" size="small" :type="form.status === 'ORDERED' ? 'success' : 'warning'">{{ statusLabel }}</el-tag>
       </div>
       <div class="ops">
+        <CompanyTransferButton v-if="editId && transferSource" kind="sample_garment" :source="transferSource" :has-unsaved-changes="draft.isDirty" />
         <template v-if="patternmaker">
           <el-button v-if="!readonly && !pmLocked" type="primary" :icon="Check" :loading="saving" @click="savePatternmaker">保存（版师）</el-button>
         </template>
@@ -310,11 +311,13 @@
 </template>
 
 <script setup lang="ts">
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted, h } from 'vue';
+import { ref, shallowRef, reactive, computed, onMounted, h } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { halfFilledRows, halfFilledMessage } from '@/utils/lineCheck';
@@ -359,6 +362,7 @@ const loadFailed = ref(false);
 const readonly = computed(() => !!route.meta.readonly || loadFailed.value);
 const authStore = useAuthStore();
 const patternmaker = computed(() => !!route.meta.patternmaker);
+const transferSource = shallowRef<TransferSource>();
 const editId = computed(() => (route.params.id ? Number(route.params.id) : null));
 const modeLabel = computed(() => (readonly.value ? '查看' : patternmaker.value ? '版师编辑' : editId.value ? '编辑' : '新建'));
 // 状态锁（2026-09-09 老板拍板）：后端 update / 版师保存各有一份允许状态，与这里共用 @i9/types 的
@@ -742,6 +746,7 @@ async function load() {
   if (!id) return;
   const res: any = await sampleApi.get(id);
   const d = res.data ?? res;
+  transferSource.value = d;
   sharedSample.value = d.company_id === null;
   Object.assign(form, {
     sampleNo: d.sample_no, categories: d.categories ?? '', middlemanId: d.customer_id, styleNo: d.style_no,

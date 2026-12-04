@@ -518,7 +518,7 @@
     </el-dialog>
 
     <PrepaymentAllocationDialog ref="allocationDialog" :editable="canEdit" @changed="loadPrepay" />
-    <PrepaymentSlipsDialog ref="slipsDialog" :editable="canUploadSlip" @changed="loadPrepay" />
+    <PrepaymentSlipsDialog ref="slipsDialog" :editable="canUploadSlip" @changed="loadPrepay" @transferred="afterTransfer" />
 
     <!-- 创建付款申请弹窗 -->
     <el-dialog v-model="createPRVisible" :title="editingPRId ? '修改付款申请（草稿）' : '新建付款申请'" :width="prForm.type === 'NO_CONTRACT' ? '880px' : '560px'" destroy-on-close @closed="resetPRForm">
@@ -817,6 +817,7 @@
           <el-descriptions-item v-if="prDetail.closed_at" label="已结束" :span="2">{{ prDetail.closed_by_name || '—' }} · {{ fmtDateTime(prDetail.closed_at) }}（不能再追加）</el-descriptions-item>
         </el-descriptions>
         <template v-if="prDetail">
+        <CompanyTransferButton kind="payment_request" :source="prDetail" size="small" plain style="margin-bottom:10px" @transferred="afterTransfer" />
         <CompanyAssignmentHistory kind="payment_request" :doc-id="prDetail.id" />
           <div class="detail-sub">供应商发票 · {{ prDetail.supplier_file_count || 0 }} 份原件</div>
           <SupplierPaymentInvoices :payment="prDetail" />
@@ -981,6 +982,7 @@
 <script setup lang="ts">
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { sourceHeaders, sourceRows, sourceVoucher } from '@/utils/paymentSource';
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, watch } from 'vue';
@@ -1655,6 +1657,12 @@ const prDetailLoading = ref(false);
 const prDetail = ref<any>(null);
 const money = (v: unknown) => (v == null || v === '' ? '—' : (+(v as any)).toFixed(2));
 let detailSeq = 0;
+function afterTransfer() {
+  prDetailVisible.value = false;
+  prDetail.value = null;
+  loadPR();
+  if (canPrepay.value) { loadPrepay(); loadBalance(); }
+}
 async function openPRDetail(row: any) {
   const seq = ++detailSeq;
   prDetail.value = null;

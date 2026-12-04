@@ -55,25 +55,26 @@ describe('FileService 路径归一化与敏感判定(B002)', () => {
   });
 
   it('B002 归一化：正常公共路径仍是公开、仍能解析', () => {
+    expect(service.isPrivate('Private/2026/09/id-card.pdf')).toBe(true);
     expect(service.isPrivate(PUB)).toBe(false);
     expect(service.isPrivate('/' + PUB)).toBe(false);
     expect(service.resolvePath(PUB)).toBe(path.resolve(uploadRoot, PUB));
   });
 
-  it('B002 含 .. 的路径一律解析失败（不再靠删掉 .. 猜一个路径），canSign 也拒绝', () => {
+  it('B002 含 .. 的路径一律解析失败，也无法签发令牌', async () => {
     expect(service.normalizeRelPath('misc/../private/2026/09/id-card.pdf')).toBeNull();
     expect(service.resolvePath('misc/../private/2026/09/id-card.pdf')).toBeNull();
     expect(service.resolvePath('../../etc/passwd')).toBeNull();
     expect(service.resolvePath('%2e%2e/%2e%2e/etc/passwd')).toBeNull();
-    expect(service.canSign('private/../private/2026/09/id-card.pdf')).toBe(false);
-    expect(service.canSign('')).toBe(false);
+    expect(await service.issueToken('private/../private/2026/09/id-card.pdf')).toBeNull();
+    expect(await service.issueToken('')).toBeNull();
   });
 
-  it('B002 canSign 对 ./private/ 变体与规范写法结论一致（真实存在即可签）', () => {
-    expect(service.canSign(PRIV)).toBe(true);
-    expect(service.canSign('./' + PRIV)).toBe(true);
-    expect(service.canSign('private/2026/09/nope.pdf')).toBe(false);
-    expect(service.canSign(PUB)).toBe(false);
+  it('B002 签发令牌时 ./private/ 变体与规范写法结论一致', async () => {
+    expect(await service.issueToken(PRIV)).toBeTruthy();
+    expect(await service.issueToken('./' + PRIV)).toBeTruthy();
+    expect(await service.issueToken('private/2026/09/nope.pdf')).toBeNull();
+    expect(await service.issueToken(PUB)).toBeNull();
   });
 
   describe('通过真实 UploadController.getFile 复现绕过', () => {
@@ -90,31 +91,31 @@ describe('FileService 路径归一化与敏感判定(B002)', () => {
 
     it.each(['./private/2026/09/id-card.pdf', '/./private/2026/09/id-card.pdf', '.\\private\\2026\\09\\id-card.pdf'])(
       'B002 不带令牌用 %s 取敏感附件 → 403，不得返回文件',
-      (variant) => {
+      async (variant) => {
         const r = res();
-        expect(() => controller.getFile(variant, undefined, r)).toThrow(ForbiddenException);
+        await expect(controller.getFile(variant, undefined, r)).rejects.toThrow(ForbiddenException);
         expect(r.sendFile).not.toHaveBeenCalled();
       },
     );
 
-    it('B002 ./private/ 变体带**对该路径签发**的令牌可读，Cache-Control 走 private 分支', () => {
+    it('B002 ./private/ 变体带**对该路径签发**的令牌可读，Cache-Control 走 private 分支', async () => {
       const p = './private/2026/09/id-card.pdf';
       const r = res();
-      controller.getFile(p, service.signToken(p), r);
+      await controller.getFile(p, await service.issueToken(p), r);
       expect(r.sendFile).toHaveBeenCalledTimes(1);
       const [full, opt] = r.sendFile.mock.calls[0];
       expect(full).toBe(path.resolve(uploadRoot, PRIV));
       expect(opt.headers['Cache-Control']).toBe('private, max-age=300');
     });
 
-    it('B002 公共文件无令牌照常可读（不破坏 <img src> 直连）', () => {
+    it('B002 公共文件无令牌照常可读（不破坏 <img src> 直连）', async () => {
       const r = res();
-      controller.getFile(PUB, undefined, r);
+      await controller.getFile(PUB, undefined, r);
       expect(r.sendFile).toHaveBeenCalledTimes(1);
     });
 
-    it('B002 穿越路径 → 404（不是 500，也不落到别的文件）', () => {
-      expect(() => controller.getFile('misc/../private/2026/09/id-card.pdf', undefined, res())).toThrow(NotFoundException);
+    it('B002 穿越路径 → 404（不是 500，也不落到别的文件）', async () => {
+      await expect(controller.getFile('misc/../private/2026/09/id-card.pdf', undefined, res())).rejects.toThrow(NotFoundException);
     });
   });
 });

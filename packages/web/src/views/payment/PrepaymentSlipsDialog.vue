@@ -6,6 +6,7 @@
           money(data.allocated)
         }}　待补 ¥{{ money(data.pending) }}
       </p>
+      <CompanyTransferButton kind="prepayment" :source="target" size="small" plain style="margin-bottom:10px" @transferred="visible = false; emit('transferred')" />
       <CompanyAssignmentHistory v-if="target" kind="prepayment" :doc-id="target.id" />
       <el-table :data="data.items" size="small" border empty-text="尚未登记水单">
         <el-table-column label="水单原件" width="90">
@@ -100,6 +101,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { ref } from 'vue';
 import { ElMessage } from 'element-plus';
@@ -108,7 +110,7 @@ import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import { prepaymentApi } from '@/api/payment';
 
 defineProps<{ editable: boolean }>();
-const emit = defineEmits<{ changed: [] }>();
+const emit = defineEmits<{ changed: []; transferred: [] }>();
 const preview = ref<InstanceType<typeof FilePreviewDialog>>();
 const visible = ref(false),
   loading = ref(false),

@@ -100,6 +100,26 @@ export function resolveMenuKeys(role: UserRole | string, menuKeys?: string[] | n
   return menuKeys.filter((k) => ALL_MENUS.includes(k));
 }
 
+const transferDocumentMenus: Readonly<Record<string, string>> = {
+  sample_garment: 'samples', quotation: 'quotes', order_main: 'orders', contract: 'contracts',
+  reconciliation: 'reconciliations', payment_request: 'payments', prepayment: 'payments',
+  settlement: 'settlements', export_invoice: 'export-invoices', customs_doc: 'ai-tools',
+};
+const financeTransferMenus = new Set(['reconciliations', 'payments', 'settlements', 'export-invoices']);
+const personalBusinessTransfers = new Set(['reconciliation', 'payment_request', 'export_invoice']);
+
+/** 主体更正沿用模块的办理岗位和经办人范围。服务端对整组单据逐张复查。 */
+export function canTransferDocument(kind: string, actor: {id: number; role: UserRole; menu_keys?: string[] | null}, createdBy?: number | string | null): boolean {
+  const menu = transferDocumentMenus[kind];
+  if (!menu || !resolveMenuKeys(actor.role, actor.menu_keys).includes(menu)) return false;
+  if (isAdminRole(actor.role)) return true;
+  if (actor.role !== UserRole.BUSINESS && actor.role !== UserRole.FINANCE) return false;
+  const own = actor.id > 0 && actor.id === Number(createdBy);
+  if (kind === 'customs_doc') return own;
+  if (actor.role === UserRole.FINANCE) return financeTransferMenus.has(menu);
+  return !personalBusinessTransfers.has(kind) || own;
+}
+
 // 工厂/厂商类型（基础资料设计稿 §1.1：面料/辅料/委外/货代/测试/出口/其他）
 export enum FactoryType {
   FABRIC = 'FABRIC',       // 面料供应商

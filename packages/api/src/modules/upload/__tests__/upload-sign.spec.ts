@@ -50,7 +50,7 @@ describe('FileService 敏感判定与签发校验(L9)', () => {
     });
   });
 
-  describe('canSign()', () => {
+  describe('issueToken()', () => {
     const exist = 'private/2026/07/a.pdf';
 
     beforeEach(() => {
@@ -61,22 +61,22 @@ describe('FileService 敏感判定与签发校验(L9)', () => {
       fs.writeFileSync(path.join(uploadRoot, 'misc/2026/07/b.pdf'), 'x');
     });
 
-    it('UT-UP-04: private/ 下真实存在的文件可签发', () => {
-      expect(service.canSign(exist)).toBe(true);
+    it('UT-UP-04: private/ 下真实存在的文件可签发', async () => {
+      expect(await service.issueToken(exist)).toBeTruthy();
     });
 
-    it('UT-UP-05: private/ 下不存在的文件拒绝签发', () => {
-      expect(service.canSign('private/2026/07/not-exists.pdf')).toBe(false);
+    it('UT-UP-05: private/ 下不存在的文件拒绝签发', async () => {
+      expect(await service.issueToken('private/2026/07/not-exists.pdf')).toBeNull();
     });
 
-    it('UT-UP-06: 公共目录文件无需(也不允许)签发', () => {
-      expect(service.canSign('misc/2026/07/b.pdf')).toBe(false);
+    it('UT-UP-06: 公共目录文件无需(也不允许)签发', async () => {
+      expect(await service.issueToken('misc/2026/07/b.pdf')).toBeNull();
     });
 
-    it('UT-UP-07: 路径穿越一律拒绝', () => {
-      expect(service.canSign('private/../private/2026/07/a.pdf')).toBe(false);
-      expect(service.canSign('private/../../etc/passwd')).toBe(false);
-      expect(service.canSign('')).toBe(false);
+    it('UT-UP-07: 路径穿越一律拒绝', async () => {
+      expect(await service.issueToken('private/../private/2026/07/a.pdf')).toBeNull();
+      expect(await service.issueToken('private/../../etc/passwd')).toBeNull();
+      expect(await service.issueToken('')).toBeNull();
     });
   });
 });
@@ -84,8 +84,7 @@ describe('FileService 敏感判定与签发校验(L9)', () => {
 describe('UploadController sign(L9)', () => {
   let controller: UploadController;
   const mockFileService = {
-    canSign: jest.fn(),
-    signToken: jest.fn().mockReturnValue('1234567890.abcd'),
+    issueToken: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -97,25 +96,24 @@ describe('UploadController sign(L9)', () => {
     controller = module.get(UploadController);
   });
 
-  it('UT-UP-08: 校验通过返回带令牌的访问链接', () => {
-    mockFileService.canSign.mockReturnValue(true);
-    const res = controller.sign('private/2026/07/a.pdf');
+  it('UT-UP-08: 校验通过返回带令牌的访问链接', async () => {
+    mockFileService.issueToken.mockResolvedValue('1234567890.abcd');
+    const res = await controller.sign('private/2026/07/a.pdf');
     expect(res.url).toContain('p=private%2F2026%2F07%2Fa.pdf');
     expect(res.url).toContain('&t=1234567890.abcd');
   });
 
-  it('UT-UP-09: 越权/不存在统一抛 404,不暴露文件存在性差异', () => {
-    mockFileService.canSign.mockReturnValue(false);
-    expect(() => controller.sign('private/2026/07/not-exists.pdf')).toThrow(NotFoundException);
-    expect(() => controller.sign('private/2026/07/not-exists.pdf')).toThrow('文件不存在或不可签发访问链接');
-    expect(mockFileService.signToken).not.toHaveBeenCalled();
+  it('UT-UP-09: 越权/不存在统一抛 404,不暴露文件存在性差异', async () => {
+    mockFileService.issueToken.mockResolvedValue(null);
+    await expect(controller.sign('private/2026/07/not-exists.pdf')).rejects.toThrow(NotFoundException);
+    await expect(controller.sign('private/2026/07/not-exists.pdf')).rejects.toThrow('文件不存在或不可签发访问链接');
   });
 
-  it('UT-UP-10: 缺少 p 直接 400', () => {
-    expect(() => controller.sign('')).toThrow(BadRequestException);
+  it('UT-UP-10: 缺少 p 直接 400', async () => {
+    await expect(controller.sign('')).rejects.toThrow(BadRequestException);
   });
 
-  it('UT-UP-11: sign 端点守卫链含 RolesGuard(供应商 token 一律拒签)', () => {
+  it('UT-UP-11: sign 端点守卫链含 RolesGuard(供应商 token 一律拒签)', async () => {
     const guards = Reflect.getMetadata(GUARDS_METADATA, UploadController.prototype.sign) ?? [];
     expect(guards).toContain(JwtAuthGuard);
     expect(guards).toContain(RolesGuard);
@@ -129,6 +127,7 @@ describe('UploadController getFile 缓存头', () => {
   let controller: UploadController;
   const mockFileService = {
     isPrivate: jest.fn(),
+    isCompanyFilePath: jest.fn().mockReturnValue(false),
     verifyToken: jest.fn().mockReturnValue(true),
     resolvePath: jest.fn().mockReturnValue('/data/uploads/misc/2026/08/x.png'),
     contentTypeFor: jest.fn().mockReturnValue('image/png'),
@@ -151,43 +150,43 @@ describe('UploadController getFile 缓存头', () => {
     controller = module.get(UploadController);
   });
 
-  it('UT-UP-12: 公共文件长期强缓存(uuid 文件名，内容不会变)', () => {
+  it('UT-UP-12: 公共文件长期强缓存(uuid 文件名，内容不会变)', async () => {
     mockFileService.isPrivate.mockReturnValue(false);
     const { res, captured } = makeRes();
-    controller.getFile('misc/2026/08/x.png', undefined, res);
+    await controller.getFile('misc/2026/08/x.png', undefined, res);
     expect(captured['Cache-Control']).toBe('public, max-age=31536000, immutable');
   });
 
-  it('UT-UP-13: 敏感附件只私有缓存且短，跟签名 5 分钟有效期对齐', () => {
+  it('UT-UP-13: 敏感附件只私有缓存且短，跟签名 5 分钟有效期对齐', async () => {
     mockFileService.isPrivate.mockReturnValue(true);
     const { res, captured } = makeRes();
-    controller.getFile('private/2026/08/slip.png', 'tok', res);
+    await controller.getFile('private/2026/08/slip.png', 'tok', res);
     // 不能是 public：签名链接被中间层/共享代理缓存下来就等于泄给了别人
     expect(captured['Cache-Control']).toBe('private, max-age=300');
     expect(captured['Cache-Control']).not.toContain('public');
   });
 
-  it('UT-UP-14: 加缓存头没有把原来的安全头挤掉', () => {
+  it('UT-UP-14: 加缓存头没有把原来的安全头挤掉', async () => {
     mockFileService.isPrivate.mockReturnValue(false);
     const { res, captured } = makeRes();
-    controller.getFile('misc/2026/08/x.png', undefined, res);
+    await controller.getFile('misc/2026/08/x.png', undefined, res);
     expect(captured['X-Content-Type-Options']).toBe('nosniff');
     expect(captured['Content-Type']).toBe('image/png');
     expect(captured['Content-Disposition']).toBe('inline');
   });
 
-  it('UT-UP-15: 非图片/PDF 仍然强制下载，不因缓存改动被内联执行', () => {
+  it('UT-UP-15: 非图片/PDF 仍然强制下载，不因缓存改动被内联执行', async () => {
     mockFileService.isPrivate.mockReturnValue(false);
     mockFileService.contentTypeFor.mockReturnValue('application/vnd.ms-excel');
     const { res, captured } = makeRes();
-    controller.getFile('misc/2026/08/x.xls', undefined, res);
+    await controller.getFile('misc/2026/08/x.xls', undefined, res);
     expect(captured['Content-Disposition']).toBe('attachment');
   });
 
-  it('UT-UP-16: 敏感附件签名不对照旧 403，缓存头不能变成绕过口', () => {
+  it('UT-UP-16: 敏感附件签名不对照旧 403，缓存头不能变成绕过口', async () => {
     mockFileService.isPrivate.mockReturnValue(true);
     mockFileService.verifyToken.mockReturnValue(false);
     const { res } = makeRes();
-    expect(() => controller.getFile('private/2026/08/slip.png', 'bad', res)).toThrow(ForbiddenException);
+    await expect(controller.getFile('private/2026/08/slip.png', 'bad', res)).rejects.toThrow(ForbiddenException);
   });
 });

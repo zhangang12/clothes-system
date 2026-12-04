@@ -48,7 +48,8 @@ http.interceptors.request.use(
     const token = localStorage.getItem('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
-      if (currentCompany.value && !config.url?.startsWith('/company-scope/')) {
+      const globalCompanyQuery = /^\/company-scope\/(?:options|pending)(?:\/|$)/.test(config.url ?? '');
+      if (currentCompany.value && !globalCompanyQuery) {
         config.headers.set(COMPANY_HEADER, String(currentCompany.value.id));
       }
     }

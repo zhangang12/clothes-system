@@ -71,6 +71,7 @@
     <!-- 详情 -->
     <el-drawer v-model="detailVisible" :title="`合同详情 ${detail?.contract_no || ''}`" size="640px">
       <template v-if="detail">
+        <CompanyTransferButton kind="contract" :source="detail" size="small" plain style="margin-bottom:10px" @transferred="detailVisible = false; load()" />
         <CompanyAssignmentHistory kind="contract" :doc-id="detail.id" />
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="合同建单人">{{ detail.created_by_name || '—' }}</el-descriptions-item>
@@ -240,6 +241,7 @@
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted } from 'vue';

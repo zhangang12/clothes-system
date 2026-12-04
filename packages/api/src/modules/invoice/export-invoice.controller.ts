@@ -1,5 +1,5 @@
 import {
-  Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, BadRequestException, UploadedFile, UseInterceptors,
+  Controller, Get, Post, Put, Patch, Delete, Body, Param, Query, UploadedFile, UseInterceptors,
   ParseIntPipe, DefaultValuePipe, UseGuards, Request,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -41,7 +41,6 @@ export class ExportInvoiceController {
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @ApiOperation({ summary: '登记出口发票（一票多款款项行，结算Q12）' })
   create(@Body() dto: CreateExportInvoiceDto, @Request() req: any) { // B047：真 DTO，发票号必填/限长在门口拦
-    if (dto.source_url && !this.files.isExportInvoiceSource(dto.source_url)) throw new BadRequestException('请选择当前公司的出口发票附件');
     return this.service.create(dto, req.user.id);
   }
 
@@ -49,7 +48,6 @@ export class ExportInvoiceController {
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @ApiOperation({ summary: '修改出口发票及款项行' })
   update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateExportInvoiceDto, @Request() req: any) {
-    if (dto.source_url && !this.files.isExportInvoiceSource(dto.source_url)) throw new BadRequestException('请选择当前公司的出口发票附件');
     return this.service.update(id, dto, req.user);
   }
 

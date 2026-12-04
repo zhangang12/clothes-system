@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { CompanyScopeInterceptor } from './common/interceptors/company-scope.interceptor';
+import { CompanyTransferWriteInterceptor } from './common/interceptors/company-transfer-write.interceptor';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -31,7 +32,10 @@ import { FileModule } from './common/services/file.module';
 import { UploadModule } from './modules/upload/upload.module';
 
 @Module({
-  providers: [{ provide: APP_INTERCEPTOR, useClass: CompanyScopeInterceptor }],
+  providers: [
+    { provide: APP_INTERCEPTOR, useClass: CompanyTransferWriteInterceptor },
+    { provide: APP_INTERCEPTOR, useClass: CompanyScopeInterceptor },
+  ],
   imports: [
     // 配置模块
     ConfigModule.forRoot({

@@ -22,9 +22,10 @@ const restricted = (): ContractEvidence => ({
 });
 
 // 只读登记主体，路径来自单据之间的实际关联。同一合同可经不同订单或用料关联，只计一份。
-type SignedCopies = (raw: string) => { name: string; url: string }[];
+type ContractFiles = ContractEvidence['contracts'][number]['files'];
+type SignedCopies = (raw: string) => ContractFiles | Promise<ContractFiles>;
 
-function summarize(rows: EvidenceRow[], signedCopies?: SignedCopies): ContractEvidence {
+async function summarize(rows: EvidenceRow[], signedCopies?: SignedCopies): Promise<ContractEvidence> {
   const contracts = new Map<number, ContractEvidence['contracts'][number]>();
   const companies = new Set<number>();
   const missingPaths = new Set<string>();
@@ -40,7 +41,7 @@ function summarize(rows: EvidenceRow[], signedCopies?: SignedCopies): ContractEv
     const id = Number(row.id);
     const entry = contracts.get(id) ?? {
       id, no: row.no, companyName: row.companyName, paths: [],
-      files: row.stampPaperUrl && signedCopies ? signedCopies(row.stampPaperUrl) : [],
+      files: row.stampPaperUrl && signedCopies ? await signedCopies(row.stampPaperUrl) : [],
     };
     if (!entry.paths.includes(row.path)) entry.paths.push(row.path);
     contracts.set(id, entry);

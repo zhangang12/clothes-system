@@ -1,3 +1,4 @@
+import { FileService } from '../../common/services/file.service';
 import { createHash } from 'node:crypto';
 import { UserRole, invoiceMoneyProduct } from '@i9/types';
 import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
@@ -96,6 +97,7 @@ export class ExportInvoiceService {
     @InjectRepository(ExportInvoiceItem) private readonly itemRepo: Repository<ExportInvoiceItem>,
     @InjectRepository(InvoiceReceipt) private readonly receiptRepo: Repository<InvoiceReceipt>,
     private readonly dataSource: DataSource,
+    private readonly files: FileService,
   ) {}
 
   async orderOptions(keyword = '') {
@@ -157,6 +159,9 @@ export class ExportInvoiceService {
 
   private async saveInvoice(manager: EntityManager, dto: CreateExportInvoiceDto, createdBy: number,
     previous?: ExportInvoice, previousLines: ExportInvoiceItem[] = []) {
+    if (dto.source_url && !await this.files.isExportInvoiceSource(dto.source_url, manager)) {
+      throw new BadRequestException('请选择当前公司的出口发票附件');
+    }
     if (!dto.items?.length) throw new BadRequestException('请至少填写一行款项(款号+金额)');
     if (dto.invoice_date && !isValidDateStr(dto.invoice_date)) {
       throw new BadRequestException(`发票日期 ${dto.invoice_date} 不是有效日期`);

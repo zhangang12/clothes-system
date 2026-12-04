@@ -136,6 +136,7 @@
     <!-- 详情弹窗 -->
     <el-dialog v-model="detailVisible" title="结算单详情" width="min(1320px, 96vw)" destroy-on-close>
       <template v-if="detailData">
+        <CompanyTransferButton kind="settlement" :source="detailData" size="small" plain style="margin-bottom:10px" @transferred="detailVisible = false; load()" />
         <CompanyAssignmentHistory kind="settlement" :doc-id="detailData.id" />
         <div class="detail-toolbar" v-if="detailData.status === 'DRAFT' && canEdit">
           <el-button size="small" type="primary" @click="openEdit">编辑（补收汇/汇率/费用）</el-button>
@@ -607,6 +608,7 @@
 
 <script setup lang="ts">
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import MaterialCosts from './MaterialCosts.vue';
 import OrderCostPreview from './OrderCostPreview.vue';

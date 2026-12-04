@@ -263,6 +263,7 @@
     <!-- 详情/收汇 -->
     <el-dialog v-model="detailVisible" title="发票详情 · 逐笔收汇" width="min(1100px, 96vw)" destroy-on-close>
       <template v-if="detail">
+        <CompanyTransferButton kind="export_invoice" :source="detail" size="small" plain style="margin-bottom:10px" @transferred="afterTransfer" />
         <CompanyAssignmentHistory kind="export_invoice" :doc-id="detail.id" />
         <div v-if="canEdit" class="invoice-actions">
           <template v-if="canMaintain(detail) && !blockReason(detail)">
@@ -387,6 +388,7 @@
 
 <script setup lang="ts">
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { useRoute, useRouter } from 'vue-router';
@@ -472,6 +474,12 @@ const view = ref<'list' | 'receivables'>('list');
 const receivables = ref<any[]>([]);
 const recLoading = ref(false);
 const customerFilter = ref<{ id: number; name: string } | null>(null);
+function afterTransfer() {
+  detailVisible.value = false;
+  detail.value = null;
+  load();
+  if (view.value === 'receivables') loadReceivables();
+}
 async function loadReceivables() {
   recLoading.value = true;
   try { receivables.value = ((await exportInvoiceApi.receivables()) as any)?.data ?? []; }

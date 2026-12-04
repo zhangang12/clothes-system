@@ -1062,6 +1062,12 @@ CREATE TABLE IF NOT EXISTS `settlement_receipt` (
   KEY `idx_settlement` (`settlement_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='结算收汇记录';
 
+CREATE TABLE IF NOT EXISTS `company_file_transfer` (
+  `relative_path` VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `revision` BIGINT NOT NULL,
+  PRIMARY KEY (`relative_path`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='发票附件更正主体时撤销旧访问签名';
+
 CREATE TABLE IF NOT EXISTS `export_invoice` (
   `id`             BIGINT        NOT NULL AUTO_INCREMENT,
   `invoice_no`     VARCHAR(50)   NOT NULL COMMENT '出口发票号',

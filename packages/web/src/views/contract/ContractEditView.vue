@@ -11,6 +11,7 @@
           <el-tag v-if="form.approval_status === 'PENDING'" type="warning" size="small">待审批</el-tag>
         </div>
         <div class="head-right">
+          <CompanyTransferButton v-if="contractId && transferSource" kind="contract" :source="transferSource" :has-unsaved-changes="draft.isDirty" />
           <el-button v-if="editable" type="primary" :loading="saving" @click="save">💾 保存</el-button>
           <!-- B023：没有编辑权限的账号连「保存备注」也不给——后端 PATCH 只放 ADMIN/BUSINESS，摆着点下去只会 403 -->
           <el-button v-if="!editable && contractId && canEdit" :loading="saving" @click="saveRemarkOnly">保存备注</el-button>
@@ -355,6 +356,8 @@
 </template>
 
 <script setup lang="ts">
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
@@ -364,7 +367,7 @@ import { todayStr } from '@/utils/format';
 import { useRemoteOptions, listParams } from '@/utils/remoteOptions';
 import { blankPriceRows, blankPriceMessage, applyBulkDeliveryDate } from './contractChecks';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue';
+import { ref, shallowRef, reactive, computed, onMounted, nextTick, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { InfoFilled } from '@element-plus/icons-vue';
@@ -391,6 +394,7 @@ const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 
+const transferSource = shallowRef<TransferSource>();
 const contractId = ref<number | null>(route.params.id ? Number(route.params.id) : null);
 const loading = ref(false);
 const saving = ref(false);
@@ -968,6 +972,7 @@ function applyDetail(d: any, opts: { asCopy?: boolean; zeroQty?: boolean } = {})
 async function loadDetail(id: number) {
   const res: any = await contractApi.get(id);
   const d = res.data ?? res;
+  transferSource.value = d;
   applyDetail(d);
   // 后端未回这两个单号时 docLinks 自动降级成「#id」
   relatedOrderNo.value = d.order_no ?? '';

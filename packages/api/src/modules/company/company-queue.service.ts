@@ -212,16 +212,17 @@ export class CompanyQueueService {
     return this.fileLinks(raw);
   }
 
-  private fileLinks(raw: {name:string;urls:string}[]) {
+  private async fileLinks(raw: {name:string;urls:string}[]) {
     const out = new Map<string,{name:string;url:string}>();
     for (const item of raw) for (const address of item.urls.split(',')) {
       let url: URL;
       try { url = new URL(address.trim(), 'http://internal'); } catch { continue; }
       const path = url.searchParams.get('p');
       if (!path || url.origin !== 'http://internal' || url.pathname !== '/api/v1/uploads/file' || out.has(path)) continue;
-      if (path.startsWith('private/')) {
-        if (!this.files.canSign(path)) continue;
-        url.searchParams.set('t',this.files.signToken(path));
+      if (this.files.isPrivate(path)) {
+        const token = await this.files.issueToken(path);
+        if (!token) continue;
+        url.searchParams.set('t',token);
       }
       out.set(path,{ name:item.name,url:url.pathname+url.search });
     }
@@ -232,7 +233,10 @@ export class CompanyQueueService {
     const visible = ref.kind === 'quotation' ? await this.customers.visibleCustomerIds(actor) : null;
     const row = await this.visibleRow(this.db.manager,ref,actor,visible);
     if (!row || (row.companyId !== currentCompanyId() && !(['sample_garment', 'quotation'].includes(ref.kind) && row.companyId === null))) throw unavailable();
-    return this.db.query(`SELECT COALESCE(u.real_name,u.username,'系统') operator,l.created_at time,l.new_value description
+    return this.db.query(`SELECT COALESCE(u.real_name,u.username,'系统') operator,l.created_at time,
+      CASE WHEN l.old_value IS NOT NULL AND l.old_value<>'' AND
+        LEFT(l.new_value,CHAR_LENGTH(l.old_value)+3)<>CONCAT(l.old_value,' → ')
+        THEN CONCAT(l.old_value,' → ',l.new_value) ELSE l.new_value END description
       FROM change_log l LEFT JOIN sys_user u ON u.id=l.operator_id
       WHERE l.biz_type=? AND l.biz_id=? AND l.field='company_id' ORDER BY l.id DESC`,[auditType(ref.kind),ref.id]);
   }

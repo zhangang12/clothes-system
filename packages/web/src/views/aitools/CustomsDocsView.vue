@@ -649,6 +649,11 @@
             <el-button v-if="row.packing_url" link type="primary" size="small" @click="openFile(row.packing_url)">箱单</el-button>
             <el-button v-if="row.invoice_url" link type="primary" size="small" @click="openFile(row.invoice_url)">发票</el-button>
             <el-button v-if="row.loading_url" link type="primary" size="small" @click="openFile(row.loading_url)">装柜计划</el-button>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" min-width="155">
+          <template #default="{ row }">
+            <CompanyTransferButton kind="customs_doc" :source="row" link type="primary" size="small" @transferred="loadArchive" />
             <el-popconfirm v-if="canDeleteDoc(row)" title="删除这份存档？" @confirm="removeDoc(row.id)">
               <template #reference><el-button link type="danger" size="small">删除</el-button></template>
             </el-popconfirm>
@@ -662,6 +667,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 // 【AI工具集·场景1】清关单据生成 —— 上传 PO（或选订单）→ 一次出齐 箱单 / 发票 / 装柜计划。
 // 解析与生成都在浏览器里；上传的 PO 不存服务器。#76 第四期 D 起：可以直接选订单（读订单上挂的客人 PO 原件，
 // 没挂就用订单的尺码数量表），抬头按客户资料带出；点「生成并存档」把三份单据存下来，能回看。

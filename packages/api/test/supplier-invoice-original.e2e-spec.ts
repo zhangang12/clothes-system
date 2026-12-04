@@ -47,7 +47,7 @@ describe('#201 供应商在已开票的原对账单补传（MySQL 回滚事务�
     await tx.connect();
     await tx.startTransaction();
     dir = mkdtempSync(join(tmpdir(), 'i9-invoice-201-'));
-    files = new FileService(new ConfigService({ UPLOAD_ROOT: dir }));
+    files = new FileService(new ConfigService({ UPLOAD_ROOT: dir }), db);
     portal = await makePortal(tx.manager.transaction.bind(tx.manager));
     company = await insert('INSERT INTO company_profile(name) VALUES (?)', [code()]);
     factory = await insert('INSERT INTO factory(factory_no,name) VALUES (?,?)', [code(), code()]);
@@ -113,10 +113,10 @@ describe('#201 供应商在已开票的原对账单补传（MySQL 回滚事务�
     await expect(portal.supplementInvoice(cid, source, 'other', factory + 1, attachment(url))).rejects.toThrow('合同不存在');
     await expect(portal.supplementInvoice(other, source, 'supplier-test', factory, attachment(url))).rejects.toThrow('本合同');
     await expect(portal.supplementInvoice(cid, source, 'supplier-test', factory, { invoice_no: 'stale', invoice_url: url })).rejects.toThrow('票号已变更');
-    expect(() => files.assertSupplierInvoiceSource(url, company + 1, factory)).toThrow('原件无效');
-    expect(() => files.assertSupplierInvoiceSource(url, company, factory + 1)).toThrow('原件无效');
-    expect(withCompany(company, () => files.canSign(path))).toBe(true);
-    expect(withCompany(company + 1, () => files.canSign(path))).toBe(false);
+    await expect(files.assertSupplierInvoiceSource(url, company + 1, factory)).rejects.toThrow('原件无效');
+    await expect(files.assertSupplierInvoiceSource(url, company, factory + 1)).rejects.toThrow('原件无效');
+    expect(await withCompany(company, () => files.issueToken(path))).toBeTruthy();
+    expect(await withCompany(company + 1, () => files.issueToken(path))).toBeNull();
     await expect(portal.supplementInvoice(cid,source,'supplier-test',factory,attachment('https://example.invalid/file.pdf'))).rejects.toThrow('原件无效');
     files.deleteFile(path);
     await expect(portal.supplementInvoice(cid,source,'supplier-test',factory,attachment(url))).rejects.toThrow('原件无效');

@@ -23,7 +23,7 @@ describe('#188 历史归类（真库事务）', () => {
     const manager = runner.manager;
     const ownedTransaction = { manager, query: manager.query.bind(manager), transaction: (fn: Function) => fn(manager) };
     service = new CompanyQueueService(ownedTransaction as unknown as DataSource,
-      {visibleCustomerIds: async () => null} as unknown as CustomerService, {} as FileService);
+      {visibleCustomerIds: async () => null} as unknown as CustomerService, Object.create(FileService.prototype) as FileService);
     code = 'H' + Date.now().toString(36);
     company = await insert('INSERT INTO company_profile(name) VALUES(?)',[code+'A']);
     otherCompany = await insert('INSERT INTO company_profile(name) VALUES(?)',[code+'B']);
@@ -105,6 +105,15 @@ describe('#188 历史归类（真库事务）', () => {
     await expect(service.assign(admin,{kind:'contract',id:c},otherCompany)).rejects.toThrow('已归类的下游');
     expect((await runner.query('SELECT company_id FROM contract WHERE id=?',[c]))[0].company_id).toBeNull();
     expect(await service.assign(admin,{kind:'contract',id:c},company)).toEqual({assignedCount:1});
+  });
+
+  it('主体更正记录均显示原公司与目标公司，完整的描述不重复拼接', async () => {
+    const id = await insert('INSERT INTO contract(contract_no,factory_id,total_amount,created_by,company_id) VALUES (?,1,100,1,?)',[code+'-C',company]);
+    for (const description of ['新公司 · 经办说明','原公司 → 新公司 · 再次核实']) {
+      await runner.query("INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value) VALUES('CONTRACT',?,'company_id','原公司',?)",[id,description]);
+    }
+    const logs = await withCompany(company,()=>service.history(admin,{kind:'contract',id}));
+    expect(logs.map((log: {description:string})=>log.description)).toEqual(['原公司 → 新公司 · 再次核实','原公司 → 新公司 · 经办说明']);
   });
 
   it('签章有疑点时展示原登记公司，留待经办人核对', async () => {

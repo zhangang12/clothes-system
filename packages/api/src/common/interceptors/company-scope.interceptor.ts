@@ -17,7 +17,7 @@ export class CompanyScopeInterceptor implements NestInterceptor {
     const printProfile = resource === 'company-profiles' && context.getHandler().name === 'printProfile';
     const signFile = resource === 'uploads' && context.getHandler().name === 'sign' && /(export|supplier)-invoices/.test(String(request.query?.p || ''));
     if (!printProfile && !signFile && !['samples', 'quotes', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements',
-      'export-invoices', 'customs-docs', 'stats', 'change-logs', 'company-assignments', 'factories', 'customers'].includes(resource)) return next.handle();
+      'export-invoices', 'customs-docs', 'stats', 'change-logs', 'company-assignments', 'company-scope/:kind/:id', 'factories', 'customers'].includes(resource)) return next.handle();
     const header = request.headers['x-company-profile-id'];
     if (header !== undefined && (typeof header !== 'string' || !/^[1-9]\d*$/.test(header) || !Number.isSafeInteger(Number(header)))) {
       throw new BadRequestException('请选择有效的本司主体');

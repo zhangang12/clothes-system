@@ -188,6 +188,7 @@
     <!-- 详情弹窗 -->
     <el-dialog v-model="detailVisible" title="对账单详情" width="800px">
       <template v-if="detailData">
+        <CompanyTransferButton kind="reconciliation" :source="detailData" size="small" plain style="margin-bottom:10px" @transferred="detailVisible = false; load()" />
         <CompanyAssignmentHistory kind="reconciliation" :doc-id="detailData.id" />
         <DocLinks :links="detailLinks" style="margin-bottom:12px" />
         <el-descriptions :column="3" border size="small">
@@ -588,6 +589,7 @@
 <script setup lang="ts">
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import InvoiceImageInput from './InvoiceImageInput.vue';
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';

@@ -618,7 +618,7 @@ export class PortalService {
       if (rec.factory_id != null && Number(rec.factory_id) !== Number(factoryId)) {
         throw new BadRequestException('对账单归属工厂与合同不一致，请联系业务处理');
       }
-      if (dto.invoice_url) this.files.assertSupplierInvoiceSource(dto.invoice_url, contract.company_id, factoryId);
+      if (dto.invoice_url) await this.files.assertSupplierInvoiceSource(dto.invoice_url, contract.company_id, factoryId, manager);
       const diff = +(dto.invoice_amount! - +rec.total_amount).toFixed(4);
       if (diff > 0.01) {
         // 2026-10-09 s160：一张发票开了两张合同，逐张上传被拦后把发票号末位改了一位才传上去（error_log #51/#52）。
@@ -713,7 +713,7 @@ export class PortalService {
       const contract = await this.lockContract(manager, contractId, factoryId);
       const company = Number(contract.company_id);
       if (!company) throw new BadRequestException('请联系业务人员确认合同归属公司');
-      this.files.assertSupplierInvoiceSource(invoiceUrl, company, factoryId);
+      await this.files.assertSupplierInvoiceSource(invoiceUrl, company, factoryId, manager);
       const source = await manager.findOneBy(Reconciliation, { id: recId, contract_id: contractId, company_id: company, deleted: 0 });
       if (!source?.invoice_no) throw new BadRequestException('请选择本合同已登记发票的对账单');
       if (source.invoice_no !== dto.invoice_no) throw new BadRequestException('原票号已变更，请刷新后核对');
@@ -855,7 +855,7 @@ export class PortalService {
         }
         picked.push({ contract, rec: pending[0] });
       }
-      if (dto.invoice_url) this.files.assertSupplierInvoiceSource(dto.invoice_url, Number(picked[0].contract.company_id), factoryId);
+      if (dto.invoice_url) await this.files.assertSupplierInvoiceSource(dto.invoice_url, Number(picked[0].contract.company_id), factoryId, manager);
       const total = r4(picked.reduce((sm, p) => sm + +p.rec.total_amount, 0));
       if (Math.abs(Number(dto.invoice_amount) - total) > 0.01) {
         throw new BadRequestException(`发票金额 ¥${dto.invoice_amount} 与所选合同对账金额合计 ¥${total.toFixed(2)} 不一致，无法提交`);

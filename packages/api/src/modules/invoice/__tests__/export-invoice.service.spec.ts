@@ -1,3 +1,4 @@
+import { FileService } from '../../../common/services/file.service';
 // DTO 装饰器靠 reflect-metadata，单测配置没全局引入，这里显式补一句
 import 'reflect-metadata';
 import { UserRole } from '@i9/types';
@@ -66,6 +67,7 @@ describe('ExportInvoiceService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ExportInvoiceService,
+      { provide: FileService, useValue: {} },
         { provide: getRepositoryToken(ExportInvoice), useValue: mockRepo },
         { provide: getRepositoryToken(ExportInvoiceItem), useValue: mockItemRepo },
         { provide: getRepositoryToken(InvoiceReceipt), useValue: mockReceiptRepo },

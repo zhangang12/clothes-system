@@ -1,5 +1,5 @@
 import { currentCompanyId } from '../company-scope';
-import { Injectable, OnModuleInit, BadRequestException } from '@nestjs/common';
+import { Injectable, OnModuleInit, BadRequestException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { diskStorage, Options } from 'multer';
 import * as path from 'path';
@@ -7,6 +7,9 @@ import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { UPLOAD_MAX_BYTES } from '@i9/types';
+
+import { DataSource, EntityManager } from 'typeorm';
+import { companyFile, fileGrant, storedCompanyFile } from './company-file-access';
 
 export interface UploadedFileInfo {
   originalName: string;
@@ -31,7 +34,7 @@ export class FileService implements OnModuleInit {
     '.xls': 'application/vnd.ms-excel',
   };
 
-  constructor(private readonly config: ConfigService) {
+  constructor(private readonly config: ConfigService, @Optional() private readonly db?: DataSource) {
     this.uploadRoot = config.get('UPLOAD_ROOT', '/data/uploads');
   }
 
@@ -176,22 +179,17 @@ export class FileService implements OnModuleInit {
     return '/api/v1/uploads/file?p=' + encodeURIComponent(path.relative(this.uploadRoot, dest).split(path.sep).join('/'));
   }
 
-  isExportInvoiceSource(url: string): boolean {
-    try {
-      const p = new URL(url, 'http://localhost').searchParams.get('p');
-      return !!p && url === '/api/v1/uploads/file?p=' + encodeURIComponent(p) &&
-        p.startsWith('private/export-invoices/' + currentCompanyId() + '/') &&
-        /^private\/export-invoices\/\d+\/[a-f0-9-]{36}\.(?:jpe?g|png|webp|pdf|xlsx?)$/i.test(p) && this.canSign(p);
-    } catch { return false; }
+  async isExportInvoiceSource(url: string, manager: EntityManager): Promise<boolean> {
+    const path = storedCompanyFile(url);
+    return !!path && companyFile(path)?.type === 'export' && !!this.resolvePath(path)
+      && (await fileGrant(manager, path, currentCompanyId(), true)) !== null;
   }
 
-  assertSupplierInvoiceSource(url: string, companyId: number, factoryId: number): void {
-    let relative = '';
-    try { relative = new URL(url, 'http://localhost').searchParams.get('p') || ''; } catch { /* invalid URL */ }
-    const folder = 'private/supplier-invoices/' + Number(companyId) + '/' + Number(factoryId) + '/';
-    if (!relative.startsWith(folder) ||
-        !/^[a-f0-9-]{36}\.(?:jpg|png|webp|pdf)$/i.test(relative.slice(folder.length)) ||
-        url !== '/api/v1/uploads/file?p=' + encodeURIComponent(relative) || !this.resolvePath(relative)) {
+  async assertSupplierInvoiceSource(url: string, companyId: string | number, factoryId: number, manager = this.db?.manager) {
+    const path = storedCompanyFile(url);
+    const file = path && companyFile(path);
+    if (!manager || !file || file.type !== 'supplier' || file.factory !== Number(factoryId) || !this.resolvePath(path)
+      || (await fileGrant(manager, path, companyId, true)) === null) {
       throw new BadRequestException('发票原件无效，请重新选择文件并等待上传完成');
     }
   }
@@ -230,7 +228,7 @@ export class FileService implements OnModuleInit {
    * 把外部传入的相对路径归一成「正斜杠、无前导 /、无空段与 . 段」的形式；含 .. 段（路径穿越）或空路径返回 null。
    * B002：以前 isPrivate 只剥前导 /，而 resolvePath 走 path.join——`./private/x.pdf` 被 isPrivate 判成公开，
    * path.join 却把它还原成 private 目录下的同一文件，敏感附件签名校验就这样被绕过。
-   * 现在 isPrivate / canSign / resolvePath 三处都从这一份口径出发，判定与落盘指向的永远是同一个路径。
+   * 现在 isPrivate / issueToken / resolvePath 三处都从这一份口径出发，判定与落盘指向的永远是同一个路径。
    * 允许 URL 解码一次：express 只解一层，`%2e%2fprivate` 这类双重编码变体解开后仍要按同一规则判。
    * （uuid 文件名 + 日期目录本身不含 %，合法路径不受影响；解码失败按原文处理。）
    */
@@ -251,43 +249,46 @@ export class FileService implements OnModuleInit {
   /** 敏感附件判定：private/ 子目录下的文件读取须签名令牌（先归一化再判，`./private/`、`/./private/`、`.\private\` 等变体一律算敏感） */
   isPrivate(relativePath: string): boolean {
     const p = this.normalizeRelPath(relativePath);
-    return p !== null && p.startsWith('private/');
+    return p !== null && /^private\//i.test(p);
   }
 
-  /**
-   * 校验相对路径是否可签发访问令牌：必须无路径穿越、确属 private/ 目录且文件真实存在。
-   * 各类失败统一返回 false（不区分「不存在」与「不可签发」），由调用方抛统一错误，
-   * 避免借响应差异探测文件是否存在（L9）。
-   */
-  canSign(relativePath: string): boolean {
-    const p = this.normalizeRelPath(relativePath);
-    if (!p) return false; // 空 / 路径穿越一律拒绝
-    if (!p.startsWith('private/')) return false; // 仅 private/ 敏感附件需要（且允许）签发
-    if ((p.startsWith('private/export-invoices/') || p.startsWith('private/supplier-invoices/')) && p.split('/')[2] !== String(currentCompanyId())) return false;
-    return this.resolvePath(p) !== null; // 目标文件必须真实存在
+  /** 归属验证与签名版本在同一次查询中取得。无权和文件不存在都返回 null。 */
+  private async signingRevision(relativePath: string): Promise<string | null> {
+    const path = this.normalizeRelPath(relativePath);
+    if (!path?.startsWith('private/') || !this.resolvePath(path)) return null;
+    if (!this.isCompanyFilePath(path)) return '0';
+    return this.db ? fileGrant(this.db.manager, path, currentCompanyId()) : null;
   }
 
-  /** 为敏感附件签发短时访问令牌（HMAC-SHA256(path:exp)，默认 5 分钟） */
-  signToken(relativePath: string, ttlSec = 300): string {
-    const exp = Math.floor(Date.now() / 1000) + ttlSec;
-    const sig = crypto.createHmac('sha256', this.signSecret()).update(`${relativePath}:${exp}`).digest('hex').slice(0, 32);
-    return `${exp}.${sig}`;
+  isCompanyFilePath(relativePath: string): boolean {
+    const path = this.normalizeRelPath(relativePath) || '';
+    return /^private\/(?:export-invoices|supplier-invoices)\//i.test(path);
   }
 
-  /** 校验敏感附件访问令牌（过期/签名不符均拒绝） */
-  verifyToken(relativePath: string, token?: string): boolean {
-    if (!token) return false;
-    const dot = token.indexOf('.');
-    if (dot <= 0) return false;
-    const exp = +token.slice(0, dot);
-    const sig = token.slice(dot + 1);
-    if (!exp || exp < Date.now() / 1000 || !sig) return false;
-    const want = crypto.createHmac('sha256', this.signSecret()).update(`${relativePath}:${exp}`).digest('hex').slice(0, 32);
-    try {
-      return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want));
-    } catch {
-      return false;
+  async issueToken(relativePath: string): Promise<string | null> {
+    const revision = await this.signingRevision(relativePath);
+    if (revision === null) return null;
+    const exp = Math.floor(Date.now() / 1000) + 300;
+    return exp + '.' + this.tokenSignature(relativePath, exp, revision);
+  }
+
+  private tokenSignature(relativePath: string, exp: number, revision: string) {
+    const value = relativePath + ':' + exp + (revision === '0' ? '' : ':v' + revision);
+    return crypto.createHmac('sha256', this.signSecret()).update(value).digest('hex').slice(0, 32);
+  }
+
+  async verifyToken(relativePath: string, token?: string): Promise<boolean> {
+    const match = /^(\d+)\.([a-f0-9]{32})$/.exec(token || '');
+    if (!match || Number(match[1]) < Date.now() / 1000) return false;
+    let revision = '0';
+    if (this.isCompanyFilePath(relativePath)) {
+      const path = this.normalizeRelPath(relativePath);
+      if (!this.db || !companyFile(path)) return false;
+      const [row] = await this.db.query('SELECT revision FROM company_file_transfer WHERE relative_path=?', [path.toLowerCase()]);
+      revision = String(row?.revision ?? 0);
     }
+    const expected = this.tokenSignature(relativePath, Number(match[1]), revision);
+    return crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(expected));
   }
 
   private signSecret(): string {

@@ -12,6 +12,7 @@
         </el-tooltip>
       </div>
       <div class="ops">
+        <CompanyTransferButton v-if="editId && transferSource" kind="order_main" :source="transferSource" :has-unsaved-changes="draft.isDirty" />
         <el-button v-if="!readonly" type="primary" :icon="Check" :loading="saving" @click="save">保存</el-button>
         <!-- #172（10-23 老板拍板 A）：已生成合同/生产中，只能改还没下合同的材料行 -->
         <el-button v-if="matOpen" type="primary" :icon="Check" :loading="saving" @click="saveMaterials">保存用料</el-button>
@@ -435,6 +436,8 @@
 </template>
 
 <script setup lang="ts">
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
@@ -442,7 +445,7 @@ import { dateOrNull, txt } from '@/utils/clearable';
 import { INT_UNITS, splitLinesOf } from '@/utils/splitLines';
 import { todayStr, fmtDateTime } from '@/utils/format';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted, h } from 'vue';
+import { ref, shallowRef, reactive, computed, onMounted, h } from 'vue';
 import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { FormInstance, FormRules } from 'element-plus';
@@ -539,6 +542,7 @@ async function onGenContract(cmd: string) {
 // 或本单没装载成功（B106：空白表单可编辑 + 可保存 = 一存就把矩阵和材料清空）
 const readonly = computed(() => !!route.meta.readonly || loadFailed.value
   || (!!editId.value && !!form.status && form.status !== 'DRAFT'));
+const transferSource = shallowRef<TransferSource>();
 const editId = computed(() => (route.params.id ? Number(route.params.id) : null));
 // #172（10-23 老板拍板 A）：已生成合同/生产中的订单，还没下合同的材料行仍可改（抬头/矩阵照旧锁）。
 // 角色与后端 PUT /orders/:id/materials 同一批（管理员/业务）；非草稿订单从列表进的是查看页，这里同样放开
@@ -1028,6 +1032,7 @@ async function load() {
   if (!editId.value) return;
   const res: any = await orderApi.get(editId.value);
   const d = res.data ?? res;
+  transferSource.value = d;
   orderCustomerId.value = d.customer_id != null && String(d.customer_id) !== '' ? Number(d.customer_id) : undefined;
   settledAt.value = d.settled_at ? fmtDateTime(d.settled_at) : ''; // UTC ISO → 本地时间
   flags.sourceQuoteChanged = !!d.source_quote_changed;

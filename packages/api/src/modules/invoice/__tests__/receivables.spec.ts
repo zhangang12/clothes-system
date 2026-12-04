@@ -1,3 +1,4 @@
+import { FileService } from '../../../common/services/file.service';
 /**
  * #76 E 出口发票挂客户 + 按客户应收；F 收汇增删 / 建票 / 删票后重算订单「已结清」。
  */
@@ -20,6 +21,7 @@ async function build() {
   const mod = await Test.createTestingModule({
     providers: [
       ExportInvoiceService,
+      { provide: FileService, useValue: {} },
       { provide: getRepositoryToken(ExportInvoice), useValue: repo },
       { provide: getRepositoryToken(ExportInvoiceItem), useValue: itemRepo },
       { provide: getRepositoryToken(InvoiceReceipt), useValue: receiptRepo },

@@ -10,6 +10,7 @@
         <el-tag v-if="statusLabel" size="small" :type="form.status === 'ORDERED' ? 'success' : 'warning'">{{ statusLabel }}</el-tag>
       </div>
       <div class="ops">
+        <CompanyTransferButton v-if="editId && transferSource" kind="quotation" :source="transferSource" :has-unsaved-changes="draft.isDirty" />
         <el-button v-if="route.meta.readonly && canEdit && sharedQuote && !statusLocked && form.status" type="primary" @click="router.push({ name: 'QuoteEdit', params: { id: editId } })">编辑原单</el-button>
         <!-- 编辑已有报价时，状态加载出来之前不给保存：那一瞬间 statusLocked 还算不出来，点了会把空表单存上去 -->
         <el-button v-if="!contentDisabled" type="primary" :icon="Check" :loading="saving" @click="save">保存</el-button>
@@ -283,6 +284,8 @@
 </template>
 
 <script setup lang="ts">
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
@@ -359,6 +362,7 @@ const lockHint = computed(() => {
   if (form.status === 'ORDERED') return `报价单已「${st}」（已转销售合同），不可修改；后续改动请在订单里做。`;
   return `报价单当前「${st}」，不可修改。`;
 });
+const transferSource = shallowRef<TransferSource>();
 const editId = computed(() => (route.params.id ? Number(route.params.id) : null));
 const modeLabel = computed(() => (readonly.value ? '查看' : editId.value ? '编辑' : '新建'));
 
@@ -831,6 +835,7 @@ async function load(initial = false) {
   }
   const res: any = await quoteApi.get(editId.value);
   const d = res.data ?? res;
+  transferSource.value = d;
   sharedQuote.value = d.company_id === null;
   if (initial) await loadRefs();
   relatedOrders.value = d.related_orders ?? [];
