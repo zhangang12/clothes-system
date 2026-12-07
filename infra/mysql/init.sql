@@ -739,7 +739,7 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `invoice_no`       VARCHAR(100)   DEFAULT NULL COMMENT '发票号',
   `invoice_amount`   DECIMAL(15,4)  DEFAULT NULL COMMENT '发票金额',
   `invoice_diff`     DECIMAL(15,4)  DEFAULT NULL COMMENT '发票与对账差额',
-  `invoice_url`      VARCHAR(500)   DEFAULT NULL COMMENT '发票文件路径',
+  `invoice_url`      TEXT           DEFAULT NULL COMMENT '发票原件地址，多份以逗号分隔',
   `invoice_date`     DATE           DEFAULT NULL COMMENT '原件所列开票日期',
   `invoice_group`    VARCHAR(30)    DEFAULT NULL COMMENT '合并开票组号(供应商一张发票开了多张合同的对账单;同组可共用发票号,2026-10 #135)',
   `has_invoice`      TINYINT        NOT NULL DEFAULT 0 COMMENT '1=有票 0=无票',
@@ -756,6 +756,7 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `updated_at`       DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `deleted`          TINYINT        NOT NULL DEFAULT 0,
   `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  `invoice_parts`    JSON           NULL COMMENT '同一对账单分开的每张发票及其原件',
   KEY `idx_company_id` (`company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_reconcile_no` (`reconcile_no`),
@@ -769,6 +770,13 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   KEY `idx_patternmaker` (`patternmaker_id`),
   KEY `idx_status` (`status`,`deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对账单';
+
+CREATE TABLE IF NOT EXISTS `purchase_invoice_number` (
+  `invoice_no`   VARCHAR(100) NOT NULL COMMENT '采购发票号，用于登记时逐号加锁',
+  `reconcile_id` BIGINT       DEFAULT NULL COMMENT '分开多票时该票所属的对账单',
+  PRIMARY KEY (`invoice_no`),
+  KEY `idx_reconcile_id` (`reconcile_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='采购发票号码登记';
 
 CREATE TABLE IF NOT EXISTS `reconciliation_shipment` (
   `id`                 BIGINT         NOT NULL AUTO_INCREMENT,

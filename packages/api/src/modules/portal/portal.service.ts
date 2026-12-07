@@ -15,11 +15,13 @@ import { PaymentRequest } from '../payment/payment-request.entity';
 import { PaymentRequestLine, PrLineStatus, PrLineType, singleLineOf } from '../payment/payment-request-line.entity';
 import { Factory } from '../factory/factory.entity';
 import { CompanyProfile } from '../company/company-profile.entity';
-import { ContractPortalStatus, ContractType, ReconcileType, PaymentApprovalStatus } from '@i9/types';
+import { attachmentUrls, ContractPortalStatus, ContractType, ReconcileType, PaymentApprovalStatus } from '@i9/types';
 import { NumberingService, NUM_PREFIX } from '../../common/services/numbering.service';
 import { FileService } from '../../common/services/file.service';
 import { SupplementInvoiceDto, UploadInvoiceDto } from './dto/upload-invoice.dto';
 import { MergeInvoiceDto } from './dto/merge-invoice.dto';
+import { lockPurchaseInvoiceNumber } from '../reconciliation/purchase-invoice-number.entity';
+import type { PurchaseInvoicePart } from '@i9/types';
 import { toLocalDateStr } from '../../common/utils/local-date';
 
 // 金额统一四位小数：逐批先取整再求和，对账单表头 = 明细合计（B134 同口径）
@@ -91,7 +93,7 @@ export class PortalService {
       // 对账单回显（含退回批注 review_remark）：供应商可见退回原因并重新发起（门户B3/补充确认）
       this.reconcileRepo.find({
         where: { contract_id: id, deleted: 0 },
-        select: ['id', 'reconcile_no', 'status', 'review_remark', 'total_amount', 'invoice_no', 'invoice_url', 'created_at'],
+        select: ['id', 'reconcile_no', 'status', 'review_remark', 'total_amount', 'invoice_no', 'invoice_amount', 'invoice_url', 'invoice_parts', 'created_at'],
         order: { id: 'DESC' },
       }),
     ]);
@@ -148,8 +150,15 @@ export class PortalService {
       ? await this.dataSource.query(
         'SELECT reconcile_id, expense_name, amount FROM reconciliation_expense_item WHERE reconcile_id IN (?) ORDER BY id', [recIds])
       : [];
-    const recsOut = reconciliations.map(({ invoice_url, ...record }) => {
-      const r = { ...record, has_invoice_original: !!invoice_url?.trim() };
+    const recsOut = reconciliations.map(({ invoice_url, invoice_parts, ...record }) => {
+      const count = attachmentUrls(invoice_url).length;
+      const r = {
+        ...record, has_invoice_original: count > 0, invoice_original_count: count,
+        invoice_parts: invoice_parts?.map(part => ({
+          invoice_no: part.invoice_no, invoice_amount: part.invoice_amount,
+          invoice_original_count: attachmentUrls(part.invoice_url).length,
+        })),
+      };
       const mine = adj.filter((a) => Number(a.reconcile_id) === Number(r.id));
       const settled = r.status === ReconciliationStatus.CONFIRMED || r.status === ReconciliationStatus.PAID;
       if (settled) return { ...r, deductions: mine.map((a) => ({ reason: a.expense_name, amount: +a.amount })) };
@@ -584,10 +593,31 @@ export class PortalService {
     });
   }
 
+  private async checkedInvoiceOriginals(value: string | undefined, company: number, factory: number, manager: EntityManager) {
+    if (!value) return null;
+    const urls = [...new Set(attachmentUrls(value))];
+    if (!urls.length) throw new BadRequestException('请选择发票原件');
+    for (const url of urls) await this.files.assertSupplierInvoiceSource(url, company, factory, manager);
+    return urls.join(',');
+  }
+
   async uploadInvoice(id: number, supplierAccount: string, factoryId: number, dto: UploadInvoiceDto): Promise<void> {
     // 财务管控（设计稿 门户开票 / 06 D2）：发票号+金额必填,发票金额必须=对账金额(±¥0.01),发票号不可重复
-    if (!dto.invoice_no) throw new BadRequestException('请填写发票号');
-    if (dto.invoice_amount == null) throw new BadRequestException('请填写发票金额');
+    if (dto.invoices && [dto.invoice_no, dto.invoice_amount, dto.invoice_url].some(value => value != null)) {
+      throw new BadRequestException('请按每张发票分别填写票号、金额和原件');
+    }
+    const entries = dto.invoices ?? [dto];
+    if (!entries.length) throw new BadRequestException('请至少填写一张发票');
+    const parts: PurchaseInvoicePart[] = entries.map(item => {
+      const no = item.invoice_no?.trim();
+      if (!no || no.length > 100) throw new BadRequestException('请填写发票号，最多 100 个字符');
+      if (!Number.isFinite(item.invoice_amount) || !(item.invoice_amount > 0)) throw new BadRequestException('请填写发票金额，金额须大于零');
+      return { invoice_no: no, invoice_amount: item.invoice_amount, invoice_url: item.invoice_url || null };
+    });
+    const numbers = parts.map(part => part.invoice_no);
+    if (new Set(numbers.map(no => no.toLowerCase())).size !== numbers.length) throw new BadRequestException('本次填写的发票号重复，请逐张核对');
+    const amount = parts.reduce((sum, part) => sum + Math.round(part.invoice_amount * 10000), 0) / 10000;
+    const split = parts.length > 1;
 
     // B014：写发票→建付款申请→改合同状态整段一个事务，并锁合同行与对账单行：
     // 双击/慢网重发的第二个请求等第一个提交后再判「已开票」，不会再生成两张 PENDING 付款申请；
@@ -618,29 +648,43 @@ export class PortalService {
       if (rec.factory_id != null && Number(rec.factory_id) !== Number(factoryId)) {
         throw new BadRequestException('对账单归属工厂与合同不一致，请联系业务处理');
       }
-      if (dto.invoice_url) await this.files.assertSupplierInvoiceSource(dto.invoice_url, contract.company_id, factoryId, manager);
-      const diff = +(dto.invoice_amount! - +rec.total_amount).toFixed(4);
+      for (const part of parts) {
+        part.invoice_url = await this.checkedInvoiceOriginals(part.invoice_url, contract.company_id, factoryId, manager);
+      }
+      const originals = [...new Set(parts.flatMap(part => attachmentUrls(part.invoice_url)))].join(',') || null;
+      if (originals && originals.length > 65535) throw new BadRequestException('本次原件数量超过单据容量，请合并同一票号的附件后提交');
+      const diff = r4(amount - +rec.total_amount);
+      if (split && Math.abs(diff) > 0.01) {
+        throw new BadRequestException(`发票金额合计 ${amount}，对账金额 ${rec.total_amount}，请核对后一起提交`);
+      }
       if (diff > 0.01) {
         // 2026-10-09 s160：一张发票开了两张合同，逐张上传被拦后把发票号末位改了一位才传上去（error_log #51/#52）。
         // 发票比本合同的对账金额大，多半就是这种情况——说清楚该用「合并开票」，别让人去改发票号
         throw new BadRequestException(
-          `发票金额 ¥${dto.invoice_amount} 比这张合同的对账金额 ¥${(+rec.total_amount).toFixed(2)} 多。`
+          `发票金额 ¥${amount} 比这张合同的对账金额 ¥${(+rec.total_amount).toFixed(2)} 多。`
           + '一张发票开了几张合同的，请回到合同列表，点「合并开票（一张发票）」把这几张合同一起提交（发票金额要等于它们的对账合计）',
         );
       }
       if (Math.abs(diff) > 0.01) {
         throw new BadRequestException(
-          `发票金额 ¥${dto.invoice_amount} 与对账金额 ¥${(+rec.total_amount).toFixed(2)} 不一致,无法提交`,
+          `发票金额 ¥${amount} 与对账金额 ¥${(+rec.total_amount).toFixed(2)} 不一致,无法提交`,
         );
       }
       // 发票号全局查重（防重复报销）。2026-10 起发票号不再是数据库唯一键（合并开票同组共用），查重加锁做
-      await this._assertInvoiceNoFree(manager, dto.invoice_no!, [+rec.id], { factoryId, ctx: 'single' });
+      for (const no of [...numbers].sort()) {
+        await this._assertInvoiceNoFree(manager, no, [+rec.id], { factoryId, ctx: 'single' });
+      }
+      if (split) {
+        const claim = await manager.query('UPDATE purchase_invoice_number SET reconcile_id=? WHERE invoice_no IN (?)', [rec.id, numbers]);
+        if (claim.affectedRows !== parts.length) throw new BadRequestException('本次填写的发票号重复，请逐张核对');
+      }
 
       // 发票落到对账单（不再只写日志）
-      rec.invoice_no = dto.invoice_no!;
-      rec.invoice_amount = dto.invoice_amount!;
+      rec.invoice_no = numbers[0];
+      rec.invoice_parts = split ? parts : null;
+      rec.invoice_amount = amount;
       rec.invoice_diff = diff;
-      rec.invoice_url = dto.invoice_url ?? null;
+      rec.invoice_url = originals;
       rec.has_invoice = 1;
       await manager.save(Reconciliation, rec);
 
@@ -680,7 +724,7 @@ export class PortalService {
           account_period_days: contract.account_period_days ?? null,
           due_date: contract.due_date ?? null, // 到期日=最后发货日+账期(发货时已算)
           approval_status: PaymentApprovalStatus.PENDING,
-          description: `门户开票自动生成(发票 ${dto.invoice_no})`,
+          description: split ? `门户开票自动生成（${parts.length} 张发票）` : `门户开票自动生成(发票 ${numbers[0]})`,
           created_by: rec.created_by ?? null,
           pending_line_count: 1,
         }));
@@ -694,29 +738,29 @@ export class PortalService {
         : ContractPortalStatus.SHIPPING;
       await manager.save(Contract, contract);
 
-      const parts: string[] = [`发票号:${dto.invoice_no}`, `金额:${dto.invoice_amount}`];
-      if (dto.invoice_url) parts.push(`附件:${dto.invoice_url}`);
-      if (dto.remark) parts.push(dto.remark);
+      const logParts = [numbers.length > 30 ? `共 ${numbers.length} 张发票，票号见对账单` : `发票号:${numbers.join('、')}`, `金额:${amount}`];
+      if (originals) logParts.push(originals.length < 4000 ? `附件:${originals}` : `原件共 ${attachmentUrls(originals).length} 份，详见对账单`);
+      if (dto.remark) logParts.push(dto.remark);
       await manager.save(ContractPortalLog, manager.create(ContractPortalLog, {
         contract_id: id,
         action: 'INVOICE',
         operator: supplierAccount,
         operator_type: PortalOperatorType.SUPPLIER,
-        remark: parts.join(' · '),
+        remark: logParts.join(' · '),
       }));
     });
   }
 
   async supplementInvoice(contractId: number, recId: number, username: string, factoryId: number, dto: SupplementInvoiceDto) {
-    const invoiceUrl = dto.invoice_url;
     await this.dataSource.transaction(async manager => {
       const contract = await this.lockContract(manager, contractId, factoryId);
       const company = Number(contract.company_id);
       if (!company) throw new BadRequestException('请联系业务人员确认合同归属公司');
-      await this.files.assertSupplierInvoiceSource(invoiceUrl, company, factoryId, manager);
+      const invoiceUrl = await this.checkedInvoiceOriginals(dto.invoice_url, company, factoryId, manager);
+      if (!invoiceUrl) throw new BadRequestException('请选择需要补传的原件');
       const source = await manager.findOneBy(Reconciliation, { id: recId, contract_id: contractId, company_id: company, deleted: 0 });
       if (!source?.invoice_no) throw new BadRequestException('请选择本合同已登记发票的对账单');
-      if (source.invoice_no !== dto.invoice_no) throw new BadRequestException('原票号已变更，请刷新后核对');
+      if (!(source.invoice_parts?.length ? source.invoice_parts.some(part => part.invoice_no === dto.invoice_no) : source.invoice_no === dto.invoice_no)) throw new BadRequestException('原票号已变更，请刷新后核对');
 
       // 合并开票只补传一次。按同一顺序锁整组，再核验票号及工厂，避免两人同时提交覆盖原件。
       const rows = await manager.find(Reconciliation, {
@@ -736,15 +780,27 @@ export class PortalService {
         });
         if (related.length !== ids.length) throw new BadRequestException('合并发票合同归属不一致，请联系业务人员');
       }
-      if (rows.some(r => r.invoice_url && r.invoice_url !== invoiceUrl)) {
-        throw new BadRequestException('该发票已有原件，请刷新后核对');
+      const split = rows[0].invoice_parts;
+      if (split?.length) {
+        const part = split.find(item => item.invoice_no === dto.invoice_no);
+        if (!part || rows.length !== 1) throw new BadRequestException('票号已变更，请刷新后核对');
+        if (part.invoice_url === invoiceUrl) return;
+        if (part.invoice_url) throw new BadRequestException('该发票已有原件，请刷新后核对');
+        part.invoice_url = invoiceUrl;
+        const originals = [...new Set(split.flatMap(item => attachmentUrls(item.invoice_url)))].join(',');
+        if (originals.length > 65535) throw new BadRequestException('原件数量超过单据容量，请合并同一票号的附件后提交');
+        await manager.save(Reconciliation, { ...rows[0], invoice_parts: split, invoice_url: originals });
+      } else {
+        if (rows.some(r => r.invoice_url && r.invoice_url !== invoiceUrl)) {
+          throw new BadRequestException('该发票已有原件，请刷新后核对');
+        }
+        const missing = rows.filter(r => !r.invoice_url);
+        if (!missing.length) return;
+        await manager.update(Reconciliation, { id: In(missing.map(r => r.id)) }, { invoice_url: invoiceUrl });
       }
-      const missing = rows.filter(r => !r.invoice_url);
-      if (!missing.length) return;
-      await manager.update(Reconciliation, { id: In(missing.map(r => r.id)) }, { invoice_url: invoiceUrl });
       await manager.save(ContractPortalLog, manager.create(ContractPortalLog, {
         contract_id: contractId, action: 'INVOICE_FILE', operator: username, operator_type: PortalOperatorType.SUPPLIER,
-        remark: '补传发票 ' + source.invoice_no + ' 原件，对账单 ' + rows.map(r => r.reconcile_no).join('、'),
+        remark: '补传发票 ' + dto.invoice_no + ' 原件，对账单 ' + rows.map(r => r.reconcile_no).join('、'),
       }));
     });
   }
@@ -753,7 +809,7 @@ export class PortalService {
 
   /**
    * 发票号查重（防重复付款）。2026-10 起 reconciliation.invoice_no 不再是唯一键（合并开票同组共用一个号），
-   * 这里用 FOR UPDATE 锁住该号的索引区间：两个请求同时登记同一个号，后到的会等先到的提交后再判，不会双双通过。
+   * 这里先锁住票号登记表的同一行，再核对对账单和付款明细：两个请求同时登记同一个号，后到的会等先到的提交后再判，不会双双通过。
    * selfRecIds：本次要写这个号的对账单（它们自己不算重复）。付款申请明细行上登记过这个号的也算重复。
    */
   private async _assertInvoiceNoFree(
@@ -762,8 +818,9 @@ export class PortalService {
   ): Promise<void> {
     const no = String(invoiceNo ?? '').trim();
     if (!no) return;
+    const splitOwner = await lockPurchaseInvoiceNumber(manager, no);
     const rows: any[] = await manager.query(
-      'SELECT id, reconcile_no, factory_id, contract_id FROM reconciliation WHERE invoice_no = ? AND deleted = 0 FOR UPDATE', [no]);
+      'SELECT id, reconcile_no, factory_id, contract_id FROM reconciliation WHERE (invoice_no = ? OR id = ?) AND deleted = 0 FOR UPDATE', [no, splitOwner]);
     const other = (rows ?? []).find((r) => !selfRecIds.includes(Number(r.id)));
     if (other) {
       // 同一家工厂的另一张合同已经登记了这张发票：多半是一张发票开了几张合同、在逐张上传。
@@ -780,7 +837,7 @@ export class PortalService {
     }
     const line: any[] = await manager.query(
       'SELECT p.pr_no FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
-      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND p.approval_status <> \'VOIDED\' AND (l.reconcile_id IS NULL OR l.reconcile_id NOT IN (?)) LIMIT 1',
+      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND p.approval_status <> \'VOIDED\' AND (l.reconcile_id IS NULL OR l.reconcile_id NOT IN (?)) LIMIT 1 FOR UPDATE',
       [no, selfRecIds.length ? selfRecIds : [0]]);
     if (line?.length) throw new BadRequestException(`发票号 ${no} 已登记在付款申请 ${line[0].pr_no}（防重复付）`);
   }
@@ -855,7 +912,7 @@ export class PortalService {
         }
         picked.push({ contract, rec: pending[0] });
       }
-      if (dto.invoice_url) await this.files.assertSupplierInvoiceSource(dto.invoice_url, Number(picked[0].contract.company_id), factoryId, manager);
+      const originals = await this.checkedInvoiceOriginals(dto.invoice_url, Number(picked[0].contract.company_id), factoryId, manager);
       const total = r4(picked.reduce((sm, p) => sm + +p.rec.total_amount, 0));
       if (Math.abs(Number(dto.invoice_amount) - total) > 0.01) {
         throw new BadRequestException(`发票金额 ¥${dto.invoice_amount} 与所选合同对账金额合计 ¥${total.toFixed(2)} 不一致，无法提交`);
@@ -866,7 +923,7 @@ export class PortalService {
         rec.invoice_no = no;
         rec.invoice_amount = +rec.total_amount;
         rec.invoice_diff = 0;
-        rec.invoice_url = dto.invoice_url ?? null as any;
+        rec.invoice_url = originals;
         rec.has_invoice = 1;
         rec.invoice_group = groupNo;
         await manager.save(Reconciliation, rec);
@@ -923,7 +980,7 @@ export class PortalService {
         contract.portal_status = contract.ship_done_at ? ContractPortalStatus.COMPLETED : ContractPortalStatus.SHIPPING;
         await manager.save(Contract, contract);
         const parts = [`合并开票 ${groupNo}`, `发票号:${no}`, `本合同金额:${(+rec.total_amount).toFixed(2)}`, `发票总额:${dto.invoice_amount}`];
-        if (dto.invoice_url) parts.push(`附件:${dto.invoice_url}`);
+        if (originals) parts.push(`附件:${originals}`);
         if (dto.remark) parts.push(dto.remark);
         await manager.save(ContractPortalLog, manager.create(ContractPortalLog, {
           contract_id: contract.id, action: 'INVOICE', operator: supplierAccount,

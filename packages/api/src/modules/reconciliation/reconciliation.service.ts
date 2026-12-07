@@ -22,6 +22,7 @@ import { QueryReconciliationDto } from './dto/query-reconciliation.dto';
 import { UpdateReconciliationDraftDto } from './dto/update-reconciliation-draft.dto';
 import { CreateDeductionLineDto } from './dto/create-reconciliation.dto';
 import { returnToContract } from './return-to-contract';
+import { lockPurchaseInvoiceNumber } from './purchase-invoice-number.entity';
 import { releasedInvoiceNo, isDupInvoiceNoError } from './invoice-no.util';
 
 // 金额统一四位小数：明细行先各自取整，再对取整后的行求和，表头总额 = 明细合计（B134）
@@ -51,7 +52,8 @@ export class ReconciliationService {
   }
 
   private async checkInvoiceLock(manager: EntityManager, number: string, ignoreId?: number) {
-    const records = await manager.query('SELECT id,reconcile_no,company_id FROM reconciliation WHERE invoice_no=? AND deleted=0 FOR UPDATE',[number]);
+    const splitOwner = await lockPurchaseInvoiceNumber(manager, number);
+    const records = await manager.query('SELECT id,reconcile_no,company_id FROM reconciliation WHERE (invoice_no=? OR id=?) AND deleted=0 FOR UPDATE',[number, splitOwner]);
     const dup = records.find((row:any)=>Number(row.id)!==Number(ignoreId));
     if (!dup) return;
     if (currentCompanyId() && Number(dup.company_id)!==currentCompanyId()) throw new BadRequestException('该发票号已登记，请核对发票');

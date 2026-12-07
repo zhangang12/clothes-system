@@ -161,10 +161,11 @@ export class PaymentController {
   }
 
   @Patch('requests/:id/submit')
-  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  @MenuAccess('payments')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @ApiOperation({ summary: '提交付款申请（DRAFT→PENDING）' })
   submitPaymentRequest(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
-    return this.service.submitPaymentRequest(id, req.user.id);
+    return this.service.submitPaymentRequest(id, req.user);
   }
 
   @Patch('requests/:id/approve')
@@ -279,7 +280,7 @@ export class PaymentController {
   }
 
   // 改草稿（2026-08-10 King：非合同付款草稿建错了没法调）。放行 BUSINESS 但**只能改自己建的**，
-  // 不动既有角色矩阵——提交/审批/付款仍是财务/管理员
+  // 业务可同时提交本人草稿，审批沿用财务权限
   @Patch('requests/:id')
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @ApiOperation({ summary: '修改草稿态付款申请（仅 DRAFT；业务限本人创建的）' })

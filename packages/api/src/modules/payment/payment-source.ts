@@ -4,7 +4,7 @@ import { companySql } from '../../common/company-scope';
 export async function paymentSources(db: Pick<DataSource, 'query'>, ids: number[]) {
   if (!ids.length) return [];
   const headers = await db.query(
-    `SELECT r.id,r.reconcile_no,r.type,r.sub_type,r.style_no,r.total_amount,r.currency,r.invoice_no,r.invoice_amount,r.invoice_group,DATE_FORMAT(r.invoice_date,'%Y-%m-%d') invoice_date,r.tax_rate,r.has_invoice,f.name supplier,c.contract_no
+    `SELECT r.id,r.reconcile_no,r.type,r.sub_type,r.style_no,r.total_amount,r.currency,r.invoice_no,r.invoice_amount,r.invoice_parts,r.invoice_group,DATE_FORMAT(r.invoice_date,'%Y-%m-%d') invoice_date,r.tax_rate,r.has_invoice,f.name supplier,c.contract_no
     FROM reconciliation r LEFT JOIN contract c ON c.id=r.contract_id${companySql('c')}
     LEFT JOIN factory f ON f.id=r.factory_id WHERE r.id IN (?) AND r.deleted=0${companySql('r')} ORDER BY r.id`,
     [ids]

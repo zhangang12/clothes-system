@@ -298,15 +298,15 @@
                 @click="openEditPR(row)"
               >编辑</el-button>
               <el-button
-                v-if="row.approval_status === 'DRAFT' && canEdit"
+                v-if="row.approval_status === 'DRAFT' && canManageDraft(row)"
                 link type="primary" size="small"
                 :loading="busyKey === `submit:${row.id}`" :disabled="!!busyKey"
                 @click="doSubmit(row)"
               >提交</el-button>
               <!-- 无权提交时把原因说出来，别让草稿看起来是个死胡同 -->
               <el-tooltip v-else-if="row.approval_status === 'DRAFT'" placement="top"
-                content="提交审批需要财务或管理员操作；你可以先编辑好内容，再请财务提交">
-                <span><el-button link size="small" disabled>提交（需财务）</el-button></span>
+                content="该草稿可由申请人、财务、主管或管理员提交">
+                <span><el-button link size="small" disabled>提交（限经办人）</el-button></span>
               </el-tooltip>
               <!-- #159（2026-09-29 老板拍板 A）：财务也能批准/驳回（后端 approve/reject 一直是 ADMIN/FINANCE），
                    原来按钮只给管理员/主管，27 张申请压在「待审批」，财务付了钱也登记不了、传不了水单 -->
@@ -352,7 +352,7 @@
               >付款记录</el-button>
               <el-button v-if="canVoid(row)" link type="danger" size="small" :disabled="!!busyKey" @click="voidDuplicate(row)">作废重复申请</el-button>
               <!-- #152（2026-09-24 YSM：「我咋撤回呢」）：草稿建错了自己能删；业务只看得到自己建的草稿的删除按钮 -->
-              <el-popconfirm v-if="row.approval_status === 'DRAFT' && canDeleteDraft(row)" title="确认删除这张草稿？" @confirm="doPRRemove(row.id)">
+              <el-popconfirm v-if="row.approval_status === 'DRAFT' && canManageDraft(row)" title="确认删除这张草稿？" @confirm="doPRRemove(row.id)">
                 <template #reference>
                   <el-button link type="danger" size="small">删除</el-button>
                 </template>
@@ -1019,7 +1019,7 @@ const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.ha
 // 「新建付款申请」单独放行 BUSINESS：后端 POST /payments/requests 是
 // @Roles(ADMIN, FINANCE, BUSINESS)，注释写明「业务可发起无合同付款」，
 // 前端却按 canEdit 关了入口 → 业务能进页面、能看列表，就是建不了单。
-// 【别把 BUSINESS 塞进 canEdit 本体】提交/审批/登记实付/标记已付这几步后端仍是
+// 【别把 BUSINESS 塞进 canEdit 本体】审批/登记实付/标记已付这几步后端仍是
 // ADMIN/FINANCE，塞进去等于一次放出几条必 403 的路径。要放开就单开一个计算属性。
 const canCreatePR = computed(() => canEdit.value || authStore.hasRole(UserRole.BUSINESS));
 // #130（qiao，老板 9-09 拍板 A1）：业务/船务可以给已批准/已付款的申请挂水单，但不记账——
@@ -1648,7 +1648,7 @@ function onSlipPaste(e: ClipboardEvent) {
 }
 
 // #152：业务只能删自己建的草稿（与后端 removePaymentRequest 同一口径）；管理员/主管/财务可删任何草稿
-const canDeleteDraft = (row: any) => canEdit.value
+const canManageDraft = (row: any) => canEdit.value
   || (authStore.hasRole(UserRole.BUSINESS) && authStore.userId != null && Number(row.created_by) === authStore.userId);
 
 // #151：付款申请只读详情

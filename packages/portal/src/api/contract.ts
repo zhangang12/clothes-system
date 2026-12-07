@@ -12,7 +12,7 @@ export const portalContractApi = {
   // 我要对账：勾选已审批发货批次生成对账单并推业务复核（设计稿 05 §C）
   createReconcile: (id: number, shipment_ids: number[]) =>
     http.patch<unknown, { data: any }>(`/portal/contracts/${id}/reconcile`, { shipment_ids }),
-  uploadInvoice: (id: number, dto: { invoice_no?: string; invoice_amount?: number; invoice_url?: string; remark?: string }) =>
+  uploadInvoice: (id: number, dto: { invoices?: import('@i9/types').PurchaseInvoicePart[]; invoice_no?: string; invoice_amount?: number; invoice_url?: string; remark?: string }) =>
     http.patch(`/portal/contracts/${id}/invoice`, dto),
   supplementInvoice: (contractId: number, recId: number, invoice_no: string, invoice_url: string) =>
     http.patch('/portal/contracts/' + contractId + '/reconciliations/' + recId + '/invoice-original', { invoice_no, invoice_url }),

@@ -49,8 +49,8 @@
         <van-field v-model="invoiceForm.invoice_no" label="发票号" placeholder="必填" required />
         <van-field v-model="invoiceForm.invoice_amount" label="发票金额" type="number" placeholder="须等于合计" required />
         <div class="invoice-upload">
-          <span class="upload-label">发票附件</span>
-          <van-uploader v-model="invoiceFiles" :after-read="onMergeInvoiceRead" :max-count="1" accept="image/*,.pdf" result-type="file" upload-text="发票照片/PDF" :disabled="invoiceSubmitting || !invoiceCompany" />
+          <span class="upload-label">发票附件（可多选，也可分次添加）</span>
+          <van-uploader v-model="invoiceFiles" :after-read="onMergeInvoiceRead" multiple accept="image/*,.pdf" result-type="file" upload-text="发票照片/PDF" :disabled="invoiceSubmitting || !invoiceCompany" />
         </div>
         <div v-if="invoiceHint || !invoiceCompany" class="rec-hint" role="status">{{ invoiceHint || '请先选择开票合同，再添加原件。' }}</div>
         <van-field v-model="invoiceForm.remark" label="备注" placeholder="可选" />

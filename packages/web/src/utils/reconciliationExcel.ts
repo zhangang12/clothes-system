@@ -42,7 +42,7 @@ export function exportReconciliationExcel(detail: any): void {
     ['税率', detail.tax_rate != null ? `${detail.tax_rate}%` : ''],
     ['税额', n2(detail.tax_amount)],
     ['是否有票', detail.has_invoice ? '是' : '否'],
-    ['发票号', detail.invoice_no],
+    ['发票号', detail.invoice_parts?.length ? '共 ' + detail.invoice_parts.length + ' 张' : detail.invoice_no],
     ['发票金额', n2(detail.invoice_amount)],
     ['发票差额', n2(detail.invoice_diff)],
     ['发票附件', sensitiveMark(detail.invoice_url)],
@@ -54,6 +54,12 @@ export function exportReconciliationExcel(detail: any): void {
   ];
 
   const blocks: Block[] = [{ kind: 'kv', title: `对账单 · ${no}`, pairs }];
+
+  if (detail.invoice_parts?.length) {
+    blocks.push({ kind: 'table', title: '发票明细', head: ['发票号', '票面金额', '原件'],
+      rows: detail.invoice_parts.map((part: {invoice_no: string; invoice_amount: number; invoice_url?: string}) =>
+        [part.invoice_no, n2(part.invoice_amount), sensitiveMark(part.invoice_url)]) });
+  }
 
   if (ships.length) {
     blocks.push({

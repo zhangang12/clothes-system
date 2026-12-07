@@ -3,6 +3,7 @@
     <p v-if="!groups.length">{{ payment.supplier_invoice_status || '尚未登记' }}</p>
     <section v-for="(g, idx) in groups" :key="idx">
       <strong>{{ g.invoice_no || '未登记票号' }}</strong>
+      <span v-if="g.invoice_amount != null">　票面金额 {{ g.sources[0]?.currency }} {{ Number(g.invoice_amount).toFixed(2) }}</span>
       <span v-if="!g.files.length">· {{ g.invoice_no ? '仅登记票号，供应商可在门户合同详情的「对账单」下补传原件' : '尚未登记' }}</span>
       <div v-for="(url, k) in g.files" :key="url">
         原件 {{ k + 1 }}　

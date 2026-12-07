@@ -298,12 +298,16 @@ describe('PaymentListView', () => {
     expect(wrapper.findAll('button').find((b) => b.text() === '提交')).toBeTruthy();
   });
 
-  it('hides "提交" button for BUSINESS user on DRAFT request', async () => {
-    mockPRList.mockResolvedValue({ data: [makePR({ approval_status: 'DRAFT' })], total: 1 });
-    const wrapper = mountView(UserRole.BUSINESS);
-    await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
-
-    expect(wrapper.findAll('button').find((b) => b.text() === '提交')).toBeUndefined();
+  it('业务可提交本人草稿，其他申请人的草稿不给提交入口', async () => {
+    mockPRList.mockResolvedValue({ data: [makePR({ id: 1, pr_no: 'PR-OWN', created_by: '42', approval_status: 'DRAFT' }),
+      makePR({ id: 2, pr_no: 'PR-OTHER', created_by: 41, approval_status: 'DRAFT' })], total: 2 });
+    const wrapper = mountViewAs(UserRole.BUSINESS, 42);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('PR-OWN'));
+    const submit = wrapper.findAll('button').filter(button => button.text() === '提交');
+    expect(submit).toHaveLength(1);
+    expect(wrapper.text()).toContain('提交（限经办人）');
+    await submit[0].trigger('click');
+    expect(mockPRSubmit).toHaveBeenCalledWith(1);
   });
 
   it('shows "批准" and "驳回" for PENDING request as ADMIN', async () => {

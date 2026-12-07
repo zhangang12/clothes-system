@@ -401,7 +401,7 @@ describe('PaymentService', () => {
     mockManager.findOne.mockResolvedValue(pr);
     mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
 
-    const result = await service.submitPaymentRequest(1, 1);
+    const result = await service.submitPaymentRequest(1, { id: 1, role: UserRole.FINANCE });
     expect(result.approval_status).toBe(PaymentApprovalStatus.PENDING);
   });
 
@@ -409,14 +409,14 @@ describe('PaymentService', () => {
   it('UT-PAY-06 submitPaymentRequest throws BadRequest if not DRAFT', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING });
     mockManager.findOne.mockResolvedValue(pr);
-    await expect(service.submitPaymentRequest(1, 1)).rejects.toThrow(BadRequestException);
+    await expect(service.submitPaymentRequest(1, { id: 1, role: UserRole.FINANCE })).rejects.toThrow(BadRequestException);
   });
 
   // B065 同类：提交是状态流转，先查后存改成事务内锁行（与 approve/markPaid 同范式）
   it('B065 submitPaymentRequest 在事务内以悲观锁读取申请，不再用事务外仓储先查后存', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.DRAFT });
     mockManager.findOne.mockResolvedValue(pr);
-    await service.submitPaymentRequest(1, 1);
+    await service.submitPaymentRequest(1, { id: 1, role: UserRole.FINANCE });
     expect(mockDataSource.transaction).toHaveBeenCalled();
     expect(mockManager.findOne).toHaveBeenCalledWith(PaymentRequest, expect.objectContaining({
       where: { id: 1, deleted: 0 }, lock: { mode: 'pessimistic_write' },

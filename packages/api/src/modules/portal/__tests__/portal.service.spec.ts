@@ -545,7 +545,7 @@ describe('PortalService', () => {
       });
       reconcileRepo.find.mockImplementation(async (o: any) => (recsBy[o.where.contract_id] ?? []).map((r) => ({ ...r })));
       mockManager.query = jest.fn(async (sql: string, params: any[]) => {
-        if (sql.includes('FOR UPDATE')) return forUpdate;
+        if (sql.includes('FROM reconciliation WHERE') && sql.includes('FOR UPDATE')) return forUpdate;
         if (sql.includes('AS n')) return [{ n: existing[Number(params[0])] ?? 0 }];
         return [];
       });

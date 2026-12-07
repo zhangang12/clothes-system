@@ -471,6 +471,8 @@ test_payment() {
   [[ -n "$pid" ]] && ok "创建付款申请 id=$pid" || bad "创建付款申请失败 ${RESP:0:120}"
   api PATCH "/payments/requests/${pid:-0}/approve" '' "$TOKEN_ADMIN"
   expect_code 400 "未提交就审批应400"
+  api PATCH "/payments/requests/${pid:-0}/submit" '' "$TOKEN_BUSINESS"
+  expect_deny "业务员不能提交他人草稿"
   api PATCH "/payments/requests/${pid:-0}/submit" '' "$TOKEN_FINANCE"
   expect_ok "付款申请提交(DRAFT→PENDING)"
   api PATCH "/payments/requests/${pid:-0}/approve" '' "$TOKEN_BUSINESS"
@@ -488,6 +490,20 @@ test_payment() {
   expect_ok "驳回付款申请(PENDING→REJECTED)"
   api PATCH "/payments/requests/${pid2:-0}/paid" '{"slip_url":"https://ex.com/s2.pdf"}' "$TOKEN_FINANCE"
   expect_code 400 "驳回后标记付款应400"
+  local own_pr
+  api POST /payments/requests "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"amount\":99}" "$TOKEN_BUSINESS"
+  expect_ok "业务员创建本人用款草稿"
+  own_pr=$(echo "$RESP" | jval data.id)
+  api PATCH "/payments/requests/${own_pr:-0}/submit" '' "$TOKEN_BUSINESS"
+  expect_ok "业务员提交本人草稿"
+  api GET "/payments/requests/${own_pr:-0}" '' "$TOKEN_BUSINESS"
+  expect_eq data.approval_status PENDING "业务提交后整单待审批"
+  expect_eq data.lines.0.line_status PENDING "业务提交后明细行同步待审批"
+  api PATCH "/payments/requests/${own_pr:-0}/submit" '' "$TOKEN_BUSINESS"
+  expect_code 400 "同笔申请不能再次提交"
+  api PATCH "/payments/requests/${own_pr:-0}/approve" '' "$TOKEN_BUSINESS"
+  expect_deny "提交人没有自行审批权限"
+
 
   # 工厂+申请日期组合检索（付款申请设计稿 检索区）
   api GET "/payments/requests?factory_id=${fid:-0}&start_date=2000-01-01"
@@ -583,10 +599,25 @@ test_portal() {
   expect_ok "供应商上传真实发票图片"
   original=$(echo "$RESP" | jval data.url)
   [[ -n "$original" ]] && ok "获得发票原件地址" || bad "缺少原件地址"
-  api PATCH "/portal/contracts/${ctid:-0}/invoice" '{"invoice_no":"INV-P1-'"$SFX"'","invoice_amount":12000,"invoice_url":"'"$original"'"}' "$TOKEN_SUP"
-  expect_ok "供应商开票(对账后放行,含发票号/金额/附件URL)"
+  local part1="INV-P1-$SFX" part2="INV-P2-$SFX" part_url
+  api PATCH "/portal/contracts/${ctid:-0}/invoice" "{\"invoices\":[{\"invoice_no\":\"$part1\",\"invoice_amount\":7000},{\"invoice_no\":\"$part2\",\"invoice_amount\":4999}]}" "$TOKEN_SUP"
+  expect_code 400 "分票合计与对账金额不符时拒绝整批"
+  api PATCH "/portal/contracts/${ctid:-0}/invoice" "{\"invoices\":[{\"invoice_no\":\"$part1\",\"invoice_amount\":7000},{\"invoice_no\":\"$part1\",\"invoice_amount\":5000}]}" "$TOKEN_SUP"
+  expect_code 400 "同批票号重复时拒绝整批"
+  api PATCH "/portal/contracts/${ctid:-0}/invoice" "{\"invoices\":[{\"invoice_no\":\"$part1\",\"invoice_amount\":7000,\"invoice_url\":\"$original\"},{\"invoice_no\":\"$part2\",\"invoice_amount\":5000}]}" "$TOKEN_SUP"
+  expect_ok "同一对账单登记两张发票，合计12000"
   api GET "/portal/contracts/${ctid:-0}" '' "$TOKEN_SUP"
+  expect_eq data.reconciliations.0.invoice_parts.0.invoice_no "$part1" "按原票号显示第一张发票"
+  expect_num data.reconciliations.0.invoice_parts.1.invoice_amount 5000 "第二张发票单列票面金额"
+  expect_num data.reconciliations.0.invoice_parts.1.invoice_original_count 0 "第二张发票有待补原件"
   [[ "$RESP" == *"附件:$original"* && -n "$original" ]] && ok "开票原件地址写入门户流水备注" || bad "开票流水缺少本次原件地址"
+  CODE=$(curl -s -o "$upload_tmp/reply" -w '%{http_code}' "$BASE_URL/uploads/supplier-invoice/$invoice_company" \
+    -H "Authorization: Bearer $TOKEN_SUP" -F "file=@$upload_tmp/invoice.png;type=image/png")
+  RESP=$(cat "$upload_tmp/reply"); part_url=$(echo "$RESP" | jval data.url)
+  api PATCH "/portal/contracts/$ctid/reconciliations/$rcid/invoice-original" "{\"invoice_no\":\"$part2\",\"invoice_url\":\"$part_url\"}" "$TOKEN_SUP"
+  expect_ok "按第二张票号补传，第一张原件保留"
+  api GET "/portal/contracts/$ctid" '' "$TOKEN_SUP"
+  expect_num data.reconciliations.0.invoice_original_count 2 "两张发票实有两份原件"
   api GET "/uploads/sign?${original#*\?}" '' "$TOKEN_FINANCE"
   expect_ok "财务可取得当前公司原件下载链接"
   signed=$(echo "$RESP" | jval data.url)
@@ -1548,6 +1579,8 @@ test_portal_ext() {
   expect_match msg 'OVER_SHIP' "审批阻止的原因为超发"
   api PATCH "/reconciliations/$rcidB/confirm" '{"over_reason":"客户同意增加20米，已核实"}' "$TOKEN_SUPERVISOR"
   expect_ok "填写原因后批准超发对账"
+  api PATCH "/portal/contracts/$ctB/invoice" "{\"invoice_no\":\"INV-P2-$SFX\",\"invoice_amount\":960}" "$TOKEN_SUP"
+  expect_code 400 "另一份合同亦不可复用分票中的第二个票号"
   api PATCH "/portal/contracts/$ctB/invoice" "{\"invoice_no\":\"INV-EXT-$SFX\",\"invoice_amount\":960}" "$TOKEN_SUP"
   expect_ok "按120米实发金额960开票"
   api PATCH "/portal/contracts/$ctB/invoice" "{\"invoice_no\":\"INV-EXT-$SFX\",\"invoice_amount\":960}" "$TOKEN_SUP"

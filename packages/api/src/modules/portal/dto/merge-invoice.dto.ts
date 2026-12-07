@@ -25,7 +25,7 @@ export class MergeInvoiceDto {
 
   @IsOptional()
   @IsString()
-  @MaxLength(500)
+  @MaxLength(65535)
   invoice_url?: string;
 
   @IsOptional()

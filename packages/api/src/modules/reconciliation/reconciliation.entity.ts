@@ -68,8 +68,11 @@ export class Reconciliation {
   @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })
   invoice_diff: number;
 
-  @Column({ length: 500, nullable: true })
+  @Column({ type: 'text', nullable: true })
   invoice_url: string;
+
+  @Column({ type: 'json', nullable: true })
+  invoice_parts: import('@i9/types').PurchaseInvoicePart[] | null;
 
   @Column({type:'date',nullable:true})
   invoice_date: string;

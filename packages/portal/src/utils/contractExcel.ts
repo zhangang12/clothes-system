@@ -200,7 +200,7 @@ export function exportPortalContractExcel(detail: any): void {
     '对账单',
     ['对账单号', `金额(${cur || '—'})`, '发票号', '状态'],
     (detail.reconciliations ?? []).map((r: any) => [
-      String(r.reconcile_no ?? ''), n2(r.total_amount), String(r.invoice_no ?? ''), reconLabel(r.status),
+      String(r.reconcile_no ?? ''), n2(r.total_amount), r.invoice_parts?.length ? r.invoice_parts.map((p: { invoice_no: string; invoice_amount: number }) => p.invoice_no + '（' + n2(p.invoice_amount) + '）').join('、') : String(r.invoice_no ?? ''), reconLabel(r.status),
     ]),
   );
 

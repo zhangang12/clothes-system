@@ -1,16 +1,33 @@
-import { IsOptional, IsString, IsNumber, IsNotEmpty, MaxLength } from 'class-validator';
+import { ArrayMinSize, IsArray, IsOptional, IsString, IsNumber, IsNotEmpty, IsPositive, Max, MaxLength, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
+
+class InvoicePartDto {
+  @IsString() @IsNotEmpty() @MaxLength(100)
+  invoice_no: string;
+
+  @IsNumber({ maxDecimalPlaces: 4 }) @IsPositive() @Max(99999999999.9999)
+  invoice_amount: number;
+
+  @IsOptional() @IsString() @MaxLength(65535)
+  invoice_url?: string;
+}
 
 export class UploadInvoiceDto {
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => InvoicePartDto)
+  invoices?: InvoicePartDto[];
+
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   invoice_no?: string;
 
   @IsOptional()
-  @IsNumber()
+  @IsNumber({ maxDecimalPlaces: 4 }) @IsPositive() @Max(99999999999.9999)
   invoice_amount?: number;
 
   @IsOptional()
   @IsString()
+  @MaxLength(65535)
   invoice_url?: string;
 
   @IsOptional()
@@ -26,6 +43,6 @@ export class SupplementInvoiceDto {
 
   @IsString()
   @IsNotEmpty()
-  @MaxLength(500)
+  @MaxLength(65535)
   invoice_url: string;
 }

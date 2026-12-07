@@ -55,7 +55,7 @@ describe('#201 供应商在已开票的原对账单补传（MySQL 回滚事务�
   afterEach(async () => { if (tx.isTransactionActive) await tx.rollbackTransaction(); await tx.release(); rmSync(dir, { recursive: true, force: true }); });
   afterAll(async () => { if (db.isInitialized) await db.destroy(); });
 
-  it.each([false, true])('已完成合同和合并开票（合并 %s）补传只改原件，重试幂等，付款能取得同一份文件', async merge => {
+  it.each([false, true])('已完成合同和合并开票（合并 %s）补传只改原件，重试幂等，付款能按顺序取得全部文件', async merge => {
     const cid = await contract(), group = merge ? code() : null;
     const source = await rec(cid, group);
     const target = merge ? await rec(await contract(), group) : source;
@@ -65,7 +65,9 @@ describe('#201 供应商在已开票的原对账单补传（MySQL 回滚事务�
     }
     const payment = () => tx.query('SELECT id,amount,paid_total,approval_status FROM payment_request WHERE factory_id=? ORDER BY id', [factory]);
     const originalPayment = await payment();
-    const url = upload();
+    const urls = Array.from({ length: merge ? 6 : 1 }, () => upload());
+    const url = urls.join(',');
+    if (merge) expect(url.length).toBeGreaterThan(500);
     await portal.supplementInvoice(cid, source, 'supplier-test', factory, attachment(url));
     await portal.supplementInvoice(cid, source, 'supplier-test', factory, attachment(url));
     expect(await payment()).toEqual(originalPayment);
@@ -75,8 +77,8 @@ describe('#201 供应商在已开票的原对账单补传（MySQL 回滚事务�
     expect(rows.every((r: any) => r.invoice_no === 'INV-201' && r.invoice_url === url)).toBe(true);
     const requests: any[] = [{ id: pid }];
     await withCompany(company, () => attachSupplierInvoices(tx.manager as unknown as DataSource, requests));
-    expect(requests[0]).toMatchObject({ supplier_invoice_status: '有原件', supplier_file_count: 1 });
-    expect(requests[0].supplier_invoices[0].files).toEqual([url]);
+    expect(requests[0]).toMatchObject({ supplier_invoice_status: '有原件', supplier_file_count: urls.length });
+    expect(requests[0].supplier_invoices[0].files).toEqual(urls);
     await expect(portal.supplementInvoice(cid, source, 'supplier-test', factory, attachment(upload()))).rejects.toThrow('已有原件');
   });
 
@@ -118,6 +120,7 @@ describe('#201 供应商在已开票的原对账单补传（MySQL 回滚事务�
     expect(await withCompany(company, () => files.issueToken(path))).toBeTruthy();
     expect(await withCompany(company + 1, () => files.issueToken(path))).toBeNull();
     await expect(portal.supplementInvoice(cid,source,'supplier-test',factory,attachment('https://example.invalid/file.pdf'))).rejects.toThrow('原件无效');
+    await expect(portal.supplementInvoice(cid,source,'supplier-test',factory,attachment(url + ',/wrong-file'))).rejects.toThrow('原件无效');
     files.deleteFile(path);
     await expect(portal.supplementInvoice(cid,source,'supplier-test',factory,attachment(url))).rejects.toThrow('原件无效');
     expect((await tx.query('SELECT invoice_url FROM reconciliation WHERE id=?', [source]))[0].invoice_url).toBeNull();

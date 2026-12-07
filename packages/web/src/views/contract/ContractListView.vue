@@ -221,24 +221,25 @@
             <div v-if="l.remark" class="log-remark">
               <span v-if="remarkText(l.remark)">{{ remarkText(l.remark) }}</span>
               <el-link
-                v-if="remarkAttachment(l.remark)"
+                v-for="(url, index) in remarkAttachments(l.remark)" :key="url"
                 type="primary"
-                :href="remarkAttachment(l.remark)"
-                target="_blank"
+                @click="preview?.open(url, '供应商发票')"
                 :underline="false"
                 style="margin-left: 6px;"
-              >📎 查看发票附件</el-link>
+              >{{ index === 0 ? '查看发票附件' : '附件 ' + (index + 1) }}</el-link>
             </div>
           </el-timeline-item>
         </el-timeline>
         <el-empty v-else description="暂无门户流水" :image-size="60" />
       </template>
     </el-drawer>
+    <FilePreviewDialog ref="preview" />
   </div>
 </template>
 
 <script setup lang="ts">
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
+import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
@@ -257,12 +258,13 @@ import { exportAll } from '@/utils/exportAll';
 import { fmtDateTime, todayStr } from '@/utils/format';
 import { companyApi } from '@/api/company';
 import { useAuthStore } from '@/stores/auth';
-import { UserRole } from '@i9/types';
+import { attachmentUrls, UserRole } from '@i9/types';
 import { localDateStr, isPastDue, amountText } from './contractChecks';
 
 const authStore = useAuthStore();
 const route = useRoute();
 const router = useRouter();
+const preview = ref<InstanceType<typeof FilePreviewDialog>>();
 // 复制 / 补料的跳转放在脚本里、用 query 对象拼（2026-09-24 #154 YSM）：原来把
 // `...&copy_from=` 直接写在模板的 @click 里，Vue 编译模板时把「&copy」当成 HTML 实体「©」，
 // 地址变成 `parent_id=68©_from=68`——补料合同拿不到原合同（「补料合同必须指定原合同」），
@@ -296,10 +298,7 @@ const portalLabel = (s: string) => ({ DRAFT: '草稿', PUSHED: '已推送', STAM
 const portalTagType = (s: string): any => ({ DRAFT: 'info', PUSHED: 'warning', STAMPED: 'primary', SHIPPING: 'success', RECONCILED: 'success', COMPLETED: 'success' } as any)[s] ?? 'info';
 const actionLabel = (a: string) => ({ PUSH: '推送门户', RECALL: '撤销推送', STAMP: '供应商盖章', SHIP: '发货', SHIP_DONE: '发货完成', WITHDRAW_SHIP: '撤回发货批次', INVOICE: '上传发票', RECONCILE: '对账' } as any)[a] ?? a;
 // 门户流水备注：抽取 附件:<url> 作可点击链接，剩余文本正常展示
-const remarkAttachment = (remark?: string): string => {
-  const m = remark?.match(/附件:(\S+)/);
-  return m ? m[1] : '';
-};
+const remarkAttachments = (remark?: string) => attachmentUrls(remark?.match(/附件:(\S+)/)?.[1]);
 const remarkText = (remark?: string): string => (remark ? remark.replace(/\s*·?\s*附件:\S+/, '').trim() : '');
 
 const factories = ref<any[]>([]);

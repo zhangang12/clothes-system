@@ -142,7 +142,7 @@
     <!-- 对账单回执（含退回批注,门户B3:供应商可见退回原因并重新发起）-->
     <van-cell-group v-if="contract.reconciliations && contract.reconciliations.length" title="对账单" inset>
       <template v-for="r in contract.reconciliations" :key="r.id">
-        <van-cell :title="r.reconcile_no" :label="`金额 ¥${(+r.total_amount).toFixed(2)}${r.invoice_no ? ' · 发票 ' + r.invoice_no : ''}`">
+        <van-cell :title="r.reconcile_no" :label="`金额 ¥${(+r.total_amount).toFixed(2)}${r.invoice_parts?.length ? ' · ' + r.invoice_parts.length + ' 张发票' : r.invoice_no ? ' · 发票 ' + r.invoice_no : ''}`">
           <template #value>
             <van-tag v-if="r.status === 'PAID'" type="success">已付款</van-tag>
             <van-tag v-else-if="r.status === 'CONFIRMED'" type="primary">已确认</van-tag>
@@ -152,12 +152,16 @@
             <van-tag v-else plain>草稿</van-tag>
           </template>
         </van-cell>
-        <van-cell v-if="r.invoice_no && ['CONFIRMED', 'PAID'].includes(r.status)" title="发票原件">
-          <template #value>
-            <span v-if="r.has_invoice_original">已上传</span>
-            <van-button v-else type="primary" plain size="small" @click="openInvoiceDialog(r)">补传原件</van-button>
-          </template>
-        </van-cell>
+        <template v-if="r.invoice_no && ['CONFIRMED', 'PAID'].includes(r.status)">
+          <van-cell v-for="part in r.invoice_parts?.length ? r.invoice_parts : [r]" :key="part.invoice_no"
+            :title="r.invoice_parts?.length ? part.invoice_no : '发票原件'"
+            :label="r.invoice_parts?.length ? '票面金额 ' + money(part.invoice_amount) : undefined">
+            <template #value>
+              <span v-if="part.invoice_original_count || part.has_invoice_original">已上传{{ part.invoice_original_count ? ' ' + part.invoice_original_count + ' 份' : '' }}</span>
+              <van-button v-else type="primary" plain size="small" @click="openInvoiceDialog({ id: r.id, reconcile_no: r.reconcile_no, invoice_no: part.invoice_no })">补传原件</van-button>
+            </template>
+          </van-cell>
+        </template>
         <div v-if="r.status === 'DRAFT' && r.review_remark" class="reject-remark">
           ⚠️ 退回原因：{{ r.review_remark }}——批次已释放，请修正后重新勾选发起对账
         </div>
@@ -364,26 +368,46 @@
     <van-dialog
       v-model:show="showInvoiceDialog"
       :title="originalTarget ? '补传发票原件' : '上传发票信息'"
-      :confirm-button-disabled="invoiceSubmitting || !!invoiceHint || (!!originalTarget && !invoiceUrl)"
+      :confirm-button-disabled="invoiceSubmitting || (originalTarget ? !!invoiceHint || !invoiceUrl : invoiceRows.some(row => !!row.hint))"
       show-cancel-button
       :before-close="handleInvoiceClose"
     >
       <div class="invoice-form">
         <van-cell v-if="originalTarget" :title="originalTarget.invoice_no" :label="originalTarget.reconcile_no" />
         <template v-else>
-          <van-field v-model="invoiceForm.invoice_no" label="发票号" placeholder="请输入发票号（必填）" required />
-          <van-field v-model="invoiceForm.invoice_amount" label="发票金额" type="number" placeholder="请输入发票金额（必填）" required />
-          <van-field v-model="invoiceForm.remark" label="备注" placeholder="可选备注" />
-          <!-- 2026-10-09 s160 一张发票开了两张合同在这里逐张传，被拦后改了发票号末位：入口就说清楚 -->
-          <div class="invoice-merge-tip">一张发票开了几张合同？请回到合同列表，用上方的「合并开票（一张发票）」一起提交，不要拆开逐张上传。</div>
+          <div class="invoice-tools">
+            <van-uploader multiple accept="image/*,.pdf" result-type="file" :after-read="addInvoiceFiles" :disabled="invoiceSubmitting">
+              <van-button plain size="small" type="primary" icon="photograph" :disabled="invoiceSubmitting">批量选择发票原件</van-button>
+            </van-uploader>
+            <span>每份文件对应一张发票。同一票号的其他页可在该票下添加。</span>
+          </div>
+          <section v-for="(row, index) in invoiceRows" :key="row.key" class="invoice-entry">
+            <header><strong>第 {{ index + 1 }} 张发票</strong>
+              <van-button v-if="invoiceRows.length > 1" plain size="mini" :disabled="invoiceSubmitting" @click="invoiceRows.splice(index, 1)">移除</van-button>
+            </header>
+            <van-field v-model="row.invoice_no" label="发票号" placeholder="请输入发票号（必填）" maxlength="100" required :disabled="invoiceSubmitting" />
+            <van-field v-model="row.invoice_amount" label="票面金额" type="number" placeholder="请输入发票金额（必填）" required :disabled="invoiceSubmitting" />
+            <div class="invoice-upload">
+              <span class="upload-label">本票附件</span>
+              <van-uploader v-model="row.files" :after-read="row.upload" multiple accept="image/*,.pdf" result-type="file" upload-text="照片/PDF" :disabled="invoiceSubmitting" />
+              <span v-if="row.hint" role="status">{{ row.hint }}</span>
+            </div>
+          </section>
+          <van-button block plain type="primary" size="small" :disabled="invoiceSubmitting" @click="invoiceRows.push(newInvoiceRow())">添加一张发票</van-button>
+          <div class="invoice-totals" role="status">
+            <b>发票合计 {{ money(invoiceTotal) }}</b>
+            <span v-if="invoiceDue != null">对账金额 {{ money(invoiceDue) }} · 差额 {{ money(invoiceDue - invoiceTotal) }}</span>
+          </div>
+          <van-field v-model="invoiceRemark" label="备注" placeholder="可选备注" :disabled="invoiceSubmitting" />
+          <div class="invoice-merge-tip">一张发票涉及多份合同，请从合同列表选择「合并开票（一张发票）」。</div>
         </template>
-        <div class="invoice-upload">
-          <span class="upload-label">发票附件</span>
+        <div v-if="originalTarget" class="invoice-upload">
+          <span class="upload-label">发票附件（可多选，也可分次添加）</span>
           <van-uploader
             v-model="invoiceFiles"
             :after-read="onInvoiceRead"
             :disabled="invoiceSubmitting"
-            :max-count="1"
+            multiple
             accept="image/*,.pdf"
             upload-text="发票照片/PDF"
             result-type="file"
@@ -405,12 +429,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { showConfirmDialog, showSuccessToast } from 'vant';
 import { portalContractApi } from '../api/contract';
 import { uploadApi } from '../api/upload';
-import { useInvoiceOriginal } from '../utils/invoiceOriginal';
+import { useInvoiceOriginal, type InvoiceFile } from '../utils/invoiceOriginal';
 import { printContract } from '../utils/contractPrint';
 import { exportPortalContractExcel } from '../utils/contractExcel';
 
@@ -488,7 +512,35 @@ async function onShipAttachRead(item: any) {
   }
 }
 const showInvoiceDialog = ref(false);
-const invoiceForm = ref({ invoice_no: '', invoice_amount: '', remark: '' });
+const invoiceRemark = ref('');
+let invoiceRowId = 0;
+function newInvoiceRow() {
+  return reactive({ key: ++invoiceRowId, invoice_no: '', invoice_amount: '',
+    ...useInvoiceOriginal(() => Number(contract.value.company_id)) });
+}
+const invoiceRows = ref<ReturnType<typeof newInvoiceRow>[]>([]);
+const invoiceTotal = computed(() => invoiceRows.value.reduce((sum, row) =>
+  sum + Math.round((Number(row.invoice_amount) || 0) * 10000), 0) / 10000);
+const invoiceDue = computed(() => {
+  const pending = (contract.value.reconciliations ?? []).filter((r: any) => ['CONFIRMED', 'PAID'].includes(r.status) && !r.invoice_no);
+  return pending.length === 1 ? Number(pending[0].total_amount) : null;
+});
+const money = (n: number) => Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+async function addInvoiceFiles(selection: InvoiceFile | InvoiceFile[]) {
+  if (invoiceSubmitting.value) return;
+  const batch = (Array.isArray(selection) ? selection : [selection]).map(file => {
+    let row = invoiceRows.value.find(r => !r.invoice_no && !r.invoice_amount && !r.files.length);
+    if (!row) { row = newInvoiceRow(); invoiceRows.value.push(row); }
+    file.company = Number(contract.value.company_id);
+    file.status = 'uploading';
+    file.message = '等待上传';
+    row.files = [file];
+    return { row, file };
+  });
+  for (const { row, file } of batch) {
+    if (invoiceRows.value.includes(row)) await row.upload(file);
+  }
+}
 const originalTarget = ref<{ id: number; invoice_no: string; reconcile_no: string }>();
 const invoiceSubmitting = ref(false);
 const { files: invoiceFiles, url: invoiceUrl, hint: invoiceHint, upload: onInvoiceRead } =
@@ -496,7 +548,8 @@ const { files: invoiceFiles, url: invoiceUrl, hint: invoiceHint, upload: onInvoi
 
 function openInvoiceDialog(target?: typeof originalTarget.value) {
   originalTarget.value = target;
-  invoiceForm.value = { invoice_no: '', invoice_amount: '', remark: '' };
+  invoiceRemark.value = '';
+  invoiceRows.value = target ? [] : [newInvoiceRow()];
   invoiceFiles.value = [];
   showInvoiceDialog.value = true;
 }
@@ -693,10 +746,18 @@ async function doWithdrawBatch(batch: any) {
 async function handleInvoiceClose(action: string) {
   if (invoiceSubmitting.value) return false;
   if (action === 'cancel') return true;
-  if (invoiceHint.value || (originalTarget.value && !invoiceUrl.value)) return false;
-  if (!originalTarget.value && (!invoiceForm.value.invoice_no.trim() || !(Number(invoiceForm.value.invoice_amount) > 0))) {
-    showConfirmDialog({ title: '提示', message: '请填写发票号与发票金额（均为必填）', showCancelButton: false });
-    return false;
+  if (originalTarget.value ? (invoiceHint.value || !invoiceUrl.value) : invoiceRows.value.some(row => row.hint)) return false;
+  const invoices = invoiceRows.value.map(row => ({
+    invoice_no: row.invoice_no.trim(), invoice_amount: Number(row.invoice_amount), invoice_url: row.url || undefined,
+  }));
+  if (!originalTarget.value) {
+    const index = invoices.findIndex(row => !row.invoice_no || !(row.invoice_amount > 0));
+    let message = index >= 0 ? `请填写第 ${index + 1} 张发票的票号和金额` : '';
+    if (!message && new Set(invoices.map(row => row.invoice_no.toLowerCase())).size !== invoices.length) message = '发票号重复，请逐张核对';
+    if (!message && invoiceDue.value != null && Math.abs(Math.round((invoiceTotal.value - invoiceDue.value) * 10000)) > 100) {
+      message = `发票合计 ${money(invoiceTotal.value)}，对账金额 ${money(invoiceDue.value)}，请核对后提交`;
+    }
+    if (message) { showConfirmDialog({ title: '请核对发票', message, showCancelButton: false }); return false; }
   }
   invoiceSubmitting.value = true;
   try {
@@ -705,8 +766,7 @@ async function handleInvoiceClose(action: string) {
       showSuccessToast('发票原件已补传');
     } else {
       await portalContractApi.uploadInvoice(contract.value.id, {
-        invoice_no: invoiceForm.value.invoice_no, invoice_amount: Number(invoiceForm.value.invoice_amount),
-        invoice_url: invoiceUrl.value || undefined, remark: invoiceForm.value.remark || undefined,
+        invoices, remark: invoiceRemark.value || undefined,
       });
       showSuccessToast('发票信息已提交');
     }
@@ -723,6 +783,10 @@ onMounted(load);
 </script>
 
 <style scoped>
+.invoice-tools, .invoice-totals { display: grid; gap: 5px; padding: 8px 12px; }
+.invoice-tools span, .invoice-totals span { font-size: 12px; color: #565f5b; }
+.invoice-entry { border: 1px solid #dce5e0; border-radius: 8px; margin: 8px 0; overflow: hidden; }
+.invoice-entry header { padding: 6px 12px; display: flex; align-items: center; justify-content: space-between; background: #eff5f2; }
 .invoice-merge-tip { margin: 6px 16px 2px; font-size: 12px; line-height: 1.6; color: #b26a00; }
 .contract-detail {
   background: #FBF8F2;

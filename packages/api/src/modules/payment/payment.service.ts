@@ -1,3 +1,4 @@
+import { lockPurchaseInvoiceNumber } from '../reconciliation/purchase-invoice-number.entity';
 import { paymentSources } from './payment-source';
 import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
 import { readContractPrepaymentBalances } from './contract-prepayment-balance';
@@ -535,15 +536,16 @@ export class PaymentService {
   private async _assertInvoiceFree(manager: EntityManager, prId: number, invoiceNo: string): Promise<void> {
     const no = String(invoiceNo ?? '').trim();
     if (!no) return;
+    const splitOwner = await lockPurchaseInvoiceNumber(manager, no);
     const other = await manager.query(
       'SELECT p.pr_no,p.company_id FROM payment_request_line l JOIN payment_request p ON p.id = l.pr_id'
-      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND p.approval_status <> \'VOIDED\' AND l.pr_id <> ? LIMIT 1', [no, prId]);
+      + ' WHERE l.invoice_no = ? AND l.deleted = 0 AND p.deleted = 0 AND p.approval_status <> \'VOIDED\' AND l.pr_id <> ? LIMIT 1 FOR UPDATE', [no, prId]);
     if (other?.length && currentCompanyId() && Number(other[0].company_id) !== currentCompanyId()) throw new BadRequestException('该发票已登记在其他付款申请，请核对');
     if (other?.length) throw new BadRequestException(`发票号 ${no} 已登记在付款申请 ${other[0].pr_no}（防重复付款）`);
     const rec = await manager.query(
-      'SELECT reconcile_no,company_id FROM reconciliation WHERE invoice_no = ? AND deleted = 0 AND id NOT IN'
-      + ' (SELECT reconcile_id FROM payment_request_line WHERE pr_id = ? AND reconcile_id IS NOT NULL AND deleted = 0) LIMIT 1',
-      [no, prId]);
+      'SELECT reconcile_no,company_id FROM reconciliation WHERE (invoice_no = ? OR id=?) AND deleted = 0 AND id NOT IN'
+      + ' (SELECT reconcile_id FROM payment_request_line WHERE pr_id = ? AND reconcile_id IS NOT NULL AND deleted = 0) LIMIT 1 FOR UPDATE',
+      [no, splitOwner, prId]);
     if (rec?.length && currentCompanyId() && Number(rec[0].company_id) !== currentCompanyId()) throw new BadRequestException('该发票已登记在其他对账单，请核对');
     if (rec?.length) throw new BadRequestException(`发票号 ${no} 已登记在对账单 ${rec[0].reconcile_no}（防重复付款）`);
   }
@@ -938,7 +940,7 @@ export class PaymentService {
 
   // B065 同类：状态流转「先查后存」改为事务内锁行再判断——与 approve/markPaid 同一范式，
   // 否则「提交」与「改草稿」并发时，改单读到的还是草稿、写回去就把已进审批的金额换掉了
-  async submitPaymentRequest(id: number, userId: number): Promise<PaymentRequest> {
+  async submitPaymentRequest(id: number, user: { id: number; role: UserRole }): Promise<PaymentRequest> {
     return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
         where: { ...companyWhere(), id, deleted: 0 },
@@ -949,8 +951,11 @@ export class PaymentService {
         throw new BadRequestException('只有草稿状态才可提交');
       }
       await this.assertSourceCompany(manager, 'payment_request', +pr.id);
+      if (user.role === UserRole.BUSINESS && Number(pr.created_by) !== Number(user.id)) {
+        throw new ForbiddenException('业务员只能提交本人创建的付款申请');
+      }
       pr.approval_status = PaymentApprovalStatus.PENDING;
-      pr.submitted_by = userId;
+      pr.submitted_by = user.id;
       pr.submitted_at = new Date();
       // #157：明细行随单头一起进审批
       await manager.update(PaymentRequestLine,
@@ -1213,8 +1218,7 @@ export class PaymentService {
    *
    * 【只放行草稿】一旦提交进审批流，金额就是审批依据；已批准/已付款的更不能改，
    * 否则「审的是 A、付的是 B」，且已付金额与申请金额的勾稽会当场断掉。
-   * 【业务只能改自己建的】不改动既有角色矩阵（提交/审批/付款仍是财务/管理员），
-   * 只是让创建者能收拾自己的草稿。
+   * 【业务只能改自己建的】经办人可编辑并提交本人草稿。
    */
   async updatePaymentRequest(
     id: number,

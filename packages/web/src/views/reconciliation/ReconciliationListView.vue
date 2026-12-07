@@ -79,7 +79,9 @@
         </el-table-column>
         <el-table-column prop="has_invoice" label="含发票" width="75" align="center">
           <template #default="{ row }">
-            <el-link v-if="row.invoice_url" type="primary" @click.stop="preview?.open(row.invoice_url, `发票 ${row.invoice_no || row.reconcile_no || ''}`)">查看</el-link>
+            <el-link v-if="row.invoice_parts?.length" type="primary" @click.stop="viewDetail(row)">{{ row.invoice_parts.length }} 张发票</el-link>
+            <el-link v-else-if="row.invoice_url?.includes(',')" type="primary" @click.stop="viewDetail(row)">查看 {{ attachmentUrls(row.invoice_url).length }} 份</el-link>
+            <el-link v-else-if="row.invoice_url" type="primary" @click.stop="preview?.open(row.invoice_url, `发票 ${row.invoice_no || row.reconcile_no || ''}`)">查看</el-link>
             <el-tag v-else size="small" :type="row.has_invoice ? 'success' : 'info'">
               {{ row.has_invoice ? '是' : '否' }}
             </el-tag>
@@ -214,14 +216,17 @@
           <el-descriptions-item label="税率">{{ detailData.tax_rate != null ? detailData.tax_rate + '%' : '--' }}</el-descriptions-item>
           <el-descriptions-item label="税额">{{ detailData.tax_amount != null ? (+detailData.tax_amount).toFixed(2) : '--' }}</el-descriptions-item>
           <el-descriptions-item label="开票日期">{{ detailData.invoice_date || '待核实' }}</el-descriptions-item>
-          <el-descriptions-item label="发票号">{{ detailData.invoice_no ?? '--' }}</el-descriptions-item>
+          <el-descriptions-item label="发票号">{{ detailData.invoice_parts?.length ? '共 ' + detailData.invoice_parts.length + ' 张' : detailData.invoice_no ?? '--' }}</el-descriptions-item>
           <el-descriptions-item label="发票金额">{{ detailData.invoice_amount != null ? (+detailData.invoice_amount).toFixed(2) : '--' }}</el-descriptions-item>
           <el-descriptions-item label="发票差额">{{ detailData.invoice_diff != null ? (+detailData.invoice_diff).toFixed(2) : '--' }}</el-descriptions-item>
           <!-- 供应商上传的发票文件此前只入库、界面上没有任何入口（2026-08-08 King：「供应商上传发票后，在哪里看到呀？」）。
                在页面内预览（PDF 走 iframe）：开新标签页是否内联由浏览器说了算，国产浏览器多半直接下载。
                预览组件内部会换短时签名链接——供应商上传一律落 private/，裸 URL 点开必 403 -->
-          <el-descriptions-item label="发票附件">
-            <el-link v-if="detailData.invoice_url" type="primary" :icon="Paperclip" @click="preview?.open(detailData.invoice_url, `发票 ${detailData.invoice_no || ''}`)">查看 / 下载</el-link>
+          <el-descriptions-item v-if="!detailData.invoice_parts?.length" label="发票附件">
+            <el-space v-if="detailData.invoice_url" wrap>
+              <el-link v-for="(url, index) in attachmentUrls(detailData.invoice_url)" :key="url" type="primary" :icon="Paperclip"
+                @click="preview?.open(url, `发票 ${detailData.invoice_no || ''}`)">{{ detailData.invoice_url.includes(',') ? `原件 ${index + 1}` : '查看 / 下载' }}</el-link>
+            </el-space>
             <span v-else>--</span>
           </el-descriptions-item>
           <el-descriptions-item label="确认时间">{{ detailData.confirmed_at ?? '--' }}</el-descriptions-item>
@@ -234,6 +239,17 @@
             <span style="color:var(--el-color-warning)">⚠️ {{ detailData.over_reason }}</span>
           </el-descriptions-item>
         </el-descriptions>
+        <template v-if="detailData.invoice_parts?.length">
+          <el-divider>发票明细</el-divider>
+          <el-table :data="detailData.invoice_parts" border size="small">
+            <el-table-column prop="invoice_no" label="发票号" min-width="170" />
+            <el-table-column label="票面金额" align="right"><template #default="{row}">{{ Number(row.invoice_amount).toLocaleString('zh-CN',{ minimumFractionDigits:2, maximumFractionDigits:4 }) }}</template></el-table-column>
+            <el-table-column label="本票原件"><template #default="{row}">
+              <el-space v-if="row.invoice_url" wrap><el-link v-for="(url, i) in attachmentUrls(row.invoice_url)" :key="url" type="primary" @click="preview?.open(url, '发票 ' + row.invoice_no)">原件 {{ i + 1 }}</el-link></el-space>
+              <span v-else>待补传</span>
+            </template></el-table-column>
+          </el-table>
+        </template>
         <template v-if="detailData.type === 'LABOR'">
           <el-divider>工时明细（多款合并）</el-divider>
           <el-table :data="detailData.laborItems ?? []" border size="small">
@@ -610,7 +626,7 @@ import { paymentRequestApi } from '@/api/payment';
 import type { DocLink } from '@/components/DocLinks.vue';
 import FactorySelect from '@/components/FactorySelect.vue';
 import { useAuthStore } from '@/stores/auth';
-import { UserRole, RECONCILE_SUBTYPE_OPTIONS, RECONCILE_SUBTYPE_LABEL } from '@i9/types';
+import { attachmentUrls, UserRole, RECONCILE_SUBTYPE_OPTIONS, RECONCILE_SUBTYPE_LABEL } from '@i9/types';
 
 const authStore = useAuthStore();
 const route = useRoute();

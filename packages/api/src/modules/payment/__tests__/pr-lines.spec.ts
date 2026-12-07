@@ -70,7 +70,7 @@ function fakeDb(prInit: any, linesInit: any[] = []) {
     query: jest.fn(async (sql: string) => {
       if (sql.includes('MAX(line_no)')) return [{ mx: Math.max(0, ...db.lines.map((l: any) => +l.line_no)) }];
       if (sql.includes('FROM payment_request_line l JOIN payment_request p')) return db.dupLine ? [{ pr_no: db.dupLine }] : [];
-      if (sql.includes('FROM reconciliation WHERE invoice_no')) return db.dupRec ? [{ reconcile_no: db.dupRec }] : [];
+      if (sql.includes('SELECT reconcile_no,company_id FROM reconciliation WHERE')) return db.dupRec ? [{ reconcile_no: db.dupRec }] : [];
       return [];
     }),
   };
@@ -171,7 +171,7 @@ describe('#157 提交与首次审批：行随单头整单走', () => {
     const { db, manager } = fakeDb({ id: 1, type: NC, factory_id: 5, amount: 300, actual_pay: 300, approval_status: S.DRAFT, created_by: 42 },
       [{ amount: 100, line_status: 'DRAFT', pr_id: 1 }, { amount: 200, line_status: 'DRAFT', pr_id: 1 }]);
     const svc = await build(manager);
-    await svc.submitPaymentRequest(1, FIN.id);
+    await svc.submitPaymentRequest(1, FIN);
     expect(db.pr.approval_status).toBe(S.PENDING);
     expect(db.pr.pending_line_count).toBe(2);
     expect(active(db).every((l: any) => l.line_status === 'PENDING')).toBe(true);

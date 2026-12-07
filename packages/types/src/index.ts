@@ -890,6 +890,17 @@ export function findSplitDupConflicts(rows: SplitDupRow[]): SplitDupConflict[] {
 // 10-01 老板拍板从 20MB 提到 100MB（Helen 的客户 PDF 超过 25MB）；前端上传超时同步放到 10 分钟。
 export const UPLOAD_MAX_MB = 100;
 export const UPLOAD_MAX_BYTES = UPLOAD_MAX_MB * 1024 * 1024;
+
+/** 附件地址由上传接口生成，多份在单据上以逗号分隔。历史单据可只有一个地址。 */
+export function attachmentUrls(value?: string | null): string[] {
+  return (value ?? '').split(',').map(url => url.trim()).filter(Boolean);
+}
+
+export interface PurchaseInvoicePart {
+  invoice_no: string;
+  invoice_amount: number;
+  invoice_url?: string | null;
+}
 /** 超限提示：说清哪个文件、多大、上限多少、怎么办（上传前就拦，不发请求） */
 export function uploadOversizeMsg(name: string | undefined, size: number): string {
   return `「${name || '文件'}」有 ${(size / 1024 / 1024).toFixed(1)} MB，超过 ${UPLOAD_MAX_MB} MB 的上限，没有上传。请压缩后再传，或拆成几个文件。`;

@@ -32,7 +32,9 @@ export function sourceVoucher(group: any) {
   const invoice = group.repeated_invoice
     ? ['合并开票，见同组首张对账单']
     : [
-        '发票 ' + (group.invoice_no || '待核实'),
+        group.invoice_parts?.length
+          ? group.invoice_parts.map((part: {invoice_no: string; invoice_amount: number}) => `发票 ${part.invoice_no}（${display(part.invoice_amount, 2)}）`).join('、')
+          : '发票 ' + (group.invoice_no || '待核实'),
         (group.invoice_group ? '本单开票分摊 ' : '开票金额 ') +
           (group.invoice_amount == null ? '待核实' : display(group.invoice_amount, 2)),
         '开票日期 ' + (group.invoice_date || '待核实'),
