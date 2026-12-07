@@ -140,6 +140,7 @@
         <el-table-column label="操作" width="170" :fixed="smallScreen ? false : 'right'">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="viewDetail(row.id)">详情/收汇</el-button>
+            <CompanyTransferButton kind="export_invoice" :source="row.invoice" link type="primary" size="small" @transferred="afterTransfer" />
             <template v-if="canMaintain(row.invoice)">
               <el-tooltip v-if="blockReason(row.invoice)" :content="blockReason(row.invoice)" placement="top">
                 <span class="locked-label" tabindex="0">已锁定</span>

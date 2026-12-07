@@ -116,6 +116,7 @@
           <el-table-column label="操作" width="190" fixed="right">
             <template #default="{ row }">
               <el-button link size="small" @click="exportPrepayRow(row)">导出Excel</el-button>
+              <CompanyTransferButton kind="prepayment" :source="row" link type="primary" size="small" @transferred="afterTransfer" />
               <el-button v-if="canUploadSlip" link type="primary" size="small" @click="slipsDialog?.open(row)">维护水单</el-button>
               <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepayStatement(row)">{{ row.statement_url ? '换对账单' : '传对账单' }}</el-button>
               <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepayInvoice(row)">{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
@@ -289,6 +290,7 @@
             <template #default="{ row }">
               <!-- #151（2026-09-24 YSM）：只读详情，所有看得到这一页的人都能点 -->
               <el-button link type="primary" size="small" @click="openPRDetail(row)">详情</el-button>
+              <CompanyTransferButton kind="payment_request" :source="row" link type="primary" size="small" @transferred="afterTransfer" />
               <el-button link size="small" @click="exportPRRow(row)">导出Excel</el-button>
               <!-- 改草稿（2026-08-10 King：非合同付款草稿建错了没法调）。
                    业务只能改自己建的，后端同样把关 -->

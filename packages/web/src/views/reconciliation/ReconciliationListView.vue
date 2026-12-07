@@ -99,6 +99,7 @@
         <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="viewDetail(row)">详情</el-button>
+            <CompanyTransferButton kind="reconciliation" :source="row" link type="primary" size="small" @transferred="load" />
             <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
             <!-- 已确认才给：后端 createPaymentRequest 也只放行 CONFIRMED，这里提前挡掉无谓的往返 -->
             <el-button

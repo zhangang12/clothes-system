@@ -4,7 +4,9 @@ import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus, { ElMessage } from 'element-plus';
 import QuoteListView from '../QuoteListView.vue';
 import { useAuthStore } from '@/stores/auth';
-import { currentCompany } from '@/utils/companyScope';
+import { currentCompany, initializeCompany, resetCompany } from '@/utils/companyScope';
+import { companyScopeApi } from '@/api/companyScope';
+import { quoteApi } from '@/api/quote';
 import { UserRole } from '@i9/types';
 import { commonStubs } from '@/test-utils/el-stubs';
 
@@ -60,6 +62,36 @@ function mountView(companyId?: number, role = UserRole.ADMIN) {
     global: { plugins: [pinia, ElementPlus], stubs: { ...commonStubs, RuleHint: true } },
   });
 }
+
+describe('#209 报价列表更正主体', () => {
+  it('只从本公司报价打开关联预览，共享报价保留原入口', async () => {
+    const rows = [
+      { id: 7, company_id: 1, quote_no: 'Q-OWN', status: 'ORDERED' },
+      { id: 8, company_id: null, quote_no: 'Q-SHARED', status: 'ORDERED' },
+    ];
+    mockList.mockResolvedValue({ data: rows, total: rows.length });
+    const fromCompany = { id: 1, name: '甲公司' }, toCompany = { id: 2, name: '乙公司' };
+    const preview = vi.spyOn(companyScopeApi, 'previewTransfer').mockResolvedValue({ data: {
+      fromCompany, toCompany, documents: [{ kind: 'quotation', id: 7, label: '报价单', no: 'Q-OWN' }],
+      blockers: [], version: 'reviewed',
+    } });
+    const wrapper = mountView(1, UserRole.BUSINESS);
+    try {
+      initializeCompany([fromCompany, toCompany], null);
+      await flushPromises();
+      const links = wrapper.findAll('button').filter(b => b.text() === '修改公司主体');
+      expect(links).toHaveLength(1);
+      expect(wrapper.text()).toContain('复制为本公司报价');
+      await links[0].trigger('click');
+      expect(preview).toHaveBeenCalledWith('quotation', 7, 2);
+      expect(quoteApi.copy).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+      preview.mockRestore();
+      resetCompany();
+    }
+  });
+});
 
 describe('QuoteListView 导出 CSV', () => {
   beforeEach(() => {

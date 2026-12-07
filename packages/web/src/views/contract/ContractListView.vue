@@ -45,6 +45,7 @@
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="$router.push(`/contracts/${row.id}/edit`)">{{ row.portal_status === 'DRAFT' && canEdit ? '编辑' : '查看' }}</el-button>
             <el-button link type="primary" size="small" @click="viewDetail(row)">详情</el-button>
+            <CompanyTransferButton kind="contract" :source="row" link type="primary" size="small" @transferred="load" />
             <el-button v-if="canEdit" link size="small" @click="goCopy(row)">复制</el-button>
             <el-button v-if="canEdit && row.type === 'MATERIAL'" link size="small" @click="goSupplement(row)">补料</el-button>
             <el-button link size="small" @click="printRow(row)">PDF</el-button>

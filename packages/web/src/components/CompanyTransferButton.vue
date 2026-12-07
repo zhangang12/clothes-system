@@ -1,5 +1,5 @@
 <template>
-  <el-button v-if="available" v-bind="$attrs" @click="open">修改公司主体</el-button>
+  <el-button v-if="available" v-bind="$attrs" @click.stop="open" @dblclick.stop>修改公司主体</el-button>
   <el-dialog v-if="visible" v-model="visible" title="修改公司主体" width="min(600px, 94vw)" append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
     <div class="transfer-form">
@@ -19,7 +19,7 @@
       <template v-if="preview">
         <div class="document-heading">
           <strong>{{ preview.blockers.length ? '已核对的单据' : '本次修改的单据' }}（{{ preview.documents.length }} 张）</strong>
-          <p v-if="!preview.blockers.length">请逐项核对。确认后，以下单据将一并归入「{{ preview.toCompany.name }}」。</p>
+          <p v-if="!preview.blockers.length">请核对单号。确认后，以下原单将一并归入「{{ preview.toCompany.name }}」，单号保留。</p>
         </div>
         <div class="documents">
           <table>

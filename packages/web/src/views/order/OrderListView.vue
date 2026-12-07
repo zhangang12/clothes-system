@@ -77,6 +77,7 @@
               <el-button v-if="row.status === 'DRAFT' && canEdit" link type="primary" size="small" @click="goEdit(row)">编辑</el-button>
               <el-button v-if="row.status === 'CONFIRMED' && canEdit" link type="warning" size="small" :disabled="acting !== null" @click="doRevert(row)">撤回</el-button>
               <el-button link type="primary" size="small" @click="goView(row)">查看</el-button>
+              <CompanyTransferButton kind="order_main" :source="row" link type="primary" size="small" @transferred="load" />
               <el-tooltip v-if="canDeleteDraft(row)" :disabled="!row.delete_blocked_by?.length" :content="'已被合同引用：' + (row.delete_blocked_by || []).join('、')">
                 <span><el-button link type="danger" size="small" :disabled="!!acting || !!row.delete_blocked_by?.length" @click.stop="removeDraft(row)">删除草稿</el-button></span>
               </el-tooltip>
@@ -139,6 +140,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';

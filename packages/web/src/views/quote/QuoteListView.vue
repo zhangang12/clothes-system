@@ -1,6 +1,6 @@
 <template>
   <div class="list-page">
-    <RuleHint>历史共享报价处于草稿或客户调整时，可直接编辑原单。保存后两家公司均可查看修改。需要以本公司名义发出报价或建单时，使用「复制为本公司报价」。报价超过审批阈值须先经主管审批。</RuleHint>
+    <RuleHint>本公司报价选错主体时，在该行点击「修改公司主体」。历史共享报价处于草稿或客户调整时，可直接编辑原单。保存后两家公司均可查看修改。需要以本公司名义发出报价或建单时，使用「复制为本公司报价」。报价超过审批阈值须先经主管审批。</RuleHint>
     <div class="toolbar-card">
       <div class="toolbar">
         <div class="tools-left">
@@ -98,6 +98,7 @@
           <template #default="{ row }">
             <el-button link type="primary" size="small" v-if="canOpenEdit(row)" @click="goEdit(row)">编辑</el-button>
             <el-button link size="small" @click="goView(row)">查看</el-button>
+            <CompanyTransferButton kind="quotation" :source="row" link type="primary" size="small" @transferred="load" />
             <el-button v-if="canReview && row.company_id && ['ADJUSTING','VOID'].includes(row.status)" link type="warning" @click="setVoid(row)">{{ row.status==='VOID'?'恢复副本':'作废副本' }}</el-button>
             <el-button v-if="row.status==='ORDERED' || showHidden" link @click="sourceLinks(row)">关联单据</el-button>
             <el-button v-if="row.status==='ORDERED' || showHidden" link @click="personal(row)">{{showHidden?'恢复显示':'仅本人收起'}}</el-button>
@@ -166,6 +167,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';

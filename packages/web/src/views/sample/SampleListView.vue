@@ -106,6 +106,7 @@
             <!-- B026：没编辑权限的账号不显示「编辑」（点进去也只会被后端 403），留「查看」 -->
             <el-button v-if="canEdit" link type="primary" size="small" @click="goEdit(row)">编辑</el-button>
             <el-button link size="small" @click="goView(row)">查看</el-button>
+            <CompanyTransferButton kind="sample_garment" :source="row" link type="primary" size="small" @transferred="load" />
             <el-button link size="small" @click="printRow(row)">打印</el-button>
             <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
             <el-button v-if="isPatternmaker" link type="warning" size="small" @click="goPatternmaker(row)">版师</el-button>
@@ -137,6 +138,7 @@
 </template>
 
 <script setup lang="ts">
+import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import QuoteSampleImportDialog from './QuoteSampleImportDialog.vue';
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';

@@ -105,6 +105,7 @@
         <el-table-column label="操作" width="300" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="viewDetail(row.id)">详情</el-button>
+            <CompanyTransferButton kind="settlement" :source="row" link type="primary" size="small" @transferred="load" />
             <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
             <el-button
               v-if="row.status === 'DRAFT' && canEdit"
