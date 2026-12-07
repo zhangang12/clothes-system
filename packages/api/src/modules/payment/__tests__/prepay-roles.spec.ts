@@ -8,7 +8,7 @@ import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
  * 预付款权限（2026-08-22 用户拍板放开到业务）。
  *
  * 口径：**登记**类动作放开到业务（与「创建付款申请」同一档），
- * **动钱**那几步（提交/审批/登记实付/标记已付）仍只给管理员与财务——
+ * 业务可提交本人草稿，审批、登记实付及标记已付由管理员与财务办理——
  * 业务能登记一笔预付，但这笔钱要真花出去必须走付款申请并被审批，冲抵就发生在 approve 那一步。
  */
 const rolesOf = (method: keyof PaymentController) =>
@@ -32,8 +32,9 @@ describe('预付款与付款的角色口径', () => {
     expect(rolesOf('approvePaymentRequest')).toEqual(expect.arrayContaining([UserRole.ADMIN, UserRole.FINANCE]));
   });
 
-  it('UT-PP-04: 提交、登记实付、标记已付也都不给业务', () => {
-    for (const m of ['submitPaymentRequest', 'addRecord', 'markPaid'] as const) {
+  it('UT-PP-04: 业务员可提交本人草稿，登记实付和标记已付仍限财务权限', () => {
+    expect(rolesOf('submitPaymentRequest')).toEqual([UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS]);
+    for (const m of ['addRecord', 'markPaid'] as const) {
       expect(rolesOf(m)).not.toContain(UserRole.BUSINESS);
     }
   });
