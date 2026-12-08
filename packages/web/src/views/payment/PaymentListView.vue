@@ -113,7 +113,7 @@
           <el-table-column label="创建时间" width="150">
             <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="146">
+          <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="156">
             <template #default="{ row }">
               <RowActions :items="prepaymentActions(row)" :context="'预付款 ' + row.id" transfer-kind="prepayment" :source="row" @transferred="afterTransfer" />
             </template>
@@ -803,7 +803,7 @@
                 </el-tooltip>
               </template>
             </el-table-column>
-            <el-table-column label="操作" class-name="doc-action-cell" width="128">
+            <el-table-column label="操作" class-name="doc-action-cell" width="136">
               <template #default="{ row }">
                 <RowActions :items="lineActions(row)" :context="'第 ' + row.line_no + ' 行'" :record-id="row.id" />
               </template>

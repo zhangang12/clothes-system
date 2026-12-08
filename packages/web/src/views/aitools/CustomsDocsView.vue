@@ -651,7 +651,7 @@
             <el-button v-if="row.loading_url" link type="primary" size="small" @click="openFile(row.loading_url)">装柜计划</el-button>
           </template>
         </el-table-column>
-        <el-table-column label="操作" class-name="doc-action-cell" width="166">
+        <el-table-column label="操作" class-name="doc-action-cell" width="176">
           <template #default="{ row }">
             <RowActions :items="archiveActions(row)" :context="row.title" transfer-kind="customs_doc" :source="row" @transferred="loadArchive" />
           </template>

@@ -204,6 +204,8 @@ body { margin: 0; }
 .doc-actions-popper .el-dropdown-menu__item.is-danger { color: var(--vermilion); }
 .doc-actions-popper .el-dropdown-menu__item.is-danger:not(.is-disabled):is(:hover,:focus) { background: var(--el-color-danger-light-9); }
 .el-table .doc-action-cell > .cell { padding-inline: 8px; overflow: visible; }
+.doc-action-cell .row-actions { gap: 4px; }
+.doc-action-cell .action-more { padding-inline: 5px; }
 .el-table .doc-action-cell > .cell > .el-button.is-link { margin: 0; padding-inline: 4px; min-height: 26px; }
 .el-table .doc-action-cell > .cell > .el-button.is-link:only-child { padding-inline: 7px; border-radius: var(--r); background: var(--el-color-primary-light-9); color: var(--indigo); }
 .el-table .doc-action-cell > .cell > .el-button--danger.is-link:only-child { color: var(--vermilion); background: var(--el-color-danger-light-9); }

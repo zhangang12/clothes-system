@@ -53,7 +53,7 @@
           <el-table-column label="最后登录" width="160">
             <template #default="{ row }">{{ row.last_login_at ? fmt(row.last_login_at) : '从未登录' }}</template>
           </el-table-column>
-          <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="147">
+          <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="152">
             <template #default="{ row }">
               <RowActions :items="supplierActions(row)" :context="row.account" :record-id="row.id" />
             </template>

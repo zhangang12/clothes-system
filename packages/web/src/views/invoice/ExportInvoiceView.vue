@@ -139,7 +139,7 @@
         <el-table-column label="本公司扣费" min-width="115" align="right"><template #default="{ row }">{{ money(row.invoice.confirmed_fee) }}</template></el-table-column>
         <el-table-column label="客户待收余额" min-width="135" align="right"><template #default="{ row }">{{ money(row.invoice.receipt_balance) }}</template></el-table-column>
         <el-table-column label="收款约定" width="125"><template #default="{ row }">{{ row.invoice.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.invoice.deposit_rate) + '% ＋ 尾款' }}</template></el-table-column>
-        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="152">
+        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="160">
           <template #default="{ row }">
             <RowActions :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
           </template>
@@ -335,7 +335,7 @@
               <span v-else-if="!visibleFees(row).length">—</span>
             </template>
           </el-table-column>
-          <el-table-column v-if="canRecordReceipt" label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="147">
+          <el-table-column v-if="canRecordReceipt" label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="152">
             <template #default="{ row }">
               <RowActions :items="receiptRowActions(row)" :context="row.receipt_date" :record-id="row.id" />
             </template>
