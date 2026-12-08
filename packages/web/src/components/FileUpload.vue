@@ -94,6 +94,7 @@ import { compressImage } from '@/utils/imageCompress';
 const props = withDefaults(defineProps<{
   modelValue?: string;
   dropZone?: boolean;
+  recognizePaymentReceipt?: boolean;
   multiple?: boolean;
   accept?: string;
   limit?: number;
@@ -106,7 +107,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   modelValue: '', multiple: false, accept: 'image/*', limit: 6, listType: 'picture-card', disabled: false, tip: '', sensitive: false, globalPaste: false,
 });
-const emit = defineEmits<{ (e: 'update:modelValue', v: string): void; (e:'busy', v:boolean):void }>();
+const emit = defineEmits<{ (e: 'update:modelValue', v: string): void; (e:'busy', v:boolean):void; (e:'receiptRead', result:{url:string; amount?:number; message?:string}):void }>();
 const wrapper = ref<HTMLElement>();
 let inFlight = 0, mounted = true;
 let uploadId = 0;
@@ -268,11 +269,12 @@ async function uploadFile(original: File) {
     failures.value = failures.value.filter(item => item.name !== original.name);
     const file = props.dropZone ? original : await compressImage(original);
     // uploadApi：长超时（B089）+ 上传前查大小，超上限直接说清多大、不发请求（#164）
-    const res: any = await uploadApi.upload(file, { sensitive: props.sensitive });
+    const res: any = await uploadApi.upload(file, props.recognizePaymentReceipt ? { sensitive: true, paymentReceipt: true } : { sensitive: props.sensitive });
     const url = res.data?.url ?? res.url;
     if (!mounted) return;
     const next = props.multiple ? [...urls(), url] : [url];
     updateUrls(next);
+    if (props.recognizePaymentReceipt) emit('receiptRead', { url, ...(res.data ?? res).recognition });
     ElMessage.success('上传成功');
     return res;
   } catch (e: any) {

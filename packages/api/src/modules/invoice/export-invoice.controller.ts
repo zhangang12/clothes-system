@@ -72,6 +72,20 @@ export class ExportInvoiceController {
     return this.service.receivables();
   }
 
+  @Get(':id/check')
+  @UseGuards(MenuGuard) @MenuAccess('export-invoices')
+  check(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.check(id,req.user);
+  }
+
+  @Post(':id/check/documents')
+  @UseGuards(MenuGuard) @MenuAccess('export-invoices')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  @UseInterceptors(FileInterceptor('file'))
+  archive(@Param('id', ParseIntPipe) id: number, @Body('kind') kind: string, @Body('receipt_id') receiptId: string | undefined, @UploadedFile() file: Express.Multer.File, @Request() req: any) {
+    return this.service.archiveCheckDocument(id,kind,file,req.user,receiptId);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: '出口发票详情（款项行+逐笔收汇+差额）' })
   findOne(@Param('id', ParseIntPipe) id: number) {

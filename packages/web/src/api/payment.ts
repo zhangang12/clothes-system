@@ -41,6 +41,7 @@ export const prepaymentApi = {
   create: (dto: Record<string, unknown>) =>
     http.post<unknown, any>('/payments/prepayments', dto),
   slips: (id: number) => http.get<unknown, any>(`/payments/prepayments/${id}/slips`),
+  recognizeSlip: (id: number, key: string) => http.post<unknown,any>(`/payments/prepayments/${id}/slips/${encodeURIComponent(key)}/recognize`,{}, {timeout:115000}),
   saveSlip: (id: number, dto: Record<string, unknown>) => http.post<unknown, any>(`/payments/prepayments/${id}/slips`, dto),
   // #134：给已登记的预付款挂/换银行水单
   attachSlip: (id: number, slipUrl: string) =>

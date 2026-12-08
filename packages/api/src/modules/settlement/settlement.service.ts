@@ -1,3 +1,8 @@
+import { Optional } from '@nestjs/common';
+import { FileService } from '../../common/services/file.service';
+import { createHash } from 'crypto';
+import { AllocateReceiptsDto, RefundEntryDto } from './dto/finance-review.dto';
+import { orderProgress, refundFigures } from './settlement-progress';
 import { companyWhere } from '../../common/company-scope';
 import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -127,6 +132,7 @@ export class SettlementService {
     private readonly changeLog: ChangeLogService,
     private readonly exportInvoice: ExportInvoiceService,
     private readonly dataSource: DataSource,
+    @Optional() private readonly files?: FileService,
   ) {}
 
   // 按【订单】从对账付款聚合总货款——合同(材料/加工/补料)挂订单，收入成本同口径，
@@ -572,7 +578,8 @@ export class SettlementService {
       take: size,
       order: { id: 'DESC' },
     });
-    return { items, total, page, size };
+    const progress = await orderProgress(this.dataSource, [...new Set(items.map(s => +s.order_id).filter(Boolean))]);
+    return { items: items.map(s => ({ ...s, ...refundFigures(s), ...progress.get(+s.order_id) })), total, page, size };
   }
 
   // 列表徽标(P2#26):待收汇N/亏损预警N/待重算N
@@ -599,7 +606,9 @@ export class SettlementService {
     const material_costs = withMaterialCosts && order_no
       ? await this.dataSource.transaction('REPEATABLE READ', manager => readMaterialCosts(manager, settlement.order_id))
       : undefined;
-    return { ...settlement, costs, receipts, order_no, material_costs };
+    const progress = await orderProgress(this.dataSource, settlement.order_id ? [+settlement.order_id] : []);
+    const refunds = await this.dataSource.query('SELECT id,mode,amount,received_date,bank_ref,proof_url,complete FROM settlement_refund_entry WHERE settlement_id=? ORDER BY received_date,id',[id]);
+    return { ...settlement, ...refundFigures(settlement), ...progress.get(+settlement.order_id), costs, receipts, refunds, order_no, material_costs };
   }
 
   // 结算单编辑（草稿限定）：财务两步走——建单后回头补收汇/汇率/发票金额/费用（结算稿B/D 断链修复）
@@ -634,7 +643,7 @@ export class SettlementService {
       if (dto.express_fee !== undefined) settlement.express_fee = r4(dto.express_fee ?? 0);
       if (dto.sample_fee !== undefined) settlement.sample_fee = r4(dto.sample_fee ?? 0);
       if (dto.other_fee !== undefined) settlement.other_fee = r4(dto.other_fee ?? 0);
-      if (dto.tax_refund !== undefined) settlement.tax_refund = r4(dto.tax_refund ?? 0);
+      if (dto.tax_refund !== undefined && settlement.refund_status === 'ESTIMATED') settlement.tax_refund = r4(dto.tax_refund ?? 0);
       if (dto.description !== undefined) settlement.description = dto.description;
 
       const rows = await manager.find(SettlementCost, { where: { settlement_id: id } });
@@ -890,6 +899,9 @@ export class SettlementService {
       }], userId);
       settlement.status = SettlementStatus.DRAFT;
       settlement.confirmed_at = null as any;
+      settlement.final_profit = null;
+      settlement.profit_reviewed_by = null;
+      settlement.profit_reviewed_at = null;
       settlement.needs_recalc = 0;
       const saved = await manager.save(Settlement, settlement);
       await recomputeOrderSettled(manager, [settlement.order_id]); // #76 F：红冲重开 → 订单回到未结清
@@ -897,33 +909,115 @@ export class SettlementService {
     });
   }
 
-  // 退税「到账确认」(P3#39/结算Q11):预估→到账,可按实到金额覆盖并留痕;确认后也可操作(仅改退税项)
-  async refundReceived(id: number, amount: number | undefined, userId?: number): Promise<Settlement> {
-    const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
-    return this.dataSource.transaction(async (manager) => {
-      const settlement = await manager.findOne(Settlement, {
-        where: { ...companyWhere(), id, deleted: 0 },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
-      if (settlement.refund_status === 'RECEIVED') throw new BadRequestException('退税已确认到账');
-      const before = +settlement.tax_refund;
-      if (amount != null) settlement.tax_refund = r4(amount);
-      settlement.refund_status = 'RECEIVED';
-      const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: id } });
-      this.applyDerived(settlement, +settlement.goods_amount_tax, +settlement.goods_amount_extax, receipts, financeFeeRate);
-      const saved = await manager.save(Settlement, settlement);
-      await this.changeLog.record('SETTLEMENT', id, [
-        { field: 'refund_status', old: 'ESTIMATED', new: 'RECEIVED' },
-        { field: 'tax_refund', old: before, new: saved.tax_refund },
-      ], userId);
-      return saved;
+  private async lockSettlement(manager: EntityManager, id: number) {
+    const s = await manager.findOne(Settlement, {where: {...companyWhere(), id, deleted: 0}, lock: {mode:'pessimistic_write'}});
+    if (!s) throw new NotFoundException('当前公司未找到结算单');
+    return s;
+  }
+
+  async refundReceived(id: number, dto: RefundEntryDto, userId: number) {
+    const bank = dto.bank_ref?.trim() || null, proof = dto.proof_url || null;
+    if (proof && !await this.files?.issueToken(decodeURIComponent(proof.split('?p=')[1]))) throw new BadRequestException('请重新上传可读取的退税到账回单');
+    if (!bank && !proof) throw new BadRequestException('请填写银行流水号或上传到账回单');
+    return this.dataSource.transaction(async manager => {
+      const s = await this.lockSettlement(manager,id);
+      const entries = await manager.query('SELECT *, DATE_FORMAT(received_date,"%Y-%m-%d") AS day FROM settlement_refund_entry WHERE settlement_id=?',[id]);
+      const prior = entries.find(e => e.request_key === dto.request_key);
+      if (prior) {
+        if (prior.mode === dto.mode && +prior.amount === dto.amount && prior.day === dto.received_date && prior.bank_ref === bank &&
+          prior.proof_url === proof && Boolean(prior.complete) === dto.complete) return s;
+        throw new ConflictException('此笔登记已保存，请刷新后核对');
+      }
+      if (entries.some(e => (bank && e.bank_ref === bank) || (proof && e.proof_url === proof))) throw new ConflictException('本单已登记此笔流水或回单');
+      if (dto.mode === 'PROOF') {
+        const documented = entries.reduce((n,e) => n + +e.amount,0);
+        if (s.refund_status !== 'RECEIVED' || r4(documented + dto.amount) > r4(+s.tax_refund)) {
+          throw new BadRequestException('补挂凭证仅用于历史已到账、尚缺凭证的金额');
+        }
+      } else {
+        if (['RECEIVED','NOT_APPLICABLE'].includes(s.refund_status)) throw new BadRequestException('本单退税已办结');
+        const actual = refundFigures(s).actual_refund;
+        if (s.refund_status === 'ESTIMATED') s.refund_estimate = +s.tax_refund;
+        s.tax_refund = r4(actual + dto.amount);
+        s.refund_status = dto.complete ? 'RECEIVED' : 'PARTIAL';
+        if (Number(s.profit_ready)) s.net_profit = r4(+s.net_profit_ex_refund + s.tax_refund);
+      }
+      await manager.query(`INSERT INTO settlement_refund_entry
+        (settlement_id,request_key,mode,amount,received_date,bank_ref,proof_url,complete,created_by) VALUES (?,?,?,?,?,?,?,?,?)`,
+        [id,dto.request_key,dto.mode,dto.amount,dto.received_date,bank,proof,dto.complete,userId]);
+      return manager.save(Settlement,s);
+    });
+  }
+
+  async reviewProfit(id: number, noRefund: boolean, userId: number) {
+    return this.dataSource.transaction(async manager => {
+      const s = await this.lockSettlement(manager,id);
+      if (s.status !== SettlementStatus.CONFIRMED || +s.needs_recalc || !+s.profit_ready || +s.unpaid_count) {
+        throw new BadRequestException('请先核清待核成本、收汇并确认结算单');
+      }
+      if (s.profit_reviewed_at) return s;
+      const [snapshot] = await manager.query('SELECT material_snapshot FROM settlement WHERE id=?',[id]);
+      const costs = parseJson<any>(snapshot?.material_snapshot,null);
+      if (!costs || costs.pending?.length || costs.rows?.some(row => row.confirmed == null || row.gross == null || Math.abs(+row.gross - +row.confirmed) > 0.00005) ||
+          !(+s.goods_amount_tax > 0 || +s.freight_fee + +s.express_fee + +s.sample_fee + +s.other_fee > 0)) throw new BadRequestException('请核实成本明细，重新确认结算单');
+      const progress = (await orderProgress(manager,[+s.order_id])).get(+s.order_id);
+      if (!['已收齐','已结清'].includes(progress?.collection_status) || progress?.conversion_status !== '已结汇') {
+        throw new BadRequestException('请先核清本订单出口发票的货款和实际结汇');
+      }
+      const rows = await manager.query(`SELECT a.amount,rc.amount AS bank_amount, rc.conversion_amount,rc.available_cny
+        FROM settlement_receipt a LEFT JOIN invoice_receipt rc ON rc.id=a.source_receipt_id
+        LEFT JOIN export_invoice e ON e.id=rc.invoice_id AND e.deleted=0 AND e.company_id <=> ?
+        WHERE a.settlement_id=? AND (rc.id IS NULL OR e.id IS NOT NULL)`,[s.company_id,id]);
+      if (!rows.length || Math.abs(rows.reduce((n,r) => n + +r.amount,0) - +s.receipt_usd) > 0.00005 ||
+        rows.some(r => r.available_cny == null || !(+r.bank_amount>0) || +r.conversion_amount < +r.bank_amount)) {
+        throw new BadRequestException('请核对逐笔收汇分摊，补全银行实际结汇和可用人民币');
+      }
+      if (noRefund && s.refund_status === 'ESTIMATED' && +s.tax_refund === 0) {
+        s.refund_estimate = 0;
+        s.refund_status = 'NOT_APPLICABLE';
+      }
+      if (!['RECEIVED','NOT_APPLICABLE'].includes(s.refund_status)) throw new BadRequestException('请核清退税实到，或确认本单无需退税');
+      const [proof] = await manager.query('SELECT COALESCE(SUM(amount),0) AS documented FROM settlement_refund_entry WHERE settlement_id=?',[id]);
+      if (+proof.documented !== refundFigures(s).actual_refund) throw new BadRequestException('请补挂历史退税到账凭证');
+      const available = rows.reduce((n,r) => n + +r.available_cny * +r.amount / +r.bank_amount,0);
+      const fees = +s.freight_fee + +s.express_fee + +s.sample_fee + +s.other_fee;
+      const feeRate = costs.fee_rate ?? await this.config.getNumber('finance_fee_rate',7);
+      s.final_profit = r4(available - +s.goods_amount_extax - fees - r4(available * feeRate / 100) + refundFigures(s).actual_refund);
+      s.profit_reviewed_at = new Date();
+      s.profit_reviewed_by = userId;
+      return manager.save(Settlement,s);
+    });
+  }
+
+  private async allocationPreview(manager: EntityManager, s: Settlement) {
+    const available = (await this.exportInvoice.allocatedReceiptsForOrder(s.order_id,manager)).filter(row => row.currency === s.currency);
+    const used = await manager.query(`SELECT a.settlement_id,a.invoice_no,a.source_receipt_id,a.amount,b.settlement_no
+      FROM settlement_receipt a JOIN settlement b ON b.id=a.settlement_id
+      WHERE b.order_id=? AND b.deleted=0 AND b.company_id <=> ? AND a.source='INVOICE' ORDER BY a.id`,[s.order_id,s.company_id]);
+    const sum = (rows: any[]) => r4(rows.reduce((n,r) => n + +r.amount,0));
+    const ownLegacy = used.filter(r => +r.settlement_id === +s.id && !r.source_receipt_id);
+    const rows = available.map(a => {
+      const booked = used.filter(r => +r.source_receipt_id === a.source_receipt_id);
+      const other = sum(booked.filter(r => +r.settlement_id !== +s.id));
+      const current = sum(booked.filter(r => +r.settlement_id === +s.id));
+      const legacy = used.find(r => +r.settlement_id !== +s.id && !r.source_receipt_id && (!r.invoice_no || r.invoice_no === a.invoice_no));
+      return {...a, other, current, available: legacy ? 0 : Math.max(0,r4(a.amount - other)), legacy: legacy?.settlement_no ?? null};
+    });
+    const revision = createHash('sha256').update(JSON.stringify([used,rows])).digest('hex');
+    return {rows, revision, historical: ownLegacy.length};
+  }
+
+  async receiptAllocation(id: number) {
+    return this.dataSource.transaction(async manager => {
+      const s = await manager.findOne(Settlement,{where:{...companyWhere(),id,deleted:0}});
+      if (!s) throw new NotFoundException('当前公司未找到结算单');
+      return this.allocationPreview(manager,s);
     });
   }
 
   // 从出口发票同步收汇(Q12/Q3 推荐项):按本订单在各发票款项行的金额占比,把逐笔收汇分摊成
   // 本结算单的收汇记录(source=INVOICE,带票号/汇率/水单);重拉时 INVOICE 行整组重建,手录行保留
-  async pullInvoiceReceipts(id: number, userId?: number): Promise<Settlement> {
+  async pullInvoiceReceipts(id: number, userId?: number, dto: AllocateReceiptsDto = {}): Promise<Settlement> {
     const vatRate = await this.config.getNumber('vat_rate', 13);
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
     return this.dataSource.transaction(async (manager) => {
@@ -935,7 +1029,20 @@ export class SettlementService {
       if (settlement.status !== SettlementStatus.DRAFT) {
         throw new BadRequestException('只有草稿状态才可同步发票收汇');
       }
-      const allocated = await this.exportInvoice.allocatedReceiptsForOrder(settlement.order_id);
+      await manager.query('SELECT id FROM order_main WHERE id=? AND company_id <=> ? FOR UPDATE',[settlement.order_id,settlement.company_id]);
+      const preview = await this.allocationPreview(manager,settlement);
+      if ((dto.lines && dto.revision !== preview.revision) || (!dto.lines && (settlement.shipment_ids || preview.historical))) {
+        throw new ConflictException('请重新打开收汇分摊，核对每批金额后保存');
+      }
+      const selections = new Map((dto.lines || []).map(r => [r.source_receipt_id,r.amount]));
+      if (dto.lines && (selections.size !== dto.lines.length || [...selections.keys()].some(key => !preview.rows.some(r => r.source_receipt_id === key)))) {
+        throw new BadRequestException('所选水单无效或重复');
+      }
+      const allocated = preview.rows.map(r => {
+        const amount = dto.lines ? selections.get(r.source_receipt_id) ?? 0 : r.available;
+        if (amount > r.available) throw new BadRequestException('本批金额超过该笔收汇可用份额，请刷新核对');
+        return {...r,amount};
+      }).filter(r => r.amount > 0);
       await manager.delete(SettlementReceipt, { settlement_id: id, source: 'INVOICE' });
       if (allocated.length) {
         await manager.save(SettlementReceipt, allocated.map((a) => manager.create(SettlementReceipt, {
@@ -945,11 +1052,13 @@ export class SettlementService {
           receipt_date: a.receipt_date as any,
           slip_url: a.slip_url,
           source: 'INVOICE',
+          source_receipt_id: a.source_receipt_id,
           invoice_no: a.invoice_no,
           remark: `出口合同号 ${a.invoice_no} 按款项占比分摊`,
         } as any)));
       }
       const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: id } });
+      if (!receipts.length && (preview.historical || preview.rows.some(r => r.current > 0))) settlement.receipt_usd = 0;
       const costs = await manager.find(SettlementCost, { where: { settlement_id: id } });
       const sums = sumCostRows(costs, vatRate);
       const goodsTax = sums.rows ? sums.tax : +(settlement.goods_amount_tax ?? 0);
@@ -976,6 +1085,7 @@ export class SettlementService {
     const rows = await this.repo.find({ where, order: { id: 'ASC' } });
     const sum = (f: (r: Settlement) => number) => r4(rows.reduce((s, r) => s + f(r), 0));
     const ready = rows.filter((r) => +r.profit_ready === 1);
+    const reviewed = rows.filter(r => r.profit_reviewed_at && !Number(r.needs_recalc) && r.final_profit != null);
     return {
       count: rows.length,
       shipped_qty: rows.reduce((s, r) => s + +(r.shipped_qty ?? 0), 0),
@@ -986,7 +1096,9 @@ export class SettlementService {
       gross_profit: r4(ready.reduce((s, r) => s + +(r.gross_profit ?? 0), 0)),
       net_profit: r4(ready.reduce((s, r) => s + +(r.net_profit ?? 0), 0)),
       pending_profit_count: rows.length - ready.length, // 未齐备(不计利润)的单数
-      items: rows,
+      reviewed_count: reviewed.length,
+      final_profit: reviewed.length ? r4(reviewed.reduce((n,r) => n + +r.final_profit,0)) : null,
+      items: rows.map(s => ({...s,...refundFigures(s)})),
     };
   }
 
@@ -1017,13 +1129,13 @@ export class SettlementService {
   }
 
   async remove(id: number): Promise<void> {
-    const settlement = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
-    if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
-    if (settlement.status !== SettlementStatus.DRAFT) {
-      throw new BadRequestException('只有草稿状态的结算单可以删除');
-    }
-    settlement.deleted = 1;
-    await this.repo.save(settlement);
-    await recomputeOrderSettled(this.dataSource, [settlement.order_id]); // #76 F：删掉的草稿不再挡结清
+    await this.dataSource.transaction(async manager => {
+      const s = await this.lockSettlement(manager,id);
+      if (s.status !== SettlementStatus.DRAFT) throw new BadRequestException('只有草稿状态的结算单可以删除');
+      if (['PARTIAL','RECEIVED'].includes(s.refund_status)) throw new BadRequestException('本单已登记退税到账，请保留结算单及凭证');
+      s.deleted = 1;
+      await manager.save(Settlement,s);
+      await recomputeOrderSettled(manager,[s.order_id]);
+    });
   }
 }

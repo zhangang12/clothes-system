@@ -5,8 +5,8 @@
 
 import { exportDocExcel, d10, n2, n4, sum, sensitiveMark, type Block } from './docExcel';
 
-const STATUS: Record<string, string> = { DRAFT: '待收汇', CONFIRMED: '已结算' };
-const REFUND: Record<string, string> = { ESTIMATED: '预估', RECEIVED: '已到账' };
+const STATUS: Record<string, string> = { DRAFT: '结算草稿', CONFIRMED: '结算已确认' };
+const REFUND: Record<string, string> = { ESTIMATED: '预估', PARTIAL: '部分到账', RECEIVED: '已到账', NOT_APPLICABLE: '无需退税' };
 const PAY_STATUS: Record<string, string> = { PAID: '已付·计入', CONFIRMED: '未付·不计入' };
 const COST_SRC: Record<string, string> = { AUTO: '对账汇总快照', MANUAL: '手工行' };
 const RECEIPT_SRC: Record<string, string> = { MANUAL: '手录', INVOICE: '发票同步' };
@@ -40,7 +40,8 @@ export function exportSettlementExcel(detail: any): void {
       title: '基本信息',
       pairs: [
         ['结算单编号', no],
-        ['状态', lab(STATUS, detail.status)],
+        ['结算进度', lab(STATUS, detail.status)],
+        ['订单货款', detail.collection_status], ['银行结汇', detail.conversion_status],
         ['订单ID', detail.order_id],
         ['出货批次', detail.shipment_ids || '全量累计'],
         ['款号', detail.style_no],
@@ -50,7 +51,7 @@ export function exportSettlementExcel(detail: any): void {
         ['订单数量', detail.order_qty],
         ['出货件数', detail.shipped_qty],
         ['结算汇率', n4(detail.exchange_rate)],
-        ['毛利可信', ready ? '是' : '否（待补收汇/汇率）'],
+        ['利润测算条件', ready ? '可测算' : '待补收汇/汇率'],
         ['是否亏损', ready ? (isLoss ? '是（亏损）' : '否') : '—（待补收汇/汇率）'],
         ['待重算', yn(detail.needs_recalc)],
         ['建单日期', d10(detail.created_at)],
@@ -87,11 +88,12 @@ export function exportSettlementExcel(detail: any): void {
         ['快邮费', n2(detail.express_fee)],
         ['打样费', n2(detail.sample_fee)],
         ['其它费用', n2(detail.other_fee)],
-        ['出口退税', n2(detail.tax_refund)],
+        ['预估退税', n2(detail.estimated_refund)], ['实到退税', n2(detail.actual_refund)],
         ['退税状态', lab(REFUND, detail.refund_status)],
         ['保本汇率(含税)', n4(detail.breakeven_rate_tax)],
         ['保本汇率(不含税)', n4(detail.breakeven_rate_extax)],
-        ['净利(含退税)', p(detail.net_profit)],
+        ['测算净利（含预估退税）', n2(detail.estimated_profit)],
+        ['最终净利（含实到退税）', detail.final_profit == null ? '待财务核定' : n2(detail.final_profit)],
         ['净利(不含退税)', p(detail.net_profit_ex_refund)],
       ],
     },

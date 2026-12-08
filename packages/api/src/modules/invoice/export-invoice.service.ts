@@ -1,3 +1,5 @@
+import { unlink } from 'node:fs/promises';
+import { CHECK_KINDS, invoiceChecklist } from './invoice-check';
 import { FileService } from '../../common/services/file.service';
 import { createHash } from 'node:crypto';
 import { UserRole, invoiceMoneyProduct, invoiceCollection, InvoiceFeeKind } from '@i9/types';
@@ -91,6 +93,34 @@ export class ExportInvoiceService {
     private readonly dataSource: DataSource,
     private readonly files: FileService,
   ) {}
+
+  async check(id: number, actor: InvoiceActor & {menu_keys?: string[]}) {
+    return invoiceChecklist(this.dataSource,await this.findOne(id),actor);
+  }
+
+  async archiveCheckDocument(id: number, kind: string, file: Express.Multer.File, actor: InvoiceActor, receiptId?: string) {
+    try {
+      const receiptProof = kind === '收汇水单' && /^[1-9]\d*$/.test(receiptId || '');
+      if ((!CHECK_KINDS.includes(kind) && !receiptProof) || !file) throw new BadRequestException('请选择资料类别和文件');
+      return await this.dataSource.transaction(async manager => {
+        await this.lockInvoice(manager,id);
+        const receipt = receiptProof ? await manager.findOne(InvoiceReceipt,{where:{id:Number(receiptId),invoice_id:id},lock:{mode:'pessimistic_write'}}) : null;
+        if (receiptProof && !receipt) throw new NotFoundException('本票下未找到该笔收汇');
+        if (receipt?.slip_url) throw new ConflictException('该笔收汇已有原件，请刷新核对');
+        const url = this.files.storeCheckDocument(file);
+        if (receipt) { receipt.slip_url = url; await manager.save(InvoiceReceipt,receipt); }
+        const original = this.files.buildFileInfo(file).originalName;
+        const utf8 = Buffer.from(original,'latin1').toString('utf8');
+        const name = /[^\x00-\xff]/.test(original) || utf8.includes('�') ? original : utf8;
+        await manager.query('INSERT INTO invoice_check_document(invoice_id,kind,file_url,original_name,created_by) VALUES(?,?,?,?,?)',
+          [id,kind,url,name.slice(0,255),actor.id]);
+        return {url};
+      });
+    } catch(error) {
+      if (file?.path) await unlink(file.path).catch(() => undefined);
+      throw error;
+    }
+  }
 
   async orderOptions(keyword = '') {
     const search = String(keyword).trim().slice(0, 100), term = '%' + search + '%';
@@ -383,6 +413,11 @@ export class ExportInvoiceService {
     );
   }
 
+  private async invalidateReviewedProfit(manager: EntityManager, invoiceId: number) {
+    await manager.query(`UPDATE settlement s JOIN export_invoice_item i ON i.order_id=s.order_id
+      SET s.needs_recalc=1 WHERE i.invoice_id=? AND s.deleted=0 AND s.profit_reviewed_at IS NOT NULL${companySql('s')}`,[invoiceId]);
+  }
+
   private conversion(dto: ReceiptConversionDto, receiptAmount: number) {
     const amount = dto.conversion_amount ?? null, rate = dto.conversion_rate ?? null;
     const date = dto.conversion_date ?? null, available = dto.available_cny ?? null;
@@ -410,6 +445,7 @@ export class ExportInvoiceService {
         available_cny: dto.available_cny === undefined ? receipt.available_cny : dto.available_cny,
       };
       Object.assign(receipt, this.conversion(changes, +receipt.amount));
+      await this.invalidateReviewedProfit(manager,id);
       return receiptWithConversion(await manager.save(InvoiceReceipt, receipt));
     });
   }
@@ -419,6 +455,7 @@ export class ExportInvoiceService {
     return this.dataSource.transaction(async manager => {
       const invoice = await this.lockInvoice(manager, id);
       const fee = await reviewReceiptFee(manager, invoice, receiptId, kind, dto, actor);
+      await this.invalidateReviewedProfit(manager,id);
       await recomputeOrderSettled(manager, await ordersOfInvoice(manager, id));
       return fee;
     });
@@ -474,10 +511,13 @@ export class ExportInvoiceService {
   async removeReceipt(id: number, receiptId: number) {
     await this.dataSource.transaction(async (manager) => {
       await this.lockInvoice(manager, id);
+      await manager.query(`SELECT o.id FROM order_main o JOIN export_invoice_item i ON i.order_id=o.id WHERE i.invoice_id=? ORDER BY o.id FOR UPDATE`,[id]);
       const row = await manager.findOne(InvoiceReceipt, { where: { id: receiptId, invoice_id: id } });
       if (!row) throw new NotFoundException(`收汇记录 #${receiptId} 不存在`);
       const fees = (await readReceiptFees(manager, [id])).filter(f => +f.receipt_id === receiptId);
       if (fees.some(f => f.status !== 'VOID')) throw new BadRequestException('该笔收汇已登记扣费，请先撤销扣费再删除收汇');
+      const [use] = await manager.query(`SELECT s.settlement_no FROM settlement_receipt a JOIN settlement s ON s.id=a.settlement_id AND s.deleted=0 WHERE a.source_receipt_id=? LIMIT 1 FOR SHARE`,[receiptId]);
+      if (use) throw new BadRequestException('该笔收汇已由 '+use.settlement_no+' 分摊，请先在原结算单核对并解除引用');
       if (fees.length) await manager.delete(InvoiceReceiptFee, { receipt_id: receiptId });
       await manager.delete(InvoiceReceipt, { id: receiptId });
       await recomputeOrderSettled(manager, await ordersOfInvoice(manager, id)); // #76 F：删了收汇就不再结清
@@ -539,32 +579,29 @@ export class ExportInvoiceService {
 
   // 某订单在各发票中的收汇份额(Q3:按该款发票金额占比分摊逐笔收汇)——供结算拉取
   // B125 同类：此前逐款项行 findOne 发票 + find 收汇（N+1），改为一次 In() 取齐
-  async allocatedReceiptsForOrder(orderId: number): Promise<Array<{
-    invoice_no: string; amount: number; exchange_rate: number | null; receipt_date: string; slip_url: string | null;
-  }>> {
-    const lines = await this.itemRepo.find({ where: { order_id: orderId } });
-    if (!lines.length) return [];
-    const invIds = [...new Set(lines.map((l) => +l.invoice_id))];
-    const [invoices, receipts] = await Promise.all([
-      this.repo.find({ where: { ...companyWhere(), id: In(invIds), deleted: 0 } }),
-      this.receiptRepo.find({ where: { invoice_id: In(invIds) }, order: { receipt_date: 'ASC' } }),
+  async allocatedReceiptsForOrder(orderId: number, manager?: EntityManager) {
+    const items = manager ? manager.getRepository(ExportInvoiceItem) : this.itemRepo;
+    const invoices = manager ? manager.getRepository(ExportInvoice) : this.repo;
+    const receipts = manager ? manager.getRepository(InvoiceReceipt) : this.receiptRepo;
+    const linked = await items.find({ where: { order_id: orderId } });
+    if (!linked.length) return [];
+    const ids = [...new Set(linked.map(row => Number(row.invoice_id)))];
+    const [docs, payments, siblings] = await Promise.all([
+      invoices.find({ where: { ...companyWhere(), id: In(ids), deleted: 0 } }),
+      receipts.find({ where: { invoice_id: In(ids) }, order: { receipt_date: 'ASC', id: 'ASC' } }),
+      items.find({ where: { invoice_id: In(ids) } }),
     ]);
-    const invById = new Map(invoices.map((i) => [+i.id, i]));
-    const out: Array<{ invoice_no: string; amount: number; exchange_rate: number | null; receipt_date: string; slip_url: string | null }> = [];
-    for (const line of lines) {
-      const inv = invById.get(+line.invoice_id);
-      if (!inv || !(+inv.total_amount > 0)) continue;
-      const share = +line.amount / +inv.total_amount;
-      for (const rc of receipts.filter((r) => +r.invoice_id === +inv.id)) {
-        out.push({
-          invoice_no: inv.invoice_no,
-          amount: r4(+rc.amount * share),
-          exchange_rate: rc.exchange_rate != null ? +rc.exchange_rate : null,
-          receipt_date: rc.receipt_date,
-          slip_url: rc.slip_url ?? null,
-        });
-      }
-    }
-    return out;
+    return payments.flatMap(rc => {
+      const invoice = docs.find(d => +d.id === +rc.invoice_id);
+      if (!invoice || !(+invoice.total_amount > 0)) return [];
+      const rows = siblings.filter(i => +i.invoice_id === +invoice.id);
+      const before = rows.filter(i => +i.order_id < +orderId).reduce((n,i) => n + +i.amount,0);
+      const share = rows.filter(i => +i.order_id === +orderId).reduce((n,i) => n + +i.amount,0);
+      // Two adjacent cumulative boundaries give the rounding remainder to exactly one order.
+      const boundary = (value: number) => r4(+rc.amount * value / +invoice.total_amount);
+      return [{source_receipt_id: +rc.id, invoice_no: invoice.invoice_no, currency: invoice.currency,
+        amount: r4(boundary(before + share) - boundary(before)), exchange_rate: rc.exchange_rate == null ? null : +rc.exchange_rate,
+        receipt_date: rc.receipt_date, slip_url: rc.slip_url ?? null}];
+    });
   }
 }

@@ -88,11 +88,12 @@
         <el-table-column prop="grossMargin" label="毛利率" width="85" align="right">
           <template #default="{ row }">{{ row.grossMargin != null ? row.grossMargin + '%' : '—' }}</template>
         </el-table-column>
-        <el-table-column prop="netProfit" label="净利(含退税)" width="120" align="right">
+        <el-table-column prop="netProfit" label="账面净利(含退税)" width="120" align="right">
           <template #default="{ row }">
             <span :class="{ loss: row.loss }">{{ fmt(row.netProfit) }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="财务已核定净利" min-width="155" align="right"><template #default="{row}">{{ row.reviewedCount ? fmt(row.reviewedProfit)+'（'+row.reviewedCount+' 张）' : '待核定' }}</template></el-table-column>
         <el-table-column prop="netProfitExRefund" label="净利(不含退税)" width="130" align="right">
           <template #default="{ row }">{{ fmt(row.netProfitExRefund) }}</template>
         </el-table-column>
@@ -191,9 +192,9 @@ async function loadProfit() {
 
 function exportProfit() {
   const dimLabel = profitDim.value === 'month' ? '月份' : profitDim.value === 'customer' ? '客户' : '款号';
-  const header = [dimLabel, '结算单数', '结算金额', '毛利', '毛利率%', '净利(含退税)', '净利(不含退税)', '亏损'];
+  const header = [dimLabel, '结算单数', '结算金额', '毛利', '毛利率%', '账面净利(含退税)', '账面净利(不含退税)', '财务已核定净利', '已核定单数', '亏损'];
   const rows = profitRows.value.map((r: any) => [
-    r.key, r.count, r.settleAmount, r.grossProfit, r.grossMargin, r.netProfit, r.netProfitExRefund, r.loss ? '亏损' : '',
+    r.key, r.count, r.settleAmount, r.grossProfit, r.grossMargin, r.netProfit, r.netProfitExRefund, r.reviewedProfit, r.reviewedCount, r.loss ? '亏损' : '',
   ]);
   const csv = [header, ...rows]
     .map((line) => line.map((c: any) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');

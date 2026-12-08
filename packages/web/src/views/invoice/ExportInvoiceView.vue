@@ -266,6 +266,7 @@
     <!-- 详情/收汇 -->
     <el-dialog v-model="detailVisible" title="发票详情 · 逐笔收汇" width="min(1100px, 96vw)" destroy-on-close>
       <template v-if="detail">
+        <InvoiceChecklist :key="detail.id" :invoice-id="Number(detail.id)" :can-archive="canRecordReceipt" @section="scrollToSection" />
         <CompanyTransferButton kind="export_invoice" :source="detail" size="small" plain style="margin-bottom:10px" @transferred="afterTransfer" />
         <CompanyAssignmentHistory kind="export_invoice" :doc-id="detail.id" />
         <div v-if="canEdit" class="invoice-actions">
@@ -285,7 +286,7 @@
           <el-descriptions-item label="本公司已核实扣费">{{ detail.currency }} {{ money(detail.confirmed_fee) }}</el-descriptions-item>
           <el-descriptions-item label="客户待收余额">{{ detail.currency }} {{ money(detail.receipt_balance) }} · {{ detail.collection_status }}</el-descriptions-item>
         </el-descriptions>
-        <h3 class="section-title">款项明细 <small>{{ detail.currency || 'USD' }}</small></h3>
+        <h3 id="invoice-check-items" class="section-title">款项明细 <small>{{ detail.currency || 'USD' }}</small></h3>
         <TableColumnScroll :table="detailItemTable" />
         <el-table ref="detailItemTable" :data="detail.items" border size="small" empty-text="暂无款项">
           <el-table-column prop="style_no" label="款号" min-width="133" />
@@ -312,7 +313,7 @@
           </el-table>
         </template>
         <div class="section-toolbar">
-          <h3 class="section-title">逐笔收汇与结汇</h3>
+          <h3 id="invoice-check-receipts" class="section-title">逐笔收汇与结汇</h3>
           <el-button v-if="canRecordReceipt" size="small" type="primary" @click="openReceipt()">登记收汇</el-button>
         </div>
         <TableColumnScroll :table="receiptTable" />
@@ -419,6 +420,7 @@ import { exportInvoiceApi } from '@/api/exportInvoice';
 import { customerApi } from '@/api/customer';
 import { useRemoteOptions } from '@/utils/remoteOptions';
 import { useAuthStore } from '@/stores/auth';
+import InvoiceChecklist from './InvoiceChecklist.vue';
 import ReceiptFeeDialog from './ReceiptFeeDialog.vue';
 import { invoiceMoneyProduct, PAYMENT_SLIP_ROLES, UserRole, INVOICE_FEE_LABEL, type ReceiptFeeRecord, type InvoiceFeePayer } from '@i9/types';
 import FileUpload from '@/components/FileUpload.vue';
@@ -754,6 +756,9 @@ async function doCreate() {
   } finally { saving.value = false; }
 }
 
+function scrollToSection(section: string) {
+  document.getElementById('invoice-check-'+section)?.scrollIntoView({block:'center'});
+}
 // 详情/收汇
 const detailVisible = ref(false);
 const detail = ref<any>(null);

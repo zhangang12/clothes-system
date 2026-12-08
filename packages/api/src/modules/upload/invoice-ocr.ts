@@ -64,3 +64,9 @@ export function readExportInvoice(file: string): Promise<ImportResult> {
     { error: '原件已上传，识别服务正在使用，请稍后重试或按原件填写。' },
   );
 }
+
+export function readPaymentReceipt(file: string): Promise<{ amount?: number; message?: string }> {
+  return readLocal('payment-receipt.py', file,
+    { message: '回单已上传，未能识别付款金额，请按原件填写。' },
+    { message: '回单已上传，识别服务正忙，请按原件填写或稍后重传。' });
+}

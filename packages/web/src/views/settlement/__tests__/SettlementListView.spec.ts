@@ -71,7 +71,7 @@ const makeSettlement = (overrides: Record<string, unknown> = {}) => ({
   order_id: 100,
   revenue: '10000.00',
   total_cost: '7000.00',
-  net_profit: '3000.00',
+  estimated_profit: '3000.00',
   status: 'DRAFT',
   confirmed_at: null,
   ...overrides,
@@ -126,9 +126,9 @@ describe('SettlementListView', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('JS-001'));
   });
 
-  // ─────────────────────────────────── net_profit colour classes
-  it('applies text-success class to a positive net_profit', async () => {
-    mockList.mockResolvedValue({ data: [makeSettlement({ net_profit: '3000.00' })], total: 1 });
+  // ─────────────────────────────────── estimated_profit colour classes
+  it('applies text-success class to a positive estimated_profit', async () => {
+    mockList.mockResolvedValue({ data: [makeSettlement({ estimated_profit: '3000.00' })], total: 1 });
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(wrapper.text()).toContain('3000.00'));
 
@@ -138,8 +138,8 @@ describe('SettlementListView', () => {
     expect(positiveSpan).toBeTruthy();
   });
 
-  it('applies text-danger class to a negative net_profit', async () => {
-    mockList.mockResolvedValue({ data: [makeSettlement({ net_profit: '-500.00' })], total: 1 });
+  it('applies text-danger class to a negative estimated_profit', async () => {
+    mockList.mockResolvedValue({ data: [makeSettlement({ estimated_profit: '-500.00' })], total: 1 });
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(wrapper.text()).toContain('-500.00'));
 
@@ -150,7 +150,7 @@ describe('SettlementListView', () => {
   });
 
   it('applies neither class when net_profit is zero', async () => {
-    mockList.mockResolvedValue({ data: [makeSettlement({ net_profit: '0.00' })], total: 1 });
+    mockList.mockResolvedValue({ data: [makeSettlement({ estimated_profit: '0.00' })], total: 1 });
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(wrapper.text()).toContain('0.00'));
 

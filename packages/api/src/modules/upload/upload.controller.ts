@@ -4,10 +4,10 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiConsumes } from '@nestjs/swagger';
-import { readInvoiceNumber } from './invoice-ocr';
+import { readInvoiceNumber, readPaymentReceipt } from './invoice-ocr';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { MenuGuard, MenuAccess } from '../../common/guards/menu.guard';
-import { UserRole } from '@i9/types';
+import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
 import type { Response } from 'express';
 import { FileService } from '../../common/services/file.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -37,6 +37,19 @@ export class UploadController {
       ? await readInvoiceNumber(file.path)
       : { candidates: [], message: '此附件可作为原件保存，请按票面填写号码' };
     return { ...result, url: original.url };
+  }
+
+  @Post('payment-receipt')
+  @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
+  @MenuAccess('payments')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  @UseInterceptors(FileInterceptor('file'))
+  async paymentReceipt(@UploadedFile() file: Express.Multer.File) {
+    const original = this.upload(file, { body: { sensitive: '1' }, query: { sensitive: '1' } });
+    const recognition = /\.(png|jpe?g|webp|pdf)$/i.test(original.relativePath)
+      ? await readPaymentReceipt(file.path)
+      : { message: '请按原件填写回单金额。' };
+    return { ...original, recognition };
   }
 
   @Post()

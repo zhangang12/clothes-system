@@ -22,8 +22,8 @@ export const settlementApi = {
   stats: () =>
     http.get<unknown, any>('/settlements/stats'),
   // 从出口发票同步收汇(Q12/Q3)
-  pullInvoiceReceipts: (id: number) =>
-    http.patch<unknown, any>(`/settlements/${id}/pull-invoice-receipts`),
+  receiptAllocation: (id: number) => http.get<unknown,any>(`/settlements/${id}/receipt-allocation`),
+  pullInvoiceReceipts: (id: number, dto?: object) => http.patch<unknown,any>(`/settlements/${id}/pull-invoice-receipts`,dto),
   // 款号/订单累计汇总(Q18 分批结算)
   // 建单前预览自动聚合的成本行（#91）
   costPreview: (orderId: number) =>
@@ -35,8 +35,8 @@ export const settlementApi = {
   saveEstimate: (settlement: number, dto: Record<string,unknown>) => http.patch<unknown,any>(`/settlements/${settlement}/material-estimate`, dto),
   aggregate: (params: { style_no?: string; order_id?: number }) =>
     http.get<unknown, any>('/settlements/aggregate', { params }),
-  refundReceived: (id: number, amount?: number) =>
-    http.patch<unknown, any>(`/settlements/${id}/refund-received`, amount != null ? { amount } : {}),
+  refundReceived: (id: number, dto: object) => http.patch<unknown,any>(`/settlements/${id}/refund-received`,dto),
+  reviewProfit: (id: number, noRefund: boolean) => http.patch(`/settlements/${id}/review-profit`,{no_refund:noRefund}),
   reopen: (id: number) =>
     http.patch<unknown, any>(`/settlements/${id}/reopen`),
   changeLogs: (id: number) =>

@@ -8,8 +8,8 @@
         </el-form-item>
         <el-form-item label="状态">
           <el-select v-model="query.status" clearable placeholder="全部" style="width:110px" @change="search">
-            <el-option label="待收汇" value="DRAFT" />
-            <el-option label="已结算" value="CONFIRMED" />
+            <el-option label="结算草稿" value="DRAFT" />
+            <el-option label="结算已确认" value="CONFIRMED" />
           </el-select>
         </el-form-item>
         <el-form-item label="订单ID">
@@ -25,7 +25,7 @@
         </el-form-item>
       </el-form>
       <div class="badge-bar">
-        <el-badge :value="stats.pending" :max="99" type="info" :hidden="!stats.pending"><el-tag size="small" type="info">待收汇</el-tag></el-badge>
+        <el-badge :value="stats.pending" :max="99" type="info" :hidden="!stats.pending"><el-tag size="small" type="info">结算草稿</el-tag></el-badge>
         <el-badge :value="stats.loss" :max="99" type="danger" :hidden="!stats.loss"><el-tag size="small" type="danger">亏损预警</el-tag></el-badge>
         <el-badge :value="stats.recalc" :max="99" type="warning" :hidden="!stats.recalc"><el-tag size="small" type="warning">待重算</el-tag></el-badge>
       </div>
@@ -79,21 +79,17 @@
               <span :class="{ 'text-danger': +row.gross_profit < 0, 'text-success': +row.gross_profit > 0 }">{{ (+(row.gross_profit ?? 0)).toFixed(2) }}</span>
               <span class="muted"> {{ row.gross_margin != null ? (+row.gross_margin).toFixed(1) + '%' : '' }}</span>
             </template>
-            <span v-else class="muted">待收汇</span>
+            <span v-else class="muted">待补核算资料</span>
           </template>
         </el-table-column>
-        <el-table-column prop="net_profit" label="含退税净利" width="120" align="right">
-          <template #default="{ row }">
-            <span v-if="row.net_profit == null" class="muted">—</span>
-            <span v-else :class="{ 'text-danger': +row.net_profit < 0, 'text-success': +row.net_profit > 0 }">
-              {{ (+row.net_profit).toFixed(2) }}
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="status" label="状态" width="130" fixed="right">
+        <el-table-column label="测算净利" width="115" align="right"><template #default="{row}"><span :class="{'text-danger': Number(row.estimated_profit)<0, 'text-success':Number(row.estimated_profit)>0}">{{ money(row.estimated_profit) }}</span></template></el-table-column>
+        <el-table-column label="最终净利" width="115" align="right"><template #default="{row}">{{ row.final_profit == null ? '待财务核定' : money(row.final_profit) }}</template></el-table-column>
+        <el-table-column prop="collection_status" label="订单货款" width="120" />
+        <el-table-column prop="conversion_status" label="银行结汇" width="118" />
+        <el-table-column prop="status" label="结算进度" width="130" fixed="right">
           <template #default="{ row }">
             <el-tag :type="row.status === 'CONFIRMED' ? 'success' : 'info'" size="small">
-              {{ row.status === 'CONFIRMED' ? '已结算' : '待收汇' }}
+              {{ row.status === 'CONFIRMED' ? '结算已确认' : '结算草稿' }}
             </el-tag>
             <el-tag v-if="+(row.needs_recalc ?? 0)" type="warning" size="small" style="margin-left:4px">待重算</el-tag>
             <el-tag v-if="+(row.profit_ready ?? 0) && +(row.net_profit ?? 0) < 0" type="danger" size="small" style="margin-left:4px">亏损</el-tag>
@@ -142,7 +138,7 @@
         <div class="detail-toolbar" v-if="detailData.status === 'DRAFT' && canEdit">
           <el-button size="small" type="primary" @click="openEdit">编辑（补收汇/汇率/费用）</el-button>
           <el-button size="small" :loading="refreshing" @click="doRefreshCost">刷新付款汇总</el-button>
-          <el-button size="small" type="warning" plain @click="doPullInvoice">同步发票收汇</el-button>
+          <ReceiptAllocation :key="detailData.id" :record="detailData" @changed="afterFinanceChange" />
           <span class="hint-inline">重取出货件数并按本订单对账付款重建成本快照</span>
         </div>
         <div class="detail-toolbar" v-if="detailData.status === 'CONFIRMED' && isAdmin">
@@ -165,9 +161,11 @@
           <el-descriptions-item label="款号">{{ detailData.style_no || (detailData.order_id ? '订单#' + detailData.order_id : '--') }}</el-descriptions-item>
           <el-descriptions-item label="状态">
             <el-tag :type="detailData.status === 'CONFIRMED' ? 'success' : 'info'" size="small">
-              {{ detailData.status === 'CONFIRMED' ? '已结算' : '待收汇' }}
+              {{ detailData.status === 'CONFIRMED' ? '结算已确认' : '结算草稿' }}
             </el-tag>
           </el-descriptions-item>
+          <el-descriptions-item label="订单货款">{{ detailData.collection_status }}</el-descriptions-item>
+          <el-descriptions-item label="银行结汇">{{ detailData.conversion_status }}</el-descriptions-item>
           <el-descriptions-item label="品名">{{ detailData.style_name || '—' }}</el-descriptions-item>
           <el-descriptions-item label="出货件数">{{ detailData.shipped_qty ?? 0 }}</el-descriptions-item>
           <el-descriptions-item label="结算汇率">
@@ -176,6 +174,7 @@
           </el-descriptions-item>
         </el-descriptions>
 
+        <RefundLedger :key="detailData.id" :record="detailData" :editable="canEdit" @changed="afterFinanceChange" />
         <OrderCostPreview :order-id="detailData.order_id" :settlement="detailData.id" :sheet-editable="canCreate && detailData.status === 'DRAFT'" :finance="canEdit" :editable="canEdit && detailData.status === 'DRAFT'" :form="detailData" />
         <MaterialCosts v-if="detailData.material_costs" :report="detailData.material_costs" />
         <el-divider content-position="left">成本明细（对账付款汇总）</el-divider>
@@ -209,23 +208,13 @@
           </el-descriptions-item>
           <el-descriptions-item label="财务及管理费">{{ money(detailData.finance_fee) }}</el-descriptions-item>
           <el-descriptions-item label="期间费用合计">{{ money(periodFeeTotal(detailData)) }}</el-descriptions-item>
-          <el-descriptions-item label="出口退税">
-            {{ money(detailData.tax_refund) }}
-            <el-tag size="small" :type="detailData.refund_status === 'RECEIVED' ? 'success' : 'info'" style="margin-left:6px">{{ detailData.refund_status === 'RECEIVED' ? '已到账' : '预估' }}</el-tag>
-            <el-button
-              v-if="detailData.refund_status !== 'RECEIVED' && canEdit"
-              link type="primary" size="small" style="margin-left:6px"
-              @click="doRefundReceived"
-            >到账确认</el-button>
-          </el-descriptions-item>
           <el-descriptions-item label="保本汇率(含税/不含税)">
             {{ num4(detailData.breakeven_rate_tax) }} / {{ num4(detailData.breakeven_rate_extax) }}
           </el-descriptions-item>
-          <el-descriptions-item label="含退税净利">
-            <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">待补收汇/汇率</span>
-            <span v-else :class="{ 'text-danger': +detailData.net_profit < 0, 'text-success': +detailData.net_profit > 0 }">
-              {{ (+detailData.net_profit).toFixed(2) }}
-            </span>
+          <el-descriptions-item label="测算净利（含预估退税）">{{ money(detailData.estimated_profit) }}</el-descriptions-item>
+          <el-descriptions-item label="最终净利（含实到退税）">
+            {{ detailData.final_profit == null ? '待财务核定' : money(detailData.final_profit) }}
+            <el-button v-if="canEdit && detailData.status === 'CONFIRMED' && detailData.final_profit == null" link type="primary" @click="reviewProfit">核定最终利润</el-button>
           </el-descriptions-item>
           <el-descriptions-item label="不含退税净利">
             <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">待补收汇/汇率</span>
@@ -362,7 +351,7 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="出口退税">
-              <el-input-number v-model="editForm.tax_refund" :min="0" :precision="2" style="width:100%" />
+              <el-input-number v-model="editForm.tax_refund" :disabled="detailData?.refund_status !== 'ESTIMATED'" :min="0" :precision="2" style="width:100%" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -551,9 +540,10 @@
           <el-descriptions-item label="累计收汇$">{{ (+aggData.receipt_usd).toFixed(2) }}</el-descriptions-item>
           <el-descriptions-item label="累计结算额¥">{{ (+aggData.settle_amount).toFixed(2) }}</el-descriptions-item>
           <el-descriptions-item label="累计毛利">{{ (+aggData.gross_profit).toFixed(2) }}</el-descriptions-item>
-          <el-descriptions-item label="累计净利">
+          <el-descriptions-item label="累计账面净利">
             <span :class="{ 'text-danger': +aggData.net_profit < 0, 'text-success': +aggData.net_profit > 0 }">{{ (+aggData.net_profit).toFixed(2) }}</span>
           </el-descriptions-item>
+          <el-descriptions-item label="已核定净利合计">{{ money(aggData.final_profit) }}（{{ aggData.reviewed_count }} 张已核定）</el-descriptions-item>
           <el-descriptions-item label="待齐备单数">{{ aggData.pending_profit_count }}</el-descriptions-item>
         </el-descriptions>
         <el-table :data="aggData.items" border size="small" max-height="320">
@@ -562,14 +552,15 @@
           <el-table-column prop="receipt_usd" label="收汇金额" width="100" align="right">
             <template #default="{ row }">{{ (+row.receipt_usd).toFixed(2) }}</template>
           </el-table-column>
-          <el-table-column prop="net_profit" label="净利" width="110" align="right">
+          <el-table-column prop="net_profit" label="账面净利" width="110" align="right">
             <template #default="{ row }">
               <span v-if="+(row.profit_ready ?? 0)">{{ (+row.net_profit).toFixed(2) }}</span>
-              <span v-else class="muted">待收汇</span>
+              <span v-else class="muted">待补核算资料</span>
             </template>
           </el-table-column>
-          <el-table-column prop="status" label="状态" width="90">
-            <template #default="{ row }">{{ row.status === 'CONFIRMED' ? '已结算' : '待收汇' }}</template>
+          <el-table-column prop="final_profit" label="最终净利" width="115"><template #default="{row}">{{ row.final_profit == null ? '待核定' : money(row.final_profit) }}</template></el-table-column>
+          <el-table-column prop="status" label="结算进度" width="110">
+            <template #default="{ row }">{{ row.status === 'CONFIRMED' ? '结算已确认' : '结算草稿' }}</template>
           </el-table-column>
           <el-table-column prop="shipment_ids" label="圈定批次" show-overflow-tooltip>
             <template #default="{ row }">{{ row.shipment_ids || '全量' }}</template>
@@ -612,6 +603,8 @@
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
+import ReceiptAllocation from './ReceiptAllocation.vue';
+import RefundLedger from './RefundLedger.vue';
 import MaterialCosts from './MaterialCosts.vue';
 import OrderCostPreview from './OrderCostPreview.vue';
 import { errToast } from '@/api';
@@ -732,20 +725,13 @@ async function reloadDetail() {
   detailData.value = full?.data ?? full;
   loadChangeLogs();
 }
-// 退税到账确认(P3#39/结算Q11):可按实到金额覆盖
-async function doRefundReceived() {
-  let amount: number | undefined;
-  try {
-    const { value } = await ElMessageBox.prompt(
-      `确认出口退税到账。可修改为实到金额（当前预估 ${money(detailData.value.tax_refund)}），留空按预估入账。`,
-      '退税到账确认', { inputPlaceholder: '实到金额(选填)', inputPattern: /^\d*(\.\d+)?$/, inputErrorMessage: '请输入数字' },
-    );
-    amount = value ? Number(value) : undefined;
-  } catch { return; }
-  await settlementApi.refundReceived(detailData.value.id, amount);
-  await reloadDetail();
-  ElMessage.success('退税已确认到账');
-  load();
+async function afterFinanceChange() { await reloadDetail(); await load(); }
+async function reviewProfit() {
+  const s = detailData.value;
+  const noRefund = s.refund_status === 'ESTIMATED' && Number(s.estimated_refund) === 0;
+  try { await ElMessageBox.confirm('请核实本批收入及成本均已完整归集。最终净利按本批分摊的银行可用人民币、核实成本及实到退税计算。'+(noRefund?'本次同时确认本单无需退税。':''),'核定最终利润',{confirmButtonText:'财务确认'}); } catch { return; }
+  try { await settlementApi.reviewProfit(s.id,noRefund); await afterFinanceChange(); ElMessage.success('财务已核定最终利润'); }
+  catch(e:any) { errToast(e?.response?.data?.msg || '核定失败'); }
 }
 
 async function doReopen() {
@@ -926,15 +912,6 @@ watch(() => createForm.order_id, async (oid) => {
   } catch { if (mine === previewSeq) costPreview.value = null; }
   finally { if (mine === previewSeq) previewLoading.value = false; }
 });
-
-// 同步发票收汇(Q12/Q3):按订单在各发票款项占比分摊逐笔收汇
-async function doPullInvoice() {
-  const res: any = await settlementApi.pullInvoiceReceipts(detailData.value.id);
-  await reloadDetail();
-  const n = ((res?.data ?? res)?.receipt_usd ?? 0);
-  ElMessage.success(`已同步发票分摊收汇,累计 $${(+n).toFixed(2)}`);
-  load();
-}
 
 // 款号累计视图(Q18)
 const aggVisible = ref(false);

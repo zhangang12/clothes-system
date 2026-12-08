@@ -46,20 +46,22 @@
         <strong>{{ form.isNew ? '补录水单' : '更正本张水单' }}</strong>
         <el-form-item label="银行回单原件">
           <FileUpload
-            v-model="form.slip_url"
-            :key="form.slip_key" drop-zone @busy="uploading=$event"
+            :model-value="form.slip_url" @update:model-value="setSlip" recognize-payment-receipt @receipt-read="applyRecognition"
+            :key="editorKey" drop-zone @busy="uploading=$event"
             sensitive
             accept="image/*,.pdf"
             :limit="1"
             list-type="picture"
           />
         </el-form-item>
+        <el-button v-if="!form.isNew && form.slip_url && form.slip_url === savedUrl" size="small" :disabled="uploading || saving" @click="readSaved">识别已有原件</el-button>
+        <p role="status">{{ uploading ? '正在上传并识别银行回单…' : recognitionNote }}</p>
         <div class="amounts">
           <el-form-item label="回单总额">
-            <el-input-number v-model="form.receipt_total" :min="0" :precision="4" :controls="false" />
+            <el-input-number v-model="form.receipt_total" :disabled="uploading" @change="editTotal" :min="0" :precision="4" :controls="false" />
           </el-form-item>
           <el-form-item label="本申请分摊金额">
-            <el-input-number v-model="form.allocated_amount" :min="0" :precision="4" :controls="false" />
+            <el-input-number v-model="form.allocated_amount" :disabled="uploading" @change="automaticAllocation = false" :min="0" :precision="4" :controls="false" />
           </el-form-item>
         </div>
         <el-form-item label="备注">
@@ -149,7 +151,58 @@ async function load() {
     if (ticket === generation) loading.value = false;
   }
 }
+const editorKey = ref(0), savedUrl = ref('');
+async function readSaved() {
+  const f = form.value, key = editorKey.value;
+  if (!f || uploading.value) return;
+  uploading.value = true;
+  try {
+    const {data:result} = await prepaymentApi.recognizeSlip(target.value.id,f.slip_key);
+    if (key === editorKey.value && form.value === f && f.slip_url === result.url) applyRecognition(result);
+  } catch(e:any) { if (key === editorKey.value) recognitionNote.value = e?.response?.data?.msg || '未能识别，请按原件填写金额。'; }
+  finally {if (key === editorKey.value) uploading.value=false;}
+}
+const recognitionNote = ref('');
+const automaticAllocation = ref(false);
+let priorAllocation = 0;
+function setSlip(url: string) {
+  if (!form.value || url === form.value.slip_url) return;
+  Object.assign(form.value, { slip_url: url, receipt_total: undefined, allocated_amount: undefined });
+  automaticAllocation.value = false;
+  recognitionNote.value = '';
+}
+function totalChanged() {
+  const f = form.value;
+  if (!f) return;
+  const units = (v: number) => Math.round(Number(v) * 10000);
+  const total = units(f.receipt_total);
+  const otherUnverified = data.value.items.some(row => row.slip_key !== f.slip_key && row.allocated_amount == null);
+  if (!otherUnverified && total > 0 && total === units(target.value.amount) && total <= units(data.value.pending) + units(priorAllocation)
+      && (f.allocated_amount == null || automaticAllocation.value)) {
+    f.allocated_amount = f.receipt_total;
+    automaticAllocation.value = true;
+  } else if (automaticAllocation.value) {
+    f.allocated_amount = undefined;
+    automaticAllocation.value = false;
+  }
+}
+function editTotal() {
+  totalChanged();
+  recognitionNote.value = automaticAllocation.value ? '当前总额与申请等额，已填写本单分摊。' : '请按原件核对回单总额和本申请分摊金额。';
+}
+function applyRecognition(result: {url: string; amount?: number; message?: string}) {
+  if (!visible.value || form.value?.slip_url !== result.url) return;
+  if (result.amount == null) { recognitionNote.value = result.message || '请按原件填写金额。'; return; }
+  form.value.receipt_total = result.amount;
+  totalChanged();
+  recognitionNote.value = automaticAllocation.value ? '回单金额与申请金额一致，已填写本单分摊。请核对后保存。' : '已识别回单总额，请核对并填写本申请分摊金额。';
+}
 function edit(row?: any) {
+  editorKey.value++;
+  savedUrl.value = row?.slip_url || '';
+  priorAllocation = Number(row?.allocated_amount ?? 0);
+  recognitionNote.value = '上传回单后识别总额，与申请等额时自动填写分摊。';
+  automaticAllocation.value = false;
   uploading.value=false;
   // Keep the key stable across retries. Another editor of the same receipt must present its current revision.
   const key = data.value.items.some((r) => r.slip_key === 'primary')

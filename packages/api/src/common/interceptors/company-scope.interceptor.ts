@@ -15,7 +15,7 @@ export class CompanyScopeInterceptor implements NestInterceptor {
     // Company maintenance and the shared classification queue have their own permissions.
     const resource = Reflect.getMetadata(PATH_METADATA, context.getClass());
     const printProfile = resource === 'company-profiles' && context.getHandler().name === 'printProfile';
-    const signFile = resource === 'uploads' && context.getHandler().name === 'sign' && /(export|supplier)-invoices/.test(String(request.query?.p || ''));
+    const signFile = resource === 'uploads' && context.getHandler().name === 'sign' && /(?:export-invoices|supplier-invoices|check-documents)/.test(String(request.query?.p || ''));
     if (!printProfile && !signFile && !['samples', 'quotes', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements',
       'export-invoices', 'export-tax', 'customs-docs', 'stats', 'change-logs', 'company-assignments', 'company-scope/:kind/:id', 'factories', 'customers'].includes(resource)) return next.handle();
     const header = request.headers['x-company-profile-id'];

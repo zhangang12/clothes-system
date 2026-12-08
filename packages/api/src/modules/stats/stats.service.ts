@@ -93,11 +93,11 @@ export class StatsService {
     // 只取聚合用到的列，不再整表整行读进内存。
     const settlements = await this.settlementRepo.find({
       where: { ...companyWhere(), deleted: 0, profit_ready: 1 },
-      select: ['id', 'style_no', 'customer_name', 'created_at', 'settle_amount', 'gross_profit', 'net_profit', 'net_profit_ex_refund'],
+      select: ['id', 'style_no', 'customer_name', 'created_at', 'settle_amount', 'gross_profit', 'net_profit', 'net_profit_ex_refund', 'final_profit', 'profit_reviewed_at', 'needs_recalc'],
     });
     const map = new Map<string, {
       key: string; count: number; settleAmount: number;
-      grossProfit: number; netProfit: number; netProfitExRefund: number;
+      grossProfit: number; netProfit: number; netProfitExRefund: number; reviewedCount: number; reviewedProfit: number;
     }>();
     for (const s of settlements) {
       let key: string;
@@ -112,9 +112,13 @@ export class StatsService {
         key = s.style_no || '未指定';
       }
       const row = map.get(key) ?? {
-        key, count: 0, settleAmount: 0, grossProfit: 0, netProfit: 0, netProfitExRefund: 0,
+        key, count: 0, settleAmount: 0, grossProfit: 0, netProfit: 0, netProfitExRefund: 0, reviewedCount: 0, reviewedProfit: 0,
       };
       row.count += 1;
+      if (s.profit_reviewed_at && !Number(s.needs_recalc) && s.final_profit != null) {
+        row.reviewedCount++;
+        row.reviewedProfit += Number(s.final_profit);
+      }
       row.settleAmount += +s.settle_amount || 0;
       row.grossProfit += +s.gross_profit || 0;
       row.netProfit += +s.net_profit || 0;
@@ -130,6 +134,7 @@ export class StatsService {
         grossMargin: r.settleAmount > 0 ? +((r.grossProfit / r.settleAmount) * 100).toFixed(1) : 0, // 毛利率%
         netProfit: +r.netProfit.toFixed(2),
         netProfitExRefund: +r.netProfitExRefund.toFixed(2),
+        reviewedCount: r.reviewedCount, reviewedProfit: r.reviewedCount ? +r.reviewedProfit.toFixed(2) : null,
         loss: r.netProfit < 0, // 亏损预警
       }))
       .sort((a, b) => a.netProfit - b.netProfit); // 亏损靠前

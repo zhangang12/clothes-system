@@ -14,6 +14,7 @@ import { CreateSettlementDto, MaterialEstimateDto, CostSheetDto } from './dto/cr
 import { AddCostDto } from './dto/add-cost.dto';
 import { AddReceiptDto } from './dto/add-receipt.dto';
 import { UpdateSettlementDto } from './dto/update-settlement.dto';
+import { AllocateReceiptsDto, RefundEntryDto } from './dto/finance-review.dto';
 import { QuerySettlementDto } from './dto/query-settlement.dto';
 
 // 成本预览（cost-preview）的脱敏（B080）：它不是结算单形状（rows/paid_tax 而非 costs/goods_amount_tax），
@@ -148,11 +149,17 @@ export class SettlementController {
     return this.service.removeReceipt(id, receiptId);
   }
 
+  @Get(':id/receipt-allocation')
+  @MenuAccess('settlements')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  allocation(@Param('id', ParseIntPipe) id: number) { return this.service.receiptAllocation(id); }
+
   @Patch(':id/pull-invoice-receipts')
+  @MenuAccess('settlements')
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
   @ApiOperation({ summary: '从出口发票同步收汇（按款项占比分摊逐笔收汇，Q12/Q3）' })
-  pullInvoiceReceipts(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
-    return this.service.pullInvoiceReceipts(id, req.user.id);
+  pullInvoiceReceipts(@Param('id', ParseIntPipe) id: number, @Request() req: any, @Body() dto: AllocateReceiptsDto) {
+    return this.service.pullInvoiceReceipts(id, req.user.id, dto);
   }
 
   @Patch(':id/refresh-cost')
@@ -163,11 +170,17 @@ export class SettlementController {
   }
 
   @Patch(':id/refund-received')
+  @MenuAccess('settlements')
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
-  @ApiOperation({ summary: '退税到账确认（可按实到金额覆盖，留痕，P3#39）' })
-  refundReceived(@Param('id', ParseIntPipe) id: number, @Body('amount') amount: number | undefined, @Request() req: any) {
-    // 留空=按预估入账：'' != null 会被 +'' 静默算成 0（举一反三 B11），须显式排除空串
-    return this.service.refundReceived(id, amount != null && (amount as any) !== '' ? +amount : undefined, req.user.id);
+  refundReceived(@Param('id', ParseIntPipe) id: number, @Body() dto: RefundEntryDto, @Request() req: any) {
+    return this.service.refundReceived(id, dto, req.user.id);
+  }
+
+  @Patch(':id/review-profit')
+  @MenuAccess('settlements')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  reviewProfit(@Param('id', ParseIntPipe) id: number, @Body('no_refund') noRefund: boolean, @Request() req: any) {
+    return this.service.reviewProfit(id, noRefund === true, req.user.id);
   }
 
   @Patch(':id/confirm')

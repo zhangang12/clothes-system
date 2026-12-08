@@ -8,6 +8,8 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { MenuGuard, MenuAccess } from '../../common/guards/menu.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
+import { FileService } from '../../common/services/file.service';
+import { readPaymentReceipt } from '../upload/invoice-ocr';
 import { PaymentService } from './payment.service';
 import { ConfirmContractAllocationsDto, CreatePrepaymentDto } from './dto/create-prepayment.dto';
 import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
@@ -31,7 +33,7 @@ import { QueryFactoryStatementDto } from './dto/query-factory-statement.dto';
 @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
 @Controller('payments')
 export class PaymentController {
-  constructor(private readonly service: PaymentService) {}
+  constructor(private readonly service: PaymentService, private readonly files: FileService) {}
 
   // ——— Prepayment ———
   // 与「创建付款申请」同一档放开到业务（2026-08-22 用户拍板）：登记一笔预付本身是发起动作，
@@ -76,6 +78,21 @@ export class PaymentController {
   @MenuAccess('payments')
   getPrepaymentSlips(@Param('id', ParseIntPipe) id: number) {
     return this.service.getPrepaymentSlips(id);
+  }
+
+  @Post('prepayments/:id/slips/:key/recognize')
+  @MenuAccess('payments')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  async recognizeSlip(@Param('id', ParseIntPipe) id: number, @Param('key') key: string) {
+    const {items} = await this.service.getPrepaymentSlips(id);
+    const row = items.find(i => i.slip_key === key);
+    const url = row?.slip_url || '';
+    if (!/^\/api\/v1\/uploads\/file\?p=(?:private|misc)%2F\d{4}%2F\d{2}%2F[a-f\d-]{36}\.(?:png|jpe?g|webp|pdf)$/i.test(url)) {
+      throw new BadRequestException('请重新上传可读取的银行回单');
+    }
+    const path = this.files.resolvePath(decodeURIComponent(url.split('?p=')[1]));
+    if (!path) throw new BadRequestException('未找到已登记的水单原件，请重新上传');
+    return {url,...await readPaymentReceipt(path)};
   }
 
   @Post('prepayments/:id/slips')

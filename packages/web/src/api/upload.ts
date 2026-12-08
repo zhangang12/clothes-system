@@ -33,12 +33,12 @@ export function checkUploadSize(file: Pick<File, 'name' | 'size'>): UploadOversi
 
 export const uploadApi = {
   // 复用后端 /api/v1/uploads 端点（图片/PDF/Excel，单个上限见 @i9/types 的 UPLOAD_MAX_MB）
-  upload: (file: File, opts?: { sensitive?: boolean }) => {
+  upload: (file: File, opts?: { sensitive?: boolean; paymentReceipt?: boolean }) => {
     const tooBig = checkUploadSize(file);
     if (tooBig) return Promise.reject(tooBig);
     const fd = new FormData();
     fd.append('file', file);
-    return http.post<unknown, { data: UploadResult }>(opts?.sensitive ? '/uploads?sensitive=1' : '/uploads', fd, {
+    return http.post<unknown, { data: UploadResult }>(opts?.paymentReceipt ? '/uploads/payment-receipt?sensitive=1' : opts?.sensitive ? '/uploads?sensitive=1' : '/uploads', fd, {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: UPLOAD_TIMEOUT_MS,
     });

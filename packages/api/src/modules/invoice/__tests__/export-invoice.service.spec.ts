@@ -192,7 +192,7 @@ describe('ExportInvoiceService', () => {
       const updated=await service.updateConversion(1,9,conversion);
       expect(updated).toMatchObject({...stored,...conversion,conversion_cny:96797.42});
       expect(mockManager.save).toHaveBeenCalledTimes(1);
-      expect(mockManager.query).not.toHaveBeenCalled();
+      expect(mockManager.query).toHaveBeenCalledWith(expect.stringContaining('s.profit_reviewed_at IS NOT NULL'),[1]);
       await expect(service.updateConversion(1,9,{...conversion,conversion_amount:14136.0001})).rejects.toThrow('超过');
       await expect(service.updateConversion(1,9,{...conversion,conversion_date:'2026-02-30'})).rejects.toThrow('结汇日期');
       await expect(service.updateConversion(1,9,{conversion_rate:6.8})).rejects.toThrow('同时填写');
@@ -493,8 +493,8 @@ describe('ExportInvoiceService', () => {
       expect(mockRepo.find).toHaveBeenCalledTimes(1);   // 旧实现：每个款项行一次 findOne
       expect(mockReceiptRepo.find).toHaveBeenCalledTimes(1);
       expect(mockRepo.findOne).not.toHaveBeenCalled();
-      // 两行各占发票1的 50% → 500 + 500；发票2 整票 → 400
-      expect(out.map((r) => r.amount)).toEqual([500, 500, 400]);
+      // 同订单的两行合并成一笔水单份额。
+      expect(out.map((r) => r.amount)).toEqual([1000, 400]);
     });
 
     it('B134 同类：款项行先各自取整再求和，发票总额 = 明细合计', async () => {

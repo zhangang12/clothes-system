@@ -378,16 +378,18 @@ describe('SettlementService', () => {
   // UT-SLT-07: remove throws if not DRAFT
   it('UT-SLT-07 remove throws BadRequest if not DRAFT', async () => {
     const s = makeSettlement({ status: SettlementStatus.CONFIRMED });
-    mockRepo.findOne.mockResolvedValue(s);
+    const mgr = makeManager(s);
+    mockDataSource.transaction.mockImplementationOnce(cb => cb(mgr));
     await expect(service.remove(1)).rejects.toThrow(BadRequestException);
   });
 
   // UT-SLT-08: remove logical-deletes DRAFT settlement
   it('UT-SLT-08 remove logical-deletes a DRAFT settlement', async () => {
     const s = makeSettlement({ status: SettlementStatus.DRAFT });
-    mockRepo.findOne.mockResolvedValue(s);
+    const mgr = makeManager(s);
+    mockDataSource.transaction.mockImplementationOnce(cb => cb(mgr));
     await service.remove(1);
-    expect(mockRepo.save).toHaveBeenCalledWith(expect.objectContaining({ deleted: 1 }));
+    expect(mgr.save).toHaveBeenCalledWith(Settlement,expect.objectContaining({ deleted: 1 }));
   });
 
   // #76 F：结算单确认 / 红冲重开 / 删草稿 都要重算这张订单的「已结清」
@@ -403,10 +405,10 @@ describe('SettlementService', () => {
     await service.reopen(1, 1);
     expect(reopenMgr.query.mock.calls.some(isSettledCall)).toBe(true);
 
-    mockRepo.findOne.mockResolvedValue(makeSettlement({ status: SettlementStatus.DRAFT }));
-    mockDataSource.query.mockClear();
+    const removeMgr = makeManager(makeSettlement({status: SettlementStatus.DRAFT,order_id:10}));
+    mockDataSource.transaction.mockImplementationOnce(cb => cb(removeMgr));
     await service.remove(1);
-    expect(mockDataSource.query.mock.calls.some(isSettledCall)).toBe(true);
+    expect(removeMgr.query.mock.calls.some(isSettledCall)).toBe(true);
   });
 
   // UT-SLT-09: findOne throws NotFoundException for missing record  // UT-SLT-09: findOne throws NotFoundException for missing record

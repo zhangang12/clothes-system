@@ -120,6 +120,11 @@ export class Settlement {
   @Column({ type: 'decimal', precision: 15, scale: 4, default: 0 })
   tax_refund: number; // 出口退税（可退税不含税采购额×退税率，自动测算）
 
+  @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true }) refund_estimate: number | null;
+  @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true }) final_profit: number | null;
+  @Column({ type: 'bigint', nullable: true }) profit_reviewed_by: number | null;
+  @Column({ type: 'datetime', nullable: true }) profit_reviewed_at: Date | null;
+
   @Column({ length: 20, default: 'ESTIMATED' })
   refund_status: string; // 退税状态：ESTIMATED 预估 / RECEIVED 到账
 

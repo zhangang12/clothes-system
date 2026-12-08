@@ -9,7 +9,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { UPLOAD_MAX_BYTES } from '@i9/types';
 
 import { DataSource, EntityManager } from 'typeorm';
-import { companyFile, fileGrant, storedCompanyFile } from './company-file-access';
+import { companyFile, fileGrant, storedCompanyFile, checkDocumentCompany } from './company-file-access';
 
 export interface UploadedFileInfo {
   originalName: string;
@@ -152,6 +152,12 @@ export class FileService implements OnModuleInit {
    * 客户端显式声明 sensitive=1 即敏感；此外供应商账号的上传入口只有发票/发货附件等
    * 敏感业务件，即使客户端漏传 sensitive 也强制私有兜底（L9：敏感标志不可纯客户端自声明）。
    */
+  storeCheckDocument(file: Express.Multer.File) {
+    if (!file || !currentCompanyId()) throw new BadRequestException('请选定公司及附件');
+    this.finalizeUpload(file);
+    return this.moveToPrivateFolder(file, 'check-documents', String(currentCompanyId()));
+  }
+
   storeExportInvoice(file: Express.Multer.File) {
     if (!file) throw new BadRequestException('请选择发票附件');
     this.finalizeUpload(file);
@@ -262,7 +268,7 @@ export class FileService implements OnModuleInit {
 
   isCompanyFilePath(relativePath: string): boolean {
     const path = this.normalizeRelPath(relativePath) || '';
-    return /^private\/(?:export-invoices|supplier-invoices)\//i.test(path);
+    return /^private\/(?:export-invoices|supplier-invoices|check-documents)\//i.test(path);
   }
 
   async issueToken(relativePath: string): Promise<string | null> {
@@ -284,8 +290,14 @@ export class FileService implements OnModuleInit {
     if (this.isCompanyFilePath(relativePath)) {
       const path = this.normalizeRelPath(relativePath);
       if (!this.db || !companyFile(path)) return false;
-      const [row] = await this.db.query('SELECT revision FROM company_file_transfer WHERE relative_path=?', [path.toLowerCase()]);
-      revision = String(row?.revision ?? 0);
+      if (companyFile(path)?.type === 'check') {
+        const company = await checkDocumentCompany(this.db,'/api/v1/uploads/file?p='+encodeURIComponent(path));
+        if (company === null) return false;
+        revision = 'doc' + company;
+      } else {
+        const [row] = await this.db.query('SELECT revision FROM company_file_transfer WHERE relative_path=?', [path.toLowerCase()]);
+        revision = String(row?.revision ?? 0);
+      }
     }
     const expected = this.tokenSignature(relativePath, Number(match[1]), revision);
     return crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(expected));

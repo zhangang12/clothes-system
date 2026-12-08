@@ -1014,6 +1014,10 @@ CREATE TABLE IF NOT EXISTS `settlement` (
   `profit_ready`         TINYINT        NOT NULL DEFAULT 0 COMMENT '1=收汇与汇率齐备,毛利/净利可信(缺值不出误导性负毛利)',
   `needs_recalc`         TINYINT        NOT NULL DEFAULT 0 COMMENT '1=已确认后上游变更,待重算(软锁提示,P2#22)',
   `tax_refund`           DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '出口退税(可退税不含税采购额×退税率,自动测算)',
+  `refund_estimate` DECIMAL(15,4) DEFAULT NULL COMMENT '首次实际到账前的预估，历史未留存为空',
+  `final_profit` DECIMAL(15,4) DEFAULT NULL COMMENT '财务核定含实到退税净利',
+  `profit_reviewed_by` BIGINT DEFAULT NULL,
+  `profit_reviewed_at` DATETIME DEFAULT NULL,
   `refund_status`        VARCHAR(20)    NOT NULL DEFAULT 'ESTIMATED' COMMENT '退税状态:ESTIMATED预估/RECEIVED到账',
   `customer_name`        VARCHAR(100)   DEFAULT NULL COMMENT '中间商客户(利润按客户维度汇总)',
   `net_profit`           DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '净利(含退税)=净利+退税',
@@ -1035,6 +1039,34 @@ CREATE TABLE IF NOT EXISTS `settlement` (
   KEY `idx_status` (`status`,`deleted`),
   KEY `idx_style_no` (`style_no`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='结算清单';
+
+CREATE TABLE IF NOT EXISTS `settlement_refund_entry` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `settlement_id` BIGINT NOT NULL,
+  `request_key` VARCHAR(64) NOT NULL,
+  `mode` VARCHAR(12) NOT NULL,
+  `amount` DECIMAL(15,4) NOT NULL,
+  `received_date` DATE NOT NULL,
+  `bank_ref` VARCHAR(100) DEFAULT NULL,
+  `proof_url` VARCHAR(500) DEFAULT NULL,
+  `complete` TINYINT NOT NULL DEFAULT 0,
+  `created_by` BIGINT NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_refund_request` (`settlement_id`,`request_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='退税实到和历史凭证补挂';
+
+CREATE TABLE IF NOT EXISTS `invoice_check_document` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `invoice_id` BIGINT NOT NULL,
+  `kind` VARCHAR(32) NOT NULL,
+  `file_url` VARCHAR(512) NOT NULL,
+  `original_name` VARCHAR(255) NOT NULL,
+  `created_by` BIGINT NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_check_invoice` (`invoice_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='经办人按票归档的原件';
 
 CREATE TABLE IF NOT EXISTS `settlement_cost` (
   `id`              BIGINT         NOT NULL AUTO_INCREMENT,
@@ -1064,6 +1096,8 @@ CREATE TABLE IF NOT EXISTS `settlement_receipt` (
   `slip_url`       VARCHAR(500)  DEFAULT NULL COMMENT '银行水单',
   `source`         VARCHAR(10)   NOT NULL DEFAULT 'MANUAL' COMMENT 'MANUAL=手录 INVOICE=从出口发票分摊同步(Q12)',
   `invoice_no`     VARCHAR(50)   DEFAULT NULL COMMENT '来源出口发票号(INVOICE行)',
+  `source_receipt_id` BIGINT DEFAULT NULL COMMENT '明确选择的出口收汇记录',
+  UNIQUE KEY `uk_settle_source_receipt` (`settlement_id`,`source_receipt_id`),
   `remark`         VARCHAR(255)  DEFAULT NULL,
   `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
