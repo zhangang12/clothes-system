@@ -46,7 +46,7 @@
             <span v-else class="rec-sub">{{ row.confirmed_fee ? '均已结清' : '都已收齐' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" class-name="doc-action-cell" width="90" fixed="right">
           <template #default="{ row }"><el-button link type="primary" size="small" @click="showCustomerInvoices(row)">看发票</el-button></template>
         </el-table-column>
       </el-table>
@@ -139,19 +139,9 @@
         <el-table-column label="本公司扣费" min-width="115" align="right"><template #default="{ row }">{{ money(row.invoice.confirmed_fee) }}</template></el-table-column>
         <el-table-column label="客户待收余额" min-width="135" align="right"><template #default="{ row }">{{ money(row.invoice.receipt_balance) }}</template></el-table-column>
         <el-table-column label="收款约定" width="125"><template #default="{ row }">{{ row.invoice.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.invoice.deposit_rate) + '% ＋ 尾款' }}</template></el-table-column>
-        <el-table-column label="操作" width="170" :fixed="smallScreen ? false : 'right'">
+        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="152">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="viewDetail(row.id)">详情/收汇</el-button>
-            <CompanyTransferButton kind="export_invoice" :source="row.invoice" link type="primary" size="small" @transferred="afterTransfer" />
-            <template v-if="canMaintain(row.invoice)">
-              <el-tooltip v-if="blockReason(row.invoice)" :content="blockReason(row.invoice)" placement="top">
-                <span class="locked-label" tabindex="0">已锁定</span>
-              </el-tooltip>
-              <template v-else>
-                <el-button link type="primary" size="small" :loading="loadingEditId === Number(row.id)" @click="openEdit(row.invoice)">修改</el-button>
-                <el-button link type="danger" size="small" :disabled="deletingId !== null" @click="confirmRemove(row.invoice)">删除</el-button>
-              </template>
-            </template>
+            <RowActions :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
           </template>
         </el-table-column>
       </el-table>
@@ -265,17 +255,18 @@
 
     <!-- 详情/收汇 -->
     <el-dialog v-model="detailVisible" title="发票详情 · 逐笔收汇" width="min(1100px, 96vw)" destroy-on-close>
+      <template #header="{ titleId, titleClass }">
+        <DialogHeading :title-id="titleId" :title-class="titleClass" title="发票详情 · 逐笔收汇">
+          <RowActions v-if="detail" toolbar :direct-count="2" :items="invoiceDetailActions(detail)" :context="detail.invoice_no"
+            transfer-kind="export_invoice" :source="detail" @transferred="afterTransfer" />
+        </DialogHeading>
+      </template>
       <template v-if="detail">
-        <InvoiceChecklist :key="detail.id" :invoice-id="Number(detail.id)" :can-archive="canRecordReceipt" @section="scrollToSection" />
-        <CompanyTransferButton kind="export_invoice" :source="detail" size="small" plain style="margin-bottom:10px" @transferred="afterTransfer" />
+        <InvoiceChecklist ref="checklist" :key="detail.id" :invoice-id="Number(detail.id)" :can-archive="canRecordReceipt" @section="scrollToSection" />
         <CompanyAssignmentHistory kind="export_invoice" :doc-id="detail.id" />
-        <div v-if="canEdit" class="invoice-actions">
-          <template v-if="canMaintain(detail) && !blockReason(detail)">
-            <el-button type="primary" plain size="small" :loading="loadingEditId === Number(detail.id)" @click="openEdit(detail)">修改发票</el-button>
-            <el-button type="danger" plain size="small" :disabled="deletingId !== null" @click="confirmRemove(detail)">删除发票</el-button>
-          </template>
-          <span v-else class="hint">{{ blockReason(detail) || '此发票由其他人员登记，可联系经办人或财务修改。' }}</span>
-        </div>
+        <p v-if="canEdit && (!canMaintain(detail) || blockReason(detail))" class="dialog-action-note">
+          {{ blockReason(detail) || '此发票由其他人员登记，可联系经办人或财务修改。' }}
+        </p>
         <el-descriptions :column="smallScreen ? 1 : 3" border size="small">
           <el-descriptions-item label="出口合同号">{{ detail.invoice_no }}</el-descriptions-item>
           <el-descriptions-item label="开票日期">{{ detail.invoice_date || '—' }}</el-descriptions-item>
@@ -344,12 +335,9 @@
               <span v-else-if="!visibleFees(row).length">—</span>
             </template>
           </el-table-column>
-          <el-table-column v-if="canRecordReceipt" label="操作" :fixed="smallScreen ? false : 'right'" :width="canSeeReceivables ? 116 : 83">
+          <el-table-column v-if="canRecordReceipt" label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="147">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openReceipt(row)">{{ row.conversion_amount != null ? '修改结汇' : '登记结汇' }}</el-button>
-              <el-popconfirm v-if="canSeeReceivables" title="删除该笔收汇？" @confirm="doRemoveReceipt(row.id)">
-                <template #reference><el-button link type="danger" size="small">删除</el-button></template>
-              </el-popconfirm>
+              <RowActions :items="receiptRowActions(row)" :context="row.receipt_date" :record-id="row.id" />
             </template>
           </el-table-column>
         </el-table>
@@ -393,7 +381,7 @@
       </el-form>
       <template #footer>
         <el-popconfirm v-if="conversionReceipt?.conversion_amount != null" title="清除本笔结汇资料？收款记录将保留。" @confirm="clearConversion">
-          <template #reference><el-button type="danger" plain :disabled="saving">清除结汇</el-button></template>
+          <template #reference><el-button class="dialog-footer-aside" type="danger" plain :disabled="saving">清除结汇</el-button></template>
         </el-popconfirm>
         <el-button :disabled="saving" @click="receiptVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="doAddReceipt">{{ conversionReceipt ? '保存结汇' : '确认收汇' }}</el-button>
@@ -405,8 +393,9 @@
 </template>
 
 <script setup lang="ts">
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
-import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import DialogHeading from '@/components/DialogHeading.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { useRoute, useRouter } from 'vue-router';
@@ -760,6 +749,7 @@ function scrollToSection(section: string) {
   document.getElementById('invoice-check-'+section)?.scrollIntoView({block:'center'});
 }
 // 详情/收汇
+const checklist = ref<InstanceType<typeof InvoiceChecklist>>();
 const detailVisible = ref(false);
 const detail = ref<any>(null);
 async function viewDetail(id: number) {
@@ -922,6 +912,34 @@ async function doRemoveReceipt(rid: number) {
     await refreshAfterChange(Number(detail.value.id));
   } catch (e: any) { errToast(e?.response?.data?.msg || '删除收汇失败'); }
 }
+
+function invoiceRowActions(row: any): RowAction[] {
+  const invoice = row.invoice;
+  const allowed = canMaintain(invoice);
+  const reason = allowed ? blockReason(invoice) : '';
+  const editable = allowed && !reason;
+  return [
+    { label: '详情/收汇', run: () => viewDetail(row.id) },
+    { label: '修改', hidden: !editable, loading: loadingEditId.value === Number(row.id), run: () => openEdit(invoice) },
+    { label: '已锁定', hidden: !reason, disabled: true, hint: reason },
+    { label: '删除', danger: true, hidden: !editable, disabled: deletingId.value !== null, run: () => confirmRemove(invoice) },
+  ];
+}
+
+function invoiceDetailActions(invoice: any): RowAction[] {
+  const editable = canEdit.value && canMaintain(invoice) && !blockReason(invoice);
+  return [
+    { label: '单票核对', run: () => checklist.value?.open() },
+    { label: '修改发票', hidden: !editable, loading: loadingEditId.value === Number(invoice.id), run: () => openEdit(invoice) },
+    { label: '删除发票', danger: true, hidden: !editable, disabled: deletingId.value !== null, run: () => confirmRemove(invoice) },
+  ];
+}
+function receiptRowActions(row: any): RowAction[] {
+  return [
+    { label: row.conversion_amount != null ? '修改结汇' : '登记结汇', run: () => openReceipt(row) },
+    { label: '删除', danger: true, hidden: !canSeeReceivables.value, confirm: '删除该笔收汇？', run: () => doRemoveReceipt(row.id) },
+  ];
+}
 </script>
 
 <style scoped>
@@ -945,8 +963,6 @@ async function doRemoveReceipt(rid: number) {
 .fee-line { display:grid; margin:3px 0; font-size:12px; line-height:1.4; }
 .fee-line span { color:var(--el-text-color-regular); }
 .form-error { margin-bottom: 12px; }
-.invoice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.locked-label { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
 .section-title { display: flex; gap: 8px; align-items: baseline; margin: 20px 0 10px; font-size: 15px; color: var(--el-text-color-primary); }
 .section-title small, .order-qty, .input-help, .entry-note { color: var(--el-text-color-secondary); font-size: 12px; font-weight: normal; }
 .line-grid { display: grid; grid-template-columns: minmax(158px, 1.65fr) minmax(125px, 1.35fr) repeat(4, minmax(75px, 1fr)) 48px; gap: 8px; align-items: start; }

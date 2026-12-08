@@ -96,82 +96,9 @@
         <el-table-column label="创建时间" width="150">
           <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="240" fixed="right">
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="viewDetail(row)">详情</el-button>
-            <CompanyTransferButton kind="reconciliation" :source="row" link type="primary" size="small" @transferred="load" />
-            <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
-            <!-- 已确认才给：后端 createPaymentRequest 也只放行 CONFIRMED，这里提前挡掉无谓的往返 -->
-            <el-button
-              v-if="row.status === 'CONFIRMED' && canCreatePayment"
-              link type="primary" size="small"
-              @click="goCreatePayment(row)"
-            >生成付款申请</el-button>
-            <el-button
-              v-if="row.status === 'DRAFT' && canEdit"
-              link type="warning" size="small"
-              :loading="busyKey === `submit:${row.id}`" :disabled="!!busyKey"
-              @click="doSubmit(row)"
-            >提交审批</el-button>
-            <!-- #178（11-04 老板拍板）两级：待业务复核（归属业务员，可加扣款）→ 待主管审批（只有主管，复核人不能自己批） -->
-            <el-button
-              v-if="canReviewRow(row)"
-              link type="success" size="small" :disabled="!!busyKey"
-              @click="openReview(row)"
-            >业务复核</el-button>
-            <el-button
-              v-if="canApproveRow(row)"
-              link type="success" size="small"
-              :loading="busyKey === `confirm:${row.id}`" :disabled="!!busyKey"
-              @click="doConfirm(row)"
-            >主管审批</el-button>
-            <el-button
-              v-if="row.status === 'REVIEWED' && isSupervisor"
-              link type="warning" size="small"
-              :loading="busyKey === `back:${row.id}`" :disabled="!!busyKey"
-              @click="doReject(row, true)"
-            >退回业务</el-button>
-            <el-button
-              v-if="canRejectRow(row)"
-              link type="danger" size="small"
-              :loading="busyKey === `reject:${row.id}`" :disabled="!!busyKey"
-              @click="doReject(row)"
-            >整单退回</el-button>
-            <!-- 无权操作时也把入口和原因露出来（2026-08-11 群里问「这个待复核从哪复核」）：
-                 此前非主管看到的操作列只有「详情/导出Excel」，既找不到入口、也不知道该找谁 -->
-            <el-tooltip v-if="row.status === 'PENDING' && !canReviewRow(row)" placement="top"
-              content="由这张对账单的归属业务员复核，主管或管理员可以代复核">
-              <span><el-button link size="small" disabled>业务复核（需归属业务员）</el-button></span>
-            </el-tooltip>
-            <el-tooltip v-if="row.status === 'REVIEWED' && !canApproveRow(row)" placement="top"
-              :content="isSupervisor ? '这张是您复核的，复核人和审批人不能是同一个人，请另一位主管审批' : '主管审批只有主管能操作'">
-              <span><el-button link size="small" disabled>{{ isSupervisor ? '主管审批（需另一位主管）' : '主管审批（需主管）' }}</el-button></span>
-            </el-tooltip>
-            <!-- 同理：草稿要先提交，无权时说清楚 -->
-            <el-tooltip v-if="row.status === 'DRAFT' && !canEdit" placement="top"
-              content="提交需要业务/财务/管理员操作">
-              <span><el-button link size="small" disabled>提交审批（无权限）</el-button></span>
-            </el-tooltip>
-            <!-- 改草稿（2026-08-11 ZYT：草稿能不能改/删）。只放开发票/税率/说明，
-                 批次与费用行是结构性的、改动牵扯占用释放与金额重算，建错了删掉重建更稳 -->
-            <!-- 后端 PATCH /reconciliations/:id 限 ADMIN/SUPERVISOR/FINANCE/BUSINESS，版师/打样/船务点了必 403：
-                 没权限就不显示入口（B156），与 canEdit 同一份口径（hasRole(ADMIN) 已含主管） -->
-            <el-button
-              v-if="row.status === 'DRAFT' && canEdit"
-              link type="primary" size="small"
-              @click="openEditDraft(row)"
-            >修改</el-button>
-            <el-button v-if="isAdmin && row.type === 'CONTRACT' && row.status === 'CONFIRMED' && row.contract_id && !row.invoice_group" link type="danger" size="small" @click="openReturn(row)">退回合同</el-button>
-            <!-- 无权删除时说清是谁的活，别只留一个看不见的入口 -->
-            <el-tooltip v-if="row.status === 'DRAFT' && !isAdmin" placement="top"
-              content="删除对账单需要管理员操作；你可以先「修改」，或请管理员删除">
-              <span><el-button link size="small" disabled>删除（需管理员）</el-button></span>
-            </el-tooltip>
-            <el-popconfirm v-if="row.status === 'DRAFT' && isAdmin" title="确认删除？" @confirm="doRemove(row.id)">
-              <template #reference>
-                <el-button link type="danger" size="small">删除</el-button>
-              </template>
-            </el-popconfirm>
+            <RowActions :items="reconciliationActions(row)" :context="row.reconcile_no" transfer-kind="reconciliation" :source="row" @transferred="load" />
           </template>
         </el-table-column>
       </el-table>
@@ -190,8 +117,13 @@
 
     <!-- 详情弹窗 -->
     <el-dialog v-model="detailVisible" title="对账单详情" width="800px">
+      <template #header="{ titleId, titleClass }">
+        <DialogHeading :title-id="titleId" :title-class="titleClass" title="对账单详情">
+          <RowActions v-if="detailData" toolbar :direct-count="2" :items="[{ label: '导出Excel', run: exportDetail }]"
+            :context="detailData.reconcile_no" transfer-kind="reconciliation" :source="detailData" @transferred="detailVisible = false; load()" />
+        </DialogHeading>
+      </template>
       <template v-if="detailData">
-        <CompanyTransferButton kind="reconciliation" :source="detailData" size="small" plain style="margin-bottom:10px" @transferred="detailVisible = false; load()" />
         <CompanyAssignmentHistory kind="reconciliation" :doc-id="detailData.id" />
         <DocLinks :links="detailLinks" style="margin-bottom:12px" />
         <el-descriptions :column="3" border size="small">
@@ -338,13 +270,10 @@
         </template>
       </template>
       <template #footer>
-        <el-button v-if="detailData && canApproveRow(detailData)" type="success"
-          :loading="busyKey === `confirm:${detailData.id}`" :disabled="!!busyKey"
-          @click="doConfirm(detailData)">主管审批</el-button>
-        <el-button v-if="detailData && canApproveRow(detailData)" :disabled="!!busyKey"
-          @click="doReject(detailData, true)">退回业务</el-button>
         <el-button @click="detailVisible = false">关闭</el-button>
-        <el-button type="primary" :disabled="!detailData" @click="exportDetail">导出Excel</el-button>
+        <el-button v-if="detailData && canApproveRow(detailData)" :disabled="!!busyKey" @click="doReject(detailData, true)">退回业务</el-button>
+        <el-button v-if="detailData && canApproveRow(detailData)" type="success"
+          :loading="busyKey === `confirm:${detailData.id}`" :disabled="!!busyKey" @click="doConfirm(detailData)">主管审批</el-button>
       </template>
     </el-dialog>
 
@@ -604,9 +533,10 @@
 </template>
 
 <script setup lang="ts">
+import DialogHeading from '@/components/DialogHeading.vue';
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import InvoiceImageInput from './InvoiceImageInput.vue';
-import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
@@ -1169,6 +1099,28 @@ async function doGenerateLabor() {
     query.type = 'LABOR';
     load();
   } finally { laborSaving.value = false; }
+}
+
+function reconciliationActions(row: any): RowAction[] {
+  const draft = row.status === 'DRAFT';
+  const confirmed = row.status === 'CONFIRMED';
+  return [
+    { label: '详情', run: () => viewDetail(row) },
+    { label: '修改', hidden: !draft || !canEdit.value, run: () => openEditDraft(row) },
+    { label: '生成付款申请', hidden: !confirmed || !canCreatePayment.value, run: () => goCreatePayment(row) },
+    { label: '提交审批', hidden: !draft || !canEdit.value, loading: busyKey.value === `submit:${row.id}`, disabled: !!busyKey.value, run: () => doSubmit(row) },
+    { label: '业务复核', hidden: !canReviewRow(row), disabled: !!busyKey.value, run: () => openReview(row) },
+    { label: '主管审批', hidden: !canApproveRow(row), loading: busyKey.value === `confirm:${row.id}`, disabled: !!busyKey.value, run: () => doConfirm(row) },
+    { label: '导出Excel', run: () => exportRow(row) },
+    { label: '业务复核（需归属业务员）', hidden: row.status !== 'PENDING' || canReviewRow(row), disabled: true, hint: '由归属业务员复核，主管或管理员可以代复核' },
+    { label: isSupervisor.value ? '主管审批（需另一位主管）' : '主管审批（需主管）', hidden: row.status !== 'REVIEWED' || canApproveRow(row), disabled: true, hint: isSupervisor.value ? '复核人和审批人须为不同人员' : '主管审批由主管办理' },
+    { label: '提交审批（无权限）', hidden: !draft || canEdit.value, disabled: true, hint: '提交由业务、财务或管理员办理' },
+    { label: '退回业务', hidden: row.status !== 'REVIEWED' || !isSupervisor.value, loading: busyKey.value === `back:${row.id}`, disabled: !!busyKey.value, run: () => doReject(row, true) },
+    { label: '整单退回', danger: true, hidden: !canRejectRow(row), loading: busyKey.value === `reject:${row.id}`, disabled: !!busyKey.value, run: () => doReject(row) },
+    { label: '退回合同', danger: true, hidden: !isAdmin.value || row.type !== 'CONTRACT' || !confirmed || !row.contract_id || !!row.invoice_group, run: () => openReturn(row) },
+    { label: '删除（需管理员）', danger: true, hidden: !draft || isAdmin.value, disabled: true, hint: '可先修改或请管理员删除' },
+    { label: '删除', danger: true, hidden: !draft || !isAdmin.value, confirm: '确认删除？', run: () => doRemove(row.id) },
+  ];
 }
 </script>
 

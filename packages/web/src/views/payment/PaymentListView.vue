@@ -113,13 +113,9 @@
           <el-table-column label="创建时间" width="150">
             <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="190" fixed="right">
+          <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="146">
             <template #default="{ row }">
-              <el-button link size="small" @click="exportPrepayRow(row)">导出Excel</el-button>
-              <CompanyTransferButton kind="prepayment" :source="row" link type="primary" size="small" @transferred="afterTransfer" />
-              <el-button v-if="canUploadSlip" link type="primary" size="small" @click="slipsDialog?.open(row)">维护水单</el-button>
-              <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepayStatement(row)">{{ row.statement_url ? '换对账单' : '传对账单' }}</el-button>
-              <el-button v-if="canUploadSlip" link type="primary" size="small" @click="openPrepayInvoice(row)">{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
+              <RowActions :items="prepaymentActions(row)" :context="'预付款 ' + row.id" transfer-kind="prepayment" :source="row" @transferred="afterTransfer" />
             </template>
           </el-table-column>
         </el-table>
@@ -286,79 +282,9 @@
               <el-tag v-if="row.closed_at" type="info" size="small" class="sub-tag">已结束</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="400" fixed="right">
+          <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="141">
             <template #default="{ row }">
-              <!-- #151（2026-09-24 YSM）：只读详情，所有看得到这一页的人都能点 -->
-              <el-button link type="primary" size="small" @click="openPRDetail(row)">详情</el-button>
-              <CompanyTransferButton kind="payment_request" :source="row" link type="primary" size="small" @transferred="afterTransfer" />
-              <el-button link size="small" @click="exportPRRow(row)">导出Excel</el-button>
-              <!-- 改草稿（2026-08-10 King：非合同付款草稿建错了没法调）。
-                   业务只能改自己建的，后端同样把关 -->
-              <el-button
-                v-if="row.approval_status === 'DRAFT' && canEditDraft(row)"
-                link type="primary" size="small"
-                @click="openEditPR(row)"
-              >编辑</el-button>
-              <el-button
-                v-if="row.approval_status === 'DRAFT' && canManageDraft(row)"
-                link type="primary" size="small"
-                :loading="busyKey === `submit:${row.id}`" :disabled="!!busyKey"
-                @click="doSubmit(row)"
-              >提交</el-button>
-              <!-- 无权提交时把原因说出来，别让草稿看起来是个死胡同 -->
-              <el-tooltip v-else-if="row.approval_status === 'DRAFT'" placement="top"
-                content="该草稿可由申请人、财务、主管或管理员提交">
-                <span><el-button link size="small" disabled>提交（限经办人）</el-button></span>
-              </el-tooltip>
-              <!-- #159（2026-09-29 老板拍板 A）：财务也能批准/驳回（后端 approve/reject 一直是 ADMIN/FINANCE），
-                   原来按钮只给管理员/主管，27 张申请压在「待审批」，财务付了钱也登记不了、传不了水单 -->
-              <!-- #157：已批准/已付款的单上追加了行，同样在这里批准/驳回（只作用于追加的行） -->
-              <el-button
-                v-if="(row.approval_status === 'PENDING' || hasPendingLines(row)) && canEdit"
-                link type="success" size="small"
-                :loading="busyKey === `approve:${row.id}`" :disabled="!!busyKey"
-                @click="doApprove(row)"
-              >批准</el-button>
-              <el-button
-                v-if="(row.approval_status === 'PENDING' || hasPendingLines(row)) && canEdit"
-                link type="warning" size="small"
-                @click="openReject(row)"
-              >驳回</el-button>
-              <el-button
-                v-if="row.approval_status === 'APPROVED' && canEdit"
-                link type="primary" size="small"
-                @click="openMarkPaid(row)"
-              >付款</el-button>
-              <!-- 未审批时也把入口露出来（禁用+说明）：此前这一列只剩「导出Excel」，
-                   财务看不出「付了多少填在哪儿」，误以为没这功能（2026-08-10 qiao 反馈） -->
-              <!-- #130 业务/船务传水单（财务的「付款」按钮里本来就能传，不重复给）。
-                   10-12 #166 老板拍板「乙」：已批准的单传水单即按未付余额付清、整单转已付款 -->
-              <el-button
-                v-if="row.approval_status === 'APPROVED' && !canEdit && canUploadSlip"
-                link type="primary" size="small"
-                @click="openMarkPaid(row)"
-              >{{ row.slip_url ? '换水单' : '传水单' }}</el-button>
-              <!-- #155（2026-09-24 YSM：「付款后来发票了，咋不能传系统呢」）：批准后补传发票，只改发票号与附件。
-                   10-01 #163 qiao：待审批也开放（老板拍板）；草稿走「编辑」，表单里本来就有发票两栏 -->
-              <el-button
-                v-if="['PENDING', 'APPROVED', 'PAID'].includes(row.approval_status) && canUploadSlip"
-                link type="primary" size="small"
-                @click="openPRInvoice(row)"
-              >{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
-              <!-- #157 qiao：一张单上每月加一行费用（非合同付款、批准后、未结束；建单人和财务能加） -->
-              <el-button v-if="canAppendLine(row)" link type="primary" size="small" @click="openAppendLine(row)">追加一行</el-button>
-              <el-button
-                v-if="row.approval_status === 'PAID' || +(row.paid_total ?? 0) > 0"
-                link size="small"
-                @click="openMarkPaid(row)"
-              >付款记录</el-button>
-              <el-button v-if="canVoid(row)" link type="danger" size="small" :disabled="!!busyKey" @click="voidDuplicate(row)">作废重复申请</el-button>
-              <!-- #152（2026-09-24 YSM：「我咋撤回呢」）：草稿建错了自己能删；业务只看得到自己建的草稿的删除按钮 -->
-              <el-popconfirm v-if="row.approval_status === 'DRAFT' && canManageDraft(row)" title="确认删除这张草稿？" @confirm="doPRRemove(row.id)">
-                <template #reference>
-                  <el-button link type="danger" size="small">删除</el-button>
-                </template>
-              </el-popconfirm>
+              <RowActions :items="paymentActions(row)" :context="row.pr_no" transfer-kind="payment_request" :source="row" @transferred="afterTransfer" />
             </template>
           </el-table-column>
         </el-table>
@@ -786,6 +712,12 @@
 
     <!-- #151 付款申请只读详情 -->
     <el-dialog v-model="prDetailVisible" :title="`付款申请详情 ${prDetail?.pr_no ?? ''}`" width="min(1310px,96vw)">
+      <template #header="{ titleId, titleClass }">
+        <DialogHeading :title-id="titleId" :title-class="titleClass" :title="'付款申请详情 ' + (prDetail?.pr_no ?? '')">
+          <RowActions v-if="prDetail" toolbar :items="paymentDetailActions(prDetail)" :context="prDetail.pr_no"
+            transfer-kind="payment_request" :source="prDetail" @transferred="afterTransfer" />
+        </DialogHeading>
+      </template>
       <div v-loading="prDetailLoading">
         <el-descriptions v-if="prDetail" :column="2" border size="small">
           <el-descriptions-item label="申请编号">{{ prDetail.pr_no }}</el-descriptions-item>
@@ -819,7 +751,6 @@
           <el-descriptions-item v-if="prDetail.closed_at" label="已结束" :span="2">{{ prDetail.closed_by_name || '—' }} · {{ fmtDateTime(prDetail.closed_at) }}（不能再追加）</el-descriptions-item>
         </el-descriptions>
         <template v-if="prDetail">
-        <CompanyTransferButton kind="payment_request" :source="prDetail" size="small" plain style="margin-bottom:10px" @transferred="afterTransfer" />
         <CompanyAssignmentHistory kind="payment_request" :doc-id="prDetail.id" />
           <div class="detail-sub">供应商发票 · {{ prDetail.supplier_file_count || 0 }} 份原件</div>
           <SupplierPaymentInvoices :payment="prDetail" />
@@ -841,8 +772,11 @@
           </section>
         </template>
         <!-- #157 明细行：非合同付款都显示（可逐行传发票、看追加与审批）；合同付款只有一行时不重复显示 -->
-        <template v-if="prDetail?.lines?.length && (prDetail.type === 'NO_CONTRACT' || prDetail.lines.length > 1)">
-          <div class="detail-sub">明细（{{ prDetail.lines.length }} 行）</div>
+        <div v-if="prDetail && (showDetailLines || canAppendLine(prDetail))" class="dialog-section-bar">
+          <h3>明细（{{ prDetail.lines?.length || 0 }} 行）</h3>
+          <el-button v-if="canAppendLine(prDetail)" type="primary" size="small" @click="openAppendLine(prDetail)">追加一行</el-button>
+        </div>
+        <template v-if="showDetailLines">
           <el-table :data="prDetail.lines" size="small" border>
             <el-table-column prop="line_no" label="#" width="44" align="center" />
             <el-table-column label="费用 / 对账单" min-width="150">
@@ -869,12 +803,9 @@
                 </el-tooltip>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="112">
+            <el-table-column label="操作" class-name="doc-action-cell" width="128">
               <template #default="{ row }">
-                <el-button v-if="canLineInvoice(row)" link type="primary" size="small" @click="openLineInvoice(row)">{{ row.invoice_no || row.invoice_url ? '换发票' : '传发票' }}</el-button>
-                <el-popconfirm v-if="canWithdrawLine(row)" title="撤回这一行？" @confirm="doWithdrawLine(row)">
-                  <template #reference><el-button link type="danger" size="small">撤回</el-button></template>
-                </el-popconfirm>
+                <RowActions :items="lineActions(row)" :context="'第 ' + row.line_no + ' 行'" :record-id="row.id" />
               </template>
             </el-table-column>
           </el-table>
@@ -894,12 +825,6 @@
       </div>
       <template #footer>
         <span v-if="prDetail && authStore.hasRole(UserRole.ADMIN) && ['APPROVED', 'PAID'].includes(prDetail.approval_status) && hasFunds(prDetail)" class="muted">已有付款凭证或预付冲抵，请由财务核对。</span>
-        <el-button v-if="prDetail && canVoid(prDetail)" type="danger" plain :disabled="!!busyKey" @click="voidDuplicate(prDetail)">作废重复申请</el-button>
-        <el-button v-if="prDetail && canAppendLine(prDetail)" type="primary" plain @click="openAppendLine(prDetail)">追加一行</el-button>
-        <el-popconfirm v-if="prDetail && canCloseRequest(prDetail)" title="结束后不能再追加行，确认结束这张申请？" @confirm="doCloseRequest">
-          <template #reference><el-button>结束本单</el-button></template>
-        </el-popconfirm>
-        <el-button :disabled="!prDetail || prDetailLoading || !payerName(prDetail)" @click="printRequest">打印 / 保存为 PDF</el-button>
         <el-button @click="prDetailVisible = false">关闭</el-button>
       </template>
     </el-dialog>
@@ -982,9 +907,10 @@
 </template>
 
 <script setup lang="ts">
+import DialogHeading from '@/components/DialogHeading.vue';
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { sourceHeaders, sourceRows, sourceVoucher } from '@/utils/paymentSource';
-import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, watch } from 'vue';
@@ -2083,6 +2009,53 @@ function clearReconcileFilter() {
   prQuery.page = 1;
   router.replace({ name: 'Payments' });
   loadPR();
+}
+
+function prepaymentActions(row: any): RowAction[] {
+  return [
+    { label: '维护水单', hidden: !canUploadSlip.value, run: () => slipsDialog.value?.open(row) },
+    { label: row.statement_url ? '换对账单' : '传对账单', hidden: !canUploadSlip.value, run: () => openPrepayStatement(row) },
+    { label: row.invoice_no || row.invoice_url ? '换发票' : '传发票', hidden: !canUploadSlip.value, run: () => openPrepayInvoice(row) },
+    { label: '导出Excel', run: () => exportPrepayRow(row) },
+  ];
+}
+
+const showDetailLines = computed(() => prDetail.value?.lines?.length &&
+  (prDetail.value.type === 'NO_CONTRACT' || prDetail.value.lines.length > 1));
+function paymentDetailActions(row: any): RowAction[] {
+  return [
+    { label: '打印 / 保存为 PDF', disabled: prDetailLoading.value || !payerName(row), run: printRequest },
+    { label: '结束本单', hidden: !canCloseRequest(row), confirm: '结束后不能再追加行，确认结束这张申请？', run: doCloseRequest },
+    { label: '作废重复申请', hidden: !canVoid(row), danger: true, disabled: !!busyKey.value, run: () => voidDuplicate(row) },
+  ];
+}
+function paymentActions(row: any): RowAction[] {
+  const draft = row.approval_status === 'DRAFT';
+  const approved = row.approval_status === 'APPROVED';
+  const review = canEdit.value && (row.approval_status === 'PENDING' || hasPendingLines(row));
+  return [
+    { label: '详情', run: () => openPRDetail(row) },
+    { label: '编辑', hidden: !draft || !canEditDraft(row), run: () => openEditPR(row) },
+    { label: '提交', hidden: !draft || !canManageDraft(row), loading: busyKey.value === `submit:${row.id}`, disabled: !!busyKey.value, run: () => doSubmit(row) },
+    { label: '提交（限经办人）', hidden: !draft || canManageDraft(row), disabled: true, hint: '该草稿可由申请人、财务、主管或管理员提交' },
+    { label: '批准', hidden: !review, loading: busyKey.value === `approve:${row.id}`, disabled: !!busyKey.value, run: () => doApprove(row) },
+    { label: '驳回', hidden: !review, run: () => openReject(row) },
+    { label: '付款', hidden: !approved || !canEdit.value, run: () => openMarkPaid(row) },
+    { label: row.slip_url ? '换水单' : '传水单', hidden: !approved || canEdit.value || !canUploadSlip.value, run: () => openMarkPaid(row) },
+    { label: row.invoice_no || row.invoice_url ? '换发票' : '传发票', hidden: !canUploadSlip.value || !['PENDING', 'APPROVED', 'PAID'].includes(row.approval_status), run: () => openPRInvoice(row) },
+    { label: '追加一行', hidden: !canAppendLine(row), run: () => openAppendLine(row) },
+    { label: '付款记录', hidden: !(row.approval_status === 'PAID' || +(row.paid_total ?? 0) > 0), run: () => openMarkPaid(row) },
+    { label: '导出Excel', run: () => exportPRRow(row) },
+    { label: '作废重复申请', hidden: !canVoid(row), danger: true, disabled: !!busyKey.value, run: () => voidDuplicate(row) },
+    { label: '删除', hidden: !draft || !canManageDraft(row), danger: true, confirm: '确认删除这张草稿？', run: () => doPRRemove(row.id) },
+  ];
+}
+
+function lineActions(row: any): RowAction[] {
+  return [
+    { label: row.invoice_no || row.invoice_url ? '换发票' : '传发票', hidden: !canLineInvoice(row), run: () => openLineInvoice(row) },
+    { label: '撤回', hidden: !canWithdrawLine(row), danger: true, confirm: '撤回这一行？', run: () => doWithdrawLine(row) },
+  ];
 }
 </script>
 

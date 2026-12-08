@@ -97,16 +97,9 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
-          <!-- 日常操作统一主色，色彩只留给语义：删除=危险红。排布交给 .table-ops -->
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="140">
           <template #default="{ row }">
-            <div class="table-ops">
-              <el-button link type="primary" size="small" @click="goEdit(row)">编辑</el-button>
-              <el-button link type="primary" size="small" @click="goView(row)">查看</el-button>
-              <el-popconfirm v-if="isAdmin" title="确认删除？被引用将被拦截" @confirm="remove(row.id)">
-                <template #reference><el-button link type="danger" size="small">删除</el-button></template>
-              </el-popconfirm>
-            </div>
+            <RowActions :items="factoryActions(row)" :context="row.name" :record-id="row.id" />
           </template>
         </el-table-column>
       </el-table>
@@ -131,6 +124,7 @@
 </template>
 
 <script setup lang="ts">
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
@@ -318,6 +312,14 @@ function onMore(cmd: string) {
   }
   else if (cmd === 'cols') colsVisible.value = true;
   else if (cmd === 'reset') reset();
+}
+
+function factoryActions(row: any): RowAction[] {
+  return [
+    { label: '编辑', run: () => goEdit(row) },
+    { label: '查看', run: () => goView(row) },
+    { label: '删除', danger: true, hidden: !isAdmin.value, confirm: '确认删除？被引用将被拦截', run: () => remove(row.id) },
+  ];
 }
 </script>
 

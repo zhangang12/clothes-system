@@ -94,21 +94,9 @@
           </template>
         </el-table-column>
         <el-table-column prop="salesperson" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" v-if="canOpenEdit(row)" @click="goEdit(row)">编辑</el-button>
-            <el-button link size="small" @click="goView(row)">查看</el-button>
-            <CompanyTransferButton kind="quotation" :source="row" link type="primary" size="small" @transferred="load" />
-            <el-button v-if="canReview && row.company_id && ['ADJUSTING','VOID'].includes(row.status)" link type="warning" @click="setVoid(row)">{{ row.status==='VOID'?'恢复副本':'作废副本' }}</el-button>
-            <el-button v-if="row.status==='ORDERED' || showHidden" link @click="sourceLinks(row)">关联单据</el-button>
-            <el-button v-if="row.status==='ORDERED' || showHidden" link @click="personal(row)">{{showHidden?'恢复显示':'仅本人收起'}}</el-button>
-            <!-- 状态流转按钮带进行中标志（B110）：后端多数流转没有锁，慢网络下连点会走两遍 -->
-            <el-button v-if="row.company_id !== null && canEdit && ['DRAFT', 'ADJUSTING'].includes(row.status)" link type="warning" size="small" :loading="acting === `submit:${row.id}`" :disabled="!!acting" @click="doSubmit(row)">发出</el-button>
-            <el-button v-if="row.company_id !== null && canEdit && ['QUOTED', 'ORDERED'].includes(row.status)" link type="warning" size="small" :loading="acting === `revert:${row.id}`" :disabled="!!acting" @click="doRevert(row)">撤回调整</el-button>
-            <el-button v-if="canEdit" link size="small" :disabled="copying" @click="copyRow(row)">{{ row.company_id === null ? '复制为本公司报价' : '复制' }}</el-button>
-            <el-button link size="small" :icon="Printer" @click="printRow(row)">打印/PDF</el-button>
-            <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
-            <el-button v-if="row.company_id !== null && row.approval_status === 'PENDING' && canReview" link type="success" size="small" :loading="acting === `approve:${row.id}`" :disabled="!!acting" @click="doApprove(row)">审批</el-button>
+            <RowActions :items="quoteActions(row)" :context="row.quote_no" transfer-kind="quotation" :source="row" @transferred="load" />
           </template>
         </el-table-column>
       </el-table>
@@ -167,7 +155,7 @@
 </template>
 
 <script setup lang="ts">
-import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
@@ -480,6 +468,24 @@ async function exportCsv() {
   finally { exporting.value = false; }
 }
 onMounted(load);
+
+function quoteActions(row: any): RowAction[] {
+  const owned = row.company_id !== null;
+  const showSource = row.status === 'ORDERED' || showHidden.value;
+  return [
+    { label: '编辑', hidden: !canOpenEdit(row), run: () => goEdit(row) },
+    { label: '查看', run: () => goView(row) },
+    { label: '审批', hidden: !owned || row.approval_status !== 'PENDING' || !canReview.value, loading: acting.value === `approve:${row.id}`, disabled: !!acting.value, run: () => doApprove(row) },
+    { label: '发出', hidden: !owned || !canEdit.value || !['DRAFT','ADJUSTING'].includes(row.status), loading: acting.value === `submit:${row.id}`, disabled: !!acting.value, run: () => doSubmit(row) },
+    { label: '撤回调整', hidden: !owned || !canEdit.value || !['QUOTED','ORDERED'].includes(row.status), loading: acting.value === `revert:${row.id}`, disabled: !!acting.value, run: () => doRevert(row) },
+    { label: owned ? '复制' : '复制为本公司报价', hidden: !canEdit.value, disabled: copying.value, run: () => copyRow(row) },
+    { label: '关联单据', hidden: !showSource, run: () => sourceLinks(row) },
+    { label: showHidden.value ? '恢复显示' : '仅本人收起', hidden: !showSource, run: () => personal(row) },
+    { label: '打印/PDF', run: () => printRow(row) },
+    { label: '导出Excel', run: () => exportRow(row) },
+    { label: row.status === 'VOID' ? '恢复副本' : '作废副本', hidden: !canReview.value || !row.company_id || !['ADJUSTING','VOID'].includes(row.status), danger: row.status !== 'VOID', run: () => setVoid(row) },
+  ];
+}
 </script>
 
 <style scoped>

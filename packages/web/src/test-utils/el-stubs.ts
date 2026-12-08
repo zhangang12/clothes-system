@@ -129,7 +129,7 @@ export const ElDialogStub = {
   props: ['modelValue', 'title', 'width'],
   emits: ['update:modelValue', 'closed'],
   // Render title text so tests can assert on dialog titles
-  template: `<div class="el-dialog-stub" v-if="modelValue"><div class="el-dialog__title">{{ title }}</div><slot /><slot name="footer" /></div>`,
+  template: `<div class="el-dialog-stub" v-if="modelValue"><slot name="header" title-id="test-dialog-title" title-class="el-dialog__title"><div class="el-dialog__title">{{ title }}</div></slot><slot /><slot name="footer" /></div>`,
 };
 
 export const ElDatePickerStub = {
@@ -139,8 +139,29 @@ export const ElDatePickerStub = {
   template: `<input class="el-date-picker-stub" type="text" />`,
 };
 
+// List tests exercise commands and permissions without mounting a teleported menu.
+// Keyboard, dismissal, and visual placement are exercised in the browser.
+const dropdownCommand = Symbol('test-dropdown-command');
+const ElDropdownStub = defineComponent({
+  emits: ['command'],
+  setup(_, { slots, emit }) {
+    provide(dropdownCommand, (command: unknown) => emit('command', command));
+    return () => h('div', [slots.default?.(), slots.dropdown?.()]);
+  },
+});
+const ElDropdownItemStub = defineComponent({
+  props: ['command', 'disabled'],
+  setup(props, { slots }) {
+    const select = inject<(value: unknown) => void>(dropdownCommand);
+    return () => h('button', { disabled: props.disabled, onClick: () => select?.(props.command) }, slots.default?.());
+  },
+});
+
 export const commonStubs = {
   teleport: true,
+  ElDropdown: ElDropdownStub,
+  ElDropdownMenu: { template: '<div><slot /></div>' },
+  ElDropdownItem: ElDropdownItemStub,
   ElTable: ElTableStub,
   ElTableColumn: ElTableColumnStub,
   ElSelect: ElSelectStub,

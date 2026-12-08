@@ -33,7 +33,7 @@
       </template></el-table-column>
       <el-table-column label="金额" min-width="116" align="right"><template #default="{row}">{{ amount(row) }}</template></el-table-column>
       <el-table-column label="业务状态" width="100"><template #default="{row}">{{ statusLabel(row) }}</template></el-table-column>
-      <el-table-column label="操作" width="116" fixed="right"><template #default="{row}">
+      <el-table-column label="操作" class-name="doc-action-cell" width="116" fixed="right"><template #default="{row}">
         <el-button link type="primary" @click="inspect(row)">查看并核对</el-button>
       </template></el-table-column>
     </el-table>

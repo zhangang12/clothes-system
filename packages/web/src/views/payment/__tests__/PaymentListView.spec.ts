@@ -183,7 +183,14 @@ describe('#151 / #152 / #155 付款申请：详情、删除草稿、补传发票
     await vi.waitFor(() => expect(biz.text()).toContain('PR-OTHER'));
     const del = biz.findAll('button').filter((b) => b.text() === '删除');
     expect(del).toHaveLength(1);
-    await biz.find('.confirm-btn').trigger('click');
+    const confirm = vi.spyOn(ElMessageBox, 'confirm');
+    confirm.mockRejectedValueOnce('cancel');
+    await del[0].trigger('click');
+    await flushPromises();
+    expect(mockPRRemove).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);
+    await del[0].trigger('click');
+    await flushPromises();
     expect(mockPRRemove).toHaveBeenCalledWith(1);
     const fin = mountViewAs(UserRole.FINANCE, 3);
     await vi.waitFor(() => expect(fin.text()).toContain('PR-OTHER'));

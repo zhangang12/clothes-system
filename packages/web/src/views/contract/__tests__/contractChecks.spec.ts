@@ -90,7 +90,7 @@ describe('合同页守卫（2026-09-20 审查）', () => {
   it('B110/B107/B152/B160：列表页状态按钮有进行中标志、搜索重置页码、导出走全量、排序不跨页', () => {
     const s = src('ContractListView.vue');
     expect(s).toMatch(/const acting = ref<string \| null>\(null\)/);
-    expect(s).toMatch(/:loading="acting === `push:\$\{row\.id\}`"/);
+    expect(s).toContain('loading: acting.value === `push:${row.id}`');
     expect(s).toMatch(/function search\(\) \{ query\.page = 1; load\(\); \}/);
     expect(s).toMatch(/await exportAll\(/);
     expect(s).toMatch(/:sortable="sortableLocal"/);

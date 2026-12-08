@@ -101,22 +101,9 @@
         <el-table-column prop="make_date" label="制单日期" width="110" :sortable="sortableLocal"><template #default="{ row }">{{ row.make_date || '-' }}</template></el-table-column>
         <el-table-column prop="ship_sample_date" label="寄出日期" width="110" :sortable="sortableLocal"><template #default="{ row }">{{ row.ship_sample_date || '—' }}</template></el-table-column>
         <el-table-column prop="return_date" label="寄回日期" width="110" :sortable="sortableLocal"><template #default="{ row }">{{ row.return_date || '—' }}</template></el-table-column>
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
-            <!-- B026：没编辑权限的账号不显示「编辑」（点进去也只会被后端 403），留「查看」 -->
-            <el-button v-if="canEdit" link type="primary" size="small" @click="goEdit(row)">编辑</el-button>
-            <el-button link size="small" @click="goView(row)">查看</el-button>
-            <CompanyTransferButton kind="sample_garment" :source="row" link type="primary" size="small" @transferred="load" />
-            <el-button link size="small" @click="printRow(row)">打印</el-button>
-            <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
-            <el-button v-if="isPatternmaker" link type="warning" size="small" @click="goPatternmaker(row)">版师</el-button>
-            <el-popconfirm
-              v-if="canEdit && !['ORDERED', 'ABANDONED'].includes(row.status)"
-              title="废弃后不可编辑，下游引用保留快照。确认废弃？" width="240"
-              @confirm="doAbandon(row)"
-            >
-              <template #reference><el-button link type="danger" size="small">废弃</el-button></template>
-            </el-popconfirm>
+            <RowActions :items="sampleActions(row)" :context="row.style_no" transfer-kind="sample_garment" :source="row" @transferred="load" />
           </template>
         </el-table-column>
       </el-table>
@@ -138,7 +125,7 @@
 </template>
 
 <script setup lang="ts">
-import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import QuoteSampleImportDialog from './QuoteSampleImportDialog.vue';
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
@@ -319,6 +306,17 @@ async function exportCsv() {
   finally { exporting.value = false; }
 }
 onMounted(load);
+
+function sampleActions(row: any): RowAction[] {
+  return [
+    { label: '编辑', hidden: !canEdit.value, run: () => goEdit(row) },
+    { label: '查看', run: () => goView(row) },
+    { label: '版师', hidden: !isPatternmaker.value, run: () => goPatternmaker(row) },
+    { label: '打印', run: () => printRow(row) },
+    { label: '导出Excel', run: () => exportRow(row) },
+    { label: '废弃', danger: true, hidden: !canEdit.value || ['ORDERED','ABANDONED'].includes(row.status), confirm: '废弃后不可编辑，下游引用保留快照。确认废弃？', run: () => doAbandon(row) },
+  ];
+}
 </script>
 
 <style scoped>

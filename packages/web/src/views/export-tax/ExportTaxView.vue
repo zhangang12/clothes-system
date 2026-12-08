@@ -25,7 +25,7 @@
           :align="col.numeric ? 'right' : 'left'" show-overflow-tooltip>
           <template #default="{ row }">{{ row.source_values[col.label] || '—' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="78" fixed="right">
+        <el-table-column label="操作" class-name="doc-action-cell" width="78" fixed="right">
           <template #default="{ row }"><el-button link type="primary" @click="detail = row">详情</el-button></template>
         </el-table-column>
       </el-table>

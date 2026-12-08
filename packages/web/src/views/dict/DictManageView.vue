@@ -25,7 +25,7 @@
         <el-table-column prop="value" label="值" width="140">
           <template #default="{ row }">{{ row.value ?? '—' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="90" align="center">
+        <el-table-column label="操作" class-name="doc-action-cell" width="90" align="center">
           <template #default="{ row }">
             <el-popconfirm title="删除该条目？（历史单据快照不受影响）" @confirm="remove(row.id)">
               <template #reference><el-button link type="danger" size="small">删除</el-button></template>

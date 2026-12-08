@@ -227,7 +227,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column v-if="editable" label="操作" width="96" fixed="right">
+        <el-table-column v-if="editable" label="操作" class-name="doc-action-cell" width="96" fixed="right">
           <template #default="{ $index }">
             <el-tooltip content="复制这一行，插到下面（同款不同色只改一两个字）" placement="top">
               <el-button link size="small" @click="copyLine($index)">复制</el-button>

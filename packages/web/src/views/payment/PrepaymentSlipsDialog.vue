@@ -1,13 +1,21 @@
 <template>
   <el-dialog v-model="visible" title="预付款水单明细" width="min(820px, 96vw)" destroy-on-close>
+    <template #header="{ titleId, titleClass }">
+      <DialogHeading :title-id="titleId" :title-class="titleClass" title="预付款水单明细">
+        <CompanyTransferButton v-if="target" kind="prepayment" :source="target" size="small" plain @transferred="visible = false; emit('transferred')" />
+      </DialogHeading>
+    </template>
     <div v-loading="loading" class="slips">
       <p>
         预付款 #{{ target?.id }}　登记金额 ¥{{ money(target?.amount) }}　已分摊 ¥{{
           money(data.allocated)
         }}　待补 ¥{{ money(data.pending) }}
       </p>
-      <CompanyTransferButton kind="prepayment" :source="target" size="small" plain style="margin-bottom:10px" @transferred="visible = false; emit('transferred')" />
       <CompanyAssignmentHistory v-if="target" kind="prepayment" :doc-id="target.id" />
+      <div class="dialog-section-bar">
+        <h3>银行回单</h3>
+        <el-button v-if="editable && !form" type="primary" size="small" :disabled="loading || saving || failed" @click="edit()">新增水单</el-button>
+      </div>
       <el-table :data="data.items" size="small" border empty-text="尚未登记水单">
         <el-table-column label="水单原件" width="90">
           <template #default="{ row }">
@@ -25,7 +33,7 @@
           </template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="150" />
-        <el-table-column v-if="editable" label="操作" width="64">
+        <el-table-column v-if="editable" label="操作" class-name="doc-action-cell" width="64">
           <template #default="{ row }">
             <el-button link type="primary" :disabled="saving || loading" @click="edit(row)">
               更正
@@ -33,15 +41,6 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-button
-        v-if="editable && !form"
-        type="primary"
-        plain
-        :disabled="loading || saving || failed"
-        @click="edit()"
-      >
-        新增水单
-      </el-button>
       <el-form v-if="editable && form" label-position="top" @submit.prevent>
         <strong>{{ form.isNew ? '补录水单' : '更正本张水单' }}</strong>
         <el-form-item label="银行回单原件">
@@ -68,8 +67,10 @@
           <el-input v-model="form.remark" :maxlength="255" placeholder="说明本笔回单在该申请中的用途" />
         </el-form-item>
         <p>同一回单涉及多笔申请时，各申请的分摊金额由财务另行核对。</p>
-        <el-button type="primary" :loading="saving" :disabled="uploading" @click="save">保存本张明细</el-button>
-        <el-button :disabled="saving" @click="form = null">取消编辑</el-button>
+        <div class="section-action-group form-actions">
+          <el-button :disabled="saving" @click="form = null">取消编辑</el-button>
+          <el-button type="primary" :loading="saving" :disabled="uploading" @click="save">保存本张明细</el-button>
+        </div>
       </el-form>
       <details v-if="data.history.length">
         <summary>更正与登记记录（{{ data.history.length }}）</summary>
@@ -103,6 +104,7 @@
 </template>
 
 <script setup lang="ts">
+import DialogHeading from '@/components/DialogHeading.vue';
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { ref } from 'vue';

@@ -69,45 +69,9 @@
           </template>
         </el-table-column>
         <el-table-column prop="salesperson" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
-        <el-table-column label="操作" width="320" fixed="right">
-          <!-- 日常操作统一主色，色彩只留给语义：审批=成功绿。排布交给 .table-ops -->
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
-            <div class="table-ops">
-              <!-- B026：没编辑权限的账号不显示「编辑」（点进去也只会被后端 403），留「查看」 -->
-              <el-button v-if="row.status === 'DRAFT' && canEdit" link type="primary" size="small" @click="goEdit(row)">编辑</el-button>
-              <el-button v-if="row.status === 'CONFIRMED' && canEdit" link type="warning" size="small" :disabled="acting !== null" @click="doRevert(row)">撤回</el-button>
-              <el-button link type="primary" size="small" @click="goView(row)">查看</el-button>
-              <CompanyTransferButton kind="order_main" :source="row" link type="primary" size="small" @transferred="load" />
-              <el-tooltip v-if="canDeleteDraft(row)" :disabled="!row.delete_blocked_by?.length" :content="'已被合同引用：' + (row.delete_blocked_by || []).join('、')">
-                <span><el-button link type="danger" size="small" :disabled="!!acting || !!row.delete_blocked_by?.length" @click.stop="removeDraft(row)">删除草稿</el-button></span>
-              </el-tooltip>
-              <el-button v-if="row.approval_status === 'PENDING' && canReview" link type="success" size="small" :disabled="acting !== null" @click="doApprove(row)">审批</el-button>
-              <el-dropdown trigger="click" @command="(cmd: string) => onPrint(cmd, row)">
-                <el-button link type="primary" size="small">打印<el-icon><ArrowDown /></el-icon></el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="customer">对客确认单（无成本）</el-dropdown-item>
-                    <el-dropdown-item command="factory">生产通知单（无客户/价格）</el-dropdown-item>
-                    <el-dropdown-item command="internal">内部单据（全量）</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-              <!-- 用 :disabled 而非 :loading：操作列是固定列宽 + flex-wrap（见 theme.css 的排布注释），
-                   行内按钮中途插入 spinner 会让整行按钮在请求期间重排跳动 -->
-              <el-button v-if="canEdit" link type="primary" size="small" :disabled="copying !== null" @click="doCopy(row)">复制</el-button>
-              <el-dropdown
-                v-if="canEdit && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(row.status)"
-                trigger="click" @command="(cmd: string) => onGenContract(cmd, row)"
-              >
-                <el-button link type="primary" size="small">生成合同<el-icon><ArrowDown /></el-icon></el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="material">材料合同（为未下单的材料，按供应商拆单）</el-dropdown-item>
-                    <el-dropdown-item command="process">加工合同（带入订单明细）</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </div>
+            <RowActions :items="orderActions(row)" :context="row.order_no" transfer-kind="order_main" :source="row" @transferred="load" />
           </template>
         </el-table-column>
       </el-table>
@@ -140,7 +104,7 @@
 </template>
 
 <script setup lang="ts">
-import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
@@ -150,7 +114,7 @@ import { ref, reactive, computed, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Search, Plus, Download, Delete, ArrowDown, Upload } from '@element-plus/icons-vue';
+import { Search, Plus, Download, Delete, Upload } from '@element-plus/icons-vue';
 import { parseTableText, rowsPositional } from '@/utils/parseTable';
 import { orderApi } from '@/api/order';
 import { contractApi } from '@/api/contract';
@@ -354,6 +318,24 @@ async function exportCsv() {
   finally { exporting.value = false; }
 }
 onMounted(load);
+
+function orderActions(row: any): RowAction[] {
+  const canGenerate = canEdit.value && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(row.status);
+  const referenced = !!row.delete_blocked_by?.length;
+  return [
+    { label: '编辑', hidden: row.status !== 'DRAFT' || !canEdit.value, run: () => goEdit(row) },
+    { label: '查看', run: () => goView(row) },
+    { label: '审批', hidden: row.approval_status !== 'PENDING' || !canReview.value, disabled: !!acting.value, run: () => doApprove(row) },
+    { label: '生成材料合同', hidden: !canGenerate, hint: '未下单的材料按供应商拆单', run: () => onGenContract('material', row) },
+    { label: '生成加工合同', hidden: !canGenerate, hint: '带入订单明细', run: () => onGenContract('process', row) },
+    { label: '复制', hidden: !canEdit.value, disabled: copying.value !== null, run: () => doCopy(row) },
+    { label: '打印对客确认单', hint: '不含成本', run: () => onPrint('customer', row) },
+    { label: '打印生产通知单', hint: '不含客户和价格', run: () => onPrint('factory', row) },
+    { label: '打印内部单据', hint: '含全部字段', run: () => onPrint('internal', row) },
+    { label: '撤回', hidden: row.status !== 'CONFIRMED' || !canEdit.value, disabled: acting.value !== null, run: () => doRevert(row) },
+    { label: '删除草稿', danger: true, hidden: !canDeleteDraft(row), disabled: !!acting.value || referenced, hint: referenced ? '已被合同引用：' + row.delete_blocked_by.join('、') : undefined, run: () => removeDraft(row) },
+  ];
+}
 </script>
 
 <style scoped>

@@ -41,24 +41,9 @@
         <el-table-column label="门户状态" width="150"><template #default="{ row }"><el-tag :type="portalTagType(row.portal_status)" size="small">{{ portalLabel(row.portal_status) }}</el-tag><el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag><el-tag v-if="Number(row.revised) === 1 && row.portal_status === 'PUSHED'" type="danger" size="small" style="margin-left:4px">已更新</el-tag></template></el-table-column>
         <el-table-column prop="created_by_name" label="合同建单人" width="110"><template #default="{ row }">{{ row.created_by_name || '—' }}</template></el-table-column>
         <el-table-column prop="stamped_at" label="盖章时间" width="160"><template #default="{ row }">{{ fmtDateTime(row.stamped_at) }}</template></el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="$router.push(`/contracts/${row.id}/edit`)">{{ row.portal_status === 'DRAFT' && canEdit ? '编辑' : '查看' }}</el-button>
-            <el-button link type="primary" size="small" @click="viewDetail(row)">详情</el-button>
-            <CompanyTransferButton kind="contract" :source="row" link type="primary" size="small" @transferred="load" />
-            <el-button v-if="canEdit" link size="small" @click="goCopy(row)">复制</el-button>
-            <el-button v-if="canEdit && row.type === 'MATERIAL'" link size="small" @click="goSupplement(row)">补料</el-button>
-            <el-button link size="small" @click="printRow(row)">PDF</el-button>
-            <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
-            <!-- 状态流转按钮带 loading（B110 同类）：网络慢时再点一次不会发第二个请求 -->
-            <el-button v-if="row.approval_status === 'PENDING' && canReview" link type="success" size="small" :loading="acting === `approve:${row.id}`" @click="doApprove(row)">审批</el-button>
-            <el-button v-if="row.portal_status === 'DRAFT' && canEdit" link type="warning" size="small" :loading="acting === `push:${row.id}`" @click="doPush(row)">推送门户</el-button>
-            <el-popconfirm v-if="row.portal_status === 'PUSHED' && canEdit" title="撤销后合同回到草稿，可修改后重新推送。确认撤销？" @confirm="doRecall(row)">
-              <template #reference><el-button link type="warning" size="small" :loading="acting === `recall:${row.id}`">撤销推送</el-button></template>
-            </el-popconfirm>
-            <el-popconfirm v-if="row.portal_status === 'DRAFT' && canDelete(row)" title="确认删除？" @confirm="remove(row.id)">
-              <template #reference><el-button link type="danger" size="small" :loading="acting === `remove:${row.id}`">删除</el-button></template>
-            </el-popconfirm>
+            <RowActions :items="contractActions(row)" :context="row.contract_no" transfer-kind="contract" :source="row" @transferred="load" />
           </template>
         </el-table-column>
       </el-table>
@@ -71,8 +56,12 @@
 
     <!-- 详情 -->
     <el-drawer v-model="detailVisible" :title="`合同详情 ${detail?.contract_no || ''}`" size="640px">
+      <template #header="{ titleId, titleClass }">
+        <DialogHeading :title-id="titleId" :title-class="titleClass" :title="'合同详情 ' + (detail?.contract_no || '')">
+          <CompanyTransferButton v-if="detail" kind="contract" :source="detail" size="small" plain @transferred="detailVisible = false; load()" />
+        </DialogHeading>
+      </template>
       <template v-if="detail">
-        <CompanyTransferButton kind="contract" :source="detail" size="small" plain style="margin-bottom:10px" @transferred="detailVisible = false; load()" />
         <CompanyAssignmentHistory kind="contract" :doc-id="detail.id" />
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="合同建单人">{{ detail.created_by_name || '—' }}</el-descriptions-item>
@@ -153,7 +142,7 @@
                 <el-tag v-else type="warning" size="small">待审批</el-tag>
               </template>
             </el-table-column>
-            <el-table-column v-if="canEdit" label="操作" width="110" align="center">
+            <el-table-column v-if="canEdit" label="操作" class-name="doc-action-cell" width="110" align="center">
               <template #default="{ row }">
                 <template v-if="!row.reconcile_id && row.approval_status !== 'APPROVED'">
                   <el-button link type="success" size="small" :loading="acting === `ship-ok:${row.id}`" :disabled="!!acting && acting !== `ship-ok:${row.id}`" @click="doApproveShipment(row, true)">通过</el-button>
@@ -239,6 +228,8 @@
 </template>
 
 <script setup lang="ts">
+import DialogHeading from '@/components/DialogHeading.vue';
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
@@ -477,6 +468,22 @@ async function exportCsv() {
 // 供应商/加工厂列显示（factories 引用已在 loadRefs 装载）
 function factoryName(id: number): string {
   return factories.value.find((f: any) => f.id === id)?.name ?? (id ? `工厂#${id}` : '—');
+}
+
+function contractActions(row: any): RowAction[] {
+  const draft = row.portal_status === 'DRAFT';
+  return [
+    { label: draft && canEdit.value ? '编辑' : '查看', run: () => router.push(`/contracts/${row.id}/edit`) },
+    { label: '详情', run: () => viewDetail(row) },
+    { label: '审批', hidden: row.approval_status !== 'PENDING' || !canReview.value, loading: acting.value === `approve:${row.id}`, run: () => doApprove(row) },
+    { label: '推送门户', hidden: !draft || !canEdit.value, loading: acting.value === `push:${row.id}`, run: () => doPush(row) },
+    { label: '补料', hidden: !canEdit.value || row.type !== 'MATERIAL', run: () => goSupplement(row) },
+    { label: '复制', hidden: !canEdit.value, run: () => goCopy(row) },
+    { label: 'PDF', run: () => printRow(row) },
+    { label: '导出Excel', run: () => exportRow(row) },
+    { label: '撤销推送', hidden: row.portal_status !== 'PUSHED' || !canEdit.value, loading: acting.value === `recall:${row.id}`, confirm: '撤销后合同回到草稿，可修改后重新推送。确认撤销？', run: () => doRecall(row) },
+    { label: '删除', danger: true, hidden: !draft || !canDelete(row), loading: acting.value === `remove:${row.id}`, confirm: '确认删除？', run: () => remove(row.id) },
+  ];
 }
 </script>
 

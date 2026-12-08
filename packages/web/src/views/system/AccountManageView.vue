@@ -28,14 +28,9 @@
           <el-table-column label="创建时间" width="160">
             <template #default="{ row }">{{ fmt(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="230" fixed="right">
+          <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
             <template #default="{ row }">
-              <div class="table-ops">
-                <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-                <el-button link type="primary" size="small" @click="openReset('user', row)">重置密码</el-button>
-                <el-button v-if="+row.status" link type="danger" size="small" @click="toggleUser(row, 0)">停用</el-button>
-                <el-button v-else link type="success" size="small" @click="toggleUser(row, 1)">启用</el-button>
-              </div>
+              <RowActions :items="employeeActions(row)" :context="row.username" :record-id="row.id" />
             </template>
           </el-table-column>
         </el-table>
@@ -58,13 +53,9 @@
           <el-table-column label="最后登录" width="160">
             <template #default="{ row }">{{ row.last_login_at ? fmt(row.last_login_at) : '从未登录' }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="200" fixed="right">
+          <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="147">
             <template #default="{ row }">
-              <div class="table-ops">
-                <el-button link type="primary" size="small" @click="openReset('supplier', row)">重置密码</el-button>
-                <el-button v-if="+row.status" link type="danger" size="small" @click="toggleSupplier(row, 0)">停用</el-button>
-                <el-button v-else link type="success" size="small" @click="toggleSupplier(row, 1)">启用</el-button>
-              </div>
+              <RowActions :items="supplierActions(row)" :context="row.account" :record-id="row.id" />
             </template>
           </el-table-column>
         </el-table>
@@ -132,6 +123,7 @@
 </template>
 
 <script setup lang="ts">
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import { computed, reactive, ref, onMounted } from 'vue';
 import { Plus } from '@element-plus/icons-vue';
 import type { FormInstance, FormRules } from 'element-plus';
@@ -259,6 +251,21 @@ async function toggleSupplier(row: any, status: number) {
 }
 
 onMounted(() => { loadUsers(); loadSuppliers(); });
+
+function employeeActions(row: any): RowAction[] {
+  return [
+    { label: '编辑', run: () => openEdit(row) },
+    { label: '重置密码', run: () => openReset('user', row) },
+    { label: +row.status ? '停用' : '启用', danger: !!+row.status, run: () => toggleUser(row, +row.status ? 0 : 1) },
+  ];
+}
+
+function supplierActions(row: any): RowAction[] {
+  return [
+    { label: '重置密码', run: () => openReset('supplier', row) },
+    { label: +row.status ? '停用' : '启用', danger: !!+row.status, run: () => toggleSupplier(row, +row.status ? 0 : 1) },
+  ];
+}
 </script>
 
 <style scoped>

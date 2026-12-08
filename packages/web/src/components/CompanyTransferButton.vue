@@ -1,5 +1,5 @@
 <template>
-  <el-button v-if="available" v-bind="$attrs" @click.stop="open" @dblclick.stop>修改公司主体</el-button>
+  <el-button v-if="available && !hideTrigger" v-bind="$attrs" @click.stop="open" @dblclick.stop>修改公司主体</el-button>
   <el-dialog v-if="visible" v-model="visible" title="修改公司主体" width="min(600px, 94vw)" append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
     <div class="transfer-form">
@@ -58,7 +58,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useTabsStore } from '@/stores/tabs';
 
 defineOptions({ inheritAttrs: false });
-const props = defineProps<{kind: PendingKind; source?: TransferSource | null; hasUnsavedChanges?: () => boolean}>();
+const props = defineProps<{kind: PendingKind; source?: TransferSource | null; hideTrigger?: boolean; hasUnsavedChanges?: () => boolean}>();
 const emit = defineEmits<{ transferred: [] }>();
 const auth = useAuthStore();
 const router = useRouter();
@@ -96,6 +96,7 @@ function open() {
   visible.value = true;
   if (targetId.value) void loadPreview();
 }
+defineExpose({ available, open });
 watch(() => [props.kind, props.source?.id, props.source?.company_id, currentCompany.value?.id], () => { visible.value = false; });
 watch(visible, value => {
   if (!value) { ++sequence; loading.value = false; preview.value = undefined; }

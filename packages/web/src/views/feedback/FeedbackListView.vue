@@ -55,11 +55,9 @@
       </el-table-column>
       <!-- 只读账号（开了「反馈管理」菜单的业务）不显示这一列：回复/结案仍是管理员与主管的事，
            按钮摆在那儿点下去只会 403，不如不给 -->
-      <el-table-column v-if="canHandle" label="操作" width="170" fixed="right">
+      <el-table-column v-if="canHandle" label="操作" fixed="right" class-name="doc-action-cell" width="148">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openReply(row)">{{ row.reply ? '改回复' : '回复' }}</el-button>
-          <el-button v-if="row.status !== 'HANDLED'" link type="success" @click="setHandled(row, true)">标记已处理</el-button>
-          <el-button v-else link type="info" @click="setHandled(row, false)">重开</el-button>
+          <RowActions :items="feedbackActions(row)" :context="'反馈 ' + row.id" :record-id="row.id" />
         </template>
       </el-table-column>
     </el-table>
@@ -92,6 +90,7 @@
 </template>
 
 <script setup lang="ts">
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import { reactive, ref, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { ElMessage } from 'element-plus';
@@ -172,6 +171,13 @@ async function exportHtml() {
 }
 
 onMounted(load);
+
+function feedbackActions(row: any): RowAction[] {
+  return [
+    { label: row.reply ? '改回复' : '回复', run: () => openReply(row) },
+    { label: row.status !== 'HANDLED' ? '标记已处理' : '重开', run: () => setHandled(row, row.status !== 'HANDLED') },
+  ];
+}
 </script>
 
 <style scoped>

@@ -18,12 +18,9 @@
         <el-table-column prop="tax_no" label="税号" width="160"><template #default="{ row }">{{ row.tax_no || '—' }}</template></el-table-column>
         <el-table-column prop="bank_name" label="开户行" width="160"><template #default="{ row }">{{ row.bank_name || '—' }}</template></el-table-column>
         <el-table-column prop="bank_account" label="账号" width="180"><template #default="{ row }">{{ row.bank_account || '—' }}</template></el-table-column>
-        <el-table-column v-if="isAdmin" label="操作" width="140" fixed="right">
+        <el-table-column v-if="isAdmin" label="操作" fixed="right" class-name="doc-action-cell" width="136">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-popconfirm title="确认删除？" @confirm="doRemove(row.id)">
-              <template #reference><el-button link type="danger" size="small">删除</el-button></template>
-            </el-popconfirm>
+            <RowActions :items="companyActions(row)" :context="row.name" :record-id="row.id" />
           </template>
         </el-table-column>
       </el-table>
@@ -60,6 +57,7 @@
 </template>
 
 <script setup lang="ts">
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import { txt } from '@/utils/clearable';
 import FileUpload from '@/components/FileUpload.vue';
 import { ref, reactive, computed, onMounted } from 'vue';
@@ -131,6 +129,13 @@ async function doRemove(id: number) {
   window.dispatchEvent(new Event(COMPANY_OPTIONS_CHANGED));
   ElMessage.success('删除成功');
   load();
+}
+
+function companyActions(row: any): RowAction[] {
+  return [
+    { label: '编辑', run: () => openEdit(row) },
+    { label: '删除', danger: true, confirm: '确认删除？', run: () => doRemove(row.id) },
+  ];
 }
 </script>
 

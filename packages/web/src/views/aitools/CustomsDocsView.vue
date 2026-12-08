@@ -651,12 +651,9 @@
             <el-button v-if="row.loading_url" link type="primary" size="small" @click="openFile(row.loading_url)">装柜计划</el-button>
           </template>
         </el-table-column>
-        <el-table-column label="操作" min-width="155">
+        <el-table-column label="操作" class-name="doc-action-cell" width="166">
           <template #default="{ row }">
-            <CompanyTransferButton kind="customs_doc" :source="row" link type="primary" size="small" @transferred="loadArchive" />
-            <el-popconfirm v-if="canDeleteDoc(row)" title="删除这份存档？" @confirm="removeDoc(row.id)">
-              <template #reference><el-button link type="danger" size="small">删除</el-button></template>
-            </el-popconfirm>
+            <RowActions :items="archiveActions(row)" :context="row.title" transfer-kind="customs_doc" :source="row" @transferred="loadArchive" />
           </template>
         </el-table-column>
       </el-table>
@@ -667,7 +664,7 @@
 </template>
 
 <script setup lang="ts">
-import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 // 【AI工具集·场景1】清关单据生成 —— 上传 PO（或选订单）→ 一次出齐 箱单 / 发票 / 装柜计划。
 // 解析与生成都在浏览器里；上传的 PO 不存服务器。#76 第四期 D 起：可以直接选订单（读订单上挂的客人 PO 原件，
 // 没挂就用订单的尺码数量表），抬头按客户资料带出；点「生成并存档」把三份单据存下来，能回看。
@@ -1313,6 +1310,12 @@ async function exportAll() {
   } finally {
     exporting.value = false;
   }
+}
+
+function archiveActions(row: any): RowAction[] {
+  return [
+    { label: '删除', danger: true, hidden: !canDeleteDoc(row), confirm: '删除这份存档？', run: () => removeDoc(row.id) },
+  ];
 }
 </script>
 

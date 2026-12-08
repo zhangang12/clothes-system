@@ -27,7 +27,7 @@
     <p v-if="locked" class="source">这笔扣费已由财务核实，如需更正请联系财务。</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <template #footer>
-      <el-button v-if="active && !locked" type="danger" link :disabled="saving" @click="revoke">撤销扣费</el-button>
+      <el-button v-if="active && !locked" class="dialog-footer-aside" type="danger" link :disabled="saving" @click="revoke">撤销扣费</el-button>
       <el-button :disabled="saving" @click="emit('close')">关闭</el-button>
       <el-button v-if="!locked && current?.status !== 'CONFIRMED'" :loading="saving" @click="submit('PENDING')">保存待核</el-button>
       <el-button v-if="canReview" type="primary" :loading="saving" @click="submit('CONFIRMED')">确认核实</el-button>

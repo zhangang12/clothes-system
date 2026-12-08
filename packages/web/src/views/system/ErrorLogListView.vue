@@ -46,11 +46,9 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="150" fixed="right">
+      <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="136">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-          <el-button v-if="row.status !== 'HANDLED'" link type="success" @click="setHandled(row, true)">已处理</el-button>
-          <el-button v-else link type="info" @click="setHandled(row, false)">重开</el-button>
+          <RowActions :items="errorActions(row)" :context="'日志 ' + row.id" :record-id="row.id" />
         </template>
       </el-table-column>
     </el-table>
@@ -89,6 +87,7 @@
 </template>
 
 <script setup lang="ts">
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import { reactive, ref, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { ElMessage } from 'element-plus';
@@ -136,6 +135,13 @@ async function exportHtml() {
 }
 
 onMounted(load);
+
+function errorActions(row: any): RowAction[] {
+  return [
+    { label: '详情', run: () => openDetail(row) },
+    { label: row.status !== 'HANDLED' ? '已处理' : '重开', run: () => setHandled(row, row.status !== 'HANDLED') },
+  ];
+}
 </script>
 
 <style scoped>

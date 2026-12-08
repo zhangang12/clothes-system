@@ -92,17 +92,9 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="190" fixed="right">
-          <!-- 日常操作统一主色，色彩只留给语义：删除=危险红。排布交给 .table-ops -->
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="140">
           <template #default="{ row }">
-            <div class="table-ops">
-              <el-button link type="primary" size="small" @click="goEdit(row)">编辑</el-button>
-              <el-button link type="primary" size="small" @click="goView(row)">查看</el-button>
-              <el-button v-if="isAdmin" link type="primary" size="small" @click="openGrantList(row)">授权</el-button>
-              <el-popconfirm v-if="isAdmin" title="确认删除？被引用将被拦截" @confirm="remove(row.id)">
-                <template #reference><el-button link type="danger" size="small">删除</el-button></template>
-              </el-popconfirm>
-            </div>
+            <RowActions :items="customerActions(row)" :context="row.name" :record-id="row.id" />
           </template>
         </el-table-column>
       </el-table>
@@ -158,7 +150,7 @@
              直接 slice(0,10) 显示成前一天（填 09-20 清单显示 09-19）。走 fmtDate 转本地日历日 -->
         <el-table-column label="有效期至" width="104"><template #default="{ row }">{{ row.expire_at ? fmtDate(row.expire_at) : '永久' }}</template></el-table-column>
         <el-table-column label="备注" min-width="90"><template #default="{ row }">{{ row.remark || '—' }}</template></el-table-column>
-        <el-table-column label="操作" width="80" align="center">
+        <el-table-column label="操作" class-name="doc-action-cell" width="80" align="center">
           <template #default="{ row }">
             <el-popconfirm title="撤销后该用户将不可见此客户，确认？" @confirm="doRevoke(row)">
               <template #reference><el-button link type="danger" size="small">撤销</el-button></template>
@@ -178,6 +170,7 @@
 </template>
 
 <script setup lang="ts">
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
@@ -360,6 +353,15 @@ function onMore(cmd: string) {
   }
   else if (cmd === 'cols') colsVisible.value = true;
   else if (cmd === 'reset') reset();
+}
+
+function customerActions(row: any): RowAction[] {
+  return [
+    { label: '编辑', run: () => goEdit(row) },
+    { label: '查看', run: () => goView(row) },
+    { label: '授权', hidden: !isAdmin.value, run: () => openGrantList(row) },
+    { label: '删除', danger: true, hidden: !isAdmin.value, confirm: '确认删除？被引用将被拦截', run: () => remove(row.id) },
+  ];
 }
 </script>
 

@@ -39,14 +39,11 @@
           f.key === 'supplier' ? row.supplier || '—' : format(row[f.key])
         }}</template>
       </el-table-column>
-      <el-table-column v-if="editable" label="操作" width="98" fixed="right"
-        ><template #default="{ row }">
-          <el-button link type="primary" @click="openRow(row)">{{
-            row.edited && row.category !== '手填费用' ? '已修订' : '修改'
-          }}</el-button>
-          <el-button v-if="row.category === '手填费用'" link type="danger" @click="removeExpense(row)">删除</el-button>
-        </template></el-table-column
-      >
+      <el-table-column v-if="editable" label="操作" fixed="right" class-name="doc-action-cell" width="135">
+        <template #default="{ row }">
+          <RowActions :items="costActions(row)" :context="row.name" :record-id="row.key" />
+        </template>
+      </el-table-column>
     </el-table>
     <template v-if="data.pending?.length">
       <h4>待核对凭证</h4>
@@ -101,6 +98,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import { computed, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import CostDocumentLink from './CostDocumentLink.vue';
@@ -204,6 +202,13 @@ async function persist(next: CostSheetEdits) {
   } finally {
     busy.value = false;
   }
+}
+
+function costActions(row: any): RowAction[] {
+  return [
+    { label: row.edited && row.category !== '手填费用' ? '已修订' : '修改', run: () => openRow(row) },
+    { label: '删除', danger: true, hidden: row.category !== '手填费用', run: () => removeExpense(row) },
+  ];
 }
 </script>
 <style scoped>

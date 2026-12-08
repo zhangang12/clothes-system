@@ -340,7 +340,7 @@
               </template>
             </el-table-column>
             <el-table-column label="备注" min-width="100"><template #default="{ row }"><el-input v-model="row.remark" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
-            <el-table-column v-if="!matReadonly" label="操作" width="60" fixed="right">
+            <el-table-column v-if="!matReadonly" label="操作" class-name="doc-action-cell" width="60" fixed="right">
               <template #default="{ $index }">
                 <el-tooltip content="复制这一行插到下面（#118：同一种料多个颜色，复制后只改颜色）" placement="top">
                   <el-button link size="small" @click="copyMatLine($index)">复制</el-button>

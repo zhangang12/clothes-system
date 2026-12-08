@@ -98,22 +98,9 @@
         <el-table-column prop="confirmed_at" label="确认时间" width="160">
           <template #default="{ row }">{{ row.confirmed_at ? fmtDateTime(row.confirmed_at) : '--' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="viewDetail(row.id)">详情</el-button>
-            <CompanyTransferButton kind="settlement" :source="row" link type="primary" size="small" @transferred="load" />
-            <el-button link size="small" @click="exportRow(row)">导出Excel</el-button>
-            <el-button
-              v-if="row.status === 'DRAFT' && canEdit"
-              link type="success" size="small"
-              :loading="confirmingId === row.id" :disabled="confirmingId != null"
-              @click="doConfirm(row)"
-            >确认</el-button>
-            <el-popconfirm v-if="row.status === 'DRAFT' && isAdmin" title="确认删除？" @confirm="doRemove(row.id)">
-              <template #reference>
-                <el-button link type="danger" size="small">删除</el-button>
-              </template>
-            </el-popconfirm>
+            <RowActions :items="settlementActions(row)" :context="row.settlement_no" transfer-kind="settlement" :source="row" @transferred="load" />
           </template>
         </el-table-column>
       </el-table>
@@ -132,20 +119,14 @@
 
     <!-- 详情弹窗 -->
     <el-dialog v-model="detailVisible" title="结算单详情" width="min(1320px, 96vw)" destroy-on-close>
+      <template #header="{ titleId, titleClass }">
+        <DialogHeading :title-id="titleId" :title-class="titleClass" title="结算单详情">
+          <RowActions v-if="detailData" toolbar :direct-count="2" :items="settlementDetailActions(detailData)"
+            :context="detailData.settlement_no" transfer-kind="settlement" :source="detailData" @transferred="detailVisible = false; load()" />
+        </DialogHeading>
+      </template>
       <template v-if="detailData">
-        <CompanyTransferButton kind="settlement" :source="detailData" size="small" plain style="margin-bottom:10px" @transferred="detailVisible = false; load()" />
         <CompanyAssignmentHistory kind="settlement" :doc-id="detailData.id" />
-        <div class="detail-toolbar" v-if="detailData.status === 'DRAFT' && canEdit">
-          <el-button size="small" type="primary" @click="openEdit">编辑（补收汇/汇率/费用）</el-button>
-          <el-button size="small" :loading="refreshing" @click="doRefreshCost">刷新付款汇总</el-button>
-          <ReceiptAllocation :key="detailData.id" :record="detailData" @changed="afterFinanceChange" />
-          <span class="hint-inline">重取出货件数并按本订单对账付款重建成本快照</span>
-        </div>
-        <div class="detail-toolbar" v-if="detailData.status === 'CONFIRMED' && isAdmin">
-          <el-popconfirm title="红冲重开：本单退回草稿重算，当前数字将以版本快照留痕。确认？" width="300" @confirm="doReopen">
-            <template #reference><el-button size="small" type="danger" plain>红冲重开</el-button></template>
-          </el-popconfirm>
-        </div>
         <el-alert
           v-if="+(detailData.needs_recalc ?? 0)"
           type="warning" :closable="false" show-icon style="margin-bottom:10px"
@@ -224,9 +205,12 @@
           </el-descriptions-item>
         </el-descriptions>
 
-        <el-divider content-position="left">成本明细行（对账付款汇总·含税）</el-divider>
-        <div class="detail-toolbar" v-if="detailData.status === 'DRAFT' && canEdit">
-          <el-button size="small" type="primary" @click="openAddCost">+ 添加成本行</el-button>
+        <div class="dialog-section-bar">
+          <h3>成本明细行（对账付款汇总·含税）</h3>
+          <div v-if="detailData.status === 'DRAFT' && canEdit" class="section-action-group">
+            <el-button size="small" :loading="refreshing" title="重取出货件数，并按本订单对账付款重建成本快照" @click="doRefreshCost">刷新付款汇总</el-button>
+            <el-button size="small" type="primary" @click="openAddCost">+ 添加成本行</el-button>
+          </div>
         </div>
         <el-table :data="detailData.costs ?? []" border size="small" :row-class-name="costRowClass">
           <el-table-column prop="cost_name" label="费用名称" min-width="150" show-overflow-tooltip />
@@ -257,7 +241,7 @@
               <el-tag v-else size="small">手工行</el-tag>
             </template>
           </el-table-column>
-          <el-table-column v-if="detailData.status === 'DRAFT' && canEdit" label="操作" width="70" align="center">
+          <el-table-column v-if="detailData.status === 'DRAFT' && canEdit" label="操作" class-name="doc-action-cell" width="70" align="center">
             <template #default="{ row }">
               <el-popconfirm title="删除该成本行？" @confirm="doRemoveCost(row.id)">
                 <template #reference><el-button link type="danger" size="small">删除</el-button></template>
@@ -266,10 +250,12 @@
           </el-table-column>
         </el-table>
 
-        <el-divider content-position="left">收汇记录（逐笔×各自汇率）</el-divider>
-        <!-- #130：登记收汇放开给业务/船务（金额+汇率+水单）；删除与结算确认仍归财务/管理员 -->
-        <div class="detail-toolbar" v-if="canAddReceipt">
-          <el-button size="small" type="primary" @click="openAddReceipt">+ 登记收汇</el-button>
+        <div class="dialog-section-bar">
+          <h3>收汇记录（逐笔×各自汇率）</h3>
+          <div class="section-action-group">
+            <ReceiptAllocation v-if="detailData.status === 'DRAFT' && canEdit" :key="detailData.id" :record="detailData" @changed="afterFinanceChange" />
+            <el-button v-if="canAddReceipt" size="small" type="primary" @click="openAddReceipt">+ 登记收汇</el-button>
+          </div>
         </div>
         <el-table :data="detailData.receipts ?? []" border size="small">
           <el-table-column prop="receipt_date" label="收汇日期" width="110" />
@@ -296,7 +282,7 @@
             </template>
           </el-table-column>
           <el-table-column prop="remark" label="备注" show-overflow-tooltip />
-          <el-table-column v-if="detailData.status === 'DRAFT' && canEdit" label="操作" width="70" align="center">
+          <el-table-column v-if="detailData.status === 'DRAFT' && canEdit" label="操作" class-name="doc-action-cell" width="70" align="center">
             <template #default="{ row }">
               <el-popconfirm title="删除该收汇记录？" @confirm="doRemoveReceipt(row.id)">
                 <template #reference><el-button link type="danger" size="small">删除</el-button></template>
@@ -322,8 +308,6 @@
         </el-table>
       </template>
       <template #footer>
-        <!-- 直接用弹框已取的详情，不再请求 -->
-        <el-button v-if="detailData" @click="exportSettlementExcel(detailData)">导出Excel</el-button>
         <el-button type="primary" @click="detailVisible = false">关闭</el-button>
       </template>
     </el-dialog>
@@ -600,8 +584,9 @@
 </template>
 
 <script setup lang="ts">
+import DialogHeading from '@/components/DialogHeading.vue';
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
-import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import ReceiptAllocation from './ReceiptAllocation.vue';
 import RefundLedger from './RefundLedger.vue';
@@ -1016,6 +1001,23 @@ async function doAddReceipt() {
     load();
   } finally { saving.value = false; }
 }
+
+function settlementDetailActions(row: any): RowAction[] {
+  return [
+    { label: '编辑（补收汇/汇率/费用）', hidden: row.status !== 'DRAFT' || !canEdit.value, run: openEdit },
+    { label: '导出Excel', run: () => exportSettlementExcel(row) },
+    { label: '红冲重开', hidden: row.status !== 'CONFIRMED' || !isAdmin.value, danger: true,
+      confirm: '红冲重开：本单退回草稿重算，当前数字将以版本快照留痕。确认？', run: doReopen },
+  ];
+}
+function settlementActions(row: any): RowAction[] {
+  return [
+    { label: '详情', run: () => viewDetail(row.id) },
+    { label: '确认', hidden: row.status !== 'DRAFT' || !canEdit.value, loading: confirmingId.value === row.id, disabled: confirmingId.value != null, run: () => doConfirm(row) },
+    { label: '导出Excel', run: () => exportRow(row) },
+    { label: '删除', danger: true, hidden: row.status !== 'DRAFT' || !isAdmin.value, confirm: '确认删除？', run: () => doRemove(row.id) },
+  ];
+}
 </script>
 
 <style scoped>
@@ -1024,7 +1026,6 @@ async function doAddReceipt() {
 .card-header { display: flex; justify-content: space-between; align-items: center; }
 .pagination { margin-top: 16px; display: flex; justify-content: flex-end; }
 .item-row { margin-bottom: 8px; }
-.detail-toolbar { margin-bottom: 8px; }
 .text-danger { color: #f56c6c; }
 .text-success { color: #67c23a; }
 .muted { color: var(--el-text-color-secondary); }

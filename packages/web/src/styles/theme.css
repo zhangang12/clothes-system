@@ -172,31 +172,71 @@ body { margin: 0; }
 .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell { background: #FAF6ED; }
 .el-table__empty-block { padding: 36px 0; }
 .el-table__empty-text { color: var(--gray-3); font-size: 14px; letter-spacing: 1px; }
-/* 行内文字按钮：悬停加下划线，可点性一眼可见 */
-.table-ops .el-button.is-link:hover { text-decoration: underline; text-underline-offset: 3px; }
-
-/* —— 表格操作列 ——
-   Element Plus 靠 `.el-button + .el-button` 给相邻按钮加左边距，一旦中间夹了
-   el-dropdown / el-popconfirm 这类包装元素，选择器就断了：间距忽有忽无、
-   inline-block 与文字按钮基线还错位。这里改用 flex 接管排布。 */
-.table-ops {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px 14px;
+/* 每行只保留主操作，次要操作在同一位置展开。弹窗复用相同的菜单。 */
+.row-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  min-width: 0; white-space: nowrap;
 }
-.table-ops .el-button,
-.table-ops .el-button + .el-button {
-  margin-left: 0;
+.row-actions button { font: inherit; cursor: pointer; white-space: nowrap; }
+.row-actions :is(.action-direct, .action-more) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  box-sizing: border-box; min-height: 28px; border: 1px solid transparent; border-radius: var(--r);
+  padding: 0 7px; font-size: 13px; line-height: 1.35; color: var(--indigo);
 }
-.table-ops .el-button.is-link {
-  height: 22px;
-  padding: 0;
-  font-weight: 400;
+.row-actions .action-direct { background: var(--el-color-primary-light-9); font-weight: 550; }
+.row-actions .action-direct { min-width: 0; max-width: 100%; }
+.row-actions .action-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-actions > .el-dropdown { flex: none; }
+.row-actions .action-more { background: transparent; color: var(--gray-5); }
+.row-actions .action-more .el-icon { font-size: 11px; }
+.row-actions .action-direct:hover:enabled { background: #e2e9f2; }
+.row-actions .action-more:hover, .row-actions .action-more[aria-expanded="true"] {
+  color: var(--indigo); background: var(--gray-0); border-color: var(--gray-1);
 }
-/* 下拉触发器与纯文字按钮对齐，箭头与文字留一点缝 */
-.table-ops .el-dropdown { display: inline-flex; align-items: center; line-height: 1; }
-.table-ops .el-button.is-link .el-icon { margin-left: 2px; }
+.row-actions :is(.action-direct, .action-more):focus-visible { outline: 2px solid var(--indigo-l); outline-offset: -2px; }
+.row-actions .action-direct.is-danger { color: var(--vermilion); background: var(--el-color-danger-light-9); }
+.row-actions .action-direct:disabled { opacity: .65; cursor: default; }
+.action-empty { color: var(--gray-5); }
+.doc-actions-popper .el-dropdown-menu { min-width: 132px; max-width: min(300px, calc(100vw - 32px)); }
+.doc-actions-popper .el-dropdown-menu__item { min-height: 32px; padding: 5px 11px; line-height: 1.45; white-space: normal; }
+.doc-actions-popper .el-dropdown-menu__item small { display: block; font-size: 12px; line-height: 1.45; color: var(--gray-5); }
+.doc-actions-popper .el-dropdown-menu__item.is-disabled { color: var(--gray-5); }
+.doc-actions-popper .el-dropdown-menu__item.is-danger { color: var(--vermilion); }
+.doc-actions-popper .el-dropdown-menu__item.is-danger:not(.is-disabled):is(:hover,:focus) { background: var(--el-color-danger-light-9); }
+.el-table .doc-action-cell > .cell { padding-inline: 8px; overflow: visible; }
+.el-table .doc-action-cell > .cell > .el-button.is-link { margin: 0; padding-inline: 4px; min-height: 26px; }
+.el-table .doc-action-cell > .cell > .el-button.is-link:only-child { padding-inline: 7px; border-radius: var(--r); background: var(--el-color-primary-light-9); color: var(--indigo); }
+.el-table .doc-action-cell > .cell > .el-button--danger.is-link:only-child { color: var(--vermilion); background: var(--el-color-danger-light-9); }
+.dialog-heading-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px; }
+.dialog-heading-bar :is(h2, h3) { margin: 0; font-size: var(--el-font-size-large); line-height: 1.45; }
+.el-dialog__header:has(> .dialog-heading-bar) { position: relative; padding-inline-end: 40px; }
+.el-dialog__header:has(> .dialog-heading-bar) > .el-dialog__headerbtn { top: 0; right: 0; width: 30px; height: 30px; }
+.el-drawer__header > .dialog-heading-bar { flex: 1; min-width: 0; }
+.dialog-heading-bar .doc-toolbar-actions { flex-wrap: wrap; justify-content: flex-start; }
+.doc-toolbar-actions { justify-content: flex-start; gap: 6px; }
+.doc-toolbar-actions :is(.action-direct, .action-more) { min-height: 30px; padding-inline: 10px; border-color: var(--gray-1); background: white; }
+.doc-toolbar-actions .action-direct.is-main { color: white; background: var(--indigo); border-color: var(--indigo); }
+.doc-toolbar-actions .action-direct.is-main:hover:enabled { background: var(--indigo-d); }
+.doc-toolbar-actions .action-direct.is-danger { color: var(--vermilion); background: white; }
+.dialog-section-bar { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; margin: 16px 0 8px; }
+.dialog-section-bar > :is(h3, h4, p) { margin: 0; }
+.dialog-section-bar h3 { font-size: 15px; }
+.section-action-group { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.section-action-group > .el-button + .el-button { margin-left: 0; }
+.form-actions { justify-content: flex-end; padding-top: 8px; }
+.dialog-action-note { margin: 8px 0; color: var(--gray-5); font-size: 13px; }
+.el-dialog:has(.dialog-heading-bar) > .el-dialog__body, .el-drawer:has(.dialog-heading-bar) > .el-drawer__body { padding-top: 12px; }
+.el-dialog > .el-dialog__footer, .el-drawer > .el-drawer__footer {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;
+}
+:is(.el-dialog__footer, .el-drawer__footer) > .el-button + .el-button { margin-left: 0; }
+:is(.el-dialog__footer, .el-drawer__footer) > .dialog-footer-aside { margin-inline-end: auto; }
+@media (pointer: coarse) {
+  .row-actions :is(.action-direct, .action-more), .doc-actions-popper .el-dropdown-menu__item { min-height: 38px; }
+}
+@media (max-width: 600px) {
+  .dialog-heading-bar { align-items: flex-start; flex-direction: column; gap: 8px; }
+}
 
 /* ── 6. 卡片 / 列表页容器 ────────────────────────────────────────────────── */
 .el-card {

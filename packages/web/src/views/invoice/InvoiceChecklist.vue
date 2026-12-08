@@ -1,5 +1,4 @@
 <template>
-  <el-button type="primary" size="small" class="launch" @click="open">单票核对</el-button>
   <el-dialog v-model="visible" title="单票核对" width="min(1120px, 96vw)" append-to-body destroy-on-close>
     <div v-loading="loading" class="sheet">
       <el-alert v-if="error" type="error" :title="error" :closable="false"><el-button @click="open">重新读取</el-button></el-alert>
@@ -11,10 +10,11 @@
           <el-table-column label="进度" width="118"><template #default="{row}"><el-tag size="small" :type="/待|部分|草稿|尚无/.test(row.state) ? 'warning' : 'success'">{{ row.state }}</el-tag></template></el-table-column>
           <el-table-column prop="detail" label="核对内容" min-width="205" />
           <el-table-column prop="owner" label="经办岗位" width="98" />
-          <el-table-column label="办理及原件" min-width="145"><template #default="{row}">
-            <el-button v-if="row.path && ((row.path !== 'archive' && !row.path.startsWith('receipt-file/')) || canArchive)" link type="primary" @click="act(row.path)">{{ row.action }}</el-button>
-            <el-button v-for="(url,i) in row.files" :key="url" link @click="preview?.open(url,row.item)">原件{{ row.files.length > 1 ? Number(i)+1 : '' }}</el-button>
-          </template></el-table-column>
+          <el-table-column label="办理及原件" class-name="doc-action-cell" width="189">
+            <template #default="{ row }">
+              <RowActions :items="checkActions(row)" :context="row.item" />
+            </template>
+          </el-table-column>
         </el-table>
         <div v-if="canArchive" ref="archiveBox" class="toolbar">
           <strong>补充本票原件</strong>
@@ -28,6 +28,7 @@
   </el-dialog>
 </template>
 <script setup lang="ts">
+import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import { ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -49,6 +50,7 @@ async function open() {
   catch(e:any) { error.value=e?.response?.data?.msg || '读取核对清单失败'; }
   finally { loading.value=false; }
 }
+defineExpose({ open });
 let receiptId: string|undefined;
 function pickFile(id?: string) { receiptId=id; input.value?.click(); }
 function act(path:string) {
@@ -74,7 +76,16 @@ function download() {
       rows:s.rows.map((r:any)=>[r.item,r.scope,r.state,r.detail,r.owner,r.action,r.files?.length || 0])},
       {kind:'table',title:'本票补充原件',head:['资料类别','文件名称'],rows:s.documents.map((d:any)=>[d.kind,d.original_name])}]});
 }
+
+function checkActions(row: any): RowAction[] {
+  const canFile = row.path === 'archive' || row.path?.startsWith('receipt-file/');
+  const items: RowAction[] = (row.files || []).map((url: string, i: number) => ({
+    label: row.files.length > 1 ? '原件' + (i + 1) : '原件', run: () => preview.value?.open(url, row.item),
+  }));
+  if (row.path && (!canFile || props.canArchive)) items.unshift({ label: row.action, run: () => act(row.path) });
+  return items;
+}
 </script>
 <style scoped>
-.launch{margin:0 8px 10px 0}.sheet{min-height:90px}.toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}.toolbar strong{margin-right:auto}.checks{margin:12px 0}
+.sheet{min-height:90px}.toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0}.toolbar strong{margin-right:auto}.checks{margin:12px 0}
 </style>
