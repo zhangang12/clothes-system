@@ -86,6 +86,13 @@ export class ExportInvoiceController {
     return this.service.archiveCheckDocument(id,kind,file,req.user,receiptId);
   }
 
+  @Delete(':id/check/documents/:docId')
+  @UseGuards(MenuGuard) @MenuAccess('export-invoices')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  removeDocument(@Param('id', ParseIntPipe) id: number, @Param('docId', ParseIntPipe) docId: number, @Request() req: any) {
+    return this.service.removeCheckDocument(id, docId, req.user);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: '出口发票详情（款项行+逐笔收汇+差额）' })
   findOne(@Param('id', ParseIntPipe) id: number) {

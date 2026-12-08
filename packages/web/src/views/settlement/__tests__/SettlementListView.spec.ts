@@ -11,10 +11,9 @@ import { commonStubs } from '@/test-utils/el-stubs';
 // 组件用 useRoute 读 :id / query 决定是否自动打开详情；不 mock 的话 useRoute() 返回
 // undefined，onMounted 里读 route.params 会抛（写法同 LoginView.spec）。
 const mockPush = vi.fn();
-const mockReplace = vi.fn();
 const mockRoute: any = { params: {}, query: {} };
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mockPush, replace: mockReplace }),
+  useRouter: () => ({ push: mockPush }),
   useRoute: () => mockRoute,
 }));
 
@@ -114,6 +113,16 @@ describe('SettlementListView', () => {
     mockRoute.query = {};
   });
 
+  it('从核对页建结算时拉回旧订单、预选并清除建单参数', async () => {
+    window.history.replaceState({ invoiceSettlementOrder: 999, position: 3 }, '');
+    mockOrderGet.mockResolvedValue({data:{id:'999',order_no:'YS-999',style_no:'JKT',shipments:[]}});
+    const w:any=mountView(UserRole.FINANCE);
+    await vi.waitFor(()=>expect(w.vm.createVisible).toBe(true));
+    expect(w.vm.createForm.order_id).toBe(999);
+    expect(w.vm.orders.find((o:any)=>Number(o.id)===999).order_no).toBe('YS-999');
+    expect(window.history.state).toMatchObject({invoiceSettlementOrder:null, position:3});
+    w.unmount();
+  });
   // ─────────────────────────────────────── list loading
   it('calls settlementApi.list on mount', async () => {
     mountView(UserRole.ADMIN);

@@ -370,7 +370,7 @@
                 v-model="createForm.order_id" filterable remote reserve-keyword :remote-method="searchOrders" :loading="ordersLoading"
                 placeholder="输入款号或订单号搜索" style="width:100%"
               >
-                <el-option v-for="o in orders" :key="o.id" :label="`${o.style_no || '无款号'} · ${o.order_no}`" :value="o.id" />
+                <el-option v-for="o in orders" :key="o.id" :label="`${o.style_no || '无款号'} · ${o.order_no}`" :value="Number(o.id)" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -675,7 +675,20 @@ const { options: orders, loading: ordersLoading, search: searchOrders } = useRem
 });
 const loadOrders = () => searchOrders('');
 onMounted(async () => {
+  const oid = Number(window.history.state?.invoiceSettlementOrder);
+  if (oid) window.history.replaceState({ ...window.history.state, invoiceSettlementOrder: null }, '');
   await Promise.all([load(), loadOrders()]);
+  if (Number.isSafeInteger(oid) && oid > 0 && canCreate.value) {
+    try {
+      if (!orders.value.some(o => Number(o.id) === oid)) {
+        const {data} = await orderApi.get(oid);
+        if (!data || Number(data.id) !== oid) throw new Error('未找到本公司的订单');
+        orders.value.unshift(data);
+      }
+      openCreate();
+      createForm.order_id = oid;
+    } catch (e: any) { errToast(e?.response?.data?.msg || '无法读取该订单，请核对订单归属和权限。'); }
+  }
   // 别的单据跳过来(/settlements/:id/view):自动打开该单详情
   const rid = Number(route.params.id);
   if (rid) {

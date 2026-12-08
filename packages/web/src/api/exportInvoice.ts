@@ -1,8 +1,10 @@
+import type { InvoiceCheckResponse } from '@i9/types';
 import { http } from './index';
 
 // 出口发票/收汇子模块(结算Q12):订单→发票→逐笔收汇留痕;拼柜按款项金额占比分摊(Q3)
 export const exportInvoiceApi = {
-  check: (id: number) => http.get<unknown,any>(`/export-invoices/${id}/check`),
+  check: (id: number) => http.get<unknown,{data:InvoiceCheckResponse}>(`/export-invoices/${id}/check`),
+  removeCheckDoc: (id: number, docId: number) => http.delete(`/export-invoices/${id}/check/documents/${docId}`),
   archive: (id: number, kind: string, file: File, receiptId?: string) => {
     const data = new FormData(); data.append('kind',kind); if (receiptId) data.append('receipt_id',receiptId); data.append('file',file);
     return http.post(`/export-invoices/${id}/check/documents`,data,{timeout:600000});

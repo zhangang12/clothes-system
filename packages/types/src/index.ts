@@ -919,3 +919,5 @@ export function invoiceMoneyProduct(first: number, second: number, percent = fal
 
 export * from './invoice-fees';
 export * from './tax-declaration';
+
+export type * from './invoice-check';

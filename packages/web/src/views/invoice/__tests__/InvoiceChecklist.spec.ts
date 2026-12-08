@@ -1,0 +1,42 @@
+import { mount, flushPromises } from '@vue/test-utils';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import ElementPlus from 'element-plus';
+import { currentCompany } from '@/utils/companyScope';
+import InvoiceChecklist from '../InvoiceChecklist.vue';
+import { commonStubs } from '@/test-utils/el-stubs';
+const mocks = vi.hoisted(()=>({ check:vi.fn(), archive:vi.fn(), removeCheckDoc:vi.fn(), download:vi.fn() }));
+vi.mock('@/api/exportInvoice',()=>({exportInvoiceApi:mocks}));
+vi.mock('@/utils/docExcel',()=>({exportDocExcel:mocks.download}));
+vi.mock('vue-router',()=>({useRouter:()=>({resolve:(route:string)=>({href:route})})}));
+const fixture = (no:string) => ({invoice_no:no,
+  summary:{closed:false,business_done:false,headline:no+' 待核对',todo_count:1,archive_count:0,archive_required:5,blockers:['待建立'],missing_archives:['报关单']},
+  stages:[{key:'settlement',title:'订单与结算',status:'todo',summary:'1 项待办',items:[
+    {key:'next',title:'结算单',scope:'O-1',status:'todo',state_label:'待建立',detail:'',owner:'业务',action:{type:'route',label:'建立结算单',route:'/settlements?order_id=5&create=1'}},
+    {key:'done',title:'合同签章',scope:'HT-1',status:'done',state_label:'已盖电子章',detail:'',owner:'业务'}]}],
+  archives:[{kind:'报关单',required:true,status:'todo',source_files:[],uploaded_docs:[]},{kind:'其他凭证',required:false,status:'done',source_files:[],
+    uploaded_docs:[{id:20,url:'/sample',name:'原件.pdf',can_delete:true}]}]});
+const view=(expanded=false)=>mount(InvoiceChecklist,{props:{invoiceId:1,canArchive:true,defaultExpanded:expanded},global:{plugins:[ElementPlus],stubs:{...commonStubs,FilePreviewDialog:true}}});
+describe('内嵌单票核对',()=>{
+  beforeEach(()=>{currentCompany.value = { id: 7, name: '本公司' };vi.clearAllMocks();mocks.check.mockResolvedValue({data:fixture('示例')});mocks.archive.mockResolvedValue({});mocks.removeCheckDoc.mockResolvedValue({});});
+  it('默认紧凑，展开只看待办，原件分类直传、删除和导出',async()=>{
+    const wrapper=view();await flushPromises();
+    expect(wrapper.find('.check-body').exists()).toBe(false);
+    await wrapper.get('.toggle').trigger('click');expect(wrapper.text()).not.toContain('已盖电子章');
+    await wrapper.get('input[type=checkbox]').setValue(true);expect(wrapper.text()).toContain('已盖电子章');
+    const open=vi.spyOn(window,'open').mockReturnValue(null);
+    await wrapper.get('.item-action .act').trigger('click');
+    expect(open).toHaveBeenCalledWith('/settlements?order_id=5&create=1&invoice_company=7','_blank','noopener');open.mockRestore();
+    await wrapper.get('button[aria-label="上传报关单"]').trigger('click');
+    const input=wrapper.get('input[type=file]');const file=new File(['x'],'报关单.pdf',{type:'application/pdf'});
+    Object.defineProperty(input.element,'files',{value:[file],configurable:true});await input.trigger('change');await flushPromises();
+    expect(mocks.archive).toHaveBeenCalledWith(1,'报关单',file,undefined);expect(wrapper.emitted('archived')).toEqual([[1]]);
+    await wrapper.get('.confirm-btn').trigger('click');await flushPromises();expect(mocks.removeCheckDoc).toHaveBeenCalledWith(1,20);
+    (wrapper.vm as any).download();expect(mocks.download.mock.calls[0][0].blocks).toHaveLength(3);wrapper.unmount();
+  });
+  it('换票后丢弃旧请求，读取失败可重试',async()=>{
+    let resolve!:(r:any)=>void;mocks.check.mockImplementationOnce(()=>new Promise(r=>{resolve=r})).mockRejectedValueOnce(new Error('读取失败'));
+    const w=view(true);await w.setProps({invoiceId:2});await flushPromises();expect(w.text()).toContain('重新读取');
+    resolve({data:fixture('旧票')});await flushPromises();expect(w.text()).not.toContain('旧票');
+    await w.get('.read-error button').trigger('click');await flushPromises();expect(w.text()).toContain('示例');w.unmount();
+  });
+});

@@ -23,6 +23,7 @@ const mockConversion = vi.fn();
 const mockOrders = vi.fn();
 vi.mock('@/api/exportInvoice', () => ({
   exportInvoiceApi: {
+    check: vi.fn().mockResolvedValue({data:null}),
     importFile: (...args: any[]) => mockImport(...args),
     list: (...a: any[]) => mockList(...a), receivables: (...a: any[]) => mockRec(...a), create: (...a: any[]) => mockCreate(...a),
     orderOptions: (...a: any[]) => mockOrders(...a), get: (...args: any[]) => mockGet(...args), update: (...args: any[]) => mockUpdate(...args),
@@ -397,5 +398,19 @@ describe('出口发票逐款、逐笔结汇列表', () => {
     const visible = w.get('.invoice-register').text();
     for (const label of ['ACME LOGISTICS','2026-10-05','EUR 1,500.00','EUR 300.00','A:500.00 / B:1,000.00','预付 30%','B-77','001','EUR 60.00','CNY 426.00','7.2000','2026-10-16','2026-11-27','2026-10-03']) expect(visible).toContain(label);
     expect(mockGet).not.toHaveBeenCalled();
+  });
+});
+
+describe('单票核对入口与办理', () => {
+  it('两个列表入口打开同一发票，并按实际收汇打开对应结汇或扣费', async () => {
+    const inv={id:71,invoice_no:'YS-7',items:[],receipts:[{id:'50',fees:[]}]};
+    mockGet.mockResolvedValue({ data:inv });
+    const w:any=mountAs(UserRole.FINANCE);
+    await w.vm.viewDetail(71);expect(w.vm.checklistExpanded).toBe(false);
+    await w.vm.invoiceRowActions({id:71,invoice:inv}).find((i:any)=>i.label==='单票核对').run();
+    expect(w.vm.checklistExpanded).toBe(true);
+    w.vm.handleCheckAction({type:'open_conversion',receipt_id:50});expect(w.vm.conversionReceipt.id).toBe('50');
+    w.vm.handleCheckAction({type:'open_fee',receipt_id:50,kind:'DISCOUNT_INTEREST'});expect(w.vm.feeKind).toBe('DISCOUNT_INTEREST');
+    w.unmount();
   });
 });

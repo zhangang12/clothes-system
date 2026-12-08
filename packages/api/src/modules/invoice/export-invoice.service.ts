@@ -1,5 +1,7 @@
 import { unlink } from 'node:fs/promises';
-import { CHECK_KINDS, invoiceChecklist } from './invoice-check';
+import { orderReceiptShare } from './receipt-share';
+import { storedCompanyFile, companyFile } from '../../common/services/company-file-access';
+import { CHECK_KINDS, invoiceChecklist, canDeleteArchive } from './invoice-check';
 import { FileService } from '../../common/services/file.service';
 import { createHash } from 'node:crypto';
 import { UserRole, invoiceMoneyProduct, invoiceCollection, InvoiceFeeKind } from '@i9/types';
@@ -119,6 +121,25 @@ export class ExportInvoiceService {
     } catch(error) {
       if (file?.path) await unlink(file.path).catch(() => undefined);
       throw error;
+    }
+  }
+
+  async removeCheckDocument(id: number, docId: number, actor: InvoiceActor) {
+    const unusedUrl = await this.dataSource.transaction(async manager => {
+      await this.lockInvoice(manager, id);
+      const [doc] = await manager.query('SELECT file_url, created_by FROM invoice_check_document WHERE id=? AND invoice_id=? FOR UPDATE', [docId, id]);
+      if (!doc) throw new NotFoundException('该归档原件不存在');
+      if (!canDeleteArchive(actor, doc.created_by)) throw new ForbiddenException('只能删除本人上传的原件，或由财务、主管、管理员删除');
+      const [slip] = await manager.query('SELECT id FROM invoice_receipt WHERE slip_url=? LIMIT 1', [doc.file_url]);
+      if (slip) throw new BadRequestException('该文件为收汇水单原件，请在逐笔收汇中维护');
+      await manager.query('DELETE FROM invoice_check_document WHERE id=? AND invoice_id=?', [docId, id]);
+      const remaining = await manager.query('SELECT id FROM invoice_check_document WHERE file_url=? LIMIT 1', [doc.file_url]);
+      return remaining.length ? null : doc.file_url as string;
+    });
+    const path = unusedUrl && storedCompanyFile(unusedUrl);
+    if (path && companyFile(path)?.type === 'check') {
+      const target = this.files.resolvePath(path);
+      if (target) await unlink(target).catch(() => undefined);
     }
   }
 
@@ -401,21 +422,16 @@ export class ExportInvoiceService {
     return { invoice, lines };
   }
 
-  // B049：发票收汇增删后，凡按该发票款项行「同步过发票收汇」的已确认结算单要打「待重算」软锁——
-  // 与对账确认 / 付款侧同一口径（P2#22），否则财务删掉一笔重录后结算金额永远停在旧值、列表也不提示
-  private async markSettlementsRecalc(manager: EntityManager, invoiceId: number): Promise<void> {
-    await manager.query(
-      `UPDATE settlement s
-         JOIN export_invoice_item i ON i.order_id = s.order_id
-          SET s.needs_recalc = 1
-        WHERE i.invoice_id = ? AND s.status = 'CONFIRMED' AND s.deleted = 0${companySql('s')}`,
-      [invoiceId],
-    );
-  }
-
-  private async invalidateReviewedProfit(manager: EntityManager, invoiceId: number) {
-    await manager.query(`UPDATE settlement s JOIN export_invoice_item i ON i.order_id=s.order_id
-      SET s.needs_recalc=1 WHERE i.invoice_id=? AND s.deleted=0 AND s.profit_reviewed_at IS NOT NULL${companySql('s')}`,[invoiceId]);
+  // 发票变动只使已分摊本票的结算单待重算，来源不清的历史行由经办人核对。
+  private async markSettlementsRecalc(manager: EntityManager, invoiceId: number, reviewedOnly = false) {
+    await manager.query(`UPDATE settlement s
+      JOIN export_invoice_item i ON i.order_id=s.order_id
+      JOIN export_invoice e ON e.id=i.invoice_id AND e.company_id <=> s.company_id
+      SET s.needs_recalc = 1 WHERE e.id=? AND s.status='CONFIRMED' AND s.deleted=0${companySql('s')}
+        ${reviewedOnly ? 'AND s.profit_reviewed_at IS NOT NULL' : ''}
+        AND EXISTS (SELECT 1 FROM settlement_receipt a LEFT JOIN invoice_receipt r ON r.id=a.source_receipt_id
+          WHERE a.settlement_id=s.id AND a.source='INVOICE' AND a.amount>0
+            AND (r.invoice_id=e.id OR (a.source_receipt_id IS NULL AND a.invoice_no=e.invoice_no)))`, [invoiceId]);
   }
 
   private conversion(dto: ReceiptConversionDto, receiptAmount: number) {
@@ -445,7 +461,7 @@ export class ExportInvoiceService {
         available_cny: dto.available_cny === undefined ? receipt.available_cny : dto.available_cny,
       };
       Object.assign(receipt, this.conversion(changes, +receipt.amount));
-      await this.invalidateReviewedProfit(manager,id);
+      await this.markSettlementsRecalc(manager,id,true);
       return receiptWithConversion(await manager.save(InvoiceReceipt, receipt));
     });
   }
@@ -455,7 +471,7 @@ export class ExportInvoiceService {
     return this.dataSource.transaction(async manager => {
       const invoice = await this.lockInvoice(manager, id);
       const fee = await reviewReceiptFee(manager, invoice, receiptId, kind, dto, actor);
-      await this.invalidateReviewedProfit(manager,id);
+      await this.markSettlementsRecalc(manager,id,true);
       await recomputeOrderSettled(manager, await ordersOfInvoice(manager, id));
       return fee;
     });
@@ -595,12 +611,8 @@ export class ExportInvoiceService {
       const invoice = docs.find(d => +d.id === +rc.invoice_id);
       if (!invoice || !(+invoice.total_amount > 0)) return [];
       const rows = siblings.filter(i => +i.invoice_id === +invoice.id);
-      const before = rows.filter(i => +i.order_id < +orderId).reduce((n,i) => n + +i.amount,0);
-      const share = rows.filter(i => +i.order_id === +orderId).reduce((n,i) => n + +i.amount,0);
-      // Two adjacent cumulative boundaries give the rounding remainder to exactly one order.
-      const boundary = (value: number) => r4(+rc.amount * value / +invoice.total_amount);
       return [{source_receipt_id: +rc.id, invoice_no: invoice.invoice_no, currency: invoice.currency,
-        amount: r4(boundary(before + share) - boundary(before)), exchange_rate: rc.exchange_rate == null ? null : +rc.exchange_rate,
+        amount: orderReceiptShare(rows, +orderId, +invoice.total_amount, +rc.amount), exchange_rate: rc.exchange_rate == null ? null : +rc.exchange_rate,
         receipt_date: rc.receipt_date, slip_url: rc.slip_url ?? null}];
     });
   }

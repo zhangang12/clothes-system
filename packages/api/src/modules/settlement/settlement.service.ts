@@ -960,17 +960,19 @@ export class SettlementService {
       const costs = parseJson<any>(snapshot?.material_snapshot,null);
       if (!costs || costs.pending?.length || costs.rows?.some(row => row.confirmed == null || row.gross == null || Math.abs(+row.gross - +row.confirmed) > 0.00005) ||
           !(+s.goods_amount_tax > 0 || +s.freight_fee + +s.express_fee + +s.sample_fee + +s.other_fee > 0)) throw new BadRequestException('请核实成本明细，重新确认结算单');
-      const progress = (await orderProgress(manager,[+s.order_id])).get(+s.order_id);
-      if (!['已收齐','已结清'].includes(progress?.collection_status) || progress?.conversion_status !== '已结汇') {
-        throw new BadRequestException('请先核清本订单出口发票的货款和实际结汇');
-      }
-      const rows = await manager.query(`SELECT a.amount,rc.amount AS bank_amount, rc.conversion_amount,rc.available_cny
-        FROM settlement_receipt a LEFT JOIN invoice_receipt rc ON rc.id=a.source_receipt_id
+      const rows = await manager.query(`SELECT a.amount, e.id AS invoice_id, rc.amount AS bank_amount, rc.conversion_amount, rc.available_cny
+        FROM settlement_receipt a LEFT JOIN invoice_receipt rc ON rc.id=a.source_receipt_id AND a.source='INVOICE'
         LEFT JOIN export_invoice e ON e.id=rc.invoice_id AND e.deleted=0 AND e.company_id <=> ?
-        WHERE a.settlement_id=? AND (rc.id IS NULL OR e.id IS NOT NULL)`,[s.company_id,id]);
+          AND EXISTS (SELECT 1 FROM export_invoice_item i WHERE i.invoice_id=e.id AND i.order_id=?)
+        WHERE a.settlement_id=?`, [s.company_id,s.order_id,id]);
       if (!rows.length || Math.abs(rows.reduce((n,r) => n + +r.amount,0) - +s.receipt_usd) > 0.00005 ||
-        rows.some(r => r.available_cny == null || !(+r.bank_amount>0) || +r.conversion_amount < +r.bank_amount)) {
+        rows.some(r => !r.invoice_id || r.available_cny == null || !(+r.bank_amount>0) || +r.conversion_amount < +r.bank_amount)) {
         throw new BadRequestException('请核对逐笔收汇分摊，补全银行实际结汇和可用人民币');
+      }
+      const invoiceIds = [...new Set<number>(rows.map(r => Number(r.invoice_id)))];
+      const progress = (await orderProgress(manager,[+s.order_id],invoiceIds)).get(+s.order_id);
+      if (!['已收齐','已结清'].includes(progress?.collection_status) || progress?.conversion_status !== '已结汇') {
+        throw new BadRequestException('请先核清本结算单所分摊出口发票的货款和实际结汇');
       }
       if (noRefund && s.refund_status === 'ESTIMATED' && +s.tax_refund === 0) {
         s.refund_estimate = 0;

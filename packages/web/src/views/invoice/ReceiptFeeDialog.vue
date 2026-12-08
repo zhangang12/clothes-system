@@ -42,6 +42,7 @@ import { exportInvoiceApi } from '@/api/exportInvoice';
 import { useAuthStore } from '@/stores/auth';
 
 const props = defineProps<{
+  initialKind?: InvoiceFeeKind;
   invoice: { id: number | string; invoice_no: string; currency: string; receipt_balance: number | string };
   receipt: { id: number | string; amount: number | string; receipt_date: string; remark?: string; slip_url?: string; fees?: ReceiptFeeRecord[] };
 }>();
@@ -49,7 +50,7 @@ const emit = defineEmits<{ close: []; saved: [id: number]; proof: [url: string] 
 const auth = useAuthStore();
 const canReview = computed(() => auth.role === UserRole.FINANCE);
 const currency = computed(() => props.invoice.currency || 'USD');
-const kind = ref<InvoiceFeeKind>(props.receipt.fees?.find(f => f.status !== 'VOID')?.fee_type ?? 'BANK_FEE');
+const kind = ref<InvoiceFeeKind>(props.initialKind ?? props.receipt.fees?.find(f => f.status !== 'VOID')?.fee_type ?? 'BANK_FEE');
 const current = computed(() => props.receipt.fees?.find(f => f.fee_type === kind.value));
 const active = computed(() => !!current.value && current.value.status !== 'VOID');
 const locked = computed(() => current.value?.status === 'CONFIRMED' && !canReview.value);

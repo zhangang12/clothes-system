@@ -19,10 +19,12 @@ function previousCompany(userId: number): number {
   const value = sessionStorage.getItem(key) ?? localStorage.getItem(key);
   return Number(value);
 }
+export function rememberCompanyForTab(userId: number, companyId: number) {
+  sessionStorage.setItem(preferenceKey(userId), String(companyId));
+}
 export function rememberCompany(userId: number, companyId: number) {
-  const key = preferenceKey(userId);
-  sessionStorage.setItem(key, String(companyId));
-  localStorage.setItem(key, String(companyId));
+  rememberCompanyForTab(userId, companyId);
+  localStorage.setItem(preferenceKey(userId), String(companyId));
 }
 export function initializeCompany(rows: CompanyOption[], userId: number | null) {
   const options = rows.map(row => ({ ...row, id: Number(row.id) }));
@@ -31,7 +33,7 @@ export function initializeCompany(rows: CompanyOption[], userId: number | null) 
   currentCompany.value = options.find(row => row.id === previous)
     ?? options.find(row => Number(row.is_default) === 1)
     ?? options[0] ?? null;
-  if (userId && currentCompany.value) sessionStorage.setItem(preferenceKey(userId), String(currentCompany.value.id));
+  if (userId && currentCompany.value) rememberCompanyForTab(userId, currentCompany.value.id);
 }
 export function resetCompany() {
   currentCompany.value = null;

@@ -1,0 +1,44 @@
+import type { InvoiceFeeKind } from './invoice-fees';
+
+export type CheckStatus = 'done' | 'todo' | 'warn' | 'restricted';
+export type CheckAction =
+  | { type: 'open_add_receipt' | 'open_items'; label: string }
+  | { type: 'open_conversion' | 'upload_receipt_slip'; label: string; receipt_id: number }
+  | { type: 'open_fee'; label: string; receipt_id: number; kind: InvoiceFeeKind }
+  | { type: 'route'; label: string; route: string };
+
+export interface CheckItem {
+  key: string;
+  title: string;
+  scope: string;
+  status: CheckStatus;
+  state_label: string;
+  detail: string;
+  owner: string;
+  action?: CheckAction;
+  files?: string[];
+}
+export interface CheckStage {
+  key: 'collection' | 'conversion' | 'settlement' | 'refund';
+  title: string;
+  status: CheckStatus;
+  summary: string;
+  items: CheckItem[];
+}
+export interface ArchiveBucket {
+  kind: string;
+  required: boolean;
+  status: CheckStatus;
+  source_files: { name: string; url: string; source: string }[];
+  uploaded_docs: { id: number; name: string; url: string; created_by: number | null; can_delete: boolean }[];
+}
+export interface InvoiceCheckResponse {
+  invoice_no: string;
+  summary: {
+    closed: boolean; business_done: boolean; has_restricted: boolean;
+    todo_count: number; headline: string; blockers: string[];
+    archive_count: number; archive_required: number; missing_archives: string[];
+  };
+  stages: CheckStage[];
+  archives: ArchiveBucket[];
+}

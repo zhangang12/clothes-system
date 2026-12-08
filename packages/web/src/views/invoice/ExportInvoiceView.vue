@@ -139,9 +139,9 @@
         <el-table-column label="本公司扣费" min-width="115" align="right"><template #default="{ row }">{{ money(row.invoice.confirmed_fee) }}</template></el-table-column>
         <el-table-column label="客户待收余额" min-width="135" align="right"><template #default="{ row }">{{ money(row.invoice.receipt_balance) }}</template></el-table-column>
         <el-table-column label="收款约定" width="125"><template #default="{ row }">{{ row.invoice.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.invoice.deposit_rate) + '% ＋ 尾款' }}</template></el-table-column>
-        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="160">
+        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="238">
           <template #default="{ row }">
-            <RowActions :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
+            <RowActions :direct-count="2" :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
           </template>
         </el-table-column>
       </el-table>
@@ -256,13 +256,14 @@
     <!-- 详情/收汇 -->
     <el-dialog v-model="detailVisible" title="发票详情 · 逐笔收汇" width="min(1100px, 96vw)" destroy-on-close>
       <template #header="{ titleId, titleClass }">
-        <DialogHeading :title-id="titleId" :title-class="titleClass" title="发票详情 · 逐笔收汇">
-          <RowActions v-if="detail" toolbar :direct-count="2" :items="invoiceDetailActions(detail)" :context="detail.invoice_no"
+        <DialogHeading :title-id="titleId" :title-class="titleClass" title="发票详情 · 逐笔收汇" :reference="detail ? '出口合同号 ' + detail.invoice_no : ''">
+          <RowActions v-if="detail" toolbar :items="invoiceDetailActions(detail)" :context="detail.invoice_no"
             transfer-kind="export_invoice" :source="detail" @transferred="afterTransfer" />
         </DialogHeading>
       </template>
       <template v-if="detail">
-        <InvoiceChecklist ref="checklist" :key="detail.id" :invoice-id="Number(detail.id)" :can-archive="canRecordReceipt" @section="scrollToSection" />
+        <InvoiceChecklist :key="detail.id" :invoice-id="Number(detail.id)" :can-archive="canRecordReceipt"
+          :default-expanded="checklistExpanded" :refresh-key="checkRefreshKey" @action="handleCheckAction" @archived="afterArchive" />
         <CompanyAssignmentHistory kind="export_invoice" :doc-id="detail.id" />
         <p v-if="canEdit && (!canMaintain(detail) || blockReason(detail))" class="dialog-action-note">
           {{ blockReason(detail) || '此发票由其他人员登记，可联系经办人或财务修改。' }}
@@ -331,7 +332,7 @@
                 <span>{{ f.status === 'PENDING' ? '待财务核实' : '已核实' }} · {{ payerLabel[f.payer] }}<template v-if="f.status === 'CONFIRMED' && f.operator_name"> · {{ f.operator_name }}</template></span>
                 <span v-if="f.proof_ref">凭证 {{ f.proof_ref }}</span>
               </div>
-              <el-button v-if="canRecordReceipt" link type="primary" size="small" @click="feeReceipt = row">{{ authStore.role === UserRole.FINANCE ? '核实扣费' : '登记扣费' }}</el-button>
+              <el-button v-if="canRecordReceipt" link type="primary" size="small" @click="openFee(row)">{{ authStore.role === UserRole.FINANCE ? '核实扣费' : '登记扣费' }}</el-button>
               <span v-else-if="!visibleFees(row).length">—</span>
             </template>
           </el-table-column>
@@ -344,7 +345,7 @@
       </template>
     </el-dialog>
 
-    <ReceiptFeeDialog v-if="feeReceipt && detail && detailVisible" :key="detail.id + ':' + feeReceipt.id" :invoice="detail" :receipt="feeReceipt"
+    <ReceiptFeeDialog v-if="feeReceipt && detail && detailVisible" :key="detail.id + ':' + feeReceipt.id" :invoice="detail" :receipt="feeReceipt" :initial-kind="feeKind"
       @close="feeReceipt = null" @proof="url => preview?.open(url, '收汇水单')" @saved="afterFee" />
     <el-dialog v-model="receiptVisible" :title="conversionReceipt ? '登记或修改结汇' : '登记收汇'" width="min(580px, 96vw)"
       :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" append-to-body>
@@ -411,13 +412,14 @@ import { useRemoteOptions } from '@/utils/remoteOptions';
 import { useAuthStore } from '@/stores/auth';
 import InvoiceChecklist from './InvoiceChecklist.vue';
 import ReceiptFeeDialog from './ReceiptFeeDialog.vue';
-import { invoiceMoneyProduct, PAYMENT_SLIP_ROLES, UserRole, INVOICE_FEE_LABEL, type ReceiptFeeRecord, type InvoiceFeePayer } from '@i9/types';
+import { invoiceMoneyProduct, PAYMENT_SLIP_ROLES, UserRole, INVOICE_FEE_LABEL, type ReceiptFeeRecord, type InvoiceFeePayer, type InvoiceFeeKind, type CheckAction } from '@i9/types';
 import FileUpload from '@/components/FileUpload.vue';
 
 const invoiceTable = ref();
 const detailItemTable = ref();
 const receiptTable = ref();
 const feeReceipt = ref<any>(null);
+const feeKind = ref<InvoiceFeeKind>();
 const payerLabel: Record<InvoiceFeePayer, string> = { COMPANY: '本公司承担', CUSTOMER: '客户承担', UNKNOWN: '承担方待核' };
 const visibleFees = (row: { fees?: ReceiptFeeRecord[] }) => (row.fees ?? []).filter(f => f.status !== 'VOID');
 async function afterFee(invoiceId: number) {
@@ -749,21 +751,37 @@ function scrollToSection(section: string) {
   document.getElementById('invoice-check-'+section)?.scrollIntoView({block:'center'});
 }
 // 详情/收汇
-const checklist = ref<InstanceType<typeof InvoiceChecklist>>();
+const checklistExpanded = ref(false), checkRefreshKey = ref(0);
+function openFee(row: any, kind?: InvoiceFeeKind) {
+  feeKind.value = kind; feeReceipt.value = row;
+}
+function handleCheckAction(action: CheckAction) {
+  if (action.type === 'open_items') { scrollToSection('items'); return; }
+  if (action.type === 'open_add_receipt') { openReceipt(); return; }
+  if (action.type !== 'open_fee' && action.type !== 'open_conversion') return;
+  const row = detail.value?.receipts.find((r: any) => Number(r.id) === action.receipt_id);
+  if (!row) { errToast('收汇记录已变更，请重新打开发票。'); return; }
+  if (action.type === 'open_fee') openFee(row, action.kind);
+  else openReceipt(row);
+}
 const detailVisible = ref(false);
 const detail = ref<any>(null);
-async function viewDetail(id: number) {
+async function viewDetail(id: number, expanded = false) {
   feeReceipt.value = null;
   const request = ++recordRequest;
   loadingEditId.value = null;
   try {
     const res = await exportInvoiceApi.get(id);
     if (request !== recordRequest) return;
+    checklistExpanded.value = expanded;
     detail.value = res?.data ?? res;
     detailVisible.value = true;
   } catch (e: any) {
     if (request === recordRequest) errToast(e?.response?.data?.msg || '发票详情读取失败');
   }
+}
+async function afterArchive(id: number) {
+  if (detailVisible.value && Number(detail.value?.id) === id) await reloadDetail().catch(() => errToast('原件已保存，请刷新收汇明细。'));
 }
 async function reloadDetail() {
   const id = detail.value?.id;
@@ -773,6 +791,7 @@ async function reloadDetail() {
   if (request === recordRequest && detailVisible.value && detail.value?.id === id) detail.value = res?.data ?? res;
 }
 async function refreshAfterChange(id?: number) {
+  if (id && detailVisible.value && Number(detail.value?.id) === Number(id)) checkRefreshKey.value++;
   try {
     await Promise.all([load(), ...(view.value === 'receivables' ? [loadReceivables()] : []), ...(id && detailVisible.value && Number(detail.value?.id) === id ? [reloadDetail()] : [])]);
   } catch {
@@ -920,6 +939,7 @@ function invoiceRowActions(row: any): RowAction[] {
   const editable = allowed && !reason;
   return [
     { label: '详情/收汇', run: () => viewDetail(row.id) },
+    { label: '单票核对', run: () => viewDetail(row.id, true) },
     { label: '修改', hidden: !editable, loading: loadingEditId.value === Number(row.id), run: () => openEdit(invoice) },
     { label: '已锁定', hidden: !reason, disabled: true, hint: reason },
     { label: '删除', danger: true, hidden: !editable, disabled: deletingId.value !== null, run: () => confirmRemove(invoice) },
@@ -929,7 +949,6 @@ function invoiceRowActions(row: any): RowAction[] {
 function invoiceDetailActions(invoice: any): RowAction[] {
   const editable = canEdit.value && canMaintain(invoice) && !blockReason(invoice);
   return [
-    { label: '单票核对', run: () => checklist.value?.open() },
     { label: '修改发票', hidden: !editable, loading: loadingEditId.value === Number(invoice.id), run: () => openEdit(invoice) },
     { label: '删除发票', danger: true, hidden: !editable, disabled: deletingId.value !== null, run: () => confirmRemove(invoice) },
   ];

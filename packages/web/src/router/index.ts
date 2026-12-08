@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, RouteRecordRaw } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { UserRole } from '@i9/types';
+import { rememberCompanyForTab } from '../utils/companyScope';
 import { useAuthStore } from '../stores/auth';
 
 const routes: RouteRecordRaw[] = [
@@ -50,7 +51,18 @@ const routes: RouteRecordRaw[] = [
       // 且多页签能按 :id 区分（原先 ?open=<id> 的跳法会开出两个都叫「合同管理」的页签）。
       { path: 'reconciliations/:id/view', name: 'ReconciliationView', component: () => import('../views/reconciliation/ReconciliationListView.vue'), meta: { title: '对账详情', menu: 'reconciliations' } },
       { path: 'payments', name: 'Payments', component: () => import('../views/payment/PaymentListView.vue'), meta: { title: '付款管理', menu: 'payments' } },
-      { path: 'settlements', name: 'Settlements', component: () => import('../views/settlement/SettlementListView.vue'), meta: { title: '结算清单', menu: 'settlements' } },
+      {
+        path: 'settlements', name: 'Settlements', component: () => import('../views/settlement/SettlementListView.vue'),
+        meta: { title: '结算清单', menu: 'settlements' },
+        beforeEnter: to => {
+          if (to.query.create !== '1') return;
+          const { create, order_id, ...query } = to.query;
+          const id = Number(order_id);
+          // 先清理地址再打开表单。布局按完整地址重建页面，表单打开后再跳转会丢失预选。
+          return { path: to.path, query, hash: to.hash, replace: true,
+            state: { invoiceSettlementOrder: Number.isSafeInteger(id) && id > 0 ? id : null } };
+        },
+      },
       { path: 'settlements/:id/view', name: 'SettlementView', component: () => import('../views/settlement/SettlementListView.vue'), meta: { title: '结算详情', menu: 'settlements' } },
       { path: 'export-invoices', name: 'ExportInvoices', component: () => import('../views/invoice/ExportInvoiceView.vue'), meta: { title: '出口发票', menu: 'export-invoices' } },
       { path: 'export-invoices/:id/view', name: 'ExportInvoiceView', component: () => import('../views/invoice/ExportInvoiceView.vue'), meta: { title: '发票详情', menu: 'export-invoices' } },
@@ -77,7 +89,7 @@ const router = createRouter({
   routes,
 });
 
-router.beforeEach((to) => {
+router.beforeEach((to, from) => {
   const auth = useAuthStore();
   if (!to.meta.public && !auth.token) {
     return { name: 'Login', query: { redirect: to.fullPath } };
@@ -93,6 +105,15 @@ router.beforeEach((to) => {
   if (menuKey && !auth.canMenu(menuKey)) {
     ElMessage.warning('没有该菜单的访问权限，如需开通请联系管理员');
     return { name: 'Dashboard' };
+  }
+  if (to.query.invoice_company !== undefined && ['OrderView','ContractEdit','Settlements','SettlementView'].includes(String(to.name))) {
+    const { invoice_company, ...query } = to.query;
+    const id = Number(invoice_company);
+    if ((!from.name || from.name === 'Login') && auth.userId && Number.isSafeInteger(id) && id > 0) {
+      // 新页签沿用原票所属公司。菜单和主体仍由服务端校验，其他页签的公司偏好不改。
+      rememberCompanyForTab(auth.userId, id);
+    }
+    return { path: to.path, query, hash: to.hash, replace: true };
   }
 });
 

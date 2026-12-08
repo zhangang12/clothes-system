@@ -1,86 +1,144 @@
-import { isAdminRole, resolveMenuKeys, UserRole } from '@i9/types';
+import { attachmentUrls, INVOICE_FEE_LABEL, isAdminRole, PAYMENT_SLIP_ROLES, resolveMenuKeys, UserRole } from '@i9/types';
+import type { ArchiveBucket, CheckItem, CheckStage, CheckStatus, InvoiceCheckResponse } from '@i9/types';
 import type { DataSource } from 'typeorm';
 import type { ExportInvoiceService } from './export-invoice.service';
 import { conversionStatus } from '../settlement/settlement-progress';
+import { collectSettlements } from './check-settlements';
 
-export const CHECK_KINDS = ['商业发票','报关单','提单或货代收据','装箱单','采购发票','其他凭证'];
-export interface CheckRow {
-  item: string; scope: string; state: string; detail: string; owner: string; action: string;
-  files?: string[]; path?: string;
-}
+export const CHECK_KINDS = ['商业发票', '报关单', '提单或货代收据', '装箱单', '采购发票', '其他凭证'];
 type Invoice = Awaited<ReturnType<ExportInvoiceService['findOne']>>;
-export async function invoiceChecklist(db: DataSource, inv: Invoice, actor: {role: UserRole; menu_keys?: string[]}) {
-  const menu = resolveMenuKeys(actor.role,actor.menu_keys);
-  const financial = isAdminRole(actor.role) || actor.role === UserRole.FINANCE;
-  const rows: CheckRow[] = [], ticket = inv.invoice_no, unit = inv.currency;
-  const money = (n: unknown) => Number(n ?? 0).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4});
-  const files = (v: string) => String(v || '').split(',').filter(Boolean);
-  function add(item: string, scope: string, state: string, detail: string, owner: string, action: string, path?: string, originals?: string[]) {
-    rows.push({item,scope,state,detail,owner,action,path,files: originals?.filter(Boolean)});
-  }
-  const docs = await db.query('SELECT id,kind,file_url,original_name FROM invoice_check_document WHERE invoice_id=? ORDER BY id',[inv.id]);
-  const attached = (kind: string) => docs.filter(d => d.kind === kind).map(d => d.file_url);
-  const originals = [...files(inv.source_url),...attached('商业发票')];
-  add('出口发票',ticket,'已登记',unit+' '+money(inv.total_amount),'业务','核对票面',undefined,originals);
-  add('货款',ticket,inv.collection_status,'银行实收 '+money(inv.receipt_total)+'，财务确认扣费 '+money(inv.confirmed_fee)+'，客户尚欠 '+unit+' '+money(inv.receipt_balance),'财务','查看逐笔收汇','receipts',inv.receipts.map(r => r.slip_url));
-  const converted = inv.receipts.reduce((n,r) => n + Number(r.conversion_amount || 0),0);
-  add('银行结汇',ticket,conversionStatus(+inv.receipt_total,converted),'已结汇 '+unit+' '+money(converted),'财务','办理结汇','receipts');
+type Actor = { id: number; role: UserRole; menu_keys?: string[] };
+type Source = ArchiveBucket['source_files'][number];
+const money = (n: number | string) => Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+
+export function canDeleteArchive(actor: Actor, uploader: number | null) {
+  return PAYMENT_SLIP_ROLES.includes(actor.role) && (isAdminRole(actor.role) || actor.role === UserRole.FINANCE || (uploader != null && Number(uploader) === +actor.id));
+}
+function restricted(key: string, title: string, detail: string): CheckItem {
+  return { key, title, scope: '', status: 'restricted', state_label: '需授权岗位核对', detail, owner: '授权经办人' };
+}
+function stage(key: CheckStage['key'], title: string, items: CheckItem[], description?: string): CheckStage {
+  const statuses: CheckStatus[] = ['todo', 'warn', 'restricted'];
+  const status = statuses.find(s => items.some(i => i.status === s)) ?? (items.length ? 'done' : 'todo');
+  const pending = items.filter(i => i.status === 'todo' || i.status === 'warn').length;
+  const summary = description || (pending ? pending + ' 项待办' : status === 'done' ? '已完成' : '需授权岗位核对');
+  return { key, title, items, status, summary };
+}
+function collectionStages(inv: Invoice, actor: Actor): CheckStage[] {
+  const record = PAYMENT_SLIP_ROLES.includes(actor.role);
+  const paid = inv.receipts.length > 0 && inv.settled;
+  const pendingFees = inv.receipts.flatMap(r => r.fees.filter(f => f.status === 'PENDING'));
+  const pendingCompanyFees = pendingFees.filter(f => f.payer !== 'CUSTOMER').reduce((n, f) => n + +f.amount, 0);
+  const coveredByPending = !paid && pendingCompanyFees > 0 && pendingCompanyFees >= inv.receipt_balance - 0.01;
+  const collection: CheckItem[] = coveredByPending ? [] : [{ key: 'collection', title: '货款收汇', scope: inv.invoice_no, status: paid ? 'done' : 'todo',
+    state_label: paid ? inv.collection_status : inv.receipts.length ? '货款未收齐' : '尚未收汇',
+    detail: '银行实收 ' + inv.currency + ' ' + money(inv.receipt_total) + '，已确认本公司扣费 ' + money(inv.confirmed_fee) + '，客户待收 ' + money(inv.receipt_balance) + '。',
+    owner: '经办人', action: !paid && record ? { type: 'open_add_receipt', label: inv.receipts.length ? '补登收汇' : '登记收汇' } : undefined }];
+  const conversions: CheckItem[] = [];
   for (const r of inv.receipts) {
-    const d = String(r.receipt_date).slice(0,10);
-    add('收汇水单',d,r.slip_url ? '已有原件' : '待补原件',unit+' '+money(r.amount),'经办人',r.slip_url ? '核对银行水单' : '补传本笔水单',r.slip_url ? 'receipts' : 'receipt-file/'+r.id,files(r.slip_url));
-    if (r.fees?.some(f => f.status === 'PENDING')) add('银行扣费',d,'待财务核实','核对费用由谁承担及扣费凭证','财务','核对扣费','receipts');
+    const id = Number(r.id);
+    const scope = String(r.receipt_date).slice(0, 10) + ' · ' + inv.currency + ' ' + money(r.amount);
+    const files = attachmentUrls(r.slip_url);
+    for (const fee of r.fees.filter(f => f.status === 'PENDING')) {
+      collection.push({ key: 'fee-' + id + '-' + fee.fee_type, title: INVOICE_FEE_LABEL[fee.fee_type], scope, status: 'warn', state_label: '待财务核实',
+        detail: inv.currency + ' ' + money(fee.amount) + '，财务核对承担方及凭证。客户待收 ' + money(inv.receipt_balance) + '。', owner: '财务',
+        action: actor.role === UserRole.FINANCE ? { type: 'open_fee', receipt_id: id, kind: fee.fee_type, label: '核实扣费' } : undefined });
+    }
+    collection.push({ key: 'slip-' + id, title: '收汇水单', scope, status: files.length ? 'done' : 'todo', state_label: files.length ? '已归档' : '缺收汇水单',
+      detail: '', owner: '经办人', files, action: !files.length && record ? { type: 'upload_receipt_slip', receipt_id: id, label: '补传水单' } : undefined });
+    const state = conversionStatus(+r.amount, Number(r.conversion_amount || 0));
+    conversions.push({ key: 'conversion-' + id, title: '银行结汇', scope, status: state === '已结汇' ? 'done' : 'todo', state_label: state,
+      detail: '已结汇 ' + inv.currency + ' ' + money(r.conversion_amount || 0), owner: '经办人',
+      action: state !== '已结汇' && record ? { type: 'open_conversion', receipt_id: id, label: '登记结汇' } : undefined });
   }
+  if (!conversions.length) conversions.push({ key: 'conversion-wait', title: '银行结汇', scope: inv.invoice_no, status: 'todo',
+    state_label: '待收汇', detail: '先登记收汇，再按银行记录办理结汇。', owner: '经办人' });
+  return [stage('collection','货款与扣费',collection),
+    stage('conversion','银行结汇',conversions, inv.receipts.length ? '已结汇 ' + conversions.filter(c => c.status === 'done').length + '/' + inv.receipts.length + ' 笔' : '尚无收汇，请先登记收汇')];
+}
+
+export async function invoiceChecklist(db: DataSource, inv: Invoice, actor: Actor): Promise<InvoiceCheckResponse> {
+  const menu = resolveMenuKeys(actor.role, actor.menu_keys);
+  const financial = isAdminRole(actor.role) || actor.role === UserRole.FINANCE;
   const ids = [...new Set(inv.items.filter(i => i.order_no).map(i => +i.order_id))];
-  const canOrders = menu.includes('orders'), canContracts = menu.includes('contracts'), canSettle = menu.includes('settlements');
-  if (canOrders && (!ids.length || inv.items.some(i => !i.order_no))) add('关联订单',ticket,'待核对','部分款项行缺少本公司的有效订单','业务','核对款项行','items');
-  const orders = ids.length && canOrders ? await db.query(`SELECT o.id,o.order_no,o.status,o.att_po,o.att_packing,
-    (SELECT COUNT(*) FROM order_shipment sh WHERE sh.order_id=o.id) shipments
-    FROM order_main o WHERE o.id IN (?) AND o.deleted=0 AND o.company_id <=> ?`,[ids,inv.company_id]) : [];
-  const packs: string[] = [];
-  for (const o of orders) {
-    const path = '/orders/'+o.id+'/view';
-    add('订单及出货',o.order_no,+o.shipments ? '已有出货记录' : '待补出货',o.status==='DRAFT' ? '订单草稿，已登记 '+o.shipments+' 批出货' : '已登记 '+o.shipments+' 批出货','业务 / 船务','查看订单',path);
-    add('客户 PO',o.order_no,o.att_po ? '已有原件' : '待补原件','','业务','查看订单',path,files(o.att_po));
-    packs.push(...files(o.att_packing));
+  const sources = new Map<string, Source[]>();
+  function addFiles(kind: string, urls: string | null, source: string) {
+    const current = sources.get(kind) || [];
+    for (const url of attachmentUrls(urls)) if (!current.some(f => f.url === url)) current.push({ name: kind, url, source });
+    sources.set(kind, current);
   }
-  if (ids.length && canContracts) {
-    const contracts = await db.query('SELECT contract_no,id,stamp_paper_url FROM contract WHERE order_id IN (?) AND company_id <=> ? AND deleted=0 ORDER BY id',[ids,inv.company_id]);
-    for (const c of contracts) add('采购或加工合同',c.contract_no,'已有记录',c.stamp_paper_url ? '已上传盖章原件' : '可在合同内核对签章方式','业务','查看合同','/contracts/'+c.id+'/edit',files(c.stamp_paper_url));
+  addFiles('商业发票', inv.source_url, '出口发票');
+  const orders: CheckItem[] = [];
+  const canOrders = menu.includes('orders'), canSettle = menu.includes('settlements');
+  if (!canOrders) orders.push(restricted('orders-access','关联订单','需订单菜单权限查看。'));
+  else {
+    if (!ids.length || inv.items.some(i => !i.order_no)) orders.push({ key: 'order-links', title: '款项行对应订单', scope: inv.invoice_no, status: 'todo',
+      state_label: '待关联订单', detail: '请核对本票款项明细中的订单。', owner: '业务', action: { type: 'open_items', label: '核对款项行' } });
+    const rows = ids.length ? await db.query(`SELECT o.id,o.order_no,o.status,o.att_po,o.att_packing,
+      (SELECT COUNT(*) FROM order_shipment sh WHERE sh.order_id=o.id) shipments,
+      NOT EXISTS (SELECT 1 FROM export_invoice_item ei JOIN export_invoice e ON e.id=ei.invoice_id AND e.deleted=0 AND e.company_id <=> o.company_id
+        WHERE ei.order_id=o.id AND e.id<>?) exclusive_invoice FROM order_main o WHERE o.id IN (?) AND o.company_id <=> ? AND o.deleted=0`, [inv.id, ids, inv.company_id]) : [];
+    for (const o of rows) {
+      const action = { type: 'route' as const, label: '查看订单', route: '/orders/' + o.id + '/view' };
+      if (o.status === 'DRAFT') orders.push({ key: 'draft-' + o.id, title: '订单状态', scope: o.order_no, status: 'warn', state_label: '订单草稿',
+        detail: '订单尚未正式下单。', owner: '业务', action });
+      orders.push({ key: 'shipment-' + o.id, title: '订单出货', scope: o.order_no, status: +o.shipments ? 'done' : 'todo',
+        state_label: +o.shipments ? '已有出货记录' : '待补出货', detail: '该订单共 ' + o.shipments + ' 批出货。', owner: '业务 / 船务', action });
+      orders.push({ key: 'po-' + o.id, title: '客户 PO', scope: o.order_no, status: o.att_po ? 'done' : 'todo', state_label: o.att_po ? '已有原件' : '待补客户 PO',
+        detail: '', owner: '业务', action, files: attachmentUrls(o.att_po) });
+      if (Number(o.exclusive_invoice)) addFiles('装箱单', o.att_packing, o.order_no);
+    }
+  }
+  if (!menu.includes('contracts')) orders.push(restricted('contract-access','采购或加工合同','需合同菜单权限核对签章。'));
+  else if (ids.length) {
+    const contracts = await db.query(`SELECT id,contract_no,stamp_mode,stamp_paper_url,stamped_at,stamped_by_supplier,revised,JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$.stamped_at')) AS snapshot_stamp
+      FROM contract WHERE order_id IN (?) AND company_id <=> ? AND deleted=0 AND status<>'CANCELLED' ORDER BY id`, [ids, inv.company_id]);
+    for (const c of contracts) {
+      const paper = c.stamp_mode === 'PAPER' || (!c.stamp_mode && c.stamp_paper_url);
+      const electronic = !!c.stamped_at && !!c.stamped_by_supplier && (c.stamp_mode === 'ESEAL' || (!c.stamp_mode && !paper && Number.isFinite(Date.parse(c.snapshot_stamp))));
+      const done = !Number(c.revised) && (electronic || (paper && !!c.stamp_paper_url));
+      orders.push({ key: 'contract-' + c.id, title: '合同签章', scope: c.contract_no, status: done ? 'done' : 'warn',
+        state_label: done ? (electronic ? '已盖电子章' : '已有纸质盖章件') : Number(c.revised) ? '合同修改后待重新盖章' : paper ? '待补纸质盖章件' : '待核实签章记录',
+        detail: '', owner: '业务', action: { type: 'route', label: '查看合同', route: '/contracts/' + c.id + '/edit' }, files: paper ? attachmentUrls(c.stamp_paper_url) : [] });
+    }
   }
   if (ids.length && menu.includes('ai-tools')) {
-    const customs = await db.query('SELECT DISTINCT c.id,c.title,c.packing_url,c.invoice_url,c.loading_url FROM customs_doc c JOIN customs_doc_order o ON o.doc_id=c.id WHERE o.order_id IN (?) AND c.company_id <=> ? AND c.deleted=0',[ids,inv.company_id]);
-    for (const c of customs) {
-      packs.push(...files(c.packing_url));
-      add('订单清关资料',c.title,'已有记录','按订单已归档的资料，请核对本次出货批次','船务','查看清关记录','/ai-tools/customs-docs',[c.packing_url,c.invoice_url,c.loading_url]);
-    }
+    const customs = await db.query(`SELECT DISTINCT c.title,c.packing_url FROM customs_doc c JOIN customs_doc_order co ON co.doc_id=c.id
+      WHERE co.order_id IN (?) AND c.company_id <=> ? AND c.deleted=0
+      AND NOT EXISTS (SELECT 1 FROM customs_doc_order d WHERE d.doc_id=c.id AND
+        (d.order_id NOT IN (?) OR EXISTS (SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id AND e.deleted=0
+          AND e.company_id <=> c.company_id WHERE i.order_id=d.order_id AND e.id<>?)))`, [ids, inv.company_id, ids, inv.id]);
+    for (const c of customs) addFiles('装箱单', c.packing_url, c.title);
   }
-  if (canSettle) {
-    const settlements = ids.length ? await db.query(`SELECT s.id,s.order_id,s.settlement_no,s.status,s.refund_status,s.tax_refund,s.needs_recalc,s.profit_reviewed_at,s.final_profit,s.profit_ready,s.goods_amount_tax,s.unpaid_goods_tax,o.order_no
-      FROM settlement s JOIN order_main o ON s.order_id=o.id AND s.company_id <=> o.company_id
-      WHERE s.order_id IN (?) AND s.company_id <=> ? AND s.deleted=0 AND o.deleted=0 ORDER BY s.id`,[ids,inv.company_id]) : [];
-    for (const id of ids.filter(id => !settlements.some(s => +s.order_id === id))) {
-      const scope = inv.items.find(i => +i.order_id === id)?.order_no || ticket;
-      add('结算单',scope,'待建立','该订单尚无结算单','业务 / 财务','建立结算单','/settlements');
-      add('退税实到',scope,'待核对','建单后按银行凭证登记到账或核实无需退税','财务','建立结算单','/settlements');
-      if (financial) add('成本及最终利润',scope,'待核对','先归集该批次成本，再核定最终利润','财务','建立结算单','/settlements');
-    }
-    for (const s of settlements) {
-      const path = '/settlements/'+s.id+'/view', scope = s.order_no+' / '+s.settlement_no;
-      add('订单结算单',scope,s.status === 'CONFIRMED' ? '已确认' : '结算草稿','同一订单可分批结算，请核对出货批和收汇分摊','财务','查看结算单',path);
-      const entries = await db.query('SELECT proof_url, bank_ref, amount FROM settlement_refund_entry WHERE settlement_id=?',[s.id]);
-      const actual = ['PARTIAL','RECEIVED'].includes(s.refund_status);
-      add('退税实到',scope,({RECEIVED:'已到账',PARTIAL:'部分到账',NOT_APPLICABLE:'无需退税'} as Record<string,string>)[s.refund_status] || '待核实到账',
-        actual ? '已登记 ¥'+money(s.tax_refund)+(entries.reduce((n,r) => n + +r.amount,0) < +s.tax_refund ? '，历史凭证待补' : '') : '按银行实到登记','财务','核对到账凭证',path,financial ? entries.map(e=>e.proof_url) : []);
-      if (financial) {
-        add('成本及最终利润',scope,s.profit_reviewed_at && !+s.needs_recalc ? '财务已核定' : '待财务核定',
-          '已计含税货款 ¥'+money(s.goods_amount_tax)+'，已确认未付 ¥'+money(s.unpaid_goods_tax)+(s.profit_reviewed_at && !+s.needs_recalc ? '，本结算单最终净利 ¥'+money(s.final_profit) : ''),'财务','核对成本及利润',path);
-      }
-    }
-  }
-  for (const kind of CHECK_KINDS.filter(k => k !== '其他凭证')) {
-    const f = kind==='商业发票' ? originals : kind==='装箱单' ? [...packs,...attached(kind)] : attached(kind);
-    add(kind+'原件',ticket,f.length ? '已有原件' : '待核对原件',f.length ? '已归档 '+f.length+' 份' : '按本票实际业务核对并归档',kind==='采购发票'?'财务':'业务 / 船务','补充原件','archive',f);
-  }
-  for (const d of docs.filter(d => d.kind==='其他凭证')) add(d.kind,ticket,'已有原件',d.original_name,'经办人','查看原件',undefined,[d.file_url]);
-  return {invoice_no:ticket,rows,documents:docs,kinds:CHECK_KINDS};
+  const stages = collectionStages(inv, actor);
+  const settlement = canSettle ? await collectSettlements(db, inv, ids, financial, financial || actor.role === UserRole.BUSINESS) :
+    { checks: [restricted('settle-access','结算单','需结算菜单权限查看。')], refunds: [] as CheckItem[] };
+  if (canSettle && !financial) settlement.refunds.push(restricted('profit-access','结算单净利','需财务核对成本和最终净利。'));
+  stages.push(stage('settlement','订单与结算',orders.concat(settlement.checks)), canSettle ? stage('refund','出口退税与利润',settlement.refunds) :
+    { key: 'refund', title: '出口退税与利润', status: 'restricted', summary: '需结算菜单权限查看', items: [] });
+  const docs = await db.query(`SELECT d.id,d.kind,d.file_url,d.original_name,d.created_by,
+    EXISTS(SELECT 1 FROM invoice_receipt r WHERE r.slip_url=d.file_url) AS used_slip
+    FROM invoice_check_document d WHERE d.invoice_id=? ORDER BY d.id`, [inv.id]);
+  const archives: ArchiveBucket[] = CHECK_KINDS.map(kind => {
+    const uploaded = docs.filter(d => d.kind === kind).map(d => ({ id: Number(d.id), name: d.original_name, url: d.file_url,
+      created_by: d.created_by == null ? null : Number(d.created_by), can_delete: !Number(d.used_slip) && canDeleteArchive(actor, d.created_by) }));
+    const sourceFiles = (sources.get(kind) || []).filter(f => !uploaded.some(d => d.url === f.url));
+    const required = kind !== '其他凭证';
+    return { kind, required, status: required && !sourceFiles.length && !uploaded.length ? 'todo' : 'done', source_files: sourceFiles, uploaded_docs: uploaded };
+  });
+  const pending = stages.flatMap(s => s.items.filter(i => i.status === 'todo' || i.status === 'warn'));
+  const blockers = [...new Set(pending.map(i => i.state_label))];
+  const next = pending.find(i => i.key.startsWith('fee-'));
+  const actionable = pending.filter(i => i.key !== 'conversion-wait');
+  const nextStep = next ? next.title + ' ' + next.detail.split('，')[0] + ' 待核实' :
+    [...new Set(actionable.map(i => i.state_label))].slice(0, 2).join('、');
+  const missing = archives.filter(a => a.required && a.status !== 'done').map(a => a.kind);
+  const required = archives.filter(a => a.required).length;
+  const hasRestricted = stages.some(s => s.status === 'restricted' || s.items.some(i => i.status === 'restricted'));
+  const businessDone = !hasRestricted && stages.every(s => s.status === 'done');
+  const closed = businessDone && !missing.length;
+  const headline = closed ? '本票已办结' : businessDone ? '业务已办完 · 原件缺' + missing.join('、') :
+    pending.length ? pending.length + ' 项待办 · ' + nextStep : (!financial || !canSettle ? '可见事项已齐备 · 需财务核对' : '可见事项已齐备 · 其余环节需授权岗位核对');
+  return { invoice_no: inv.invoice_no, stages, archives, summary: { closed, business_done: businessDone, has_restricted: hasRestricted,
+    todo_count: pending.length, headline, blockers, archive_count: required - missing.length, archive_required: required, missing_archives: missing } };
 }
