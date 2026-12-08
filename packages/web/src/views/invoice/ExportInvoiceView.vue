@@ -36,13 +36,14 @@
         <el-table-column prop="invoice_count" label="发票张数" width="90" align="right" />
         <el-table-column label="已开票" width="130" align="right"><template #default="{ row }">{{ money(row.invoiced) }}</template></el-table-column>
         <el-table-column label="已收汇" width="130" align="right"><template #default="{ row }">{{ money(row.received) }}</template></el-table-column>
-        <el-table-column label="未收汇" width="130" align="right">
+        <el-table-column label="本公司扣费" width="130" align="right"><template #default="{ row }">{{ money(row.confirmed_fee) }}</template></el-table-column>
+        <el-table-column label="客户待收余额" width="145" align="right">
           <template #default="{ row }"><span :class="{ 'rec-open': row.outstanding > 0.01 }">{{ money(row.outstanding) }}</span></template>
         </el-table-column>
         <el-table-column label="未收齐的发票" width="170">
           <template #default="{ row }">
             <template v-if="row.open_count">{{ row.open_count }} 张<span v-if="row.oldest_open_date" class="rec-sub">，最早 {{ row.oldest_open_date }}</span></template>
-            <span v-else class="rec-sub">都已收齐</span>
+            <span v-else class="rec-sub">{{ row.confirmed_fee ? '均已结清' : '都已收齐' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="90" fixed="right">
@@ -50,7 +51,7 @@
         </el-table-column>
       </el-table>
       <div v-if="recTotals.length" class="rec-total">
-        合计：<span v-for="t in recTotals" :key="t.currency" class="rec-total-item">{{ t.currency }} 已开票 {{ money(t.invoiced) }} · 已收汇 {{ money(t.received) }} · 未收汇 {{ money(t.outstanding) }}</span>
+        合计：<span v-for="t in recTotals" :key="t.currency" class="rec-total-item">{{ t.currency }} 已开票 {{ money(t.invoiced) }} · 已收汇 {{ money(t.received) }} · 本公司扣费 {{ money(t.confirmed_fee) }} · 待收余额 {{ money(t.outstanding) }}</span>
       </div>
     </el-card>
 
@@ -132,10 +133,11 @@
         <el-table-column label="已收汇" min-width="145" align="right">
           <template #default="{ row }">
             {{ row.invoice.currency || 'USD' }} {{ amountText(Number(row.invoice.receipt_total ?? 0)) }}
-            <el-tag v-if="+(row.invoice.receipt_total ?? 0) + 0.01 < +row.invoice.total_amount" type="warning" size="small">待收汇</el-tag>
-            <el-tag v-else type="success" size="small">已收齐</el-tag>
+            <el-tag :type="row.invoice.receipt_balance > 0.01 ? 'warning' : 'success'" size="small">{{ row.invoice.collection_status }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="本公司扣费" min-width="115" align="right"><template #default="{ row }">{{ money(row.invoice.confirmed_fee) }}</template></el-table-column>
+        <el-table-column label="客户待收余额" min-width="135" align="right"><template #default="{ row }">{{ money(row.invoice.receipt_balance) }}</template></el-table-column>
         <el-table-column label="收款约定" width="125"><template #default="{ row }">{{ row.invoice.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.invoice.deposit_rate) + '% ＋ 尾款' }}</template></el-table-column>
         <el-table-column label="操作" width="170" :fixed="smallScreen ? false : 'right'">
           <template #default="{ row }">
@@ -279,9 +281,9 @@
           <el-descriptions-item label="预计开船日期（ETD）">{{ detail.etd || '—' }}</el-descriptions-item>
           <el-descriptions-item v-if="detail.source_url" label="发票原件"><el-link type="primary" @click="preview?.open(detail.source_url,'出口发票原件')">查看附件</el-link></el-descriptions-item>
           <el-descriptions-item label="发票总额">{{ detail.currency || 'USD' }} {{ amountText(Number(detail.total_amount)) }}</el-descriptions-item>
-          <el-descriptions-item :label="'已收/差额（' + (detail.currency || 'USD') + '）'">
-            {{ amountText(Number(detail.receipt_total)) }} / <span :class="{ 'text-danger': +detail.receipt_balance > 0.01 }">{{ amountText(Number(detail.receipt_balance)) }}</span>
-          </el-descriptions-item>
+          <el-descriptions-item label="银行实收">{{ detail.currency }} {{ money(detail.receipt_total) }}</el-descriptions-item>
+          <el-descriptions-item label="本公司已核实扣费">{{ detail.currency }} {{ money(detail.confirmed_fee) }}</el-descriptions-item>
+          <el-descriptions-item label="客户待收余额">{{ detail.currency }} {{ money(detail.receipt_balance) }} · {{ detail.collection_status }}</el-descriptions-item>
         </el-descriptions>
         <h3 class="section-title">款项明细 <small>{{ detail.currency || 'USD' }}</small></h3>
         <TableColumnScroll :table="detailItemTable" />
@@ -305,6 +307,7 @@
             <el-table-column prop="name" label="款项" min-width="125" />
             <el-table-column label="约定应收" align="right"><template #default="{ row }">{{ optionalAmount(row.due) }}</template></el-table-column>
             <el-table-column label="实际已收" align="right"><template #default="{ row }">{{ optionalAmount(row.received) }}</template></el-table-column>
+            <el-table-column label="本公司扣费" align="right"><template #default="{ row }">{{ money(row.fee) }}</template></el-table-column>
             <el-table-column label="尚未收取" align="right"><template #default="{ row }">{{ optionalAmount(row.remaining) }}</template></el-table-column>
           </el-table>
         </template>
@@ -329,6 +332,17 @@
             <template #default="{ row }"><el-link v-if="row.slip_url" type="primary" @click="preview?.open(row.slip_url, '收汇水单')">查看</el-link><span v-else>—</span></template>
           </el-table-column>
           <el-table-column prop="remark" label="备注" min-width="100" show-overflow-tooltip />
+          <el-table-column label="扣费核实" min-width="190">
+            <template #default="{ row }">
+              <div v-for="f in visibleFees(row)" :key="f.fee_type" class="fee-line">
+                <b>{{ INVOICE_FEE_LABEL[f.fee_type] }} {{ money(f.amount) }}</b>
+                <span>{{ f.status === 'PENDING' ? '待财务核实' : '已核实' }} · {{ payerLabel[f.payer] }}<template v-if="f.status === 'CONFIRMED' && f.operator_name"> · {{ f.operator_name }}</template></span>
+                <span v-if="f.proof_ref">凭证 {{ f.proof_ref }}</span>
+              </div>
+              <el-button v-if="canRecordReceipt" link type="primary" size="small" @click="feeReceipt = row">{{ authStore.role === UserRole.FINANCE ? '核实扣费' : '登记扣费' }}</el-button>
+              <span v-else-if="!visibleFees(row).length">—</span>
+            </template>
+          </el-table-column>
           <el-table-column v-if="canRecordReceipt" label="操作" :fixed="smallScreen ? false : 'right'" :width="canSeeReceivables ? 116 : 83">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openReceipt(row)">{{ row.conversion_amount != null ? '修改结汇' : '登记结汇' }}</el-button>
@@ -341,6 +355,8 @@
       </template>
     </el-dialog>
 
+    <ReceiptFeeDialog v-if="feeReceipt && detail && detailVisible" :key="detail.id + ':' + feeReceipt.id" :invoice="detail" :receipt="feeReceipt"
+      @close="feeReceipt = null" @proof="url => preview?.open(url, '收汇水单')" @saved="afterFee" />
     <el-dialog v-model="receiptVisible" :title="conversionReceipt ? '登记或修改结汇' : '登记收汇'" width="min(580px, 96vw)"
       :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" append-to-body>
       <el-alert v-if="receiptError" type="error" :title="receiptError" :closable="false" show-icon class="form-error" />
@@ -403,12 +419,21 @@ import { exportInvoiceApi } from '@/api/exportInvoice';
 import { customerApi } from '@/api/customer';
 import { useRemoteOptions } from '@/utils/remoteOptions';
 import { useAuthStore } from '@/stores/auth';
-import { invoiceMoneyProduct, PAYMENT_SLIP_ROLES, UserRole } from '@i9/types';
+import ReceiptFeeDialog from './ReceiptFeeDialog.vue';
+import { invoiceMoneyProduct, PAYMENT_SLIP_ROLES, UserRole, INVOICE_FEE_LABEL, type ReceiptFeeRecord, type InvoiceFeePayer } from '@i9/types';
 import FileUpload from '@/components/FileUpload.vue';
 
 const invoiceTable = ref();
 const detailItemTable = ref();
 const receiptTable = ref();
+const feeReceipt = ref<any>(null);
+const payerLabel: Record<InvoiceFeePayer, string> = { COMPANY: '本公司承担', CUSTOMER: '客户承担', UNKNOWN: '承担方待核' };
+const visibleFees = (row: { fees?: ReceiptFeeRecord[] }) => (row.fees ?? []).filter(f => f.status !== 'VOID');
+async function afterFee(invoiceId: number) {
+  feeReceipt.value = null;
+  await refreshAfterChange(invoiceId);
+}
+
 const mobileViewport = window.matchMedia?.('(max-width: 620px)');
 const smallScreen = ref(!!mobileViewport?.matches);
 function syncScreenSize() { smallScreen.value = !!mobileViewport?.matches; }
@@ -489,10 +514,10 @@ async function loadReceivables() {
 }
 function onViewChange(v: any) { if (v === 'receivables') loadReceivables(); }
 const recTotals = computed(() => {
-  const by = new Map<string, { currency: string; invoiced: number; received: number; outstanding: number }>();
+  const by = new Map<string, { currency: string; invoiced: number; received: number; confirmed_fee: number; outstanding: number }>();
   for (const r of receivables.value) {
-    const t = by.get(r.currency) ?? { currency: r.currency, invoiced: 0, received: 0, outstanding: 0 };
-    t.invoiced += +r.invoiced; t.received += +r.received; t.outstanding += +r.outstanding;
+    const t = by.get(r.currency) ?? { currency: r.currency, invoiced: 0, received: 0, confirmed_fee: 0, outstanding: 0 };
+    t.invoiced += +r.invoiced; t.received += +r.received; t.confirmed_fee += Number(r.confirmed_fee ?? 0); t.outstanding += +r.outstanding;
     by.set(r.currency, t);
   }
   return [...by.values()];
@@ -733,6 +758,7 @@ async function doCreate() {
 const detailVisible = ref(false);
 const detail = ref<any>(null);
 async function viewDetail(id: number) {
+  feeReceipt.value = null;
   const request = ++recordRequest;
   loadingEditId.value = null;
   try {
@@ -753,7 +779,7 @@ async function reloadDetail() {
 }
 async function refreshAfterChange(id?: number) {
   try {
-    await Promise.all([load(), ...(id && detailVisible.value && Number(detail.value?.id) === id ? [reloadDetail()] : [])]);
+    await Promise.all([load(), ...(view.value === 'receivables' ? [loadReceivables()] : []), ...(id && detailVisible.value && Number(detail.value?.id) === id ? [reloadDetail()] : [])]);
   } catch {
     errToast('数据已保存，页面刷新失败，请重新查询。');
   }
@@ -795,9 +821,9 @@ const paymentStages = computed(() => {
   const inv = detail.value;
   if (!inv || inv.deposit_rate == null) return [];
   return [
-    { type: 'DEPOSIT', name: '预付款（' + Number(inv.deposit_rate) + '%）', due: inv.deposit_due, received: inv.deposit_received },
-    { type: 'BALANCE', name: '尾款', due: inv.balance_due, received: inv.balance_received },
-  ].map(row => ({ ...row, remaining: row.due == null || row.received == null ? null : Math.round((Number(row.due) - Number(row.received)) * 10000) / 10000 }));
+    { type: 'DEPOSIT', name: '预付款（' + Number(inv.deposit_rate) + '%）', due: inv.deposit_due, received: inv.deposit_received, fee: Number(inv.deposit_fee ?? 0) },
+    { type: 'BALANCE', name: '尾款', due: inv.balance_due, received: inv.balance_received, fee: Number(inv.balance_fee ?? 0) },
+  ].map(row => ({ ...row, remaining: row.due == null || row.received == null ? null : Math.round((Number(row.due) - Number(row.received) - row.fee) * 10000) / 10000 }));
 });
 const receiptVisible = ref(false);
 const conversionReceipt = ref<any>(null);
@@ -886,9 +912,10 @@ async function clearConversion() {
   } finally { saving.value = false; }
 }
 async function doRemoveReceipt(rid: number) {
-  await exportInvoiceApi.removeReceipt(detail.value.id, rid);
-  await reloadDetail();
-  load();
+  try {
+    await exportInvoiceApi.removeReceipt(detail.value.id, rid);
+    await refreshAfterChange(Number(detail.value.id));
+  } catch (e: any) { errToast(e?.response?.data?.msg || '删除收汇失败'); }
 }
 </script>
 
@@ -910,6 +937,8 @@ async function doRemoveReceipt(rid: number) {
 .pagination { margin-top: 16px; display: flex; justify-content: flex-end; }
 .invoice-import{display:grid;gap:8px;background:#f2f5f6;border:1px solid #dce4e7;padding:14px;margin-bottom:16px;border-radius:6px}.invoice-import small{display:block;color:#546775;margin-top:5px}.import-notes{color:#885321;max-height:150px;overflow:auto;font-size:13px}
 .etd-field :deep(.el-form-item__label) { white-space: nowrap; }
+.fee-line { display:grid; margin:3px 0; font-size:12px; line-height:1.4; }
+.fee-line span { color:var(--el-text-color-regular); }
 .form-error { margin-bottom: 12px; }
 .invoice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .locked-label { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }

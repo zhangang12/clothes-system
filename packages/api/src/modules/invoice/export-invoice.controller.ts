@@ -10,9 +10,10 @@ import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
-import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
+import { UserRole, PAYMENT_SLIP_ROLES, InvoiceFeeKind } from '@i9/types';
 import { ExportInvoiceService } from './export-invoice.service';
 import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from './dto/create-export-invoice.dto';
+import { ReceiptFeeDto } from './dto/receipt-fee.dto';
 import { AddReceiptDto, ReceiptConversionDto } from './dto/add-receipt.dto';
 
 @ApiTags('出口发票')
@@ -82,6 +83,15 @@ export class ExportInvoiceController {
   @ApiOperation({ summary: '登记逐笔收汇（多笔多汇率+水单，结算Q12/Q13）' })
   addReceipt(@Param('id', ParseIntPipe) id: number, @Body() dto: AddReceiptDto) { // B006/B127：不再 any 绕过校验
     return this.service.addReceipt(id, dto);
+  }
+
+  @Put(':id/receipts/:receiptId/fees/:kind')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  @UseGuards(MenuGuard) @MenuAccess('export-invoices')
+  @ApiOperation({ summary: '登记、财务核实或撤销一笔收汇的扣费' })
+  saveReceiptFee(@Param('id', ParseIntPipe) id: number, @Param('receiptId', ParseIntPipe) receiptId: number,
+    @Param('kind') kind: InvoiceFeeKind, @Body() dto: ReceiptFeeDto, @Request() req: any) {
+    return this.service.saveReceiptFee(id, receiptId, kind, dto, req.user);
   }
 
   @Patch(':id/receipts/:receiptId/conversion')

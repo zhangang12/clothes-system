@@ -1225,6 +1225,23 @@ CREATE TABLE IF NOT EXISTS `invoice_receipt` (
   KEY `idx_invoice` (`invoice_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票逐笔收汇(多笔多汇率留痕,Q12)';
 
+CREATE TABLE IF NOT EXISTS `invoice_receipt_fee` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `invoice_id` BIGINT NOT NULL,
+  `receipt_id` BIGINT NOT NULL,
+  `fee_type` VARCHAR(20) NOT NULL,
+  `amount` DECIMAL(15,4) NOT NULL,
+  `payer` VARCHAR(12) NOT NULL,
+  `status` VARCHAR(12) NOT NULL,
+  `proof_ref` VARCHAR(100) DEFAULT NULL,
+  `revision` INT NOT NULL DEFAULT 1,
+  `updated_by` BIGINT NOT NULL,
+  `reviewed_at` DATETIME DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_receipt_fee_kind` (`receipt_id`,`fee_type`),
+  KEY `idx_fee_invoice` (`invoice_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票逐笔收汇扣费核实';
+
 CREATE TABLE IF NOT EXISTS `change_log` (
   `id`           BIGINT       NOT NULL AUTO_INCREMENT,
   `biz_type`     VARCHAR(20)  NOT NULL COMMENT 'QUOTE/ORDER/CONTRACT/SETTLEMENT',
@@ -2884,6 +2901,28 @@ CALL _i9_sync_col('invoice_receipt','remark',"VARCHAR(255)","VARCHAR(255)  DEFAU
 CALL _i9_add_col('invoice_receipt','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_sync_col('invoice_receipt','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 
+-- invoice_receipt_fee
+CALL _i9_add_col('invoice_receipt_fee','invoice_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('invoice_receipt_fee','invoice_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('invoice_receipt_fee','receipt_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('invoice_receipt_fee','receipt_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('invoice_receipt_fee','fee_type',"VARCHAR(20) NOT NULL");
+CALL _i9_sync_col('invoice_receipt_fee','fee_type',"VARCHAR(20)","VARCHAR(20) NOT NULL");
+CALL _i9_add_col('invoice_receipt_fee','amount',"DECIMAL(15,4) NOT NULL");
+CALL _i9_sync_col('invoice_receipt_fee','amount',"DECIMAL(15,4)","DECIMAL(15,4) NOT NULL");
+CALL _i9_add_col('invoice_receipt_fee','payer',"VARCHAR(12) NOT NULL");
+CALL _i9_sync_col('invoice_receipt_fee','payer',"VARCHAR(12)","VARCHAR(12) NOT NULL");
+CALL _i9_add_col('invoice_receipt_fee','status',"VARCHAR(12) NOT NULL");
+CALL _i9_sync_col('invoice_receipt_fee','status',"VARCHAR(12)","VARCHAR(12) NOT NULL");
+CALL _i9_add_col('invoice_receipt_fee','proof_ref',"VARCHAR(100) DEFAULT NULL");
+CALL _i9_sync_col('invoice_receipt_fee','proof_ref',"VARCHAR(100)","VARCHAR(100) DEFAULT NULL");
+CALL _i9_add_col('invoice_receipt_fee','revision',"INT NOT NULL DEFAULT 1");
+CALL _i9_sync_col('invoice_receipt_fee','revision',"INT","INT NOT NULL DEFAULT 1");
+CALL _i9_add_col('invoice_receipt_fee','updated_by',"BIGINT NOT NULL");
+CALL _i9_sync_col('invoice_receipt_fee','updated_by',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('invoice_receipt_fee','reviewed_at',"DATETIME DEFAULT NULL");
+CALL _i9_sync_col('invoice_receipt_fee','reviewed_at',"DATETIME","DATETIME DEFAULT NULL");
+
 -- change_log
 CALL _i9_add_col('change_log','biz_type',"VARCHAR(20)  NOT NULL COMMENT 'QUOTE/ORDER/CONTRACT/SETTLEMENT'");
 CALL _i9_sync_col('change_log','biz_type',"VARCHAR(20)","VARCHAR(20)  NOT NULL COMMENT 'QUOTE/ORDER/CONTRACT/SETTLEMENT'");
@@ -3227,6 +3266,10 @@ CALL _i9_add_index('export_invoice_item','idx_order','`order_id`');
 -- invoice_receipt
 CALL _i9_add_index('invoice_receipt','idx_invoice','`invoice_id`');
 
+-- invoice_receipt_fee
+CALL _i9_add_unique('invoice_receipt_fee','uk_receipt_fee_kind','`receipt_id`,`fee_type`');
+CALL _i9_add_index('invoice_receipt_fee','idx_fee_invoice','`invoice_id`');
+
 -- change_log
 CALL _i9_add_index('change_log','idx_biz','`biz_type`,`biz_id`');
 
@@ -3561,7 +3604,8 @@ UPDATE order_main o
                 WHERE i.order_id = o.id)
    AND NOT EXISTS (SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id = i.invoice_id AND e.deleted = 0
                     WHERE i.order_id = o.id
-                      AND COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) < e.total_amount - 0.01)
+                      AND COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0)
+                        + COALESCE((SELECT SUM(f.amount) FROM invoice_receipt_fee f WHERE f.invoice_id=e.id AND f.status='CONFIRMED' AND f.payer='COMPANY'), 0) < e.total_amount - 0.01)
    AND EXISTS (SELECT 1 FROM settlement s WHERE s.order_id = o.id AND s.deleted = 0)
    AND NOT EXISTS (SELECT 1 FROM settlement s WHERE s.order_id = o.id AND s.deleted = 0 AND s.status <> 'CONFIRMED');
 

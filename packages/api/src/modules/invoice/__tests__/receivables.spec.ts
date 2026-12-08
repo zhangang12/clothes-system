@@ -101,6 +101,18 @@ describe('#76 E 出口发票的客户', () => {
 });
 
 describe('#76 E 按客户应收', () => {
+  it('同一回单分两票扣息，实收保留净额，客户余额仅保留无收汇的一票', async () => {
+    dsQuery = jest.fn(async () => [
+      { total_amount: '26580.40', received: '25756.79', confirmed_fee: '823.61', currency: 'USD', customer_id: 21 },
+      { total_amount: '61856.75', received: '59940.09', confirmed_fee: '1916.66', currency: 'USD', customer_id: 21 },
+      { total_amount: '17920.00', received: '0', confirmed_fee: '0', currency: 'USD', customer_id: 21 },
+    ]);
+    const svc = await build();
+    expect((await svc.receivables())[0]).toMatchObject({
+      received: 85696.88, confirmed_fee: 2740.27, outstanding: 17920, open_count: 1,
+    });
+  });
+
   it('同客户同币种相加；没客户按抬头文字、都没有归「未填客户」；币种分开；未收齐张数与最早开票日；按未收汇倒序', async () => {
     dsQuery = jest.fn(async () => [
       { id: 1, invoice_date: '2026-09-01', currency: 'USD', total_amount: '1000.0000', customer_id: '21', customer_name: 'BDS TRADE LIMITED', cust_name: 'BDS', received: '1000.0000' },

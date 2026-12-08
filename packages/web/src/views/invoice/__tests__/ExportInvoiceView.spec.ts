@@ -35,7 +35,7 @@ const mockErr = vi.fn();
 vi.mock('@/api', () => ({ errToast: (...a: any[]) => mockErr(...a) }));
 
 const REC = [
-  { customer_id: 21, customer: 'BDS', currency: 'USD', invoice_count: 3, invoiced: 3300, received: 1500, outstanding: 1800, open_count: 2, oldest_open_date: '2026-08-15' },
+  { customer_id: 21, customer: 'BDS', currency: 'USD', invoice_count: 3, invoiced: 3300, received: 1500, confirmed_fee: 50, outstanding: 1750, open_count: 2, oldest_open_date: '2026-08-15' },
   { customer_id: null, customer: 'SALPIMAR S.A.', currency: 'USD', invoice_count: 1, invoiced: 50, received: 0, outstanding: 50, open_count: 1, oldest_open_date: null },
   { customer_id: 21, customer: 'BDS', currency: 'EUR', invoice_count: 1, invoiced: 100, received: 100, outstanding: 0, open_count: 0, oldest_open_date: null },
 ];
@@ -71,8 +71,8 @@ describe('#76 E 按客户应收', () => {
     expect(w.text()).toContain('2 张，最早 2026-08-15');
     expect(w.text()).toContain('都已收齐');
     expect(w.vm.recTotals).toEqual([
-      { currency: 'USD', invoiced: 3350, received: 1500, outstanding: 1850 },
-      { currency: 'EUR', invoiced: 100, received: 100, outstanding: 0 },
+      { currency: 'USD', invoiced: 3350, received: 1500, confirmed_fee: 50, outstanding: 1800 },
+      { currency: 'EUR', invoiced: 100, received: 100, confirmed_fee: 0, outstanding: 0 },
     ]);
     const biz: any = mountAs(UserRole.BUSINESS);
     await flushPromises();

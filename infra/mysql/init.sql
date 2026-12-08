@@ -1133,6 +1133,23 @@ CREATE TABLE IF NOT EXISTS `invoice_receipt` (
   KEY `idx_invoice` (`invoice_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票逐笔收汇(多笔多汇率留痕,Q12)';
 
+CREATE TABLE IF NOT EXISTS `invoice_receipt_fee` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `invoice_id` BIGINT NOT NULL,
+  `receipt_id` BIGINT NOT NULL,
+  `fee_type` VARCHAR(20) NOT NULL,
+  `amount` DECIMAL(15,4) NOT NULL,
+  `payer` VARCHAR(12) NOT NULL,
+  `status` VARCHAR(12) NOT NULL,
+  `proof_ref` VARCHAR(100) DEFAULT NULL,
+  `revision` INT NOT NULL DEFAULT 1,
+  `updated_by` BIGINT NOT NULL,
+  `reviewed_at` DATETIME DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_receipt_fee_kind` (`receipt_id`,`fee_type`),
+  KEY `idx_fee_invoice` (`invoice_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票逐笔收汇扣费核实';
+
 CREATE TABLE IF NOT EXISTS `change_log` (
   `id`           BIGINT       NOT NULL AUTO_INCREMENT,
   `biz_type`     VARCHAR(20)  NOT NULL COMMENT 'QUOTE/ORDER/CONTRACT/SETTLEMENT',

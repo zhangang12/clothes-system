@@ -1,9 +1,11 @@
+import { invoiceCollection } from '@i9/types';
+import { confirmedFeeSql } from '../invoice/receipt-fees';
 import { companySql } from '../../common/company-scope';
 
 /**
  * #76 订单「已结清」（qiao 第 7 步：「收款齐全，核算成本后此订单完结」；方案 F，老板 10-07 开工）。
  *
- * 口径：挂在这张订单上的出口发票（未删）**张张收齐**（累计收汇 ≥ 发票金额 −0.01），且这张订单的结算单（未删）
+ * 口径：挂在这张订单上的出口发票（未删）**张张收齐**（累计收汇加已确认的本公司扣费 ≥ 发票金额 −0.01），且这张订单的结算单（未删）
  * **全部已确认**；两样都至少要有一张。满足就打上 settled_at（已打过的保留原时间），不满足就清掉——
  * 删一笔收汇、红冲重开结算单、新建一张草稿结算单，都会让它回到「未结清」。
  * 不动 order_main.status：「已完成」仍是工厂对账确认后打上的那个意思。
@@ -20,7 +22,8 @@ export async function recomputeOrderSettled(db: QueryRunnerLike, orderIds: Array
   const ph = ids.map(() => '?').join(',');
   const invRows: any[] = (await db.query(
     `SELECT i.order_id, e.id AS invoice_id, e.total_amount,
-            COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received
+            COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received,
+            ${confirmedFeeSql} AS confirmed_fee
        FROM export_invoice_item i
        JOIN export_invoice e ON e.id = i.invoice_id AND e.deleted = 0${companySql('e')}
       WHERE i.order_id IN (${ph})`, ids)) ?? [];
@@ -30,7 +33,7 @@ export async function recomputeOrderSettled(db: QueryRunnerLike, orderIds: Array
 
   const out: SettledState[] = ids.map((id) => {
     const invs = invRows.filter((r) => Number(r.order_id) === id);
-    const invoiceOk = invs.length > 0 && invs.every((r) => Number(r.received) >= Number(r.total_amount) - 0.01);
+    const invoiceOk = invs.length > 0 && invs.every((r) => invoiceCollection(Number(r.total_amount), Number(r.received), Number(r.confirmed_fee ?? 0)).settled);
     const st = stRows.find((r) => Number(r.order_id) === id);
     const settleOk = !!st && Number(st.n) > 0 && Number(st.confirmed) === Number(st.n);
     return { orderId: id, settled: invoiceOk && settleOk };

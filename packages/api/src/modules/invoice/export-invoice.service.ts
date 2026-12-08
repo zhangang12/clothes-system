@@ -1,6 +1,6 @@
 import { FileService } from '../../common/services/file.service';
 import { createHash } from 'node:crypto';
-import { UserRole, invoiceMoneyProduct } from '@i9/types';
+import { UserRole, invoiceMoneyProduct, invoiceCollection, InvoiceFeeKind } from '@i9/types';
 import { companyWhere, companySql, currentCompanyId } from '../../common/company-scope';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -9,6 +9,9 @@ import { ExportInvoice } from './export-invoice.entity';
 import { ExportInvoiceItem } from './export-invoice-item.entity';
 import { InvoiceReceipt } from './invoice-receipt.entity';
 import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from './dto/create-export-invoice.dto';
+import { ReceiptFeeDto } from './dto/receipt-fee.dto';
+import { InvoiceReceiptFee } from './invoice-receipt-fee.entity';
+import { confirmedFeeSql, confirmedTotal, paymentPlan, readReceiptFees, reviewReceiptFee } from './receipt-fees';
 import { AddReceiptDto, ReceiptConversionDto } from './dto/add-receipt.dto';
 import { toLocalDateStr, dateColToStr } from '../../common/utils/local-date';
 import { releasedInvoiceNo, isDupInvoiceNoError } from '../reconciliation/invoice-no.util';
@@ -17,17 +20,6 @@ import { recomputeOrderSettled, ordersOfInvoice } from '../order/order-settled';
 // 部分早期数据库使用 TypeORM 自动生成的索引名，正式 DDL 使用 uk_invoice_no。
 const legacyNumberIndex = new DefaultNamingStrategy().indexName('export_invoice', ['invoice_no']);
 const r4 = (n: number) => +Number(n).toFixed(4);
-
-function paymentPlan(invoice: ExportInvoice, receipts: InvoiceReceipt[]) {
-  const split = invoice.deposit_rate != null;
-  const deposit = split ? Math.min(+invoice.total_amount, invoiceMoneyProduct(invoice.total_amount, invoice.deposit_rate, true)) : null;
-  return {
-    deposit_due: deposit,
-    balance_due: split ? r4(+invoice.total_amount - deposit) : null,
-    deposit_received: r4(receipts.filter(r => r.receipt_type === 'DEPOSIT').reduce((sum, r) => sum + +r.amount, 0)),
-    balance_received: r4(receipts.filter(r => r.receipt_type === 'BALANCE').reduce((sum, r) => sum + +r.amount, 0)),
-  };
-}
 
 function receiptWithConversion(receipt: InvoiceReceipt) {
   const { conversion_amount: amount, conversion_rate: rate } = receipt;
@@ -287,19 +279,20 @@ export class ExportInvoiceService {
     // 先按发票分页，再读取本页的款项和收汇，同一笔结汇只随所属发票返回一次。
     if (items.length) {
       const ids = items.map((i) => +i.id);
-      const [lines, receipts, uses] = await Promise.all([
+      const [lines, receipts, uses, allFees] = await Promise.all([
         this.itemRepo.find({ where: { invoice_id: In(ids) }, order: { id: 'ASC' } }),
         this.receiptRepo.find({
           where: { invoice_id: In(ids) },
           select: ['id', 'invoice_id', 'receipt_type', 'amount', 'conversion_amount', 'conversion_rate', 'conversion_date', 'available_cny'],
           order: { conversion_date: 'ASC', id: 'ASC' },
         }),
-        this.settlementUses(this.dataSource, ids),
+        this.settlementUses(this.dataSource, ids), readReceiptFees(this.dataSource, ids),
       ]);
       for (const inv of items as any[]) {
         inv.items = lines.filter((l) => +l.invoice_id === +inv.id);
         const rs = receipts.filter((rc) => +rc.invoice_id === +inv.id);
-        inv.receipt_total = r4(rs.reduce((s, rc) => s + +rc.amount, 0));
+        const fees = allFees.filter(f => +f.invoice_id === +inv.id);
+        Object.assign(inv, invoiceCollection(+inv.total_amount, r4(rs.reduce((sum, rc) => sum + +rc.amount, 0)), confirmedTotal(fees)));
         inv.receipt_count = rs.length;
         inv.conversions = rs.filter(r => r.conversion_amount != null && r.conversion_rate != null && r.conversion_date)
           .map(r => ({
@@ -307,7 +300,7 @@ export class ExportInvoiceService {
             conversion_amount: r.conversion_amount, conversion_rate: r.conversion_rate, conversion_date: r.conversion_date,
             conversion_cny: invoiceMoneyProduct(r.conversion_amount, r.conversion_rate), available_cny: r.available_cny,
           }));
-        Object.assign(inv, paymentPlan(inv, rs));
+        Object.assign(inv, paymentPlan(inv, rs, fees));
         inv.mutation_block_reason = blockReason(rs.length, uses.find(use => +use.invoice_id === +inv.id));
         inv.edit_version = editVersion(inv, inv.items);
       }
@@ -318,11 +311,12 @@ export class ExportInvoiceService {
   async findOne(id: number) {
     const inv = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!inv) throw new NotFoundException(`出口发票 #${id} 不存在`);
-    const [items, receipts, uses, customers] = await Promise.all([
+    const [items, receipts, uses, customers, fees] = await Promise.all([
       this.itemRepo.find({ where: { invoice_id: id }, order: { id: 'ASC' } }),
       this.receiptRepo.find({ where: { invoice_id: id }, order: { receipt_date: 'ASC' } }),
       this.settlementUses(this.dataSource, [id]),
       inv.customer_id ? this.dataSource.query('SELECT name FROM customer WHERE id=?', [inv.customer_id]) : [],
+      readReceiptFees(this.dataSource, [id]),
     ]);
     const orderIds = [...new Set(items.map(item => Number(item.order_id)).filter(Boolean))];
     const orderRows: {id: number; order_no: string; order_qty: number}[] = orderIds.length ? await this.dataSource.query(
@@ -331,11 +325,11 @@ export class ExportInvoiceService {
     ) : [];
     const orders = new Map(orderRows.map(row => [+row.id, row]));
     const receipt_total = r4(receipts.reduce((s, rc) => s + +rc.amount, 0));
-    return { ...inv, ...paymentPlan(inv, receipts), customer_label: customers[0]?.name, items: items.map(line => {
+    return { ...inv, ...paymentPlan(inv, receipts, fees), customer_label: customers[0]?.name, items: items.map(line => {
         const order = orders.get(+line.order_id);
         return { ...line, order_no: order?.order_no, order_qty: order?.order_qty ?? null };
-      }), receipts: receipts.map(receiptWithConversion),
-      receipt_total, receipt_balance: r4(+inv.total_amount - receipt_total),
+      }), receipts: receipts.map(r => ({ ...receiptWithConversion(r), fees: fees.filter(f => +f.receipt_id === +r.id) })),
+      ...invoiceCollection(+inv.total_amount, receipt_total, confirmedTotal(fees)),
       mutation_block_reason: blockReason(receipts.length, uses[0]), edit_version: editVersion(inv, items) };
   }
 
@@ -420,6 +414,16 @@ export class ExportInvoiceService {
     });
   }
 
+  async saveReceiptFee(id: number, receiptId: number, kind: InvoiceFeeKind, dto: ReceiptFeeDto, actor: InvoiceActor) {
+    if (!currentCompanyId()) throw new BadRequestException('请选择发票所属公司');
+    return this.dataSource.transaction(async manager => {
+      const invoice = await this.lockInvoice(manager, id);
+      const fee = await reviewReceiptFee(manager, invoice, receiptId, kind, dto, actor);
+      await recomputeOrderSettled(manager, await ordersOfInvoice(manager, id));
+      return fee;
+    });
+  }
+
   // 逐笔收汇登记（多笔多汇率，Q12/Q13）
   async addReceipt(id: number, dto: AddReceiptDto) {
     if (!(+dto.amount > 0)) throw new BadRequestException('收汇金额须大于 0');
@@ -430,6 +434,7 @@ export class ExportInvoiceService {
       // 与付款侧超付闸门同口径；此前收汇 2 倍照收，结算同步后金额与毛利跟着虚高
       const inv = await this.lockInvoice(manager, id);
       const existed = await manager.find(InvoiceReceipt, { where: { invoice_id: id } });
+      const fees = await readReceiptFees(manager, [id]);
       const received = r4(existed.reduce((s, rc) => s + +rc.amount, 0));
       const amount = r4(+dto.amount);
       if (!(amount > 0)) throw new BadRequestException('收汇金额须大于 0');
@@ -437,11 +442,15 @@ export class ExportInvoiceService {
       if (inv.deposit_rate == null && type !== 'GENERAL') throw new BadRequestException('普通发票请选择普通收汇');
       if (inv.deposit_rate != null) {
         if (type !== 'DEPOSIT' && type !== 'BALANCE') throw new BadRequestException('请选择预付款或尾款');
-        const plan = paymentPlan(inv, existed);
+        const plan = paymentPlan(inv, existed, fees);
         const isDeposit = type === 'DEPOSIT';
         const limit = isDeposit ? plan.deposit_due : plan.balance_due;
-        const prior = isDeposit ? plan.deposit_received : plan.balance_received;
+        const prior = isDeposit ? plan.deposit_received + plan.deposit_fee : plan.balance_received + plan.balance_fee;
         if (r4(prior + amount) > limit) throw new BadRequestException(`本次收汇超过${isDeposit ? '预付款' : '尾款'}待收金额 ${r4(limit - prior)}`);
+      }
+      const deducted = confirmedTotal(fees);
+      if (deducted > 0 && r4(received + amount + deducted) > +inv.total_amount) {
+        throw new BadRequestException('本次收汇超过扣除已确认费用后的待收余额');
       }
       if (received + amount > +inv.total_amount + 0.01) {
         throw new BadRequestException(
@@ -467,6 +476,9 @@ export class ExportInvoiceService {
       await this.lockInvoice(manager, id);
       const row = await manager.findOne(InvoiceReceipt, { where: { id: receiptId, invoice_id: id } });
       if (!row) throw new NotFoundException(`收汇记录 #${receiptId} 不存在`);
+      const fees = (await readReceiptFees(manager, [id])).filter(f => +f.receipt_id === receiptId);
+      if (fees.some(f => f.status !== 'VOID')) throw new BadRequestException('该笔收汇已登记扣费，请先撤销扣费再删除收汇');
+      if (fees.length) await manager.delete(InvoiceReceiptFee, { receipt_id: receiptId });
       await manager.delete(InvoiceReceipt, { id: receiptId });
       await recomputeOrderSettled(manager, await ordersOfInvoice(manager, id)); // #76 F：删了收汇就不再结清
       await this.markSettlementsRecalc(manager, id); // B049：删收汇同样要给已确认结算单打「待重算」
@@ -490,7 +502,8 @@ export class ExportInvoiceService {
   async receivables() {
     const rows: any[] = (await this.dataSource.query(
       `SELECT e.id, e.invoice_date, e.currency, e.total_amount, e.customer_id, e.customer_name, c.name AS cust_name,
-              COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received
+              COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received,
+              ${confirmedFeeSql} AS confirmed_fee
          FROM export_invoice e
          LEFT JOIN customer c ON c.id = e.customer_id
         WHERE e.deleted = 0${companySql('e')}`)) ?? [];
@@ -502,7 +515,7 @@ export class ExportInvoiceService {
       const key = `${cid != null ? `id:${cid}` : `name:${label}`}\u0001${currency}`;
       let g = by.get(key);
       if (!g) {
-        g = { customer_id: cid, customer: label, currency, invoice_count: 0, invoiced: 0, received: 0, outstanding: 0, open_count: 0, oldest_open_date: null as string | null };
+        g = { customer_id: cid, customer: label, currency, invoice_count: 0, invoiced: 0, received: 0, confirmed_fee: 0, outstanding: 0, open_count: 0, oldest_open_date: null as string | null };
         by.set(key, g);
       }
       const total = r4(+r.total_amount);
@@ -510,14 +523,17 @@ export class ExportInvoiceService {
       g.invoice_count++;
       g.invoiced = r4(g.invoiced + total);
       g.received = r4(g.received + got);
-      if (got < total - 0.01) {
+      const fees = Number(r.confirmed_fee ?? 0);
+      const balance = invoiceCollection(total, got, fees);
+      g.confirmed_fee = r4(g.confirmed_fee + fees);
+      g.outstanding = r4(g.outstanding + balance.receipt_balance);
+      if (!balance.settled) {
         g.open_count++;
         const d = dateColToStr(r.invoice_date); // mysql2 把 DATE 列给成 Date 对象，不能直接 String().slice
         if (d && (!g.oldest_open_date || d < g.oldest_open_date)) g.oldest_open_date = d;
       }
     }
     return [...by.values()]
-      .map((g) => ({ ...g, outstanding: r4(g.invoiced - g.received) }))
       .sort((a, b) => b.outstanding - a.outstanding || a.customer.localeCompare(b.customer));
   }
 

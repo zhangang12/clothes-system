@@ -915,3 +915,5 @@ export function invoiceMoneyProduct(first: number, second: number, percent = fal
   const divisor = BigInt(percent ? 100000000 : 1000000);
   return Number((scaled(first) * scaled(second) + divisor / BigInt(2)) / divisor) / 100;
 }
+
+export * from './invoice-fees';

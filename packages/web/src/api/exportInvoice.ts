@@ -16,6 +16,8 @@ export const exportInvoiceApi = {
     http.post<unknown, any>(`/export-invoices/${id}/receipts`, dto),
   updateConversion: (id: number, receiptId: number, dto: Record<string, unknown>) =>
     http.patch<unknown, any>(`/export-invoices/${id}/receipts/${receiptId}/conversion`, dto),
+  saveFee: (id: number, receiptId: number, kind: string, dto: Record<string, unknown>) =>
+    http.put<unknown, any>(`/export-invoices/${id}/receipts/${receiptId}/fees/${kind}`, dto),
   removeReceipt: (id: number, receiptId: number) =>
     http.delete(`/export-invoices/${id}/receipts/${receiptId}`),
   remove: (id: number, version?: string) =>
