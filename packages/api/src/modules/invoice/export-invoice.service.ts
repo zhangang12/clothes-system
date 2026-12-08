@@ -138,7 +138,7 @@ export class ExportInvoiceService {
 
   async create(dto: CreateExportInvoiceDto, createdBy: number) {
     const dup = await this.repo.findOne({ where: { invoice_no: dto.invoice_no, deleted: 0 } });
-    if (dup) throw new ConflictException(`发票号 ${dto.invoice_no} 已存在`);
+    if (dup) throw new ConflictException(`出口合同号 ${dto.invoice_no} 已存在`);
     return this.dataSource.transaction(manager => this.saveInvoice(manager, dto, createdBy));
   }
 
@@ -213,7 +213,7 @@ export class ExportInvoiceService {
     try {
       saved = await manager.save(ExportInvoice, invoice);
     } catch (e) {
-      if (isDupInvoiceNoError(e, legacyNumberIndex)) throw new ConflictException(`发票号 ${dto.invoice_no} 已存在`);
+      if (isDupInvoiceNoError(e, legacyNumberIndex)) throw new ConflictException(`出口合同号 ${dto.invoice_no} 已存在`);
       throw e;
     }
     if (previous) await manager.delete(ExportInvoiceItem, { invoice_id: saved.id });

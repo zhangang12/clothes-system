@@ -1191,6 +1191,21 @@ CREATE TABLE IF NOT EXISTS `export_invoice` (
   KEY `idx_customer` (`customer_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票(收入侧留痕,结算Q12)';
 
+CREATE TABLE IF NOT EXISTS `export_tax_declaration` (
+  `declaration_no` VARCHAR(21) NOT NULL,
+  `company_id` BIGINT NOT NULL,
+  `contract_no` VARCHAR(100) NOT NULL,
+  `export_date` DATE NOT NULL,
+  `source_values` JSON NOT NULL COMMENT '税务原表全部二十一栏',
+  `source_file` VARCHAR(255) NOT NULL,
+  `file_date` DATE DEFAULT NULL COMMENT '税务下载文件名中的日期',
+  `imported_by` BIGINT NOT NULL,
+  `imported_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`company_id`,`declaration_no`),
+  KEY `idx_tax_company_contract` (`company_id`,`contract_no`),
+  KEY `idx_tax_company_date` (`company_id`,`export_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税报关明细，保留税务商品项号';
+
 CREATE TABLE IF NOT EXISTS `export_invoice_item` (
   `id`          BIGINT        NOT NULL AUTO_INCREMENT,
   `invoice_id`  BIGINT        NOT NULL,
@@ -2855,6 +2870,26 @@ CALL _i9_sync_col('export_invoice','updated_at',"DATETIME","DATETIME      NOT NU
 CALL _i9_add_col('export_invoice','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 CALL _i9_sync_col('export_invoice','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
+-- export_tax_declaration
+CALL _i9_add_col('export_tax_declaration','declaration_no',"VARCHAR(21) NOT NULL");
+CALL _i9_sync_col('export_tax_declaration','declaration_no',"VARCHAR(21)","VARCHAR(21) NOT NULL");
+CALL _i9_add_col('export_tax_declaration','company_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('export_tax_declaration','company_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('export_tax_declaration','contract_no',"VARCHAR(100) NOT NULL");
+CALL _i9_sync_col('export_tax_declaration','contract_no',"VARCHAR(100)","VARCHAR(100) NOT NULL");
+CALL _i9_add_col('export_tax_declaration','export_date',"DATE NOT NULL");
+CALL _i9_sync_col('export_tax_declaration','export_date',"DATE","DATE NOT NULL");
+CALL _i9_add_col('export_tax_declaration','source_values',"JSON NOT NULL COMMENT '税务原表全部二十一栏'");
+CALL _i9_sync_col('export_tax_declaration','source_values',"JSON","JSON NOT NULL COMMENT '税务原表全部二十一栏'");
+CALL _i9_add_col('export_tax_declaration','source_file',"VARCHAR(255) NOT NULL");
+CALL _i9_sync_col('export_tax_declaration','source_file',"VARCHAR(255)","VARCHAR(255) NOT NULL");
+CALL _i9_add_col('export_tax_declaration','file_date',"DATE DEFAULT NULL COMMENT '税务下载文件名中的日期'");
+CALL _i9_sync_col('export_tax_declaration','file_date',"DATE","DATE DEFAULT NULL COMMENT '税务下载文件名中的日期'");
+CALL _i9_add_col('export_tax_declaration','imported_by',"BIGINT NOT NULL");
+CALL _i9_sync_col('export_tax_declaration','imported_by',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('export_tax_declaration','imported_at',"DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('export_tax_declaration','imported_at',"DATETIME","DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
 -- export_invoice_item
 CALL _i9_add_col('export_invoice_item','invoice_id',"BIGINT        NOT NULL");
 CALL _i9_sync_col('export_invoice_item','invoice_id',"BIGINT","BIGINT        NOT NULL");
@@ -3258,6 +3293,10 @@ CALL _i9_add_index('settlement_receipt','idx_settlement','`settlement_id`');
 CALL _i9_add_index('export_invoice','idx_company_id','`company_id`');
 CALL _i9_add_unique('export_invoice','uk_invoice_no','`invoice_no`');
 CALL _i9_add_index('export_invoice','idx_customer','`customer_id`');
+
+-- export_tax_declaration
+CALL _i9_add_index('export_tax_declaration','idx_tax_company_contract','`company_id`,`contract_no`');
+CALL _i9_add_index('export_tax_declaration','idx_tax_company_date','`company_id`,`export_date`');
 
 -- export_invoice_item
 CALL _i9_add_index('export_invoice_item','idx_invoice','`invoice_id`');

@@ -60,6 +60,7 @@ export const MENU_REGISTRY: MenuDef[] = [
   { key: 'payments', label: '付款管理' },
   { key: 'settlements', label: '结算清单' },
   { key: 'export-invoices', label: '出口发票' },
+  { key: 'export-tax', label: '出口退税' },
   { key: 'reports', label: '报表统计' },
   { key: 'ai-tools', label: 'AI工具集' },
   { key: 'feedbacks', label: '反馈管理', adminOnly: true },
@@ -77,7 +78,7 @@ export const ROLE_DEFAULT_MENUS: Record<UserRole, string[]> = {
   [UserRole.BUSINESS]: BIZ_MENUS,
   // 客户管理：2026-08-12 业务拍板「财务默认开通客户权限，其他角色仍需主管配置」。
   // 财务开票、核对收汇抬头都要查客户资料，每来一个财务都让主管配一次没有意义。
-  [UserRole.FINANCE]: ['dashboard', 'customers', 'reconciliations', 'payments', 'settlements', 'export-invoices', 'reports'],
+  [UserRole.FINANCE]: ['dashboard', 'customers', 'reconciliations', 'payments', 'settlements', 'export-invoices', 'export-tax', 'reports'],
   [UserRole.PATTERNMAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices'],
   [UserRole.SAMPLE_MAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices'],
   // 船务默认带上 ai-tools：清关三件套（箱单/发票/装柜计划）本来就是船务的活
@@ -917,3 +918,4 @@ export function invoiceMoneyProduct(first: number, second: number, percent = fal
 }
 
 export * from './invoice-fees';
+export * from './tax-declaration';

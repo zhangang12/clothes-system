@@ -4,7 +4,7 @@ export async function exportInvoiceTemplate() {
   const book = new Workbook();
   const sheet = book.addWorksheet('发票登记', { views: [{ state: 'frozen', ySplit: 1 }] });
   const example = book.addWorksheet('填写示例');
-  const headings = ['发票号', '开票日期', '抬头客户', '备注', '订单号', '款号', '金额（USD）', '船期（ETD）',
+  const headings = ['出口合同号', '开票日期', '抬头客户', '备注', '订单号', '款号', '金额（USD）', '船期（ETD）',
     'PO号', '客人单价（USD）', '本票件数', '运费（USD）', '预付款比例', 'BDS订单号'];
   for (const tab of [sheet, example]) {
     tab.addRow(headings);
@@ -32,7 +32,7 @@ export async function exportInvoiceTemplate() {
     '填写“发票登记”页，每个订单或款号占一行。',
     '每个文件仅填一张发票，票头信息可只填第一行。',
     '船期（ETD）填写预计开船日期，按 YYYY-MM-DD 填写。船期尚未确定时可留空。',
-    '发票号及订单号请按文本填写，金额使用美元。',
+    '出口合同号及订单号请按文本填写，金额使用美元。',
     '本票件数按本次开票数量填写，可与订单总数不同。请按客户原件填写 PO 号。',
     '原件列有 BDS 订单号时，按款填写完整编号，保留开头的零。',
     '金额为本行货值。示例两行货值共 2,000 美元，另列运费 15 美元。',

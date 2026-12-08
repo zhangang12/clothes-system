@@ -289,10 +289,11 @@
           </el-table-column>
           <el-table-column label="来源" width="110">
             <template #default="{ row }">
-              <el-tag v-if="row.source === 'INVOICE'" size="small" type="warning">{{ row.invoice_no || '发票' }}</el-tag>
+              <el-tag v-if="row.source === 'INVOICE'" size="small" type="warning">出口发票</el-tag>
               <span v-else class="muted">手录</span>
             </template>
           </el-table-column>
+          <el-table-column prop="invoice_no" label="出口合同号" min-width="145" />
           <el-table-column prop="exchange_rate" label="该笔汇率" width="100" align="right">
             <template #default="{ row }">{{ row.exchange_rate != null ? (+row.exchange_rate).toFixed(4) : '—' }}</template>
           </el-table-column>

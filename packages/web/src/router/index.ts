@@ -54,6 +54,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'settlements/:id/view', name: 'SettlementView', component: () => import('../views/settlement/SettlementListView.vue'), meta: { title: '结算详情', menu: 'settlements' } },
       { path: 'export-invoices', name: 'ExportInvoices', component: () => import('../views/invoice/ExportInvoiceView.vue'), meta: { title: '出口发票', menu: 'export-invoices' } },
       { path: 'export-invoices/:id/view', name: 'ExportInvoiceView', component: () => import('../views/invoice/ExportInvoiceView.vue'), meta: { title: '发票详情', menu: 'export-invoices' } },
+      { path: 'export-tax', name: 'ExportTax', component: () => import('../views/export-tax/ExportTaxView.vue'), meta: { title: '出口退税', menu: 'export-tax' } },
       { path: 'reports', name: 'Reports', component: () => import('../views/report/ReportView.vue'), meta: { title: '报表统计', menu: 'reports' } },
       // AI 工具集：纯前端场景工具（不落库、不进单据链路），首页是卡片栅格，每个场景一条子路由
       { path: 'ai-tools', name: 'AiTools', component: () => import('../views/aitools/AiToolsView.vue'), meta: { title: 'AI工具集', menu: 'ai-tools' } },

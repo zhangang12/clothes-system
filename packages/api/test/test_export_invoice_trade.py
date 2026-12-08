@@ -23,6 +23,11 @@ class ExportInvoiceTradeTest(unittest.TestCase):
             book.save(target)
             return parser["spreadsheet"](target)
 
+    def test_contract_number_heading_and_legacy_heading(self):
+        for heading in ("出口合同号", "发票号"):
+            result = self.parse_sheet([heading, "款号", "金额（USD）"], [["0012-A", "TEST-STYLE", 50]])
+            self.assertEqual(result["invoice_no"], "0012-A")
+
     def test_trade_worksheet_preserves_goods_total_and_bank_amounts_are_not_posted(self):
         result = self.parse_sheet(
             ["发票号", "款号", "PO号", "运费", "船期", "客人单价", "件数", "总价", "结汇金额", "汇率", "结汇金额", "结汇时间", "折算人民币可用金额"],

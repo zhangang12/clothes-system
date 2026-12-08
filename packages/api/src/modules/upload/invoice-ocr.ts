@@ -27,14 +27,16 @@ interface ImportResult {
   error?: string;
 }
 const run = promisify(execFile);
+export function invoicePython(): string {
+  const bundled = join(__dirname, '../../../../../.venv-invoice-ocr/bin/python');
+  return process.env.INVOICE_OCR_PYTHON || (existsSync(bundled) ? bundled : 'python3');
+}
 let running = false;
 async function readLocal<T>(script: string, file: string, unavailable: T, busy: T): Promise<T> {
   if (running) return busy;
   running = true;
   try {
-    const bundled = join(__dirname, '../../../../../.venv-invoice-ocr/bin/python');
-    const python = process.env.INVOICE_OCR_PYTHON || (existsSync(bundled) ? bundled : 'python3');
-    const { stdout } = await run(python, [join(__dirname, script), file], {
+    const { stdout } = await run(invoicePython(), [join(__dirname, script), file], {
       timeout: script === 'invoice-number.py' ? 45000 : 100000,
       maxBuffer: 2 * 1024 * 1024,
       env: { ...process.env, OMP_NUM_THREADS: '1', OPENBLAS_NUM_THREADS: '1' },

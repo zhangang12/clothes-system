@@ -156,7 +156,7 @@ export function exportSettlementExcel(detail: any): void {
     blocks.push({
       kind: 'table',
       title: '收汇记录（逐笔 × 各自汇率）',
-      head: ['#', '收汇日期', '收汇金额$', '该笔汇率', '折RMB', '来源', '来源发票号', '银行水单', '备注'],
+      head: ['#', '收汇日期', '收汇金额$', '该笔汇率', '折RMB', '来源', '出口合同号', '银行水单', '备注'],
       rows: receipts.map((r, i) => [
         i + 1,
         d10(r.receipt_date),

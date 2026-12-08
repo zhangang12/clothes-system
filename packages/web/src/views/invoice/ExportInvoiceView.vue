@@ -12,7 +12,7 @@
         </el-form-item>
         <template v-if="view === 'list'">
           <el-form-item label="关键词">
-            <el-input v-model="keyword" placeholder="发票号 / 客户" clearable style="width:200px" @clear="search" />
+            <el-input v-model="keyword" placeholder="出口合同号 / 客户" clearable style="width:200px" @clear="search" />
           </el-form-item>
           <el-form-item v-if="customerFilter">
             <el-tag closable @close="clearCustomerFilter">客户：{{ customerFilter.name }}</el-tag>
@@ -66,7 +66,7 @@
       <TableColumnScroll :table="invoiceTable" />
       <el-table class="business-list-table invoice-register" ref="invoiceTable" :data="registerRows" row-key="key"
         :span-method="registerSpan" v-loading="loading" border>
-        <el-table-column prop="invoice.invoice_no" label="发票号" width="138" :fixed="smallScreen ? false : 'left'">
+        <el-table-column prop="invoice.invoice_no" label="出口合同号" width="138" :fixed="smallScreen ? false : 'left'">
           <template #default="{ row }">{{ row.invoice.invoice_no }}</template>
         </el-table-column>
         <el-table-column prop="item.style_no" label="款号" min-width="122" show-overflow-tooltip>
@@ -178,7 +178,7 @@
       </div>
       <el-alert v-if="formError" type="error" :title="formError" :closable="false" show-icon class="form-error" />
       <el-form :model="form" label-width="90px" :disabled="importing || saving">
-        <el-form-item label="发票号" required>
+        <el-form-item label="出口合同号" required>
           <el-input v-model="form.invoice_no" placeholder="唯一" />
         </el-form-item>
         <el-row :gutter="16">
@@ -276,7 +276,7 @@
           <span v-else class="hint">{{ blockReason(detail) || '此发票由其他人员登记，可联系经办人或财务修改。' }}</span>
         </div>
         <el-descriptions :column="smallScreen ? 1 : 3" border size="small">
-          <el-descriptions-item label="发票号">{{ detail.invoice_no }}</el-descriptions-item>
+          <el-descriptions-item label="出口合同号">{{ detail.invoice_no }}</el-descriptions-item>
           <el-descriptions-item label="开票日期">{{ detail.invoice_date || '—' }}</el-descriptions-item>
           <el-descriptions-item label="预计开船日期（ETD）">{{ detail.etd || '—' }}</el-descriptions-item>
           <el-descriptions-item v-if="detail.source_url" label="发票原件"><el-link type="primary" @click="preview?.open(detail.source_url,'出口发票原件')">查看附件</el-link></el-descriptions-item>
@@ -720,7 +720,7 @@ async function importSource(event:Event) {
 async function doCreate() {
   if (importing.value || saving.value || !canEdit.value) return;
   if (importNotes.value.length && !checkedImport.value) {ElMessage.warning('请先核对附件提示的项目');return;}
-  if (!form.invoice_no.trim()) { ElMessage.warning('请填写发票号'); return; }
+  if (!form.invoice_no.trim()) { ElMessage.warning('请填写出口合同号'); return; }
   // 金额 ≤ 0 的行会被下面这句丢掉。全空的行丢掉是对的，但「选了订单/填了款号却没填金额」
   // 是人没填完，静默扔掉等于丢数据——原来只有"一行都不剩"时才提示，部分行被丢时一声不吭
   //（8-26 深度审查：同类问题一周内已在合同/报价/样衣上各踩一次）
@@ -791,7 +791,7 @@ async function confirmRemove(invoice: any) {
   try {
     try {
       await ElMessageBox.confirm(
-        `删除发票 ${invoice.invoice_no} 及其全部款项行？发票总额为 ${invoice.currency || 'USD'} ${amountText(Number(invoice.total_amount))}。`,
+        `删除出口合同号为 ${invoice.invoice_no} 的发票及其全部款项行？发票总额为 ${invoice.currency || 'USD'} ${amountText(Number(invoice.total_amount))}。`,
         '删除整张出口发票', { type: 'warning', confirmButtonText: '删除整张发票', cancelButtonText: '取消' },
       );
     } catch { return; }

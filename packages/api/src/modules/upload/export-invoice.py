@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 HEADERS = {
-    "invoice_no": ("发票号", "发票号码", "商业发票号", "invoice no", "invoice number"),
+    "invoice_no": ("出口合同号", "export contract no", "export contract number", "发票号", "发票号码", "商业发票号", "invoice no", "invoice number"),
     "invoice_date": ("开票日期", "发票日期", "invoice date", "date"),
     "etd": ("船期", "船期（ETD）", "ETD（船期）", "预计开船日期", "预计开船日期（ETD）", "ETD", "ETD date", "estimated date of departure", "estimated time of departure"),
     "customer_name": ("抬头客户", "客户名称", "客户", "buyer", "bill to", "sold to", "consignee"),
@@ -253,7 +253,7 @@ def spreadsheet(path):
         if "invoice_no" in cols and ("amount" in cols or ("quantity" in cols and "unit_price" in cols)):
             break
     else:
-        fail("未找到“发票号”和“金额”表头，请按下载模板填写。")
+        fail("未找到“出口合同号”和“金额”表头，请按下载模板填写。")
     keys = [k for k in cols if k]
     if len(set(keys)) != len(keys):
         fail("同一字段出现了两列表头，请核对模板。")
@@ -287,9 +287,9 @@ def spreadsheet(path):
             v = date(raw) if key == "invoice_date" else clean(raw)
             if key == "invoice_no" and isinstance(raw, (float, int)):
                 if abs(raw) >= 10**15 or raw != int(raw):
-                    fail("数字格式的长票号可能丢失精度，请将发票号设为文本，按原票重新填写。")
+                    fail("数字格式的长编号可能丢失精度，请将出口合同号设为文本，按原票重新填写。")
                 v = str(int(raw))
-                result["warnings"].append("票号为数字单元格，请核对前导零。")
+                result["warnings"].append("出口合同号为数字单元格，请核对前导零。")
             if not v:
                 result["warnings"].append(f"第 {lineno} 行日期待核对。")
             if result[key] and v and result[key] != v:
@@ -448,7 +448,7 @@ def document(path):
             for key, regex in (
                 (
                     "invoice_no",
-                    r"(?:发票号码?|invoice\s*(?:number|no\.?|#))\s*[:：#]?\s*([A-Z0-9][A-Z0-9_./-]{0,49})",
+                    r"(?:出口合同号|export\s+contract\s*(?:number|no\.?|#)|发票号码?|invoice\s*(?:number|no\.?|#))\s*[:：#]?\s*([A-Z0-9][A-Z0-9_./-]{0,49})",
                 ),
                 (
                     "customer_name",
@@ -497,7 +497,7 @@ def document(path):
                 result["warnings"].append(BANK_NOTICE)
             result["items"].append(invoice_line(fields, "票面款项", result["warnings"]))
     if len(seen["invoice_no"]) > 1:
-        fail("原件含多个发票号，请每次上传一张发票。")
+        fail("原件含多个出口合同号，请每次上传一张发票。")
     set_etd(result, etd_values)
     set_deposit_rate(result, rates)
     for k, vs in seen.items():
@@ -542,7 +542,7 @@ def document(path):
     if not result["items"]:
         result["warnings"].append("款项行未识别，请按原件补录各款金额。")
     if not result["invoice_no"]:
-        result["warnings"].append("发票号待核对。")
+        result["warnings"].append("出口合同号待核对。")
     return result
 
 

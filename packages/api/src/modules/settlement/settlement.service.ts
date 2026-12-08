@@ -946,7 +946,7 @@ export class SettlementService {
           slip_url: a.slip_url,
           source: 'INVOICE',
           invoice_no: a.invoice_no,
-          remark: `发票 ${a.invoice_no} 按款项占比分摊`,
+          remark: `出口合同号 ${a.invoice_no} 按款项占比分摊`,
         } as any)));
       }
       const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: id } });

@@ -981,7 +981,7 @@ const docLinks = computed(() => {
   for (const i of relInvoices.value) {
     out.push({
       key: `i${i.id}`, type: 'info',
-      text: `发票 ${i.invoice_no || `#${i.id}`}`,
+      text: i.invoice_no ? `出口合同号 ${i.invoice_no}` : `出口发票 #${i.id}`,
       to: { name: 'ExportInvoiceView', params: { id: i.id } },
     });
   }

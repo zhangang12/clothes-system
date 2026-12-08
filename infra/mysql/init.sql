@@ -1099,6 +1099,21 @@ CREATE TABLE IF NOT EXISTS `export_invoice` (
   KEY `idx_customer` (`customer_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票(收入侧留痕,结算Q12)';
 
+CREATE TABLE IF NOT EXISTS `export_tax_declaration` (
+  `declaration_no` VARCHAR(21) NOT NULL,
+  `company_id` BIGINT NOT NULL,
+  `contract_no` VARCHAR(100) NOT NULL,
+  `export_date` DATE NOT NULL,
+  `source_values` JSON NOT NULL COMMENT '税务原表全部二十一栏',
+  `source_file` VARCHAR(255) NOT NULL,
+  `file_date` DATE DEFAULT NULL COMMENT '税务下载文件名中的日期',
+  `imported_by` BIGINT NOT NULL,
+  `imported_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`company_id`,`declaration_no`),
+  KEY `idx_tax_company_contract` (`company_id`,`contract_no`),
+  KEY `idx_tax_company_date` (`company_id`,`export_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税报关明细，保留税务商品项号';
+
 CREATE TABLE IF NOT EXISTS `export_invoice_item` (
   `id`          BIGINT        NOT NULL AUTO_INCREMENT,
   `invoice_id`  BIGINT        NOT NULL,

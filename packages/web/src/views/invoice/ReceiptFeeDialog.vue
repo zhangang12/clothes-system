@@ -1,7 +1,7 @@
 <template>
   <el-dialog :model-value="true" :title="canReview ? '核实扣费' : '登记扣费'" width="min(540px, 96vw)"
     append-to-body :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" @close="emit('close')">
-    <p class="source">{{ invoice.invoice_no }} · {{ receipt.receipt_date }} · 银行实收 {{ currency }} {{ money(receipt.amount) }}</p>
+    <p class="source">出口合同号 {{ invoice.invoice_no }} · {{ receipt.receipt_date }} · 银行实收 {{ currency }} {{ money(receipt.amount) }}</p>
     <p v-if="receipt.remark" class="source">收汇备注　{{ receipt.remark }}</p>
     <p v-if="receipt.slip_url" class="source">扣费凭证　<el-link type="primary" @click="emit('proof', receipt.slip_url)">查看本笔收汇水单</el-link></p>
     <el-form label-width="100px" :disabled="saving">

@@ -41,7 +41,7 @@ export class ExportInvoiceController {
   @Post()
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @ApiOperation({ summary: '登记出口发票（一票多款款项行，结算Q12）' })
-  create(@Body() dto: CreateExportInvoiceDto, @Request() req: any) { // B047：真 DTO，发票号必填/限长在门口拦
+  create(@Body() dto: CreateExportInvoiceDto, @Request() req: any) { // B047：真 DTO，出口合同号必填/限长在门口拦
     return this.service.create(dto, req.user.id);
   }
 
