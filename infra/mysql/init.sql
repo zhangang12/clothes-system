@@ -13,15 +13,13 @@ CREATE TABLE IF NOT EXISTS `sys_user` (
   `username`     VARCHAR(50)  NOT NULL COMMENT '登录用户名',
   `password`     VARCHAR(255) NOT NULL COMMENT '密码(bcrypt)',
   `real_name`    VARCHAR(50)  NOT NULL COMMENT '真实姓名',
-  `employee_id_card` VARCHAR(100) DEFAULT NULL COMMENT '工号(身份证号,列表脱敏,仅管理员可维护)',
   `role`         ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS',
   `status`       TINYINT      NOT NULL DEFAULT 1 COMMENT '1=启用 0=停用',
   `menu_keys`    JSON         NULL COMMENT '账号级菜单权限(JSON数组);NULL=按角色默认菜单',
   `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_username` (`username`),
-  KEY `idx_employee_id_card` (`employee_id_card`)
+  UNIQUE KEY `uk_username` (`username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统用户';
 
 CREATE TABLE IF NOT EXISTS `sys_sequence` (

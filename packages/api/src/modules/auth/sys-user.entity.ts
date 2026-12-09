@@ -15,11 +15,6 @@ export class SysUser {
   @Column({ length: 50 })
   real_name: string;
 
-  // #213 qiao「工号直接用身份证号」：不污染 username（登录态/日志/门户流水都会带 username），
-  // 单独一列存身份证号当工号；列表一律脱敏，明文只在 ADMIN 的编辑响应里返回。
-  @Column({ length: 100, nullable: true })
-  employee_id_card: string | null;
-
   @Column({ type: 'enum', enum: UserRole, default: UserRole.BUSINESS })
   role: UserRole;
 

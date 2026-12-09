@@ -8,6 +8,8 @@
 
 ## 一句话现状（最后更新 2026-12-09）
 
+> 2026-12-09 追加：应业务要求，**#213「工号直接用身份证号」改动已全部从代码回退**（sys_user.employee_id_card、账号管理工号字段/脱敏/搜索、idCard 工具及相关测试），生产将随下次发版去掉该入口；生产库中该列暂保留但代码不再读写。线上反馈 #213 的回复已清空并恢复为待处理，待业务核对真实场景后再定方案。
+
 本次生产反馈批次（#210–#219）修复完成：发货驳回批次不再计入发货对比与累计实发（#211/#212）；出口发票按款号/片段检索子表（#216）；补料合同 0 数量行保存自动清理/确认（#217）；报价供应商下拉并与样衣草稿态双向同步（#218/#215）；历史未归类单据显示禁用提示、权限维持现状（#210）；历史共享报价新增「归属本公司」原单归属并写 change_log（#219 需求变更，后台 claim-company）；付款/预付款水单 OCR 自动预填流水号/日期/金额（#214，新增 bank-slip-ocr.py + POST /payments/ocr-slip）；工号（身份证号）仅 ADMIN 可见/可维护、主管 keyword 不再匹配身份证号（#213 隐私探测修复）、error_log 只记 500、前端 size>100 清理。schema 新增 5 列（quotation_item.sample_material_id、sys_user.employee_id_card、payment_request/payment_record/prepayment.bank_serial_no），init.sql + gen-column-sync 生成幂等 hotfix（61 表/895 列/119 索引）。验证：API 61 suites/1197、Web 1179、Portal 43、Python 16 全绿；视觉验收与结案话术在 docs/qa/feedback-2026-12-09/（未入 git）。外套用料智能体 WIP 已全部回退。本次提交为发版提交，部署后用线上反馈管理回复 #210–#219（10 条）。
 
 出口退税三源自动对账与闭环（Phase 1+2）已实现：新增 export_tax_invoice_line / bank_refund_statement / export_tax_refund_match 三表（init.sql + gen-column-sync 已生成幂等 hotfix）；统一导入自动识别报关单/全量发票/银行流水；以出口合同号聚合三源比对（配票校验、1 对 1 精确匹配、1 对多子集和推荐）；核销同事务回写结算单（recordRefundEntryInTx/reverseRefundEntryInTx，含补回写与安全撤销）；单票核对原件区注入报关单/采购发票系统核验 linked_records、退税实到自动变绿；前端升级为 4-Tab 工作台（6 个子组件）。四包构建全绿；API 58 suites/1141、Web 1130 单测全绿；真库 hotfix 升级+幂等验证通过；E2E-TAX-01~06 真栈 6/6 通过；12 张视觉验收截图 + MANIFEST 输出到 docs/qa/export-tax-visual-2026-12-09/（未入 git）。本次未 git add/commit。
@@ -622,6 +624,8 @@
 - **改 schema**：delta 同时进 `init.sql` + `hotfix-schema.sql`，并用真库验证（红线一）。
 
 ## 最近变更（新→旧，保留最近若干条）
+- （本次·回退 #213）revert(feedback) 工号（身份证号）改动全量回退：sys_user.employee_id_card 实体/列表/创建/编辑/搜索、maskIdCard、前端账号管理工号字段与 idCard 工具、相关测试；init.sql 去掉该列与索引（gen-column-sync 61 表/894 列/118 索引）；生产库该列暂留但代码不再使用；线上反馈 #213 回复清空并恢复待处理，待业务核对后再定。API 1186、Web 1168 全绿。
+
 - （本次·生产反馈批次）fix(feedback) #211/#212 发货对比跳过 REJECTED；#216 出口发票按款号/片段检索子表；#217 补料合同 0 数量行保存清理/确认；#218/#215 报价供应商下拉+与样衣草稿态双向同步；#210 未归类单据禁用提示（权限维持现状，不向业务/财务放开）；#219 历史共享报价「归属本公司」原单归属+change_log 留痕；#214 水单 OCR（bank-slip-ocr.py + /payments/ocr-slip，三表 bank_serial_no）；#213 工号仅 ADMIN 可维护/可见、主管 keyword 不再匹配身份证号（隐私探测修复）、error_log 降噪/size>100 清理；P2 报价标题单行、付款弹窗 label 112px、OCR 正则锚定、账号新建工号/清空开关。schema 5 列（61 表/895 列/119 索引，hotfix 幂等）；API 61/1197、Web 1179、Portal 43、Python 16 全绿；截图与 E2E-RESULTS 在 docs/qa/feedback-2026-12-09（未入 git）
 
 

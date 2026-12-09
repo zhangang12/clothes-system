@@ -11,18 +11,6 @@ function strip(rec: any, fields: string[]): void {
   for (const f of fields) if (f in rec) rec[f] = null;
 }
 
-// 工号（身份证号）展示脱敏（#213）：保留前 4 后 4，中间按原长度打码
-// 320115199001011234 → 3201**********1234。空值返回 null（列表渲染成「—」）
-export function maskIdCard(idCard: string | null | undefined): string | null {
-  const s = String(idCard ?? '').trim();
-  if (!s) return null;
-  if (s.length <= 8) {
-    if (s.length <= 2) return '*'.repeat(s.length);
-    return s.slice(0, 1) + '*'.repeat(s.length - 2) + s.slice(-1);
-  }
-  return s.slice(0, 4) + '*'.repeat(s.length - 8) + s.slice(-4);
-}
-
 // 兼容三种载荷：数组、分页 {items,total,...}、单条记录（含自身 items/materials 子表）
 // 关键：分页包裹无自身 id；单条明细有 id（避免把报价明细 items 误当分页项）
 function eachRecord(payload: any, fn: (rec: any) => void): any {

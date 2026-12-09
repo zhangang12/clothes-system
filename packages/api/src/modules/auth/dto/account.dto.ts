@@ -1,5 +1,4 @@
 import { IsString, MinLength, MaxLength, Matches, IsOptional, IsIn, IsInt, IsArray } from 'class-validator';
-import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { UserRole, MENU_REGISTRY } from '@i9/types';
 
@@ -11,17 +10,6 @@ const STRONG = STRONG_PASSWORD;
 const STRONG_MSG = STRONG_PASSWORD_MSG;
 
 const MENU_KEYS = MENU_REGISTRY.map((m) => m.key);
-
-// #213 工号（身份证号）：18 位，前 17 位数字、末位数字或 X（x 自动转大写）。
-// 只做格式校验，不做校验码推算——历史/外籍工号未必满足 GB 11643 校验位，卡校验码会把真人挡在门外。
-export const ID_CARD_PATTERN = /^\d{17}[\dX]$/;
-export const ID_CARD_MSG = '工号（身份证号）须为 18 位：前 17 位数字，最后一位为数字或 X';
-// 空串/空白视为「清空」→ null；末位 x 自动大写（响应里也只给大写，避免同号两种写法绕过唯一性判断）
-export const normalizeIdCard = ({ value }: { value: unknown }) => {
-  if (value == null) return value;
-  const s = String(value).trim().toUpperCase();
-  return s || null;
-};
 
 export class ChangePasswordDto {
   @ApiProperty({ description: '原密码' })
@@ -55,13 +43,6 @@ export class CreateUserDto {
   @IsIn(INTERNAL_ROLES, { message: '角色不合法' })
   role: UserRole;
 
-  @ApiPropertyOptional({ description: '工号（身份证号，18 位；仅 ADMIN 可维护）' })
-  @IsOptional()
-  @Transform(normalizeIdCard)
-  @IsString()
-  @Matches(ID_CARD_PATTERN, { message: ID_CARD_MSG })
-  employee_id_card?: string | null;
-
   @ApiProperty({ description: '初始密码（≥8 位，含字母和数字）' })
   @IsString()
   @Matches(STRONG, { message: STRONG_MSG })
@@ -86,13 +67,6 @@ export class UpdateUserDto {
   @ApiPropertyOptional({ description: '1=启用 0=停用' })
   @IsOptional() @IsInt() @IsIn([0, 1])
   status?: number;
-
-  @ApiPropertyOptional({ description: '工号（身份证号，18 位；仅 ADMIN 可传，传 null/空串清除）' })
-  @IsOptional()
-  @Transform(normalizeIdCard)
-  @IsString()
-  @Matches(ID_CARD_PATTERN, { message: ID_CARD_MSG })
-  employee_id_card?: string | null;
 
   @ApiPropertyOptional({ description: '账号级菜单权限（key 数组）；null=恢复角色默认', enum: MENU_KEYS, isArray: true })
   @IsOptional()

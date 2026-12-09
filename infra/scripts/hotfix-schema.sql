@@ -181,15 +181,13 @@ CREATE TABLE IF NOT EXISTS `sys_user` (
   `username`     VARCHAR(50)  NOT NULL COMMENT '登录用户名',
   `password`     VARCHAR(255) NOT NULL COMMENT '密码(bcrypt)',
   `real_name`    VARCHAR(50)  NOT NULL COMMENT '真实姓名',
-  `employee_id_card` VARCHAR(100) DEFAULT NULL COMMENT '工号(身份证号,列表脱敏,仅管理员可维护)',
   `role`         ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS',
   `status`       TINYINT      NOT NULL DEFAULT 1 COMMENT '1=启用 0=停用',
   `menu_keys`    JSON         NULL COMMENT '账号级菜单权限(JSON数组);NULL=按角色默认菜单',
   `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_username` (`username`),
-  KEY `idx_employee_id_card` (`employee_id_card`)
+  UNIQUE KEY `uk_username` (`username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统用户';
 
 CREATE TABLE IF NOT EXISTS `sys_sequence` (
@@ -1501,8 +1499,6 @@ CALL _i9_add_col('sys_user','password',"VARCHAR(255) NOT NULL COMMENT '密码(bc
 CALL _i9_sync_col('sys_user','password',"VARCHAR(255)","VARCHAR(255) NOT NULL COMMENT '密码(bcrypt)'");
 CALL _i9_add_col('sys_user','real_name',"VARCHAR(50)  NOT NULL COMMENT '真实姓名'");
 CALL _i9_sync_col('sys_user','real_name',"VARCHAR(50)","VARCHAR(50)  NOT NULL COMMENT '真实姓名'");
-CALL _i9_add_col('sys_user','employee_id_card',"VARCHAR(100) DEFAULT NULL COMMENT '工号(身份证号,列表脱敏,仅管理员可维护)'");
-CALL _i9_sync_col('sys_user','employee_id_card',"VARCHAR(100)","VARCHAR(100) DEFAULT NULL COMMENT '工号(身份证号,列表脱敏,仅管理员可维护)'");
 CALL _i9_add_col('sys_user','role',"ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS'");
 CALL _i9_sync_col('sys_user','role',"ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING')","ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS'");
 CALL _i9_add_col('sys_user','status',"TINYINT      NOT NULL DEFAULT 1 COMMENT '1=启用 0=停用'");
@@ -3411,7 +3407,6 @@ CALL _i9_sync_col('export_tax_refund_match','created_at',"DATETIME","DATETIME   
 -- 唯一索引若因存量重复值加不上,_i9_add_unique 的 CONTINUE HANDLER 只告警不中断发版。
 -- sys_user
 CALL _i9_add_unique('sys_user','uk_username','`username`');
-CALL _i9_add_index('sys_user','idx_employee_id_card','`employee_id_card`');
 
 -- sys_dict
 CALL _i9_add_index('sys_dict','idx_type','`type`');
