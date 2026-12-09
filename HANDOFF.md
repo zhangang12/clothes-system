@@ -8,6 +8,8 @@
 
 ## 一句话现状（最后更新 2026-12-09）
 
+单票核对业务闭环与权限放开已实施（零改表）：扣费「确认核实/更正」放开给 ADMIN（同权主管）并与财务同权；「货款收汇」行补「核实扣费/登记扣费」次入口（单笔直达扣费弹窗、多笔滚动到逐笔收汇表）；合同「落款·盖章」支持 PC 端补传纸质盖章件并留 INTERNAL 流水，单票核对里合同签章按未推送/改版待重签/待补纸质件/待签章细分并可一键定位；核对清单无按钮行的列错位已修。全量单测 api 1096/1096、web 1122/1122（TZ=Asia/Shanghai），types/api/web 构建与类型检查全绿。§5.3 真栈浏览器 E2E-01..07 全部通过（7/7），`deep-test.sh` 540/0；验收后本地测试库已还原、测试上传文件已清理。
+
 管理端列表把常用操作放在行内，其他入口集中到「更多」。「详情/收汇」「维护水单」在桌面和窄屏的操作列均完整显示。单据详情顶部办理整单操作，追加明细、登记收汇等按钮位于相应明细区。
 
 预付款可从银行回单图片或 PDF 识别总额，等额且可全额分摊时带入本单金额。出口发票列表可直接进入单票核对。顶部列示本票待办和五类必需原件，按收汇分摊识别本票结算。结算分别列示货款、银行结汇、退税实到与财务核定净利。
@@ -616,6 +618,8 @@
 - **改 schema**：delta 同时进 `init.sql` + `hotfix-schema.sql`，并用真库验证（红线一）。
 
 ## 最近变更（新→旧，保留最近若干条）
+
+- 2026-12-09，单票核对业务闭环与权限放开（零改表，方案 `docs/单票核对业务闭环与权限放开实施方案-2026-12-09.md`）。①扣费确认/更正权限由「仅财务」放开为 ADMIN（isAdminRole 含 SUPERVISOR）+ FINANCE 同权（`receipt-fees.ts`，文案「须由财务或管理员办理」；前端 ReceiptFeeDialog canReview 同步、收汇表按钮改按 canSeeReceivables）。②共享契约 `CheckAction` 增 `open_receipts`、`open_fee.kind` 改可选，`CheckItem` 增 `secondary_action`；单笔收汇「货款收汇」行次按钮直达 `ReceiptFeeDialog`、多笔平滑滚动到 `#invoice-check-receipts`。③新增 `PATCH /contracts/:id/paper-stamp`（DTO + @Roles(ADMIN,BUSINESS) + 事务/悲观行锁/companyWhere 隔离/URL 必须本站 /uploads/ 或 /api/v1/uploads/ 且≤500/占位供应商与超阈值审批两道闸门/快照结构对齐 portal.stamp()/已推进状态不回退/事务内 ContractPortalLog action=PAPER_STAMP operator_type=INTERNAL）；合同页「落款·盖章」支持上传（图片/PDF）+ FilePreviewDialog 预览 + 电子章/纸质件/未签章三段状态与「改版待重签」，`#contract-stamp` 锚点定位，草稿未保存拦截与电子章覆盖二次确认；合同列表流水补「补传纸质盖章件」。④单票核对合同签章按 portal_status/revised/纸质件细分 state_label 与 detail，未完成按钮统一「去补盖章件」并带 `#contract-stamp`。⑤核对清单桌面栅格第 3 列定宽 176px + 操作列右对齐，修无按钮行说明列右漂。测试：三个 API spec 新增 TC-FEE-01..05 / TC-CHK-01..04 / TC-CON-01..08 共 17 例（169/169），web 新增 10 例（invoice/contract 56/56）；全量 api 1096/1096、web 1122/1122（TZ=Asia/Shanghai；本机默认时区会误报既有 UTC 日期用例，非本次回归）。**真栈验收**：§5.3 浏览器 E2E-01..07 全部通过（本地 Vite→API:3001→MySQL/Redis；覆盖 ADMIN/BUSINESS 双角色、扣费三处联动、多笔收汇滚动定位、去补盖章件锚点/上传/待办消失/门户流水中文、已对账合同不回退、草稿脏拦截、电子章覆盖确认、列对齐与 640px 窄屏不溢出）；`deep-test.sh` 540 通过 / 0 失败；验收前后已还原本地测试库并清理测试上传文件。
 
 - 2026-12-09，单票核对内嵌出口发票详情，支持就地办理待办与按类上传、删除原件。四个业务环节和五类必需原件分别判断。按收汇分摊核定本票结算和重算范围。电子合同查签章记录，纸质合同查盖章件。从原票打开的新页签沿用原公司和订单。操作步骤见「财务模块分析」。
 

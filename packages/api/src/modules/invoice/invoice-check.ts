@@ -1,5 +1,5 @@
 import { attachmentUrls, INVOICE_FEE_LABEL, isAdminRole, PAYMENT_SLIP_ROLES, resolveMenuKeys, UserRole } from '@i9/types';
-import type { ArchiveBucket, CheckItem, CheckStage, CheckStatus, InvoiceCheckResponse } from '@i9/types';
+import type { ArchiveBucket, CheckAction, CheckItem, CheckStage, CheckStatus, InvoiceCheckResponse } from '@i9/types';
 import type { DataSource } from 'typeorm';
 import type { ExportInvoiceService } from './export-invoice.service';
 import { conversionStatus } from '../settlement/settlement-progress';
@@ -26,14 +26,25 @@ function stage(key: CheckStage['key'], title: string, items: CheckItem[], descri
 }
 function collectionStages(inv: Invoice, actor: Actor): CheckStage[] {
   const record = PAYMENT_SLIP_ROLES.includes(actor.role);
+  // 2026-12-09 单票核对闭环 §1.1：扣费确认/更正与财务同权（ADMIN 判定含同权的 SUPERVISOR）
+  const canReviewFee = isAdminRole(actor.role) || actor.role === UserRole.FINANCE;
   const paid = inv.receipts.length > 0 && inv.settled;
   const pendingFees = inv.receipts.flatMap(r => r.fees.filter(f => f.status === 'PENDING'));
   const pendingCompanyFees = pendingFees.filter(f => f.payer !== 'CUSTOMER').reduce((n, f) => n + +f.amount, 0);
   const coveredByPending = !paid && pendingCompanyFees > 0 && pendingCompanyFees >= inv.receipt_balance - 0.01;
+  // §1.2 扣费直达入口：已收汇未结清时在「货款收汇」行挂次入口——
+  // 单笔收汇一步弹 ReceiptFeeDialog；多笔收汇滚动到逐笔收汇表按行操作（用户不用再找入口）
+  const feeLabel = canReviewFee ? '核实扣费' : '登记扣费';
+  const secondaryAction: CheckAction | undefined = !paid && inv.receipts.length > 0 && record
+    ? (inv.receipts.length === 1
+      ? { type: 'open_fee', receipt_id: Number(inv.receipts[0].id), label: feeLabel }
+      : { type: 'open_receipts', label: feeLabel })
+    : undefined;
   const collection: CheckItem[] = coveredByPending ? [] : [{ key: 'collection', title: '货款收汇', scope: inv.invoice_no, status: paid ? 'done' : 'todo',
     state_label: paid ? inv.collection_status : inv.receipts.length ? '货款未收齐' : '尚未收汇',
     detail: '银行实收 ' + inv.currency + ' ' + money(inv.receipt_total) + '，已确认本公司扣费 ' + money(inv.confirmed_fee) + '，客户待收 ' + money(inv.receipt_balance) + '。',
-    owner: '经办人', action: !paid && record ? { type: 'open_add_receipt', label: inv.receipts.length ? '补登收汇' : '登记收汇' } : undefined }];
+    owner: '经办人', action: !paid && record ? { type: 'open_add_receipt', label: inv.receipts.length ? '补登收汇' : '登记收汇' } : undefined,
+    secondary_action: secondaryAction }];
   const conversions: CheckItem[] = [];
   for (const r of inv.receipts) {
     const id = Number(r.id);
@@ -41,8 +52,8 @@ function collectionStages(inv: Invoice, actor: Actor): CheckStage[] {
     const files = attachmentUrls(r.slip_url);
     for (const fee of r.fees.filter(f => f.status === 'PENDING')) {
       collection.push({ key: 'fee-' + id + '-' + fee.fee_type, title: INVOICE_FEE_LABEL[fee.fee_type], scope, status: 'warn', state_label: '待财务核实',
-        detail: inv.currency + ' ' + money(fee.amount) + '，财务核对承担方及凭证。客户待收 ' + money(inv.receipt_balance) + '。', owner: '财务',
-        action: actor.role === UserRole.FINANCE ? { type: 'open_fee', receipt_id: id, kind: fee.fee_type, label: '核实扣费' } : undefined });
+        detail: inv.currency + ' ' + money(fee.amount) + '，财务或管理员核对承担方及凭证。客户待收 ' + money(inv.receipt_balance) + '。', owner: '财务 / 管理员',
+        action: canReviewFee ? { type: 'open_fee', receipt_id: id, kind: fee.fee_type, label: '核实扣费' } : undefined });
     }
     collection.push({ key: 'slip-' + id, title: '收汇水单', scope, status: files.length ? 'done' : 'todo', state_label: files.length ? '已归档' : '缺收汇水单',
       detail: '', owner: '经办人', files, action: !files.length && record ? { type: 'upload_receipt_slip', receipt_id: id, label: '补传水单' } : undefined });
@@ -91,15 +102,28 @@ export async function invoiceChecklist(db: DataSource, inv: Invoice, actor: Acto
   }
   if (!menu.includes('contracts')) orders.push(restricted('contract-access','采购或加工合同','需合同菜单权限核对签章。'));
   else if (ids.length) {
-    const contracts = await db.query(`SELECT id,contract_no,stamp_mode,stamp_paper_url,stamped_at,stamped_by_supplier,revised,JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$.stamped_at')) AS snapshot_stamp
+    // §2.3 合同签章：查询带 portal_status，按真实状态给出明确的 state_label + detail（不再留空 detail），
+    // 未完成统一给「去补盖章件」并带 #contract-stamp 锚点，点击直达合同页「落款·盖章」补传纸质件。
+    const contracts = await db.query(`SELECT id,contract_no,portal_status,stamp_mode,stamp_paper_url,stamped_at,stamped_by_supplier,revised,JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$.stamped_at')) AS snapshot_stamp
       FROM contract WHERE order_id IN (?) AND company_id <=> ? AND deleted=0 AND status<>'CANCELLED' ORDER BY id`, [ids, inv.company_id]);
     for (const c of contracts) {
       const paper = c.stamp_mode === 'PAPER' || (!c.stamp_mode && c.stamp_paper_url);
       const electronic = !!c.stamped_at && !!c.stamped_by_supplier && (c.stamp_mode === 'ESEAL' || (!c.stamp_mode && !paper && Number.isFinite(Date.parse(c.snapshot_stamp))));
       const done = !Number(c.revised) && (electronic || (paper && !!c.stamp_paper_url));
+      const state_label = done ? (electronic ? '已盖电子章' : '已有纸质盖章件')
+        : Number(c.revised) ? '改版待重签'
+        : c.portal_status === 'DRAFT' ? '合同未推送'
+        : paper && !c.stamp_paper_url ? '待补纸质盖章件'
+        : '待签章';
+      const detail = done ? ''
+        : Number(c.revised) ? '合同修改后需重新盖章，可让供应商重签或在合同页补传最新盖章件。'
+        : c.portal_status === 'DRAFT' ? '草稿合同尚未推送，可推送走电子章或在合同页补传纸质盖章件。'
+        : paper && !c.stamp_paper_url ? '请在合同页「落款·盖章」上传双方纸质盖章件。'
+        : '供应商可在门户电子签章，或由业务/管理员在合同页补传纸质盖章件。';
       orders.push({ key: 'contract-' + c.id, title: '合同签章', scope: c.contract_no, status: done ? 'done' : 'warn',
-        state_label: done ? (electronic ? '已盖电子章' : '已有纸质盖章件') : Number(c.revised) ? '合同修改后待重新盖章' : paper ? '待补纸质盖章件' : '待核实签章记录',
-        detail: '', owner: '业务', action: { type: 'route', label: '查看合同', route: '/contracts/' + c.id + '/edit' }, files: paper ? attachmentUrls(c.stamp_paper_url) : [] });
+        state_label, detail, owner: '业务',
+        action: { type: 'route', label: done ? '查看合同' : '去补盖章件', route: '/contracts/' + c.id + '/edit#contract-stamp' },
+        files: paper ? attachmentUrls(c.stamp_paper_url) : [] });
     }
   }
   if (ids.length && menu.includes('ai-tools')) {

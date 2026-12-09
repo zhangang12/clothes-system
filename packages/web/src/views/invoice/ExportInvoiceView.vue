@@ -332,7 +332,7 @@
                 <span>{{ f.status === 'PENDING' ? '待财务核实' : '已核实' }} · {{ payerLabel[f.payer] }}<template v-if="f.status === 'CONFIRMED' && f.operator_name"> · {{ f.operator_name }}</template></span>
                 <span v-if="f.proof_ref">凭证 {{ f.proof_ref }}</span>
               </div>
-              <el-button v-if="canRecordReceipt" link type="primary" size="small" @click="openFee(row)">{{ authStore.role === UserRole.FINANCE ? '核实扣费' : '登记扣费' }}</el-button>
+              <el-button v-if="canRecordReceipt" link type="primary" size="small" @click="openFee(row)">{{ canSeeReceivables ? '核实扣费' : '登记扣费' }}</el-button>
               <span v-else-if="!visibleFees(row).length">—</span>
             </template>
           </el-table-column>
@@ -758,6 +758,8 @@ function openFee(row: any, kind?: InvoiceFeeKind) {
 function handleCheckAction(action: CheckAction) {
   if (action.type === 'open_items') { scrollToSection('items'); return; }
   if (action.type === 'open_add_receipt') { openReceipt(); return; }
+  // 多笔收汇时扣费入口落在下方「逐笔收汇与结汇」表，平滑滚动过去由用户点对应收汇行
+  if (action.type === 'open_receipts') { scrollToSection('receipts'); return; }
   if (action.type !== 'open_fee' && action.type !== 'open_conversion') return;
   const row = detail.value?.receipts.find((r: any) => Number(r.id) === action.receipt_id);
   if (!row) { errToast('收汇记录已变更，请重新打开发票。'); return; }

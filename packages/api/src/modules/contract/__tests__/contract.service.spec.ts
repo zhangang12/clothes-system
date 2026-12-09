@@ -16,10 +16,11 @@ import { SupplierAccount } from '../../auth/supplier-account.entity';
 import { NumberingService, REDIS_CLIENT } from '../../../common/services/numbering.service';
 import { SysConfigService } from '../../../common/config/sys-config.service';
 import { todayLocal } from '../../../common/utils/local-date';
-import { ContractPortalStatus, ContractType, OrderStatus, UserRole } from '@i9/types';
+import { ApprovalStatus, APPROVAL_THRESHOLD_KEYS, ContractPortalStatus, ContractType, OrderStatus, UserRole } from '@i9/types';
 import { Reconciliation } from '../../reconciliation/reconciliation.entity';
 import { ReconciliationShipment } from '../../reconciliation/reconciliation-shipment.entity';
 import { Prepayment } from '../../payment/prepayment.entity';
+import { withCompany } from '../../../common/company-scope';
 
 const makeContract = (overrides = {}): any => ({
   id: 1,
@@ -104,6 +105,8 @@ const mockDataSource = {
 };
 
 const mockChangeLogDep = { record: jest.fn().mockResolvedValue(undefined), list: jest.fn().mockResolvedValue([]) };
+// TC-CON-06 需在用例内改「合同审批阈值」返回值，故把 SysConfigService 桩提出来单例复用
+const mockConfigDep = { getNumber: jest.fn() };
 
 // B004（2026-09-20 审查）：生成合同的按行幂等检查挪进了事务——事务里先锁订单行
 // （manager.findOne(OrderMain, {lock:'pessimistic_write'})），再用 manager.query 查「已下过合同」的行。
@@ -121,6 +124,7 @@ describe('ContractService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockOrderMaterialRepo.find.mockResolvedValue([]);
+    mockConfigDep.getNumber.mockImplementation((_k: string, fb = 0) => Promise.resolve(fb)); // 默认阈值 0=不启用审批闸门
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ContractService,
@@ -135,7 +139,7 @@ describe('ContractService', () => {
         { provide: getRepositoryToken(Factory), useValue: mockFactoryRepo },
         { provide: getRepositoryToken(SupplierAccount), useValue: mockSupplierRepo },
         { provide: NumberingService, useValue: new NumberingService(mockRedis as any) },
-        { provide: SysConfigService, useValue: { getNumber: jest.fn().mockImplementation((_k: string, fb = 0) => Promise.resolve(fb)) } },
+        { provide: SysConfigService, useValue: mockConfigDep },
         { provide: DataSource, useValue: mockDataSource },
         { provide: REDIS_CLIENT, useValue: mockRedis },
       ],
@@ -2230,6 +2234,151 @@ describe('ContractService', () => {
       (mockRepo as any).createQueryBuilder = jest.fn(() => qb);
       expect(await service.searchContractsMulti('  ,， ')).toEqual([]);
       expect((mockRepo as any).createQueryBuilder).not.toHaveBeenCalled();
+    });
+  });
+
+  // ===== 2026-12-09 单票核对业务闭环 §2.1 / §5.1：PC 端补传纸质盖章件（TC-CON-01～08）=====
+  describe('TC-CON paperStamp PC 端补传纸质盖章件', () => {
+    const paperActor = { id: 7, username: 'admin', role: UserRole.ADMIN };
+    const okUrl = '/api/v1/uploads/file?p=paper%2Fstamp.png';
+
+    // 事务内 manager：按实体分发（合同 / 工厂 / 材料明细 / 日志），公司隔离按 where.company_id 判
+    function stampManager(contract: any, opts: { factory?: any; materials?: any[] } = {}) {
+      const manager: any = {
+        findOne: jest.fn().mockImplementation((entity: any, options: any) => {
+          if (entity === Contract) {
+            if (!contract) return Promise.resolve(null);
+            const want = options?.where?.company_id;
+            if (want !== undefined && Number(want) !== Number(contract.company_id)) return Promise.resolve(null);
+            return Promise.resolve(contract);
+          }
+          if (entity === Factory) return Promise.resolve(opts.factory ?? { id: 5, name: '面料厂A', deleted: 0 });
+          return Promise.resolve(null);
+        }),
+        find: jest.fn().mockResolvedValue(opts.materials ?? [
+          { item_name: '面料A', spec: '100%棉', unit: 'M', unit_price: 50, qty: 100, amount: 5000 },
+        ]),
+        create: jest.fn().mockImplementation((_: any, v: any) => v),
+        save: jest.fn().mockImplementation((_: any, v: any) => Promise.resolve(v)),
+      };
+      return manager;
+    }
+    const runStamp = (manager: any, dto: any, actor: any = paperActor, id = 1) => {
+      mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+      return service.paperStamp(id, dto, actor);
+    };
+    const savedLog = (manager: any): any =>
+      manager.save.mock.calls.find(([entity]: any[]) => entity === ContractPortalLog)?.[1];
+    const draftContract = (over: any = {}) => makeContract({
+      id: 1, company_id: 1, portal_status: ContractPortalStatus.DRAFT, snapshot_json: null, ...over,
+    });
+
+    it('TC-CON-01 DRAFT 合同补传：落章字段+revised=0+推进 STAMPED+快照+INTERNAL 日志', async () => {
+      const contract = draftContract();
+      const manager = stampManager(contract);
+      const saved: any = await runStamp(manager, { stamp_paper_url: '  ' + okUrl + '  ', remark: ' 线下已签 ' });
+      expect(mockDataSource.transaction).toHaveBeenCalledTimes(1); // 事务内行锁查询
+      expect(manager.findOne).toHaveBeenCalledWith(Contract, expect.objectContaining({
+        where: expect.objectContaining({ id: 1, deleted: 0 }),
+        lock: { mode: 'pessimistic_write' },
+      }));
+      expect(saved).toBe(contract);
+      expect(saved.stamp_mode).toBe('PAPER');
+      expect(saved.stamp_paper_url).toBe(okUrl); // 已 trim
+      expect(saved.revised).toBe(0);
+      expect(saved.stamped_at).toBeInstanceOf(Date);
+      expect(saved.stamped_by_supplier).toBe('PC补录:admin');
+      expect(saved.portal_status).toBe(ContractPortalStatus.STAMPED);
+      expect(saved.snapshot_json).toMatchObject({
+        company_id: 1, contract_no: contract.contract_no, type: 'MATERIAL', factory_id: 5,
+        order_id: 10, total_amount: 10000, currency: 'CNY',
+      });
+      expect(saved.snapshot_json.materials).toHaveLength(1);
+      expect(saved.snapshot_json.materials[0]).toMatchObject({ item_name: '面料A', unit: 'M', unit_price: 50, qty: 100, amount: 5000 });
+      expect(Number.isNaN(Date.parse(saved.snapshot_json.stamped_at))).toBe(false);
+      expect(savedLog(manager)).toMatchObject({
+        contract_id: 1, action: 'PAPER_STAMP', operator: 'admin', operator_type: PortalOperatorType.INTERNAL,
+        remark: 'PC 端补传纸质盖章件 · 线下已签',
+      });
+      expect(manager.save).toHaveBeenCalledWith(ContractPortalLog, expect.objectContaining({ action: 'PAPER_STAMP' }));
+    });
+
+    it('TC-CON-02 PUSHED 合同补传：推进 STAMPED 并写快照与日志', async () => {
+      const contract = makeContract({ id: 2, company_id: 1, portal_status: ContractPortalStatus.PUSHED, snapshot_json: null });
+      const manager = stampManager(contract);
+      const saved: any = await runStamp(manager, { stamp_paper_url: okUrl }, { id: 8, real_name: '王业务' });
+      expect(saved.portal_status).toBe(ContractPortalStatus.STAMPED);
+      expect(saved.snapshot_json).toBeTruthy();
+      expect(saved.stamped_by_supplier).toBe('PC补录:王业务'); // 有姓名优先用姓名
+      expect(savedLog(manager)).toMatchObject({ action: 'PAPER_STAMP', operator: '王业务', operator_type: PortalOperatorType.INTERNAL });
+    });
+
+    it('TC-CON-03 已推进 SHIPPING/RECONCILED/COMPLETED 不回退状态，仅补盖章件与缺失快照', async () => {
+      for (const status of [ContractPortalStatus.SHIPPING, ContractPortalStatus.RECONCILED, ContractPortalStatus.COMPLETED]) {
+        const keepSnapshot = { contract_no: 'KEEP-ORIGINAL' };
+        const contract = makeContract({ id: 3, company_id: 1, portal_status: status, snapshot_json: keepSnapshot });
+        const manager = stampManager(contract);
+        const saved: any = await runStamp(manager, { stamp_paper_url: okUrl });
+        expect(saved.portal_status).toBe(status); // 绝不回退为 STAMPED
+        expect(saved.stamp_mode).toBe('PAPER');
+        expect(saved.stamp_paper_url).toBe(okUrl);
+        expect(saved.revised).toBe(0);
+        expect(saved.snapshot_json).toEqual(keepSnapshot); // 已有快照不被覆盖
+        expect(manager.find).not.toHaveBeenCalled();
+        expect(savedLog(manager)).toMatchObject({ action: 'PAPER_STAMP' });
+      }
+      // 快照为空的已推进合同：只补快照，进度状态仍保持
+      const emptySnapshot = makeContract({ id: 4, company_id: 1, portal_status: ContractPortalStatus.SHIPPING, snapshot_json: null });
+      const m2 = stampManager(emptySnapshot);
+      const saved2: any = await runStamp(m2, { stamp_paper_url: okUrl });
+      expect(saved2.portal_status).toBe(ContractPortalStatus.SHIPPING);
+      expect(saved2.snapshot_json).toMatchObject({ company_id: 1 });
+    });
+
+    it('TC-CON-04 风控负向：已作废合同补传 → 400，不落库', async () => {
+      const contract = makeContract({ id: 5, company_id: 1, status: ContractStatus.CANCELLED });
+      const manager = stampManager(contract);
+      await expect(runStamp(manager, { stamp_paper_url: okUrl })).rejects.toThrow(BadRequestException);
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+
+    it('TC-CON-05 风控负向：DRAFT 合同挂「待定供应商」占位工厂 → 400', async () => {
+      const contract = draftContract({ id: 6 });
+      const manager = stampManager(contract, { factory: { id: 99, name: '待定供应商', deleted: 0 } });
+      await expect(runStamp(manager, { stamp_paper_url: okUrl })).rejects.toThrow(/待定供应商|改绑真实供应商/);
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+
+    it('TC-CON-06 风控负向：DRAFT 合同金额超阈值且未审批 → 400（不绕过主管审批）', async () => {
+      mockConfigDep.getNumber.mockResolvedValueOnce(100); // APPROVAL_THRESHOLD_KEYS.CONTRACT = 100
+      const over = draftContract({ id: 7, total_amount: 50000, approval_status: ApprovalStatus.NONE });
+      const manager = stampManager(over);
+      await expect(runStamp(manager, { stamp_paper_url: okUrl })).rejects.toThrow(/审批阈值/);
+      expect(mockConfigDep.getNumber).toHaveBeenCalledWith(APPROVAL_THRESHOLD_KEYS.CONTRACT);
+      expect(manager.save).not.toHaveBeenCalled();
+      // 已由主管审批通过的合同放行（不再读阈值拦截）
+      const approved = draftContract({ id: 8, total_amount: 50000, approval_status: ApprovalStatus.APPROVED });
+      const m2 = stampManager(approved);
+      await runStamp(m2, { stamp_paper_url: okUrl });
+      expect(approved.portal_status).toBe(ContractPortalStatus.STAMPED);
+    });
+
+    it('TC-CON-07 安全与列宽：空串/超 500 字符/外部链接/javascript 一律 400', async () => {
+      const badUrls = ['', '   ', '/uploads/' + 'a'.repeat(501), 'https://evil.com/a.png', 'javascript:alert(1)'];
+      for (const url of badUrls) {
+        const contract = draftContract({ id: 9 });
+        const manager = stampManager(contract);
+        await expect(runStamp(manager, { stamp_paper_url: url })).rejects.toThrow(BadRequestException);
+        expect(manager.save).not.toHaveBeenCalled();
+        expect(contract.stamp_paper_url).toBeUndefined(); // 校验失败不写任何字段
+      }
+    });
+
+    it('TC-CON-08 多公司隔离：其他公司上下文查不到本合同 → 404', async () => {
+      const contract = draftContract({ id: 10, company_id: 1 });
+      const manager = stampManager(contract);
+      await expect(withCompany(2, () => runStamp(manager, { stamp_paper_url: okUrl }))).rejects.toThrow(NotFoundException);
+      expect(manager.save).not.toHaveBeenCalled();
     });
   });
 });

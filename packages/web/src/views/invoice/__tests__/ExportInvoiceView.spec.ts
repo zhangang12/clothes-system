@@ -413,4 +413,33 @@ describe('单票核对入口与办理', () => {
     w.vm.handleCheckAction({type:'open_fee',receipt_id:50,kind:'DISCOUNT_INTEREST'});expect(w.vm.feeKind).toBe('DISCOUNT_INTEREST');
     w.unmount();
   });
+
+  // 2026-12-09 单票核对闭环：扣费入口与「财务/管理员看应收」同口径；多笔收汇的次入口滚动到逐笔收汇表
+  it('扣费按钮口径随应收权限；多笔收汇的次入口滚到逐笔收汇表，单笔扣费不带类别也能打开', async () => {
+    const inv = { id: 71, invoice_no: 'YS-7', items: [], receipts: [{ id: '50', fees: [], amount: 100, receipt_date: '2026-12-01' }] };
+    mockGet.mockResolvedValue({ data: inv });
+    const admin: any = mountAs(UserRole.ADMIN);
+    await flushPromises();
+    await admin.vm.viewDetail(71);
+    await flushPromises();
+    expect(admin.text()).toContain('核实扣费');
+    const target = document.createElement('h3');
+    target.id = 'invoice-check-receipts';
+    const scroll = vi.fn();
+    (target as any).scrollIntoView = scroll;
+    document.body.appendChild(target);
+    try {
+      admin.vm.handleCheckAction({ type: 'open_receipts', label: '核实扣费' });
+      expect(scroll).toHaveBeenCalledWith({ block: 'center' });
+      admin.vm.handleCheckAction({ type: 'open_fee', receipt_id: 50 });
+      expect(admin.vm.feeReceipt.id).toBe('50');
+      expect(admin.vm.feeKind).toBeUndefined();
+    } finally { target.remove(); admin.unmount(); }
+    const biz: any = mountAs(UserRole.BUSINESS);
+    await flushPromises();
+    await biz.vm.viewDetail(71);
+    await flushPromises();
+    expect(biz.text()).toContain('登记扣费');
+    biz.unmount();
+  });
 });

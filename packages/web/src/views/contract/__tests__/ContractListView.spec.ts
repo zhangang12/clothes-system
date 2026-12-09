@@ -97,3 +97,14 @@ describe('ContractListView 删除草稿合同（#174）', () => {
     expect(delCount(f)).toBe(0);
   });
 });
+
+// 2026-12-09 单票核对闭环：PC 端补传纸质盖章件后，门户流水不能露出原始英文 PAPER_STAMP
+describe('ContractListView 门户流水文案', () => {
+  afterEach(async () => { await flushPromises(); while (mounted.length) mounted.pop()!.unmount(); });
+  it('PAPER_STAMP 映射为「补传纸质盖章件」', async () => {
+    const w: any = mountView();
+    await flushPromises();
+    expect(w.vm.actionLabel('PAPER_STAMP')).toBe('补传纸质盖章件');
+    expect(w.vm.actionLabel('STAMP')).toBe('供应商盖章');
+  });
+});

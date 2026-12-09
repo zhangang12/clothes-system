@@ -24,7 +24,7 @@
       </el-form-item>
     </el-form>
     <p class="balance">当前待收 {{ currency }} {{ money(invoice.receipt_balance) }}<template v-if="amount && payer !== 'UNKNOWN'"> · 核实后待收 <strong>{{ currency }} {{ money(projected) }}</strong></template></p>
-    <p v-if="locked" class="source">这笔扣费已由财务核实，如需更正请联系财务。</p>
+    <p v-if="locked" class="source">这笔扣费已核实，如需更正请联系财务或管理员。</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <template #footer>
       <el-button v-if="active && !locked" class="dialog-footer-aside" type="danger" link :disabled="saving" @click="revoke">撤销扣费</el-button>
@@ -48,7 +48,8 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: []; saved: [id: number]; proof: [url: string] }>();
 const auth = useAuthStore();
-const canReview = computed(() => auth.role === UserRole.FINANCE);
+// 财务与管理员（ADMIN；SUPERVISOR 由 hasRole(ADMIN) 覆盖）同权确认/更正扣费，与后端 receipt-fees.ts 同口径
+const canReview = computed(() => auth.hasRole(UserRole.ADMIN) || auth.role === UserRole.FINANCE);
 const currency = computed(() => props.invoice.currency || 'USD');
 const kind = ref<InvoiceFeeKind>(props.initialKind ?? props.receipt.fees?.find(f => f.status !== 'VOID')?.fee_type ?? 'BANK_FEE');
 const current = computed(() => props.receipt.fees?.find(f => f.fee_type === kind.value));

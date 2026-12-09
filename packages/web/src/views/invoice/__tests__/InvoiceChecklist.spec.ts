@@ -39,4 +39,16 @@ describe('内嵌单票核对',()=>{
     resolve({data:fixture('旧票')});await flushPromises();expect(w.text()).not.toContain('旧票');
     await w.get('.read-error button').trigger('click');await flushPromises();expect(w.text()).toContain('示例');w.unmount();
   });
+  // 2026-12-09 单票核对闭环：「货款收汇」行除主按钮「补登收汇」外还挂「核实扣费/登记扣费」
+  it('次操作按钮与主按钮并排渲染，点击交给父组件处理',async()=>{
+    const data:any=fixture('示例');
+    data.stages[0].items[0].secondary_action={type:'open_fee',receipt_id:9,label:'核实扣费'};
+    mocks.check.mockResolvedValue({data});
+    const w=view(true);await flushPromises();
+    const acts=w.findAll('.item-action .act');
+    expect(acts.map(a=>a.text())).toEqual(['建立结算单','核实扣费']);
+    await acts[1].trigger('click');
+    expect(w.emitted('action')![0]).toEqual([{type:'open_fee',receipt_id:9,label:'核实扣费'}]);
+    w.unmount();
+  });
 });

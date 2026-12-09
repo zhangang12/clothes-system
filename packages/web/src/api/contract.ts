@@ -28,6 +28,9 @@ export const contractApi = {
     http.patch<unknown, { data: Contract }>(`/contracts/${id}`, dto),
   push: (id: number) =>
     http.patch<unknown, { data: Contract }>(`/contracts/${id}/push`),
+  // PC 端补传纸质盖章件（留痕并闭环单票核对里的合同签章待办）
+  paperStamp: (id: number, dto: { stamp_paper_url: string; remark?: string }) =>
+    http.patch<unknown, { data: Contract }>(`/contracts/${id}/paper-stamp`, dto),
   recall: (id: number) =>
     http.patch<unknown, { data: Contract }>(`/contracts/${id}/recall`),
   approve: (id: number) =>

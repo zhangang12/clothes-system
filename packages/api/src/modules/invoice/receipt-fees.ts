@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
-import { confirmedCompanyFee, INVOICE_FEE_KINDS, InvoiceFeeKind, invoiceMoneyProduct, ReceiptFeeRecord, UserRole } from '@i9/types';
+import { confirmedCompanyFee, INVOICE_FEE_KINDS, InvoiceFeeKind, invoiceMoneyProduct, isAdminRole, ReceiptFeeRecord, UserRole } from '@i9/types';
 import { ChangeLog } from '../../common/changelog/change-log.entity';
 import { ExportInvoice } from './export-invoice.entity';
 import { InvoiceReceipt } from './invoice-receipt.entity';
@@ -46,8 +46,9 @@ export async function reviewReceiptFee(manager: EntityManager, invoice: ExportIn
   const receipt = receipts.find(r => Number(r.id) === receiptId);
   if (!receipt) throw new NotFoundException('本张发票没有该笔收汇');
   const previous = await manager.findOneBy(InvoiceReceiptFee, { receipt_id: receiptId, fee_type: kind });
-  if ((dto.status === 'CONFIRMED' || previous?.status === 'CONFIRMED') && actor.role !== UserRole.FINANCE) {
-    throw new ForbiddenException('确认或更正已核实的扣费须由财务办理');
+  // 2026-12-09 单票核对闭环：确认/更正权限与核对清单 financial 口径统一——ADMIN（isAdminRole 含 SUPERVISOR）与 FINANCE 同权
+  if ((dto.status === 'CONFIRMED' || previous?.status === 'CONFIRMED') && !(isAdminRole(actor.role) || actor.role === UserRole.FINANCE)) {
+    throw new ForbiddenException('确认或更正已核实的扣费须由财务或管理员办理');
   }
   if (dto.revision !== (previous?.revision ?? 0)) throw new ConflictException('该笔扣费已更新，请重新打开核对');
   if (dto.status === 'VOID' && (!previous || previous.status === 'VOID')) throw new BadRequestException('没有可撤销的扣费');

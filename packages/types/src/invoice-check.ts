@@ -4,7 +4,8 @@ export type CheckStatus = 'done' | 'todo' | 'warn' | 'restricted';
 export type CheckAction =
   | { type: 'open_add_receipt' | 'open_items'; label: string }
   | { type: 'open_conversion' | 'upload_receipt_slip'; label: string; receipt_id: number }
-  | { type: 'open_fee'; label: string; receipt_id: number; kind: InvoiceFeeKind }
+  | { type: 'open_fee'; label: string; receipt_id: number; kind?: InvoiceFeeKind }
+  | { type: 'open_receipts'; label: string }
   | { type: 'route'; label: string; route: string };
 
 export interface CheckItem {
@@ -16,6 +17,8 @@ export interface CheckItem {
   detail: string;
   owner: string;
   action?: CheckAction;
+  // 次操作入口（如「货款收汇」行同时挂「核实扣费」），主 action 保持不变，向后兼容
+  secondary_action?: CheckAction;
   files?: string[];
 }
 export interface CheckStage {

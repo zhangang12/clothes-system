@@ -270,19 +270,44 @@
       </div>
     </div>
 
-    <!-- ▣ 落款 · 盖章 -->
-    <div class="section-card">
+    <!-- ▣ 落款 · 盖章（#contract-stamp：单票核对「去补盖章件」定位到这里） -->
+    <div id="contract-stamp" class="section-card">
       <h3 class="sec-title" tabindex="-1" data-document-section="落款 · 盖章">▣ 落款 · 盖章 <span class="sec-sub">电子章自动贴 PDF 落款（业务诉求）；也可上传纸质盖章合同照片</span></h3>
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item :label="isProcess ? '受托方代表' : '甲方代表'">{{ selectedFactory?.contact_name || '—' }}</el-descriptions-item>
         <el-descriptions-item :label="isProcess ? '委托方代表' : '乙方代表'">{{ form.company_rep || '—' }}</el-descriptions-item>
         <el-descriptions-item label="签约时间">{{ form.sign_date || '—' }}</el-descriptions-item>
         <el-descriptions-item label="盖章方式">① 一键电子章(自动贴PDF落款)　② 上传纸质盖章合同照片</el-descriptions-item>
-        <el-descriptions-item :label="isProcess ? '受托方盖章' : '甲方盖章'">
-          <template v-if="form.stamped_at"><el-tag type="success" size="small">已盖章</el-tag> {{ form.stamped_by_supplier }} · {{ fmtDateTime(form.stamped_at) }}</template>
-          <template v-else>🖋 {{ isProcess ? '加工厂' : '供应商' }}在门户「我要盖章」处加盖（电子章自动贴 / 上传照片）</template>
+        <!-- 签章状态（2026-12-09 单票核对闭环）：电子章 / 纸质盖章件 / 尚未签章，一眼看清缺什么 -->
+        <el-descriptions-item :label="isProcess ? '受托方签章' : '甲方签章'" :span="2">
+          <div class="stamp-state">
+            <template v-if="stampedElectronic">
+              <el-tag type="success" size="small">已盖电子章</el-tag>
+              <span v-if="form.stamped_by_supplier">签章人 {{ form.stamped_by_supplier }}</span>
+              <span v-if="form.stamped_at">{{ fmtDateTime(form.stamped_at) }}</span>
+              <el-tag v-if="Number(form.revised) === 1" type="danger" size="small">改版待重签</el-tag>
+            </template>
+            <template v-else-if="stampedPaper">
+              <el-tag type="success" size="small">已有纸质盖章件</el-tag>
+              <span v-if="form.stamped_by_supplier">补录人 {{ form.stamped_by_supplier }}</span>
+              <span v-if="form.stamped_at">{{ fmtDateTime(form.stamped_at) }}</span>
+              <el-tag v-if="Number(form.revised) === 1" type="danger" size="small">改版待重签</el-tag>
+            </template>
+            <span v-else class="stamp-note">尚未签章（供应商可在门户电子签章，或由业务/管理员在此上传纸质盖章件）</span>
+          </div>
         </el-descriptions-item>
         <el-descriptions-item :label="isProcess ? '委托方盖章' : '乙方盖章'">✓ 本司电子章随 PDF 生成自动贴入落款</el-descriptions-item>
+        <el-descriptions-item label="纸质盖章件">
+          <div class="stamp-upload">
+            <el-upload v-if="canUploadStamp" :show-file-list="false" :http-request="uploadPaperStamp" accept="image/*,.pdf">
+              <el-button size="small" type="primary" plain :loading="stampUploading">{{ form.stamp_paper_url ? '重新上传纸质盖章件' : '上传纸质盖章件' }}</el-button>
+            </el-upload>
+            <span v-else-if="form.status === 'CANCELLED'" class="stamp-note">合同已作废，不能再补传盖章件</span>
+            <span v-else-if="!canEdit" class="stamp-note">仅业务或管理员可补传盖章件</span>
+            <span v-else-if="!contractId" class="stamp-note">保存合同后可补传纸质盖章件</span>
+            <el-link v-if="form.stamp_paper_url" type="primary" @click="openStampPreview">预览盖章件</el-link>
+          </div>
+        </el-descriptions-item>
       </el-descriptions>
     </div>
 
@@ -352,11 +377,15 @@
         <el-button type="primary" :loading="importing" @click="doImport">{{ isProcess ? '带入' : `带入 ${importChecked.length} 行` }}</el-button>
       </template>
     </el-dialog>
+
+    <!-- 纸质盖章件（图片/PDF）预览：复用应用内预览，自动换短时签名链接 -->
+    <FilePreviewDialog ref="preview" />
   </div>
 </template>
 
 <script setup lang="ts">
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
+import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
@@ -390,6 +419,7 @@ import { duplicateAt, insertAbove, duplicateSelected } from '@/utils/rowOps';
 import { checkGoodsLines } from '@/utils/lineCheck';
 
 const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
+const preview = ref<InstanceType<typeof FilePreviewDialog>>();
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
@@ -430,6 +460,8 @@ const form = reactive<any>({
   account_period_days: 90, last_ship_date: '', remark: '',
   style_nos: '', price_includes: [...PRICE_INCLUDE_OPTIONS], vat_rate: 13, price_other: '',
   portal_status: 'DRAFT', approval_status: 'NONE', stamped_at: null, stamped_by_supplier: '',
+  // 签章留痕（2026-12-09 PC 端补传纸质盖章件闭环）：只读回填，不经 save() 提交，写库走后端 paper-stamp 接口
+  stamp_mode: '', stamp_paper_url: '', revised: 0, status: 'ACTIVE',
   materials: [] as any[],
 });
 const terms = reactive<Record<string, string>>({});
@@ -782,6 +814,49 @@ async function uploadTo(option: any, apply: (url: string) => void, sensitive = f
   } catch (e: any) { errToast(uploadErrMsg(e)); option.onError?.(e); } // #164：超限说清多大，不再只说「上传失败」
 }
 
+// ── 纸质盖章件（2026-12-09 单票核对闭环：PC 端补传，写库走 PATCH /contracts/:id/paper-stamp）──
+// 电子章判定：门户盖章写 ESEAL；历史数据无 stamp_mode 但有签章时间且无纸质件的，按电子章展示
+const stampedElectronic = computed(() => form.stamp_mode === 'ESEAL'
+  || (!form.stamp_mode && !form.stamp_paper_url && !!form.stamped_at));
+const stampedPaper = computed(() => form.stamp_mode === 'PAPER' || !!form.stamp_paper_url);
+// 补传入口不受「已推送/盖章」的字段锁定影响，只看合同未作废 + 有编辑权限（与后端该接口的 @Roles 同口径）
+const canUploadStamp = computed(() => !!contractId.value && canEdit.value && form.status !== 'CANCELLED');
+const stampUploading = ref(false);
+function openStampPreview() {
+  if (form.stamp_paper_url) preview.value?.open(form.stamp_paper_url, '纸质盖章件');
+}
+async function uploadPaperStamp(option: any) {
+  if (!contractId.value || stampUploading.value) return;
+  // ① 草稿脏检查：isDirty 是函数（不调用永远为真值），未保存就上传会被 loadDetail 覆盖掉改动
+  if (draft.isDirty()) {
+    ElMessage.warning('草稿有未保存修改，请先点击『保存』再上传纸质盖章件');
+    option?.onError?.(new Error('草稿有未保存修改'));
+    return;
+  }
+  // ② 有效电子签章被纸质件覆盖前二次确认（后端会把 stamp_mode 改写为 PAPER）
+  if (form.stamp_mode === 'ESEAL' && !Number(form.revised) && form.stamped_at) {
+    try {
+      await ElMessageBox.confirm('当前合同已有电子签章，上传纸质件将覆盖为纸质盖章记录，确认继续？', '覆盖电子签章记录',
+        { confirmButtonText: '继续上传', cancelButtonText: '取消', type: 'warning' });
+    } catch { option?.onError?.(new Error('已取消上传')); return; }
+  }
+  const id = Number(contractId.value);
+  stampUploading.value = true;
+  try {
+    const res: any = await uploadApi.upload(option.file as File);
+    const url = (res.data ?? res)?.url;
+    if (!url) throw new Error('上传失败，请重试');
+    await contractApi.paperStamp(id, { stamp_paper_url: url });
+    option?.onSuccess?.(res);
+    ElMessage.success('纸质盖章件已保存');
+    await loadDetail(id);
+    draft.markClean(); // 刚回填的是库里的值，别让它变成一条「未保存草稿」
+  } catch (e: any) {
+    errToast(uploadErrMsg(e));
+    option?.onError?.(e);
+  } finally { stampUploading.value = false; }
+}
+
 // 保存（新建 / 草稿编辑）
 function buildDto(): Record<string, unknown> {
   const dto: Record<string, unknown> = {
@@ -954,6 +1029,11 @@ function applyDetail(d: any, opts: { asCopy?: boolean; zeroQty?: boolean } = {})
     form.contract_no = d.contract_no; form.type = d.type; form.parent_id = d.parent_id ?? undefined;
     form.portal_status = d.portal_status; form.approval_status = d.approval_status;
     form.stamped_at = d.stamped_at; form.stamped_by_supplier = d.stamped_by_supplier;
+    // 签章留痕回填：电子章/纸质盖章件状态与附件，决定「落款 · 盖章」区的展示与补传入口
+    form.stamp_mode = d.stamp_mode || '';
+    form.stamp_paper_url = d.stamp_paper_url || '';
+    form.revised = Number(d.revised) || 0;
+    form.status = d.status || 'ACTIVE';
   }
   const tj = d.terms_json && typeof d.terms_json === 'object' ? d.terms_json : {};
   for (const t of (form.type === 'PROCESS' ? PROCESS_TERMS : MATERIAL_TERMS)) terms[t.key] = tj[t.key] ?? t.def;
@@ -998,6 +1078,11 @@ onMounted(async () => {
     if (!form.company_rep) form.company_rep = authStore.realName || '';
     await draft.restorePrompt(); // 有未保存草稿时询问恢复（数据落定后再弹，防被 load 覆盖）
   } finally { loading.value = false; }
+  // 单票核对「去补盖章件」带 #contract-stamp 跳进来：等异步详情渲染完成再滚动，避免滚到空节点
+  if (route.hash === '#contract-stamp') {
+    await nextTick();
+    document.getElementById('contract-stamp')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }
 });
 </script>
 
@@ -1029,6 +1114,9 @@ onMounted(async () => {
 .term-label { font-size: 14px; font-weight: 600; color: var(--el-text-color-primary); margin-bottom: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .term-auto { font-size: 14px; color: #B8860B; background: var(--el-fill-color-light); border-radius: 4px; padding: 8px 10px; }
 .photo-cell { display: flex; align-items: center; gap: 6px; }
+/* 落款 · 盖章：签章状态与纸质盖章件补传 */
+.stamp-state, .stamp-upload { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stamp-note { font-size: 13px; color: var(--el-text-color-secondary); }
 .thumb { width: 56px; height: 40px; border-radius: 4px; border: 1px solid var(--el-border-color); }
 .thumb-sm { width: 36px; height: 28px; border-radius: 3px; border: 1px solid var(--el-border-color); }
 @media (max-width: 700px) {

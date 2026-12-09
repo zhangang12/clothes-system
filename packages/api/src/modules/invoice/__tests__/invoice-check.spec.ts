@@ -19,6 +19,7 @@ function database(options: {docs?: any[]; orders?: any[]; contracts?: any[]; set
     if (sql.includes('FROM settlement s JOIN')) return options.settlements ?? [settlement];
     if (sql.includes('FROM settlement_receipt a')) return options.allocations ?? [own];
     if (sql.includes('FROM settlement_refund_entry')) return options.proofs ?? [];
+    if (sql.includes('FROM customs_doc c')) return []; // 管理级账号（ALL_MENUS 含 ai-tools）会查装箱单来源
     throw new Error(sql);
   }) };
 }
@@ -101,5 +102,89 @@ describe('归档原件删除', () => {
     for(const caller of [actor,finance,{id:9,role:UserRole.ADMIN}]) {
       const own=removal(8);await own.service.removeCheckDocument(1,2,caller);expect(own.resolvePath).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+// ===== 2026-12-09 单票核对业务闭环 §1.2 / §2.3 / §5.1：扣费直达入口与合同签章细分状态（TC-CHK-01~04）=====
+describe('单票核对扣费入口与合同签章（TC-CHK）', () => {
+  const actorOf = (role: UserRole) => ({ id: 9, role, menu_keys: ['export-invoices', 'orders', 'contracts', 'settlements'] });
+  // 未收齐（部分收汇）的票：receipts 笔数、各笔 PENDING 扣费可定制
+  const unpaid = (receiptCount = 1, feesByReceipt: Record<number, any[]> = {}) => ({
+    ...invoice, settled: false, receipt_total: 90, receipt_balance: 10, collection_status: '部分收汇',
+    receipts: Array.from({ length: receiptCount }, (_, i) => ({
+      id: i + 1, receipt_date: '2026-12-0' + (i + 1), amount: 45, conversion_amount: 45, slip_url: 'slip',
+      fees: feesByReceipt[i] ?? [],
+    })),
+  });
+  const collectionItem = async (inv: any, actor: any) => {
+    const sheet = await invoiceChecklist(database() as any, inv, actor);
+    return sheet.stages[0].items.find((i) => i.key === 'collection');
+  };
+
+  it('TC-CHK-01 单笔收汇：主按钮补登收汇，次按钮 open_fee 直达扣费（ADMIN/FINANCE 核实、BUSINESS 登记）', async () => {
+    const inv = unpaid(1);
+    for (const [actor, label] of [
+      [actorOf(UserRole.ADMIN), '核实扣费'],
+      [finance, '核实扣费'],
+      [actorOf(UserRole.FINANCE), '核实扣费'],
+      [actorOf(UserRole.BUSINESS), '登记扣费'],
+    ] as const) {
+      const item = (await collectionItem(inv, actor as any))!;
+      expect(item.action).toMatchObject({ type: 'open_add_receipt', label: '补登收汇' });
+      expect(item.secondary_action).toEqual({ type: 'open_fee', receipt_id: 1, label });
+    }
+  });
+
+  it('TC-CHK-02 多笔收汇：次按钮 open_receipts 定位逐笔收汇表', async () => {
+    const inv = unpaid(2);
+    expect((await collectionItem(inv, finance))!.secondary_action).toEqual({ type: 'open_receipts', label: '核实扣费' });
+    expect((await collectionItem(inv, actorOf(UserRole.BUSINESS)))!.secondary_action).toEqual({ type: 'open_receipts', label: '登记扣费' });
+  });
+
+  it('TC-CHK-03 PENDING 扣费：ADMIN 与 FINANCE 返回 open_fee，BUSINESS 不返回确认按钮', async () => {
+    const inv = unpaid(1, { 0: [{ status: 'PENDING', payer: 'COMPANY', amount: 10, fee_type: 'DISCOUNT_INTEREST' }] });
+    const feeItem = async (actor: any) => {
+      const sheet = await invoiceChecklist(database() as any, inv, actor);
+      return sheet.stages[0].items.find((i) => i.key.startsWith('fee-'))!;
+    };
+    const byAdmin = await feeItem(actorOf(UserRole.ADMIN));
+    expect(byAdmin).toMatchObject({ owner: '财务 / 管理员' });
+    expect(byAdmin.action).toMatchObject({ type: 'open_fee', receipt_id: 1, kind: 'DISCOUNT_INTEREST', label: '核实扣费' });
+    expect((await feeItem(finance)).action).toMatchObject({ type: 'open_fee', receipt_id: 1 });
+    const byBusiness = await feeItem(actorOf(UserRole.BUSINESS));
+    expect(byBusiness.action).toBeUndefined();
+    expect(byBusiness.detail).toContain('财务或管理员');
+  });
+
+  it('TC-CHK-04 合同签章四种细分状态：未推送/改版待重签/待补纸质件/已有纸质件', async () => {
+    const contracts = [
+      { id: 11, contract_no: 'HT-DRAFT', portal_status: 'DRAFT', stamp_mode: null, stamp_paper_url: null, revised: 0 },
+      { id: 12, contract_no: 'HT-REV', portal_status: 'PUSHED', revised: 1, stamp_mode: 'ESEAL', stamped_at: '2026-12-01', stamped_by_supplier: 'supplier' },
+      { id: 13, contract_no: 'HT-PAPER-TODO', portal_status: 'PUSHED', stamp_mode: 'PAPER', stamp_paper_url: null, revised: 0 },
+      { id: 14, contract_no: 'HT-PAPER-DONE', portal_status: 'STAMPED', stamp_mode: 'PAPER', stamp_paper_url: '/api/v1/uploads/file?p=paper%2Fstamp.png', revised: 0, stamped_at: '2026-12-01', stamped_by_supplier: 'PC补录:admin' },
+    ];
+    const sheet = await invoiceChecklist(database({ contracts }) as any, invoice, finance);
+    const byKey = new Map(sheet.stages[2].items.filter((i) => i.key.startsWith('contract-')).map((i) => [i.key, i]));
+
+    const draft = byKey.get('contract-11')!;
+    expect(draft).toMatchObject({ status: 'warn', state_label: '合同未推送', owner: '业务' });
+    expect(draft.detail).toBeTruthy();
+    expect(draft.action).toMatchObject({ type: 'route', label: '去补盖章件' });
+    expect((draft.action as any).route).toContain('#contract-stamp');
+
+    const revised = byKey.get('contract-12')!;
+    expect(revised.state_label).toBe('改版待重签');
+    expect(revised.detail).toBeTruthy();
+    expect((revised.action as any).label).toBe('去补盖章件');
+
+    const paperTodo = byKey.get('contract-13')!;
+    expect(paperTodo.state_label).toBe('待补纸质盖章件');
+    expect(paperTodo.detail).toBeTruthy();
+    expect((paperTodo.action as any).label).toBe('去补盖章件');
+
+    const paperDone = byKey.get('contract-14')!;
+    expect(paperDone).toMatchObject({ status: 'done', state_label: '已有纸质盖章件', detail: '' });
+    expect(paperDone.action).toMatchObject({ type: 'route', label: '查看合同' });
+    expect((paperDone.action as any).route).toBe('/contracts/14/edit#contract-stamp');
   });
 });

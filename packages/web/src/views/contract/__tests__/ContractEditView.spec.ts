@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import ElementPlus, { ElMessageBox } from 'element-plus';
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus';
 import ContractEditView from '../ContractEditView.vue';
 import { orderApi } from '@/api/order';
 import { commonStubs } from '@/test-utils/el-stubs';
@@ -12,7 +12,7 @@ import { UserRole } from '@i9/types';
 // ① 甲方住所 / 甲方代表/电话 取自工厂下拉，下拉原来只回编号和名称 → 永远是「—」（打印件同源）；
 // ② 甲方挂的是一家类型对不上的工厂（占位工厂被改成了加工厂），材料合同的甲方下拉里没有它 → 框里只显示裸 ID「139」
 
-const mockRoute: any = { params: { id: '334' }, query: {}, meta: {}, fullPath: '/contracts/334/edit' };
+const mockRoute: any = { params: { id: '334' }, query: {}, meta: {}, fullPath: '/contracts/334/edit', hash: '' };
 vi.mock('vue-router', () => ({
   useRoute: () => mockRoute,
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
@@ -20,12 +20,21 @@ vi.mock('vue-router', () => ({
 
 const mockContractGet = vi.fn();
 const mockFactorySelect = vi.fn();
+const mockPaperStamp = vi.fn();
+const mockUpload = vi.fn();
 vi.mock('@/api/contract', () => ({
   contractApi: {
     get: (...a: any[]) => mockContractGet(...a),
     list: vi.fn().mockResolvedValue({ data: [] }),
     create: vi.fn(), update: vi.fn(), push: vi.fn(), priceHint: vi.fn().mockResolvedValue({ data: [] }),
+    paperStamp: (...a: any[]) => mockPaperStamp(...a),
   },
+}));
+// 纸质盖章件上传：组件只用 uploadApi.upload 与 uploadErrMsg，其余走真实实现会发网络请求
+vi.mock('@/api/upload', () => ({
+  uploadApi: { upload: (...a: any[]) => mockUpload(...a) },
+  uploadErrMsg: (e: any, fallback = '上传失败') => e?.response?.data?.msg ?? fallback,
+  checkUploadSize: () => null,
 }));
 vi.mock('@/api/factory', () => ({ factoryApi: { select: (...a: any[]) => mockFactorySelect(...a) } }));
 vi.mock('@/api/order', () => ({
@@ -66,6 +75,8 @@ beforeEach(() => {
   localStorage.clear(); // 编辑页有本地草稿
   mockFactorySelect.mockReset().mockResolvedValue({ data: FACTORIES });
   mockContractGet.mockReset();
+  mockPaperStamp.mockReset();
+  mockUpload.mockReset();
 });
 
 describe('ContractEditView 甲方信息（#173）', () => {
@@ -185,5 +196,113 @@ describe('ContractEditView 选订单款号带入：已下过合同的料', () =>
     await st.doImport();
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(st.form.materials.map((l: any) => l.order_material_id)).toEqual([2286]);
+  });
+});
+
+// 2026-12-09 单票核对业务闭环：PC 端合同页「落款 · 盖章」补传纸质盖章件（写库走 PATCH /contracts/:id/paper-stamp）
+describe('ContractEditView 落款 · 盖章（纸质盖章件补传）', () => {
+  const STAMPED_PAPER = contract({ stamp_mode: 'PAPER', stamp_paper_url: '/uploads/paper-stamp.pdf', stamped_at: '2026-12-01 10:00:00', stamped_by_supplier: 'PC补录:大王' });
+  const STAMPED_ESEAL = contract({ stamp_mode: 'ESEAL', stamped_at: '2026-12-01 10:00:00', stamped_by_supplier: 'supplier1' });
+  const state = (w: any) => (w.vm as any).$.setupState;
+
+  it('按签章留痕展示状态：纸质件 / 电子章 / 尚未签章，并给出补传入口', async () => {
+    mockContractGet.mockResolvedValue({ data: STAMPED_PAPER });
+    let w = mountView();
+    await flushPromises();
+    expect(w.text()).toContain('已有纸质盖章件');
+    expect(w.text()).toContain('补录人 PC补录:大王');
+    expect(w.text()).toContain('预览盖章件');
+    expect(w.text()).toContain('重新上传纸质盖章件');
+    w.unmount();
+
+    mockContractGet.mockResolvedValue({ data: STAMPED_ESEAL });
+    w = mountView();
+    await flushPromises();
+    expect(w.text()).toContain('已盖电子章');
+    expect(w.text()).toContain('签章人 supplier1');
+    expect(w.text()).toContain('上传纸质盖章件');
+    w.unmount();
+
+    mockContractGet.mockResolvedValue({ data: contract() });
+    w = mountView();
+    await flushPromises();
+    expect(w.text()).toContain('尚未签章（供应商可在门户电子签章，或由业务/管理员在此上传纸质盖章件）');
+    w.unmount();
+  });
+
+  it('改版合同（revised=1）额外标出「改版待重签」', async () => {
+    mockContractGet.mockResolvedValue({ data: contract({ ...STAMPED_ESEAL, revised: 1 }) });
+    const w = mountView();
+    await flushPromises();
+    expect(w.text()).toContain('改版待重签');
+    w.unmount();
+  });
+
+  it('草稿有未保存修改时先拦下，不发上传请求', async () => {
+    mockContractGet.mockResolvedValue({ data: contract() });
+    const w = mountView();
+    await flushPromises();
+    state(w).form.remark = '改了还没保存';
+    const warn = vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({} as any));
+    const onError = vi.fn();
+    try {
+      await state(w).uploadPaperStamp({ file: new File(['x'], 'stamp.png'), onError });
+      expect(warn).toHaveBeenCalledWith('草稿有未保存修改，请先点击『保存』再上传纸质盖章件');
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalled();
+    } finally { warn.mockRestore(); w.unmount(); }
+  });
+
+  it('已有有效电子签章时先二次确认；取消则不上传、不改库', async () => {
+    mockContractGet.mockResolvedValue({ data: STAMPED_ESEAL });
+    const w = mountView();
+    await flushPromises();
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue('cancel');
+    const onError = vi.fn();
+    try {
+      await state(w).uploadPaperStamp({ file: new File(['x'], 'stamp.png'), onError });
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(String(confirm.mock.calls[0][0])).toBe('当前合同已有电子签章，上传纸质件将覆盖为纸质盖章记录，确认继续？');
+      expect(mockUpload).not.toHaveBeenCalled();
+      expect(mockPaperStamp).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalled();
+    } finally { confirm.mockRestore(); w.unmount(); }
+  });
+
+  it('选择文件后上传 → 调 paper-stamp 接口 → 刷新详情并回填纸质盖章件', async () => {
+    mockContractGet
+      .mockResolvedValueOnce({ data: contract() })
+      .mockResolvedValueOnce({ data: contract({ stamp_mode: 'PAPER', stamp_paper_url: '/uploads/paper-stamp-1.png' }) });
+    mockUpload.mockResolvedValue({ data: { url: '/uploads/paper-stamp-1.png' } });
+    mockPaperStamp.mockResolvedValue({ data: contract({ stamp_mode: 'PAPER', stamp_paper_url: '/uploads/paper-stamp-1.png' }) });
+    const w = mountView();
+    await flushPromises();
+    const onSuccess = vi.fn();
+    await state(w).uploadPaperStamp({ file: new File(['x'], 'stamp.png'), onSuccess, onError: vi.fn() });
+    expect(mockUpload).toHaveBeenCalledTimes(1);
+    expect(mockPaperStamp).toHaveBeenCalledWith(334, { stamp_paper_url: '/uploads/paper-stamp-1.png' });
+    expect(onSuccess).toHaveBeenCalled();
+    expect(state(w).form.stamp_mode).toBe('PAPER');
+    expect(state(w).form.stamp_paper_url).toBe('/uploads/paper-stamp-1.png');
+    w.unmount();
+  });
+
+  it('带 #contract-stamp 进入时自动滚到「落款 · 盖章」', async () => {
+    mockRoute.hash = '#contract-stamp';
+    const anchor = document.createElement('div');
+    anchor.id = 'contract-stamp';
+    const scroll = vi.fn();
+    (anchor as any).scrollIntoView = scroll;
+    document.body.appendChild(anchor);
+    try {
+      mockContractGet.mockResolvedValue({ data: contract() });
+      const w = mountView();
+      await flushPromises();
+      expect(scroll).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+      w.unmount();
+    } finally {
+      anchor.remove();
+      mockRoute.hash = '';
+    }
   });
 });

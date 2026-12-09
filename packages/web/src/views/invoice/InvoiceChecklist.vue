@@ -31,6 +31,8 @@
             <div class="item-detail">{{ item.detail }} <small>{{ item.owner }}</small></div>
             <div class="item-action">
               <button v-if="item.action" type="button" class="act" :disabled="busy.has(item.key)" @click="act(item.action,item.key)">{{ busy.has(item.key) ? '上传中…' : item.action.label }}</button>
+              <!-- 次操作入口（如「货款收汇」行同时挂「核实扣费/登记扣费」）：与主按钮并排，主操作不被挤掉 -->
+              <button v-if="item.secondary_action" type="button" class="act" :disabled="busy.has(item.key)" @click="act(item.secondary_action,item.key)">{{ item.secondary_action.label }}</button>
               <button v-for="(url,i) in item.files" :key="url" type="button" class="text-btn" @click="preview?.open(url,item.title)">查看凭证{{ item.files!.length>1 ? i+1 : '' }}</button>
             </div>
           </li>
@@ -184,12 +186,15 @@ function download() {
 .stage-choice.active { border-color:var(--ink);background:#f3f6fa; }
 .stage-choice small { display:block; margin:3px 0 0 14px; }
 .items,.archives { list-style:none; padding:0; margin:0; }
-.items li { display:grid;grid-template-columns:minmax(170px,1.15fr) minmax(140px,1fr) auto;align-items:center;gap:12px;border-top:1px solid var(--line);padding:8px 2px; }
+.items li { display:grid;grid-template-columns:minmax(170px,1.15fr) minmax(180px,1fr) 176px;align-items:center;gap:12px;border-top:1px solid var(--line);padding:8px 2px; }
 .item-main { display:flex;align-items:center;gap:5px 7px;flex-wrap:wrap; }
 .item-main small { width:100%; }
 .ticket-check small,.section-head span,.archive-count,.empty { color:var(--el-text-color-secondary); }
 .flag { font-size:12px;color:var(--signal);background:var(--surface);border-radius:4px;padding:1px 5px; }
-.item-detail { font-size:13px; }.item-detail small { display:block; }.item-action,.file-list>span { display:flex;align-items:center;gap:6px;flex-wrap:wrap; }
+.item-detail { font-size:13px; }.item-detail small { display:block; }
+/* 操作列定宽 176px（预留双按钮）；右对齐，无按钮行也不会让说明列向右漂移 */
+.item-action,.file-list>span { display:flex;align-items:center;gap:6px;flex-wrap:wrap; }
+.item-action { justify-content:flex-end; }
 .section-head { display:flex;align-items:center;gap:8px;margin:15px 0 6px; }.section-head label,.archive-title span { margin-left:auto; }
 .archives li { display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:6px 2px;border-top:1px solid var(--line); }
 .file-list { min-width:0; }.file-list button { overflow-wrap:anywhere;text-align:left; }.remove { color:var(--el-color-danger); }

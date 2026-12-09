@@ -17,6 +17,7 @@ import { GenerateFromOrderDto } from './dto/generate-from-order.dto';
 import { UpdateContractDto } from './dto/update-contract.dto';
 import { QueryContractDto } from './dto/query-contract.dto';
 import { ApproveShipmentDto } from './dto/approve-shipment.dto';
+import { PaperStampContractDto } from './dto/paper-stamp-contract.dto';
 
 // 合同状态更新 DTO（2026-07-19 排查 L6）：status 必须过 class-validator 枚举校验，
 // 非法值在入口 400，不再裸打到 MySQL enum 列报 500
@@ -125,6 +126,18 @@ export class ContractController {
   @ApiOperation({ summary: '撤销推送（PUSHED→DRAFT，供应商未盖章前可撤回修改后重推）' })
   recall(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
     return this.service.recall(id, req.user.username);
+  }
+
+  // 2026-12-09 单票核对闭环 §2.1：PC 端补传纸质盖章件（历史/线下签约合同没有门户电子章，此前无入口可闭环）
+  @Patch(':id/paper-stamp')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @ApiOperation({ summary: 'PC 端补传纸质盖章件（留痕并闭环签章核对）' })
+  paperStamp(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: PaperStampContractDto,
+    @Request() req: any,
+  ) {
+    return this.service.paperStamp(id, dto, req.user);
   }
 
   @Patch(':id/approve')

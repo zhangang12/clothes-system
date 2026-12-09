@@ -36,6 +36,7 @@ const DEFAULT_ACCOUNT_PERIOD_DAYS: Record<ContractType, number> = {
 import { CreateContractDto } from './dto/create-contract.dto';
 import { UpdateContractDto } from './dto/update-contract.dto';
 import { QueryContractDto } from './dto/query-contract.dto';
+import { PaperStampContractDto } from './dto/paper-stamp-contract.dto';
 
 // 加工合同价格包含项默认勾选（设计稿 04 v1.3：取自真实加工合同「以上价格包含…」写法；胶袋默认不含）
 const DEFAULT_PRICE_INCLUDES = ['工缴', '裁剪', '线', '后道', '运费', '纸箱', '拷贝纸', '干燥剂', '运杂费', '进仓费'];
@@ -1294,6 +1295,88 @@ export class ContractService {
     }));
 
     return contract;
+  }
+
+  // PC 端补传纸质盖章件（2026-12-09 单票核对业务闭环 §2.1）：历史/线下签约合同没走供应商门户电子章，
+  // 此前后台没有补录入口，单票核对「合同签章」成死胡同。零改表：复用 stamp_mode / stamp_paper_url /
+  // stamped_at / stamped_by_supplier / revised / snapshot_json / contract_portal_log 现有列。
+  // 事务 + 行锁 + companyWhere 跨公司隔离；DRAFT 合同复刻 push() 的占位工厂/超阈值审批两道闸门（只拦不写 PENDING 副作用）；
+  // 已推进到 STAMPED 之后的合同绝不回退 portal_status（只补盖章件与缺失快照）。
+  async paperStamp(id: number, dto: PaperStampContractDto, actor: { id?: number; username?: string; real_name?: string }): Promise<Contract> {
+    const url = String(dto?.stamp_paper_url ?? '').trim();
+    return await this.dataSource.transaction(async (manager) => {
+      const contract = await manager.findOne(Contract, {
+        where: { ...companyWhere(), id, deleted: 0 },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!contract) throw new NotFoundException('合同不存在');
+      if (contract.status === ContractStatus.CANCELLED) throw new BadRequestException('已作废合同不能补传盖章件');
+      if (!contract.company_id) throw new BadRequestException('请先确认合同所属公司');
+      // 强制单文件凭证留痕（§2.1）：空串/超列宽（stamp_paper_url VARCHAR(500)）/ 非本站上传路径一律拒绝
+      if (!url) throw new BadRequestException('请上传纸质盖章件');
+      if (url.length > 500) throw new BadRequestException('纸质盖章件地址超过 500 字符，请重新上传');
+      if (!url.startsWith('/uploads/') && !url.startsWith('/api/v1/uploads/')) {
+        throw new BadRequestException('纸质盖章件必须上传到本站（拒绝外部链接），请使用页面上的上传按钮');
+      }
+      if (contract.portal_status === ContractPortalStatus.DRAFT) {
+        // 复刻 push() 的两道风控闸门：占位供应商不能补传、超阈值未审批不能借补传绕过主管审批
+        const factory = await manager.findOne(Factory, { where: { id: contract.factory_id, deleted: 0 } });
+        if (factory?.name === PLACEHOLDER_FACTORY_NAME) {
+          throw new BadRequestException('供应商待定的合同不能补传盖章件，请先在草稿里改绑真实供应商');
+        }
+        if (contract.approval_status !== ApprovalStatus.APPROVED) {
+          const threshold = await this.config.getNumber(APPROVAL_THRESHOLD_KEYS.CONTRACT);
+          if (threshold > 0 && +contract.total_amount > threshold) {
+            throw new BadRequestException('合同金额超过审批阈值，请先由主管审批通过后再补传盖章件');
+          }
+        }
+      }
+      const stampedAt = new Date();
+      const operator = actor?.real_name || actor?.username || '内部用户';
+      contract.stamp_mode = 'PAPER';
+      contract.stamp_paper_url = url;
+      contract.stamped_at = stampedAt;
+      contract.stamped_by_supplier = ('PC补录:' + operator).slice(0, 100); // stamped_by_supplier VARCHAR(100)
+      contract.revised = 0; // 已补最新盖章件，清除「改版待重签」
+      const advance = contract.portal_status === ContractPortalStatus.DRAFT || contract.portal_status === ContractPortalStatus.PUSHED;
+      // 快照结构对齐 portal.service.stamp()：后续发货/对账按快照口径衔接。
+      // DRAFT/PUSHED → 推进为 STAMPED 并写快照；已推进（STAMPED/SHIPPING/RECONCILED/COMPLETED）→ 状态不动，仅缺快照时补写
+      if (advance || !contract.snapshot_json) {
+        const materials = await manager.find(ContractMaterial, { where: { contract_id: id }, order: { sort_order: 'ASC' } });
+        contract.snapshot_json = {
+          company_id: contract.company_id,
+          contract_no: contract.contract_no,
+          type: contract.type,
+          factory_id: contract.factory_id,
+          order_id: contract.order_id,
+          total_amount: contract.total_amount,
+          currency: contract.currency,
+          deposit_ratio: contract.deposit_ratio,
+          mid_ratio: contract.mid_ratio,
+          final_ratio: contract.final_ratio,
+          account_period_days: contract.account_period_days,
+          materials: materials.map((m) => ({
+            item_name: m.item_name,
+            spec: m.spec,
+            unit: m.unit,
+            unit_price: m.unit_price,
+            qty: m.qty,
+            amount: m.amount,
+          })),
+          stamped_at: stampedAt.toISOString(),
+        };
+        if (advance) contract.portal_status = ContractPortalStatus.STAMPED;
+      }
+      const saved = await manager.save(Contract, contract);
+      await manager.save(ContractPortalLog, manager.create(ContractPortalLog, {
+        contract_id: contract.id,
+        action: 'PAPER_STAMP',
+        operator,
+        operator_type: PortalOperatorType.INTERNAL,
+        remark: ['PC 端补传纸质盖章件', dto.remark?.trim()].filter(Boolean).join(' · '),
+      }));
+      return saved;
+    });
   }
 
   // 合同业务状态机（2026-07-19 排查 L6）：仅白名单内流转；误完结/误作废可回退 ACTIVE；
