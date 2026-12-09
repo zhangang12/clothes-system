@@ -28,12 +28,20 @@ export interface CheckStage {
   summary: string;
   items: CheckItem[];
 }
+/** 系统内已核验的原件记录（如电子税务局报关单 / 数电进项专票），用于单票核对原件区自动闭环 */
+export interface ArchiveLinkedRecord {
+  label: string;
+  detail: string;
+  route: string;
+}
 export interface ArchiveBucket {
   kind: string;
   required: boolean;
   status: CheckStatus;
   source_files: { name: string; url: string; source: string }[];
   uploaded_docs: { id: number; name: string; url: string; created_by: number | null; can_delete: boolean }[];
+  /** 系统核验记录：有记录即可判定该原件桶已完成 */
+  linked_records?: ArchiveLinkedRecord[];
 }
 export interface InvoiceCheckResponse {
   invoice_no: string;

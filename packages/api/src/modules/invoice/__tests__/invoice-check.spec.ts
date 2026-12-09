@@ -11,7 +11,11 @@ const order = {id:2,order_no:'ORDER',status:'CONFIRMED',att_po:'po',shipments:1}
 const settlement = {id:10,order_id:2,settlement_no:'JS-A',status:'CONFIRMED',refund_status:'NOT_APPLICABLE',profit_reviewed_at:'2026-12-01',final_profit:50,needs_recalc:0};
 const attached = CHECK_KINDS.slice(0,5).map((kind,i)=>({ id:i+1,kind,file_url:'file'+i,created_by:3 }));
 const own = {settlement_id:10,invoice_id:1,receipt_id:4,amount:100};
-function database(options: {docs?: any[]; orders?: any[]; contracts?: any[]; settlements?: any[]; allocations?: any[]; proofs?: any[]} = {}) {
+function database(options: {
+  docs?: any[]; orders?: any[]; contracts?: any[]; settlements?: any[]; allocations?: any[]; proofs?: any[];
+  /** §4.7 单票核对联动：默认无税务系统记录，既有用例的完成态不受影响 */
+  taxDeclarations?: any[]; taxInvoices?: any[];
+} = {}) {
   return { query: jest.fn(async (sql: string) => {
     if (sql.includes('FROM invoice_check_document d')) return options.docs ?? attached;
     if (sql.includes('FROM order_main o WHERE')) return options.orders ?? [order];
@@ -20,6 +24,8 @@ function database(options: {docs?: any[]; orders?: any[]; contracts?: any[]; set
     if (sql.includes('FROM settlement_receipt a')) return options.allocations ?? [own];
     if (sql.includes('FROM settlement_refund_entry')) return options.proofs ?? [];
     if (sql.includes('FROM customs_doc c')) return []; // 管理级账号（ALL_MENUS 含 ai-tools）会查装箱单来源
+    if (sql.includes('FROM export_tax_declaration')) return options.taxDeclarations ?? [];
+    if (sql.includes('FROM export_tax_invoice_line')) return options.taxInvoices ?? [];
     throw new Error(sql);
   }) };
 }

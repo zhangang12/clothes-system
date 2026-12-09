@@ -51,4 +51,47 @@ describe('内嵌单票核对',()=>{
     expect(w.emitted('action')![0]).toEqual([{type:'open_fee',receipt_id:9,label:'核实扣费'}]);
     w.unmount();
   });
+  // 2026-12-09 三源联动：报关单/采购发票的系统核验记录视为原件齐备（浅绿核验条 + 查看新页签带公司上下文）
+  it('系统核验记录浅绿条可查看并计入导出，不再显示待补原件', async () => {
+    const data: any = fixture('S26DTX0107');
+    data.archives[0] = {
+      kind: '报关单', required: true, status: 'done', source_files: [], uploaded_docs: [],
+      linked_records: [{
+        label: '电子税务局报关单（2 条 · 4,312 件）',
+        detail: 'USD 26,580.40 · 状态：已使用',
+        route: '/export-tax?tab=declarations&keyword=S26DTX0107',
+      }],
+    };
+    data.archives.push({
+      kind: '采购发票', required: true, status: 'done', source_files: [], uploaded_docs: [],
+      linked_records: [{
+        label: '电子税务局进项专票（2 行）',
+        detail: '价税 ¥177,540.00 · 应退 ¥20,424.96',
+        route: '/export-tax?tab=invoices&keyword=S26DTX0107',
+      }],
+    });
+    mocks.check.mockResolvedValue({ data });
+    const w = view(true); await flushPromises();
+    const strips = w.findAll('.linked-record');
+    expect(strips).toHaveLength(2);
+    expect(w.text()).toContain('电子税务局报关单（2 条 · 4,312 件）');
+    expect(w.text()).toContain('应退 ¥20,424.96');
+    // 空态修正：有系统核验记录时不再出现「待补原件」
+    expect(w.text()).not.toContain('待补原件');
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    await strips[0].get('.linked-view').trigger('click');
+    expect(open).toHaveBeenCalledWith(
+      '/export-tax?tab=declarations&keyword=S26DTX0107&invoice_company=7', '_blank', 'noopener');
+    open.mockRestore();
+    // 导出：核对结果与文件及来源两列都计入 linked_records
+    (w.vm as any).download();
+    const blocks = mocks.download.mock.calls[0][0].blocks;
+    const archiveRows = blocks[2].rows as any[][];
+    const declarationRow = archiveRows.find(row => row[0] === '报关单')!;
+    expect(declarationRow[1]).toContain('系统核验');
+    expect(declarationRow[1]).toContain('电子税务局报关单');
+    expect(declarationRow[2]).toContain('/export-tax?tab=declarations&keyword=S26DTX0107');
+    expect(declarationRow[2]).toContain('USD 26,580.40 · 状态：已使用');
+    w.unmount();
+  });
 });

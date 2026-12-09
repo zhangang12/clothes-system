@@ -1409,6 +1409,84 @@ CREATE TABLE IF NOT EXISTS `error_log` (
   KEY `idx_status` (`status`,`last_seen`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统报错记录';
 
+CREATE TABLE IF NOT EXISTS `export_tax_invoice_line` (
+  `id`                BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`        BIGINT        NOT NULL,
+  `invoice_no`        VARCHAR(40)   NOT NULL COMMENT '数电发票号码(20位)或发票代码+发票号码',
+  `line_seq`          INT           NOT NULL DEFAULT 1 COMMENT '同张发票内明细序号',
+  `seller_tax_no`     VARCHAR(30)   DEFAULT NULL COMMENT '销方识别号',
+  `seller_name`       VARCHAR(200)  NOT NULL COMMENT '销方名称',
+  `buyer_tax_no`      VARCHAR(30)   DEFAULT NULL COMMENT '购方识别号',
+  `buyer_name`        VARCHAR(200)  NOT NULL COMMENT '购买方名称',
+  `issue_date`        DATE          NOT NULL COMMENT '开票日期',
+  `tax_category_code` VARCHAR(30)   DEFAULT NULL COMMENT '税收分类编码',
+  `goods_name`        VARCHAR(200)  NOT NULL COMMENT '货物或应税劳务名称原文',
+  `goods_name_norm`   VARCHAR(120)  NOT NULL COMMENT '归一化品名(去*分类*前缀)',
+  `unit`              VARCHAR(30)   DEFAULT NULL COMMENT '单位',
+  `quantity`          DECIMAL(15,5) DEFAULT NULL COMMENT '数量',
+  `unit_price`        DECIMAL(15,6) DEFAULT NULL COMMENT '单价',
+  `amount`            DECIMAL(15,2) NOT NULL COMMENT '不含税金额',
+  `tax_rate`          DECIMAL(5,2)  NOT NULL COMMENT '税率(%)',
+  `tax_amount`        DECIMAL(15,2) NOT NULL COMMENT '税额',
+  `total_amount`      DECIMAL(15,2) NOT NULL COMMENT '价税合计',
+  `refundable_amount` DECIMAL(15,2) NOT NULL COMMENT '测算应退税额',
+  `invoice_status`    VARCHAR(20)   NOT NULL COMMENT '正常/已红冲/作废',
+  `is_positive`       TINYINT       NOT NULL DEFAULT 1 COMMENT '1=正数发票 0=负数',
+  `remark`            VARCHAR(500)  DEFAULT NULL COMMENT '发票备注原文',
+  `contract_no`       VARCHAR(100)  DEFAULT NULL COMMENT '自动提取或手工挂接的出口合同号',
+  `match_source`      VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'AUTO_REMARK/MANUAL/MULTI/UNMATCHED',
+  `source_values`     JSON          NOT NULL COMMENT '原始行完整保留',
+  `source_file`       VARCHAR(255)  NOT NULL COMMENT '来源文件名',
+  `imported_by`       BIGINT        NOT NULL,
+  `imported_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_tax_inv_line` (`company_id`,`invoice_no`,`line_seq`),
+  KEY `idx_tax_inv_company_contract` (`company_id`,`contract_no`),
+  KEY `idx_tax_inv_company_date` (`company_id`,`issue_date`),
+  KEY `idx_tax_inv_company_match` (`company_id`,`match_source`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='电子税务局下载的退税进项发票明细';
+
+CREATE TABLE IF NOT EXISTS `bank_refund_statement` (
+  `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`           BIGINT        NOT NULL,
+  `bank_serial_no`       VARCHAR(100)  NOT NULL COMMENT '银行流水号(为空时用行SHA256前缀兜底)',
+  `tx_time`              DATETIME      NOT NULL COMMENT '交易时间',
+  `tx_date`              DATE          NOT NULL COMMENT '交易日期',
+  `summary`              VARCHAR(100)  DEFAULT NULL COMMENT '摘要',
+  `credit_amount`        DECIMAL(15,2) NOT NULL COMMENT '贷方发生额(实到退税额)',
+  `counterparty_name`    VARCHAR(200)  DEFAULT NULL COMMENT '对方户名',
+  `counterparty_account` VARCHAR(100)  DEFAULT NULL COMMENT '对方账号',
+  `counterparty_bank`    VARCHAR(200)  DEFAULT NULL COMMENT '对方银行',
+  `remark`               VARCHAR(500)  DEFAULT NULL COMMENT '备注信息(含电子退库/纳税人信息)',
+  `allocated_amount`     DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '已核销分配金额',
+  `match_status`         VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'UNMATCHED/PARTIAL/MATCHED',
+  `source_values`        JSON          NOT NULL COMMENT '原始行完整保留',
+  `source_file`          VARCHAR(255)  NOT NULL COMMENT '来源文件名',
+  `imported_by`          BIGINT        NOT NULL,
+  `imported_at`          DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_bank_refund_serial` (`company_id`,`bank_serial_no`),
+  KEY `idx_bank_refund_company_status` (`company_id`,`match_status`,`tx_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='银行对账单筛出的电子退库流水';
+
+CREATE TABLE IF NOT EXISTS `export_tax_refund_match` (
+  `id`                 BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`         BIGINT        NOT NULL,
+  `contract_no`        VARCHAR(100)  NOT NULL COMMENT '出口合同号',
+  `bank_statement_id`  BIGINT        NOT NULL COMMENT '关联银行退库流水ID',
+  `matched_amount`     DECIMAL(15,2) NOT NULL COMMENT '本票分配的退库到账金额',
+  `invoice_tax_total`  DECIMAL(15,2) NOT NULL COMMENT '核销时本票进项应退税额快照',
+  `diff_amount`        DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '实到与应退差额(matched-invoice)',
+  `settlement_synced`  TINYINT       NOT NULL DEFAULT 0 COMMENT '1=已回写结算单 0=待回写',
+  `sync_detail`        JSON          DEFAULT NULL COMMENT '回写明细[{settlement_id,settlement_no,order_id,amount,request_key}]',
+  `remark`             VARCHAR(300)  DEFAULT NULL,
+  `created_by`         BIGINT        NOT NULL,
+  `created_at`         DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_tax_match_bank_contract` (`company_id`,`bank_statement_id`,`contract_no`),
+  KEY `idx_tax_match_company_contract` (`company_id`,`contract_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税三源核销记录';
+
 -- —— 逐列补齐 + 类型同步(缺列补列;列在但类型≠HEAD 则 MODIFY,含枚举扩值/列宽) ——
 -- sys_user
 CALL _i9_add_col('sys_user','username',"VARCHAR(50)  NOT NULL COMMENT '登录用户名'");
@@ -3196,6 +3274,122 @@ CALL _i9_sync_col('error_log','created_at',"DATETIME","DATETIME      NOT NULL DE
 CALL _i9_add_col('error_log','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_sync_col('error_log','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 
+-- export_tax_invoice_line
+CALL _i9_add_col('export_tax_invoice_line','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('export_tax_invoice_line','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('export_tax_invoice_line','invoice_no',"VARCHAR(40)   NOT NULL COMMENT '数电发票号码(20位)或发票代码+发票号码'");
+CALL _i9_sync_col('export_tax_invoice_line','invoice_no',"VARCHAR(40)","VARCHAR(40)   NOT NULL COMMENT '数电发票号码(20位)或发票代码+发票号码'");
+CALL _i9_add_col('export_tax_invoice_line','line_seq',"INT           NOT NULL DEFAULT 1 COMMENT '同张发票内明细序号'");
+CALL _i9_sync_col('export_tax_invoice_line','line_seq',"INT","INT           NOT NULL DEFAULT 1 COMMENT '同张发票内明细序号'");
+CALL _i9_add_col('export_tax_invoice_line','seller_tax_no',"VARCHAR(30)   DEFAULT NULL COMMENT '销方识别号'");
+CALL _i9_sync_col('export_tax_invoice_line','seller_tax_no',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL COMMENT '销方识别号'");
+CALL _i9_add_col('export_tax_invoice_line','seller_name',"VARCHAR(200)  NOT NULL COMMENT '销方名称'");
+CALL _i9_sync_col('export_tax_invoice_line','seller_name',"VARCHAR(200)","VARCHAR(200)  NOT NULL COMMENT '销方名称'");
+CALL _i9_add_col('export_tax_invoice_line','buyer_tax_no',"VARCHAR(30)   DEFAULT NULL COMMENT '购方识别号'");
+CALL _i9_sync_col('export_tax_invoice_line','buyer_tax_no',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL COMMENT '购方识别号'");
+CALL _i9_add_col('export_tax_invoice_line','buyer_name',"VARCHAR(200)  NOT NULL COMMENT '购买方名称'");
+CALL _i9_sync_col('export_tax_invoice_line','buyer_name',"VARCHAR(200)","VARCHAR(200)  NOT NULL COMMENT '购买方名称'");
+CALL _i9_add_col('export_tax_invoice_line','issue_date',"DATE          NOT NULL COMMENT '开票日期'");
+CALL _i9_sync_col('export_tax_invoice_line','issue_date',"DATE","DATE          NOT NULL COMMENT '开票日期'");
+CALL _i9_add_col('export_tax_invoice_line','tax_category_code',"VARCHAR(30)   DEFAULT NULL COMMENT '税收分类编码'");
+CALL _i9_sync_col('export_tax_invoice_line','tax_category_code',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL COMMENT '税收分类编码'");
+CALL _i9_add_col('export_tax_invoice_line','goods_name',"VARCHAR(200)  NOT NULL COMMENT '货物或应税劳务名称原文'");
+CALL _i9_sync_col('export_tax_invoice_line','goods_name',"VARCHAR(200)","VARCHAR(200)  NOT NULL COMMENT '货物或应税劳务名称原文'");
+CALL _i9_add_col('export_tax_invoice_line','goods_name_norm',"VARCHAR(120)  NOT NULL COMMENT '归一化品名(去*分类*前缀)'");
+CALL _i9_sync_col('export_tax_invoice_line','goods_name_norm',"VARCHAR(120)","VARCHAR(120)  NOT NULL COMMENT '归一化品名(去*分类*前缀)'");
+CALL _i9_add_col('export_tax_invoice_line','unit',"VARCHAR(30)   DEFAULT NULL COMMENT '单位'");
+CALL _i9_sync_col('export_tax_invoice_line','unit',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL COMMENT '单位'");
+CALL _i9_add_col('export_tax_invoice_line','quantity',"DECIMAL(15,5) DEFAULT NULL COMMENT '数量'");
+CALL _i9_sync_col('export_tax_invoice_line','quantity',"DECIMAL(15,5)","DECIMAL(15,5) DEFAULT NULL COMMENT '数量'");
+CALL _i9_add_col('export_tax_invoice_line','unit_price',"DECIMAL(15,6) DEFAULT NULL COMMENT '单价'");
+CALL _i9_sync_col('export_tax_invoice_line','unit_price',"DECIMAL(15,6)","DECIMAL(15,6) DEFAULT NULL COMMENT '单价'");
+CALL _i9_add_col('export_tax_invoice_line','amount',"DECIMAL(15,2) NOT NULL COMMENT '不含税金额'");
+CALL _i9_sync_col('export_tax_invoice_line','amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL COMMENT '不含税金额'");
+CALL _i9_add_col('export_tax_invoice_line','tax_rate',"DECIMAL(5,2)  NOT NULL COMMENT '税率(%)'");
+CALL _i9_sync_col('export_tax_invoice_line','tax_rate',"DECIMAL(5,2)","DECIMAL(5,2)  NOT NULL COMMENT '税率(%)'");
+CALL _i9_add_col('export_tax_invoice_line','tax_amount',"DECIMAL(15,2) NOT NULL COMMENT '税额'");
+CALL _i9_sync_col('export_tax_invoice_line','tax_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL COMMENT '税额'");
+CALL _i9_add_col('export_tax_invoice_line','total_amount',"DECIMAL(15,2) NOT NULL COMMENT '价税合计'");
+CALL _i9_sync_col('export_tax_invoice_line','total_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL COMMENT '价税合计'");
+CALL _i9_add_col('export_tax_invoice_line','refundable_amount',"DECIMAL(15,2) NOT NULL COMMENT '测算应退税额'");
+CALL _i9_sync_col('export_tax_invoice_line','refundable_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL COMMENT '测算应退税额'");
+CALL _i9_add_col('export_tax_invoice_line','invoice_status',"VARCHAR(20)   NOT NULL COMMENT '正常/已红冲/作废'");
+CALL _i9_sync_col('export_tax_invoice_line','invoice_status',"VARCHAR(20)","VARCHAR(20)   NOT NULL COMMENT '正常/已红冲/作废'");
+CALL _i9_add_col('export_tax_invoice_line','is_positive',"TINYINT       NOT NULL DEFAULT 1 COMMENT '1=正数发票 0=负数'");
+CALL _i9_sync_col('export_tax_invoice_line','is_positive',"TINYINT","TINYINT       NOT NULL DEFAULT 1 COMMENT '1=正数发票 0=负数'");
+CALL _i9_add_col('export_tax_invoice_line','remark',"VARCHAR(500)  DEFAULT NULL COMMENT '发票备注原文'");
+CALL _i9_sync_col('export_tax_invoice_line','remark',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL COMMENT '发票备注原文'");
+CALL _i9_add_col('export_tax_invoice_line','contract_no',"VARCHAR(100)  DEFAULT NULL COMMENT '自动提取或手工挂接的出口合同号'");
+CALL _i9_sync_col('export_tax_invoice_line','contract_no',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL COMMENT '自动提取或手工挂接的出口合同号'");
+CALL _i9_add_col('export_tax_invoice_line','match_source',"VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'AUTO_REMARK/MANUAL/MULTI/UNMATCHED'");
+CALL _i9_sync_col('export_tax_invoice_line','match_source',"VARCHAR(20)","VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'AUTO_REMARK/MANUAL/MULTI/UNMATCHED'");
+CALL _i9_add_col('export_tax_invoice_line','source_values',"JSON          NOT NULL COMMENT '原始行完整保留'");
+CALL _i9_sync_col('export_tax_invoice_line','source_values',"JSON","JSON          NOT NULL COMMENT '原始行完整保留'");
+CALL _i9_add_col('export_tax_invoice_line','source_file',"VARCHAR(255)  NOT NULL COMMENT '来源文件名'");
+CALL _i9_sync_col('export_tax_invoice_line','source_file',"VARCHAR(255)","VARCHAR(255)  NOT NULL COMMENT '来源文件名'");
+CALL _i9_add_col('export_tax_invoice_line','imported_by',"BIGINT        NOT NULL");
+CALL _i9_sync_col('export_tax_invoice_line','imported_by',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('export_tax_invoice_line','imported_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('export_tax_invoice_line','imported_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- bank_refund_statement
+CALL _i9_add_col('bank_refund_statement','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('bank_refund_statement','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('bank_refund_statement','bank_serial_no',"VARCHAR(100)  NOT NULL COMMENT '银行流水号(为空时用行SHA256前缀兜底)'");
+CALL _i9_sync_col('bank_refund_statement','bank_serial_no',"VARCHAR(100)","VARCHAR(100)  NOT NULL COMMENT '银行流水号(为空时用行SHA256前缀兜底)'");
+CALL _i9_add_col('bank_refund_statement','tx_time',"DATETIME      NOT NULL COMMENT '交易时间'");
+CALL _i9_sync_col('bank_refund_statement','tx_time',"DATETIME","DATETIME      NOT NULL COMMENT '交易时间'");
+CALL _i9_add_col('bank_refund_statement','tx_date',"DATE          NOT NULL COMMENT '交易日期'");
+CALL _i9_sync_col('bank_refund_statement','tx_date',"DATE","DATE          NOT NULL COMMENT '交易日期'");
+CALL _i9_add_col('bank_refund_statement','summary',"VARCHAR(100)  DEFAULT NULL COMMENT '摘要'");
+CALL _i9_sync_col('bank_refund_statement','summary',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL COMMENT '摘要'");
+CALL _i9_add_col('bank_refund_statement','credit_amount',"DECIMAL(15,2) NOT NULL COMMENT '贷方发生额(实到退税额)'");
+CALL _i9_sync_col('bank_refund_statement','credit_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL COMMENT '贷方发生额(实到退税额)'");
+CALL _i9_add_col('bank_refund_statement','counterparty_name',"VARCHAR(200)  DEFAULT NULL COMMENT '对方户名'");
+CALL _i9_sync_col('bank_refund_statement','counterparty_name',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL COMMENT '对方户名'");
+CALL _i9_add_col('bank_refund_statement','counterparty_account',"VARCHAR(100)  DEFAULT NULL COMMENT '对方账号'");
+CALL _i9_sync_col('bank_refund_statement','counterparty_account',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL COMMENT '对方账号'");
+CALL _i9_add_col('bank_refund_statement','counterparty_bank',"VARCHAR(200)  DEFAULT NULL COMMENT '对方银行'");
+CALL _i9_sync_col('bank_refund_statement','counterparty_bank',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL COMMENT '对方银行'");
+CALL _i9_add_col('bank_refund_statement','remark',"VARCHAR(500)  DEFAULT NULL COMMENT '备注信息(含电子退库/纳税人信息)'");
+CALL _i9_sync_col('bank_refund_statement','remark',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL COMMENT '备注信息(含电子退库/纳税人信息)'");
+CALL _i9_add_col('bank_refund_statement','allocated_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '已核销分配金额'");
+CALL _i9_sync_col('bank_refund_statement','allocated_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '已核销分配金额'");
+CALL _i9_add_col('bank_refund_statement','match_status',"VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'UNMATCHED/PARTIAL/MATCHED'");
+CALL _i9_sync_col('bank_refund_statement','match_status',"VARCHAR(20)","VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'UNMATCHED/PARTIAL/MATCHED'");
+CALL _i9_add_col('bank_refund_statement','source_values',"JSON          NOT NULL COMMENT '原始行完整保留'");
+CALL _i9_sync_col('bank_refund_statement','source_values',"JSON","JSON          NOT NULL COMMENT '原始行完整保留'");
+CALL _i9_add_col('bank_refund_statement','source_file',"VARCHAR(255)  NOT NULL COMMENT '来源文件名'");
+CALL _i9_sync_col('bank_refund_statement','source_file',"VARCHAR(255)","VARCHAR(255)  NOT NULL COMMENT '来源文件名'");
+CALL _i9_add_col('bank_refund_statement','imported_by',"BIGINT        NOT NULL");
+CALL _i9_sync_col('bank_refund_statement','imported_by',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('bank_refund_statement','imported_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('bank_refund_statement','imported_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- export_tax_refund_match
+CALL _i9_add_col('export_tax_refund_match','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('export_tax_refund_match','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('export_tax_refund_match','contract_no',"VARCHAR(100)  NOT NULL COMMENT '出口合同号'");
+CALL _i9_sync_col('export_tax_refund_match','contract_no',"VARCHAR(100)","VARCHAR(100)  NOT NULL COMMENT '出口合同号'");
+CALL _i9_add_col('export_tax_refund_match','bank_statement_id',"BIGINT        NOT NULL COMMENT '关联银行退库流水ID'");
+CALL _i9_sync_col('export_tax_refund_match','bank_statement_id',"BIGINT","BIGINT        NOT NULL COMMENT '关联银行退库流水ID'");
+CALL _i9_add_col('export_tax_refund_match','matched_amount',"DECIMAL(15,2) NOT NULL COMMENT '本票分配的退库到账金额'");
+CALL _i9_sync_col('export_tax_refund_match','matched_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL COMMENT '本票分配的退库到账金额'");
+CALL _i9_add_col('export_tax_refund_match','invoice_tax_total',"DECIMAL(15,2) NOT NULL COMMENT '核销时本票进项应退税额快照'");
+CALL _i9_sync_col('export_tax_refund_match','invoice_tax_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL COMMENT '核销时本票进项应退税额快照'");
+CALL _i9_add_col('export_tax_refund_match','diff_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '实到与应退差额(matched-invoice)'");
+CALL _i9_sync_col('export_tax_refund_match','diff_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '实到与应退差额(matched-invoice)'");
+CALL _i9_add_col('export_tax_refund_match','settlement_synced',"TINYINT       NOT NULL DEFAULT 0 COMMENT '1=已回写结算单 0=待回写'");
+CALL _i9_sync_col('export_tax_refund_match','settlement_synced',"TINYINT","TINYINT       NOT NULL DEFAULT 0 COMMENT '1=已回写结算单 0=待回写'");
+CALL _i9_add_col('export_tax_refund_match','sync_detail',"JSON          DEFAULT NULL COMMENT '回写明细[{settlement_id,settlement_no,order_id,amount,request_key}]'");
+CALL _i9_sync_col('export_tax_refund_match','sync_detail',"JSON","JSON          DEFAULT NULL COMMENT '回写明细[{settlement_id,settlement_no,order_id,amount,request_key}]'");
+CALL _i9_add_col('export_tax_refund_match','remark',"VARCHAR(300)  DEFAULT NULL");
+CALL _i9_sync_col('export_tax_refund_match','remark',"VARCHAR(300)","VARCHAR(300)  DEFAULT NULL");
+CALL _i9_add_col('export_tax_refund_match','created_by',"BIGINT        NOT NULL");
+CALL _i9_sync_col('export_tax_refund_match','created_by',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('export_tax_refund_match','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('export_tax_refund_match','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
 -- —— 索引补齐(init.sql 里 KEY→_i9_add_index / UNIQUE KEY→_i9_add_unique;索引已存在则跳过) ——
 -- 判重只看索引名:同名但列不同的老索引不会被重建(保守,不动存量);同列不同名会多出一条冗余索引(无害)。
 -- 唯一索引若因存量重复值加不上,_i9_add_unique 的 CONTINUE HANDLER 只告警不中断发版。
@@ -3420,6 +3614,20 @@ CALL _i9_add_index('feedback','idx_user','`user_id`,`deleted`');
 -- error_log
 CALL _i9_add_unique('error_log','uk_fingerprint','`fingerprint`');
 CALL _i9_add_index('error_log','idx_status','`status`,`last_seen`');
+
+-- export_tax_invoice_line
+CALL _i9_add_unique('export_tax_invoice_line','uk_tax_inv_line','`company_id`,`invoice_no`,`line_seq`');
+CALL _i9_add_index('export_tax_invoice_line','idx_tax_inv_company_contract','`company_id`,`contract_no`');
+CALL _i9_add_index('export_tax_invoice_line','idx_tax_inv_company_date','`company_id`,`issue_date`');
+CALL _i9_add_index('export_tax_invoice_line','idx_tax_inv_company_match','`company_id`,`match_source`');
+
+-- bank_refund_statement
+CALL _i9_add_unique('bank_refund_statement','uk_bank_refund_serial','`company_id`,`bank_serial_no`');
+CALL _i9_add_index('bank_refund_statement','idx_bank_refund_company_status','`company_id`,`match_status`,`tx_date`');
+
+-- export_tax_refund_match
+CALL _i9_add_unique('export_tax_refund_match','uk_tax_match_bank_contract','`company_id`,`bank_statement_id`,`contract_no`');
+CALL _i9_add_index('export_tax_refund_match','idx_tax_match_company_contract','`company_id`,`contract_no`');
 
 -- ▲▲ AUTO-GENERATED COLUMN SYNC ▲▲
 

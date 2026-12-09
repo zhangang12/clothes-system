@@ -1,187 +1,439 @@
 <template>
   <div class="tax-page">
-    <el-card>
-      <template #header>
-        <div class="heading">
-          <span>出口退税 · 报关明细</span>
-          <el-button type="primary" :icon="Upload" @click="openImport">导入税务原表</el-button>
-        </div>
-      </template>
-      <el-form inline @submit.prevent="search">
-        <el-form-item label="单号">
-          <el-input v-model="keyword" placeholder="出口合同号 / 出口货物报关单号" clearable @clear="search" />
-        </el-form-item>
-        <el-form-item label="数据类型">
-          <el-select v-model="state" clearable placeholder="全部" @change="search">
-            <el-option label="可使用" value="可使用" /><el-option label="已使用" value="已使用" />
-          </el-select>
-        </el-form-item>
-        <el-form-item><el-button native-type="submit" :icon="Search">查询</el-button></el-form-item>
-      </el-form>
-      <TableColumnScroll :table="table" />
-      <el-table ref="table" v-loading="loading" :data="rows" border stripe row-key="declaration_no"
-        empty-text="没有符合条件的报关明细">
-        <el-table-column v-for="col in listColumns" :key="col.label" :label="col.label" :min-width="col.width"
-          :align="col.numeric ? 'right' : 'left'" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.source_values[col.label] || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="操作" class-name="doc-action-cell" width="78" fixed="right">
-          <template #default="{ row }"><el-button link type="primary" @click="detail = row">详情</el-button></template>
-        </el-table-column>
-      </el-table>
-      <el-pagination v-if="total" v-model:current-page="page" v-model:page-size="size" :total="total"
-        layout="total, sizes, prev, pager, next" :page-sizes="[20,50,100]" @current-change="load" @size-change="search" />
-    </el-card>
-
-    <el-dialog :model-value="!!detail" title="报关明细" width="min(760px, 96vw)" @close="detail = null">
-      <el-descriptions v-if="detail" :column="2" border>
-        <el-descriptions-item v-for="col in TAX_DECLARATION_COLUMNS" :key="col" :label="col">{{ detail.source_values[col] || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="来源文件">{{ detail.source_file }}</el-descriptions-item>
-      </el-descriptions>
-    </el-dialog>
-
-    <el-dialog v-model="showImport" title="导入税务原表" width="min(880px, 96vw)" destroy-on-close
-      :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
-      <div class="import-controls">
-        <strong>导入公司　{{ currentCompany?.name }}</strong>
-        <span>选择税务系统下载的「免退税申报 · 出口报关单管理」Excel 原表。</span>
-        <div class="file-row">
-          <label for="export-tax-file">税务原表</label>
-          <input id="export-tax-file" type="file" accept=".xls,.xlsx" :disabled="saving" @change="selectFile" />
-        </div>
+    <header class="page-head">
+      <div class="head-left">
+        <h2 class="page-title">出口退税管理</h2>
+        <span class="company-chip">当前主体：{{ companyName }}</span>
       </div>
-      <p v-if="reading" role="status">正在读取报关明细…</p>
-      <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-      <template v-if="preview">
-        <p class="summary" aria-live="polite">
-          共 {{ preview.lines.length }} 条报关明细，新增 {{ preview.counts.add }} 条，更新 {{ preview.counts.update }} 条，内容相同 {{ preview.counts.unchanged }} 条。
-          <span v-if="preview.counts.older">较早文件的 {{ preview.counts.older }} 条差异保留现有记录。</span>
-          <span v-if="preview.duplicateRows">表内有 {{ preview.duplicateRows }} 行完全重复，已合并。</span>
-        </p>
-        <el-table :data="previewRows" border size="small" max-height="320" row-key="declarationNo">
-          <el-table-column prop="row" label="原表行" width="68" />
-          <el-table-column prop="declarationNo" label="出口货物报关单号" min-width="184" />
-          <el-table-column prop="contractNo" label="出口合同号" min-width="125" />
-          <el-table-column label="导入处理" min-width="200">
-            <template #default="{ row }">
-              {{ labels[row.action as TaxImportAction] }}
-              <div v-for="change in row.changes" :key="change.field" class="change">
-                {{ change.field }}：{{ change.before || '空白' }} → {{ change.after || '空白' }}
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
-        <el-pagination v-if="preview.lines.length > 20" v-model:current-page="previewPage" :page-size="20"
-          :total="preview.lines.length" layout="prev, pager, next" />
-      </template>
-      <template #footer>
-        <el-button :disabled="saving" @click="showImport=false">取消</el-button>
-        <el-button v-if="file && !preview && !reading" :disabled="saving" @click="readPreview">重新预览</el-button>
-        <el-button type="primary" :disabled="!preview || reading || !currentCompany" :loading="saving" @click="confirm">确认导入</el-button>
-      </template>
+      <el-button v-if="canWrite" type="primary" :icon="Upload" @click="importVisible = true">一键导入原始文件</el-button>
+    </header>
+
+    <section class="kpi-grid" aria-label="待处理概览">
+      <button v-for="card in kpiCards" :key="card.key" type="button" class="kpi-card" :data-kpi="card.key" @click="onKpi(card.key)">
+        <span class="kpi-label">{{ card.label }}</span>
+        <strong class="kpi-value num">{{ card.value }}</strong>
+        <span class="kpi-sub">{{ card.sub }}</span>
+      </button>
+    </section>
+
+    <section class="workbench">
+      <nav class="tab-bar" role="tablist" aria-label="出口退税工作台">
+        <button v-for="tab in tabDefs" :key="tab.key" type="button" role="tab" :aria-selected="activeTab === tab.key"
+          class="tab-btn" :class="{ active: activeTab === tab.key }" :data-tab="tab.key" @click="switchTab(tab.key)">
+          <span class="tab-dot" aria-hidden="true"></span>
+          <span>{{ tab.label }}</span>
+          <span v-if="tab.badge" class="tab-badge">{{ tab.badge }}</span>
+        </button>
+      </nav>
+
+      <div class="tab-panel" :data-tab-panel="activeTab">
+        <ReconcileTab v-if="activeTab === 'reconcile'" ref="reconcileTab" :initial-keyword="tabKeyword"
+          :only-recommended="onlyRecommended" :can-write="canWrite" :refresh-key="refreshKey"
+          @summary="onSummary" @open-detail="openDetail" @open-match="openMatch" @open-merge="openMerge"
+          @open-sync="openSync" @changed="refreshAll" @import="importVisible = true" @keyword-change="onTabKeyword" />
+
+        <template v-else-if="activeTab === 'declarations'">
+          <div class="filter-bar">
+            <el-input v-model="declKeyword" class="filter-keyword" placeholder="出口合同号 / 出口货物报关单号" clearable
+              @clear="searchDeclarations" @keyup.enter="searchDeclarations" />
+            <el-select v-model="declState" class="filter-select" placeholder="数据类型" clearable @change="searchDeclarations">
+              <el-option label="可使用" value="可使用" />
+              <el-option label="已使用" value="已使用" />
+            </el-select>
+            <el-button type="primary" @click="searchDeclarations">查询</el-button>
+            <el-button @click="resetDeclarationFilters">重置</el-button>
+          </div>
+          <div v-if="!declLoading && !declRows.length" class="empty-state">
+            <div class="empty-icon" aria-hidden="true">⇩</div>
+            <p class="empty-title">暂无报关明细</p>
+            <p class="empty-sub">导入税务系统下载的「免退税申报 · 出口报关单管理」Excel 原表后，这里会列示逐条报关明细。</p>
+            <el-button v-if="canWrite" type="primary" @click="importVisible = true">一键导入原始文件</el-button>
+          </div>
+          <template v-else>
+            <TableColumnScroll :table="declTable" />
+            <el-table ref="declTable" v-loading="declLoading" :data="declRows" border stripe row-key="declaration_no"
+              empty-text="没有符合条件的报关明细">
+              <el-table-column v-for="col in declarationColumns" :key="col.label" :label="col.label" :min-width="col.width"
+                :width="col.fixedWidth" :align="col.numeric ? 'right' : 'left'" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.source_values[col.label] || '—' }}</template>
+              </el-table-column>
+              <el-table-column label="操作" class-name="doc-action-cell" width="78" fixed="right">
+                <template #default="{ row }">
+                  <el-button link type="primary" @click="declDetail = row">详情</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-pagination v-if="declTotal" v-model:current-page="declPage" v-model:page-size="declSize" :total="declTotal"
+              layout="total, sizes, prev, pager, next" :page-sizes="[20, 50, 100]"
+              @current-change="loadDeclarations" @size-change="searchDeclarations" />
+          </template>
+        </template>
+
+        <InvoiceLinesTab v-else-if="activeTab === 'invoices'" :initial-keyword="tabKeyword" :focus-filter="invoiceFocus"
+          :pending-count="summary?.unmatchedInvoiceLines" :can-write="canWrite" :refresh-key="refreshKey"
+          @import="importVisible = true" @changed="refreshAll" @keyword-change="onTabKeyword" />
+
+        <BankStatementsTab v-else-if="activeTab === 'bank'" :initial-keyword="tabKeyword" :focus-status="bankFocus"
+          :can-write="canWrite" :refresh-key="refreshKey"
+          @import="importVisible = true" @go-reconcile="switchTab('reconcile')" @match="openMergeFromBank" @keyword-change="onTabKeyword" />
+      </div>
+    </section>
+
+    <UnifiedImportDialog v-model="importVisible" @imported="onImported" />
+
+    <ReconcileDetailDrawer :contract-no="detailContractNo" :refresh-key="refreshKey" :can-write="canWrite" @close="detailContractNo = null"
+      @open-match="openMatchFromDetail" @open-merge="openMergeFromDetail" @open-sync="openSyncFromDetail" @changed="refreshAll" />
+
+    <ConfirmMatchDialog v-model="confirmVisible" :mode="confirmMode" :row="confirmRow" :bank="confirmBank"
+      :detail="confirmDetail" @confirmed="onMatchConfirmed" />
+
+    <el-dialog :model-value="!!declDetail" title="报关明细" width="min(760px, 96vw)" @close="declDetail = null">
+      <el-descriptions v-if="declDetail" :column="2" border>
+        <el-descriptions-item v-for="col in TAX_DECLARATION_COLUMNS" :key="col" :label="col">
+          {{ declDetail.source_values[col] || '—' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="来源文件">{{ declDetail.source_file }}</el-descriptions-item>
+      </el-descriptions>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { ElMessage } from 'element-plus';
-import { Search, Upload } from '@element-plus/icons-vue';
-import { TAX_DECLARATION_COLUMNS, type TaxColumn, type TaxDeclarationItem, type TaxImportAction, type TaxImportPreview } from '@i9/types';
+import { computed, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { Upload } from '@element-plus/icons-vue';
+import type {
+  ReconcileDetailResponse, ReconcileRow, ReconcileSummary, TaxColumn, TaxDeclarationItem, TaxImportKind,
+} from '@i9/types';
+import { TAX_DECLARATION_COLUMNS } from '@i9/types';
+import { UserRole } from '@i9/types';
 import { exportTaxApi } from '@/api/exportTax';
 import { currentCompany } from '@/utils/companyScope';
+import { useAuthStore } from '@/stores/auth';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import UnifiedImportDialog from './components/UnifiedImportDialog.vue';
+import ReconcileTab from './components/ReconcileTab.vue';
+import ReconcileDetailDrawer from './components/ReconcileDetailDrawer.vue';
+import ConfirmMatchDialog from './components/ConfirmMatchDialog.vue';
+import InvoiceLinesTab from './components/InvoiceLinesTab.vue';
+import BankStatementsTab from './components/BankStatementsTab.vue';
+import type { MatchBank, MatchRow } from './display';
+import { fmtMoney, fmtNumber } from './display';
 
-const table = ref();
-const listColumns: { label: TaxColumn; width: number; numeric?: boolean }[] = [
-  { label: '出口货物报关单号', width: 190 }, { label: '出口合同号', width: 145 }, { label: '出口日期', width: 110 },
-  { label: '海关商品名称', width: 130 }, { label: '成交数量', width: 100, numeric: true }, { label: '成交单位', width: 84 },
-  { label: '成交货币', width: 84 }, { label: '成交总价', width: 120, numeric: true },
-  { label: '数据类型', width: 92 }, { label: '申报业务', width: 100 },
+type TabKey = 'reconcile' | 'declarations' | 'invoices' | 'bank';
+const TAB_KEYS: TabKey[] = ['reconcile', 'declarations', 'invoices', 'bank'];
+
+const route = useRoute();
+const router = useRouter();
+const auth = useAuthStore();
+const canWrite = computed(() => auth.hasRole(UserRole.ADMIN) || auth.hasRole(UserRole.FINANCE));
+const companyName = computed(() => currentCompany.value?.name ?? '未选择公司');
+
+const activeTab = ref<TabKey>(initializeTab());
+const tabKeyword = ref(String(route.query.keyword ?? ''));
+const onlyRecommended = ref(false);
+const invoiceFocus = ref<'pending' | 'abnormal' | ''>('');
+const bankFocus = ref('');
+const summary = ref<ReconcileSummary | null>(null);
+const refreshKey = ref(0);
+const importVisible = ref(false);
+
+const reconcileTab = ref<InstanceType<typeof ReconcileTab> | null>(null);
+
+function initializeTab(): TabKey {
+  const value = String(route.query.tab ?? '');
+  return (TAB_KEYS as string[]).includes(value) ? value as TabKey : 'reconcile';
+}
+
+const tabDefs = computed(() => {
+  const pendingInvoices = Number(summary.value?.unmatchedInvoiceLines ?? 0);
+  const openBanks = Number(summary.value?.openBankCount ?? 0);
+  return [
+    { key: 'reconcile' as TabKey, label: '三源对账闭环', badge: '' },
+    { key: 'declarations' as TabKey, label: '报关明细', badge: '' },
+    { key: 'invoices' as TabKey, label: '退税进项发票', badge: pendingInvoices ? '待挂接 ' + pendingInvoices : '' },
+    { key: 'bank' as TabKey, label: '银行退库流水', badge: openBanks ? '未认领 ' + openBanks : '' },
+  ];
+});
+
+const kpiCards = computed(() => {
+  const data = summary.value;
+  return [
+    { key: 'pending', label: '待核销退税额', value: data ? fmtMoney(data.pendingRefundTotal) : '—', sub: '已配票待退库' },
+    { key: 'ready', label: '可一键核销', value: data ? Number(data.readyCount) + ' 票' : '—', sub: '可闭环' },
+    { key: 'invoices', label: '待挂接发票行', value: data ? Number(data.unmatchedInvoiceLines) + ' 行' : '—', sub: '点击筛选' },
+    { key: 'bank', label: '未认领退库流水', value: data ? Number(data.openBankCount) + ' 笔' : '—', sub: data ? fmtMoney(data.openBankTotal) : '—' },
+  ];
+});
+
+// ── 汇总 KPI（GET /export-tax/reconcile 顶层 summary；缺失时按不可用兜底） ──
+let summarySeq = 0;
+async function loadSummary() {
+  if (!currentCompany.value) { summary.value = null; return; }
+  const seq = ++summarySeq;
+  try {
+    const response = await exportTaxApi.reconcile({ page: 1, size: 1 });
+    if (seq === summarySeq) summary.value = response.summary ?? null;
+  } catch {
+    if (seq === summarySeq) summary.value = null;
+  }
+}
+function onSummary(value: ReconcileSummary | undefined) {
+  if (value === undefined) { if (!currentCompany.value) summary.value = null; return; }
+  summary.value = value;
+}
+function refreshAll() {
+  refreshKey.value += 1;
+  void loadSummary();
+}
+
+// ── URL Query 同步（tab / keyword；从单票核对跳入时自动筛选） ──
+function syncUrl(query: Record<string, string>) {
+  const current = route.query;
+  const keys = Object.keys(query);
+  if (keys.length === Object.keys(current).length && keys.every((key) => String(current[key] ?? '') === query[key])) return;
+  void router.replace({ query });
+}
+function switchTab(tab: TabKey) {
+  if (activeTab.value === tab) return;
+  activeTab.value = tab;
+  tabKeyword.value = '';
+  onlyRecommended.value = false;
+  invoiceFocus.value = '';
+  bankFocus.value = '';
+  declKeyword.value = '';
+  declState.value = '';
+  syncUrl({ tab });
+  if (tab === 'declarations') void loadDeclarations();
+}
+function onTabKeyword(keyword: string) {
+  tabKeyword.value = keyword;
+  syncUrl(keyword ? { tab: activeTab.value, keyword } : { tab: activeTab.value });
+}
+
+// ── KPI 卡片快捷筛选 ──
+function onKpi(key: string) {
+  if (key === 'pending') {
+    if (activeTab.value !== 'reconcile') { switchTab('reconcile'); } else { reconcileTab.value?.resetFilters?.(); }
+    return;
+  }
+  if (key === 'ready') {
+    if (activeTab.value !== 'reconcile') { switchTab('reconcile'); }
+    onlyRecommended.value = true;
+    return;
+  }
+  if (key === 'invoices') {
+    if (activeTab.value !== 'invoices') { switchTab('invoices'); }
+    invoiceFocus.value = 'pending';
+    return;
+  }
+  if (activeTab.value !== 'bank') { switchTab('bank'); }
+  bankFocus.value = 'UNMATCHED';
+}
+
+// ── 报关明细（Tab 2，现有接口） ──
+interface DeclarationColumn { label: TaxColumn; width: number; fixedWidth?: number; numeric?: boolean; }
+const declarationColumns: DeclarationColumn[] = [
+  { label: '出口货物报关单号', width: 190 },
+  { label: '出口合同号', width: 145 },
+  { label: '出口日期', width: 110 },
+  { label: '海关商品名称', width: 130 },
+  { label: '成交数量', width: 100, numeric: true },
+  { label: '成交单位', width: 84 },
+  { label: '成交货币', width: 84 },
+  { label: '成交总价', width: 120, numeric: true },
+  { label: '数据类型', width: 92 },
+  { label: '申报业务', width: 100 },
 ];
-const labels: Record<TaxImportAction, string> = { add: '新增', update: '更新', unchanged: '内容相同', older: '保留较新记录' };
-const keyword = ref('');
-const state = ref('');
-const page = ref(1);
-const size = ref(20);
-const total = ref(0);
-const rows = ref<TaxDeclarationItem[]>([]);
-const detail = ref<TaxDeclarationItem | null>(null);
-const loading = ref(false);
-const showImport = ref(false);
-const file = ref<File | null>(null);
-const preview = ref<TaxImportPreview | null>(null);
-const error = ref('');
-const reading = ref(false);
-const saving = ref(false);
-const previewPage = ref(1);
-const previewRows = computed(() => preview.value?.lines.slice((previewPage.value - 1) * 20, previewPage.value * 20) ?? []);
-let listRequest = 0;
-let previewRequest = 0;
+const declTable = ref();
+const declKeyword = ref(activeTab.value === 'declarations' ? tabKeyword.value : '');
+const declState = ref('');
+const declPage = ref(1);
+const declSize = ref(20);
+const declTotal = ref(0);
+const declRows = ref<TaxDeclarationItem[]>([]);
+const declLoading = ref(false);
+const declDetail = ref<TaxDeclarationItem | null>(null);
+let declarationSeq = 0;
+async function loadDeclarations() {
+  if (!currentCompany.value) return;
+  const seq = ++declarationSeq;
+  declLoading.value = true;
+  try {
+    const response = await exportTaxApi.list({
+      page: declPage.value, size: declSize.value,
+      keyword: declKeyword.value.trim() || undefined, state: declState.value || undefined,
+    });
+    if (seq !== declarationSeq) return;
+    declRows.value = response.data ?? [];
+    declTotal.value = Number(response.total ?? declRows.value.length);
+  } catch {
+    if (seq !== declarationSeq) return;
+    declRows.value = []; declTotal.value = 0;
+  } finally {
+    if (seq === declarationSeq) declLoading.value = false;
+  }
+}
+function searchDeclarations() { declPage.value = 1; void loadDeclarations(); onTabKeyword(declKeyword.value.trim()); }
+function resetDeclarationFilters() { declKeyword.value = ''; declState.value = ''; declPage.value = 1; void loadDeclarations(); }
 
-async function load() {
-  const request = ++listRequest;
-  loading.value = true;
-  try {
-    const result = await exportTaxApi.list({ page: page.value, size: size.value, keyword: keyword.value.trim(), state: state.value });
-    if (request === listRequest) { rows.value = result.data; total.value = result.total; }
-  } catch { if (request === listRequest) { rows.value = []; total.value = 0; } }
-  finally { if (request === listRequest) loading.value = false; }
+// ── 三源明细抽屉 / 核销弹窗 ──
+const detailContractNo = ref<string | null>(null);
+const confirmVisible = ref(false);
+const confirmMode = ref<'single' | 'merge' | 'sync'>('single');
+const confirmRow = ref<MatchRow | null>(null);
+const confirmBank = ref<MatchBank | null>(null);
+const confirmDetail = ref<ReconcileDetailResponse | null>(null);
+
+function bankFromSuggestion(suggestion: ReconcileRow['suggestion']): MatchBank | null {
+  if (!suggestion) return null;
+  return {
+    bankStatementId: Number(suggestion.bankStatementId),
+    bankSerialNo: suggestion.bankSerialNo,
+    txDate: suggestion.txDate,
+    creditAmount: Number(suggestion.creditAmount ?? 0),
+    remainingAmount: Number(suggestion.remainingAmount ?? 0),
+  };
 }
-function search() { page.value = 1; void load(); }
-function openImport() {
-  ++previewRequest;
-  file.value = null; preview.value = null; error.value = ''; reading.value = false; showImport.value = true;
+function openDetail(contractNo: string) { detailContractNo.value = contractNo; }
+function openMatch(row: ReconcileRow) {
+  confirmMode.value = 'single'; confirmRow.value = row; confirmDetail.value = null;
+  confirmBank.value = bankFromSuggestion(row.suggestion); confirmVisible.value = true;
 }
-function selectFile(event: Event) {
-  file.value = (event.target as HTMLInputElement).files?.[0] ?? null;
-  void readPreview();
+function openMerge(row: ReconcileRow) {
+  confirmMode.value = 'merge'; confirmRow.value = row; confirmDetail.value = null;
+  confirmBank.value = bankFromSuggestion(row.suggestion); confirmVisible.value = true;
 }
-async function readPreview() {
-  const request = ++previewRequest;
-  preview.value = null; error.value = ''; previewPage.value = 1;
-  const selected = file.value;
-  if (!selected || !currentCompany.value) { reading.value = false; return; }
-  reading.value = true;
-  try {
-    const result = await exportTaxApi.preview(selected);
-    if (request === previewRequest && result.data.companyId === currentCompany.value?.id) preview.value = result.data;
-  } catch (e: any) {
-    if (request === previewRequest) error.value = e?.response?.data?.msg || '读取失败，请重新选择税务原表。';
-  } finally { if (request === previewRequest) reading.value = false; }
+function openSync(row: ReconcileRow) {
+  confirmMode.value = 'sync'; confirmRow.value = row; confirmDetail.value = null;
+  confirmBank.value = bankFromSuggestion(row.suggestion); confirmVisible.value = true;
 }
-async function confirm() {
-  const checked = preview.value;
-  if (!checked || !file.value || saving.value || checked.companyId !== currentCompany.value?.id) return;
-  saving.value = true; error.value = '';
-  try {
-    const result = await exportTaxApi.confirm(file.value, checked.token);
-    if (checked.companyId !== currentCompany.value?.id) return;
-    ElMessage.success('导入完成。新增 ' + result.data.add + ' 条，更新 ' + result.data.update + ' 条。');
-    showImport.value = false;
-    keyword.value = ''; state.value = ''; search();
-  } catch (e: any) {
-    error.value = e?.response?.data?.msg || '导入失败，请重新预览。';
-    preview.value = null;
-  } finally { saving.value = false; }
+function openMergeFromBank(bank: MatchBank) {
+  confirmMode.value = 'merge'; confirmRow.value = null; confirmDetail.value = null;
+  confirmBank.value = bank; confirmVisible.value = true;
 }
-watch(() => currentCompany.value?.id, id => {
-  ++previewRequest; ++listRequest;
-  rows.value = []; total.value = 0; detail.value = null; showImport.value = false;
-  preview.value = null; file.value = null; keyword.value = ''; state.value = '';
-  if (id) search();
-}, { immediate: true });
+function matchRowFromDetail(detail: ReconcileDetailResponse): MatchRow {
+  const match = detail.matches.find((item) => !item.settlementSynced) ?? detail.matches[0] ?? null;
+  return {
+    contractNo: detail.contractNo,
+    refundableTotal: Number(detail.totals.refundableTotal || 0),
+    matchId: match ? Number(match.matchId) : null,
+    matchedAmount: Number(detail.totals.matchedAmount || 0),
+    settlementSynced: !!match?.settlementSynced,
+    reconcileStatus: match
+      ? (match.settlementSynced ? 'CLOSED' : 'MATCHED_PENDING_SYNC')
+      : (detail.suggestion ? 'READY_TO_MATCH' : 'INVOICED_WAIT_BANK'),
+    suggestion: detail.suggestion,
+  };
+}
+function openMatchFromDetail(detail: ReconcileDetailResponse) {
+  confirmMode.value = 'single'; confirmDetail.value = detail; confirmRow.value = matchRowFromDetail(detail);
+  confirmBank.value = bankFromSuggestion(detail.suggestion); confirmVisible.value = true;
+}
+function openMergeFromDetail(detail: ReconcileDetailResponse) {
+  confirmMode.value = 'merge'; confirmDetail.value = detail; confirmRow.value = matchRowFromDetail(detail);
+  confirmBank.value = bankFromSuggestion(detail.suggestion); confirmVisible.value = true;
+}
+function openSyncFromDetail(detail: ReconcileDetailResponse) {
+  const row = matchRowFromDetail(detail);
+  const match = detail.matches.find((item) => !item.settlementSynced) ?? detail.matches[0] ?? null;
+  confirmMode.value = 'sync'; confirmDetail.value = detail; confirmRow.value = row;
+  confirmBank.value = match ? {
+    bankStatementId: Number(match.bank.id), bankSerialNo: match.bank.bankSerialNo, txDate: match.bank.txDate,
+    creditAmount: Number(match.bank.creditAmount ?? 0), remainingAmount: Number(row.matchedAmount || 0),
+  } : null;
+  confirmVisible.value = true;
+}
+function onMatchConfirmed() {
+  // refreshKey 同时驱动当前页签列表、三源明细抽屉与顶部 KPI
+  refreshAll();
+}
+
+// ── 统一导入完成：切到对应页签并刷新 ──
+function onImported(kind: TaxImportKind) {
+  importVisible.value = false;
+  refreshAll();
+  if (kind === 'declaration') { if (activeTab.value !== 'declarations') switchTab('declarations'); else void loadDeclarations(); }
+  else if (kind === 'invoice') { if (activeTab.value !== 'invoices') switchTab('invoices'); }
+  else if (kind === 'bank') { if (activeTab.value !== 'bank') switchTab('bank'); }
+}
+
+watch(refreshKey, () => {
+  if (activeTab.value === 'declarations') void loadDeclarations();
+});
+watch(() => currentCompany.value?.id, (id) => {
+  summary.value = null;
+  declRows.value = []; declTotal.value = 0; declDetail.value = null; detailContractNo.value = null;
+  if (id) { void loadSummary(); if (activeTab.value === 'declarations') void loadDeclarations(); }
+});
+onMounted(() => {
+  void loadSummary();
+  if (activeTab.value === 'declarations') void loadDeclarations();
+});
 </script>
 
 <style scoped>
-.tax-page { padding: 16px; }
-.heading, .file-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.heading { justify-content: space-between; }
-.el-input { width: 238px; }
-.el-select { width: 115px; }
-.el-pagination { margin-top: 14px; justify-content: flex-end; overflow-x: auto; }
-.import-controls { display: grid; gap: 12px; margin-bottom: 16px; }
-.file-row input { max-width: 100%; }
-.summary { line-height: 1.6; }
-.change { margin-top: 3px; color: var(--el-text-color-regular); overflow-wrap: anywhere; }
+.tax-page { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.head-left { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.page-title { margin: 0; font-size: 20px; color: var(--gray-9); }
+.company-chip {
+  padding: 3px 10px; border-radius: 999px; background: var(--el-color-primary-light-9);
+  color: var(--indigo); font-size: 13px;
+}
+.kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.kpi-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 14px 16px;
+  border: 1px solid var(--gray-1); border-radius: var(--r-lg); background: #fff; cursor: pointer;
+  text-align: left; font: inherit; box-shadow: var(--shadow-xs);
+  transition: box-shadow 0.16s var(--ease), border-color 0.16s var(--ease);
+}
+.kpi-card:hover { border-color: var(--el-color-primary-light-7); box-shadow: var(--shadow-sm); }
+.kpi-card:focus-visible { outline: 2px solid var(--indigo-l); outline-offset: 2px; }
+.kpi-label { color: var(--gray-5); font-size: 13px; }
+.kpi-value { color: var(--gray-9); font-size: 21px; line-height: 1.25; }
+.kpi-sub { color: var(--gray-5); font-size: 12px; }
+.num { font-variant-numeric: tabular-nums; }
+
+.workbench { border: 1px solid var(--gray-1); border-radius: var(--r-lg); background: #fff; overflow: hidden; }
+.tab-bar {
+  display: flex; align-items: center; gap: 4px; padding: 6px 12px 0;
+  border-bottom: 1px solid var(--gray-1); background: var(--canvas); overflow-x: auto;
+}
+.tab-btn {
+  display: inline-flex; align-items: center; gap: 7px; padding: 9px 14px; cursor: pointer;
+  border: 0; border-bottom: 2px solid transparent; background: transparent;
+  color: var(--gray-5); font: inherit; font-size: 14px; white-space: nowrap;
+}
+.tab-btn:hover { color: var(--indigo); }
+.tab-btn.active { color: var(--indigo); font-weight: 600; border-bottom-color: var(--indigo); }
+.tab-dot { width: 7px; height: 7px; border-radius: 50%; background: transparent; }
+.tab-btn.active .tab-dot { background: var(--rust); }
+.tab-badge {
+  padding: 0 7px; border-radius: 9px; background: var(--el-color-warning-light-9);
+  color: #845018; font-size: 11px; line-height: 18px;
+}
+.tab-panel { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.filter-keyword { width: 268px; }
+.filter-select { width: 132px; }
+.empty-state {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 46px 16px; border: 1px dashed var(--gray-1); border-radius: var(--r-lg); background: var(--canvas);
+}
+.empty-icon {
+  display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%;
+  background: var(--el-color-primary-light-9); color: var(--indigo); font-size: 20px;
+}
+.empty-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--gray-9); }
+.empty-sub { margin: 0 0 6px; max-width: 620px; text-align: center; font-size: 13px; line-height: 1.7; color: var(--gray-5); }
+.el-pagination { justify-content: flex-end; margin-top: 4px; }
+
+@media (max-width: 1280px) {
+  .tax-page { padding: 12px; gap: 12px; }
+  .kpi-grid { gap: 10px; }
+  .kpi-value { font-size: 18px; }
+  .filter-keyword { width: 230px; }
+}
 </style>

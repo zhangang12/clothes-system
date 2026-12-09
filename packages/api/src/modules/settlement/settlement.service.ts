@@ -915,38 +915,69 @@ export class SettlementService {
     return s;
   }
 
-  async refundReceived(id: number, dto: RefundEntryDto, userId: number) {
+  /**
+   * 事务内登记一笔退税到账（2026-12-09 出口退税三源核销在自身事务里复用；refundReceived 不再保留第二份实现）。
+   * 调用方负责提供已经开启的事务 EntityManager（行锁/幂等/状态更新都在本方法内完成）。
+   */
+  async recordRefundEntryInTx(manager: EntityManager, id: number, dto: RefundEntryDto, userId: number): Promise<Settlement> {
     const bank = dto.bank_ref?.trim() || null, proof = dto.proof_url || null;
     if (proof && !await this.files?.issueToken(decodeURIComponent(proof.split('?p=')[1]))) throw new BadRequestException('请重新上传可读取的退税到账回单');
     if (!bank && !proof) throw new BadRequestException('请填写银行流水号或上传到账回单');
-    return this.dataSource.transaction(async manager => {
-      const s = await this.lockSettlement(manager,id);
-      const entries = await manager.query('SELECT *, DATE_FORMAT(received_date,"%Y-%m-%d") AS day FROM settlement_refund_entry WHERE settlement_id=?',[id]);
-      const prior = entries.find(e => e.request_key === dto.request_key);
-      if (prior) {
-        if (prior.mode === dto.mode && +prior.amount === dto.amount && prior.day === dto.received_date && prior.bank_ref === bank &&
-          prior.proof_url === proof && Boolean(prior.complete) === dto.complete) return s;
-        throw new ConflictException('此笔登记已保存，请刷新后核对');
+    const s = await this.lockSettlement(manager,id);
+    const entries = await manager.query('SELECT *, DATE_FORMAT(received_date,"%Y-%m-%d") AS day FROM settlement_refund_entry WHERE settlement_id=?',[id]);
+    const prior = entries.find(e => e.request_key === dto.request_key);
+    if (prior) {
+      if (prior.mode === dto.mode && +prior.amount === dto.amount && prior.day === dto.received_date && prior.bank_ref === bank &&
+        prior.proof_url === proof && Boolean(prior.complete) === dto.complete) return s;
+      throw new ConflictException('此笔登记已保存，请刷新后核对');
+    }
+    if (entries.some(e => (bank && e.bank_ref === bank) || (proof && e.proof_url === proof))) throw new ConflictException('本单已登记此笔流水或回单');
+    if (dto.mode === 'PROOF') {
+      const documented = entries.reduce((n,e) => n + +e.amount,0);
+      if (s.refund_status !== 'RECEIVED' || r4(documented + dto.amount) > r4(+s.tax_refund)) {
+        throw new BadRequestException('补挂凭证仅用于历史已到账、尚缺凭证的金额');
       }
-      if (entries.some(e => (bank && e.bank_ref === bank) || (proof && e.proof_url === proof))) throw new ConflictException('本单已登记此笔流水或回单');
-      if (dto.mode === 'PROOF') {
-        const documented = entries.reduce((n,e) => n + +e.amount,0);
-        if (s.refund_status !== 'RECEIVED' || r4(documented + dto.amount) > r4(+s.tax_refund)) {
-          throw new BadRequestException('补挂凭证仅用于历史已到账、尚缺凭证的金额');
-        }
-      } else {
-        if (['RECEIVED','NOT_APPLICABLE'].includes(s.refund_status)) throw new BadRequestException('本单退税已办结');
-        const actual = refundFigures(s).actual_refund;
-        if (s.refund_status === 'ESTIMATED') s.refund_estimate = +s.tax_refund;
-        s.tax_refund = r4(actual + dto.amount);
-        s.refund_status = dto.complete ? 'RECEIVED' : 'PARTIAL';
-        if (Number(s.profit_ready)) s.net_profit = r4(+s.net_profit_ex_refund + s.tax_refund);
-      }
-      await manager.query(`INSERT INTO settlement_refund_entry
-        (settlement_id,request_key,mode,amount,received_date,bank_ref,proof_url,complete,created_by) VALUES (?,?,?,?,?,?,?,?,?)`,
-        [id,dto.request_key,dto.mode,dto.amount,dto.received_date,bank,proof,dto.complete,userId]);
-      return manager.save(Settlement,s);
-    });
+    } else {
+      if (['RECEIVED','NOT_APPLICABLE'].includes(s.refund_status)) throw new BadRequestException('本单退税已办结');
+      const actual = refundFigures(s).actual_refund;
+      if (s.refund_status === 'ESTIMATED') s.refund_estimate = +s.tax_refund;
+      s.tax_refund = r4(actual + dto.amount);
+      s.refund_status = dto.complete ? 'RECEIVED' : 'PARTIAL';
+      if (Number(s.profit_ready)) s.net_profit = r4(+s.net_profit_ex_refund + s.tax_refund);
+    }
+    await manager.query(`INSERT INTO settlement_refund_entry
+      (settlement_id,request_key,mode,amount,received_date,bank_ref,proof_url,complete,created_by) VALUES (?,?,?,?,?,?,?,?,?)`,
+      [id,dto.request_key,dto.mode,dto.amount,dto.received_date,bank,proof,dto.complete,userId]);
+    return manager.save(Settlement,s);
+  }
+
+  /**
+   * 事务内撤销一笔退税到账（出口退税三源「安全撤销核销」复用）：
+   * 已核定最终净利的结算单拦截（先红冲重开）；按 (settlement_id, request_key) 删除后重算退税与净利。
+   */
+  async reverseRefundEntryInTx(manager: EntityManager, id: number, requestKey: string, userId: number): Promise<Settlement> {
+    const s = await this.lockSettlement(manager, id);
+    if (s.profit_reviewed_at) {
+      throw new BadRequestException('结算单 ' + s.settlement_no + ' 已核定最终净利，请先红冲重开后再撤销核销');
+    }
+    await manager.query('DELETE FROM settlement_refund_entry WHERE settlement_id=? AND request_key=?', [id, requestKey]);
+    const entries: Array<{ amount: number | string; complete: number | boolean }> = await manager.query(
+      'SELECT amount,complete FROM settlement_refund_entry WHERE settlement_id=?', [id]);
+    if (entries.length) {
+      s.tax_refund = r4(entries.reduce((n,e) => n + +e.amount, 0));
+      s.refund_status = entries.some(e => Number(e.complete)) ? 'RECEIVED' : 'PARTIAL';
+    } else {
+      s.tax_refund = s.refund_estimate != null ? +s.refund_estimate : 0;
+      s.refund_status = 'ESTIMATED';
+    }
+    if (Number(s.profit_ready)) s.net_profit = r4(+s.net_profit_ex_refund + s.tax_refund);
+    // B084：本方法在调用方事务（持 FOR UPDATE 行锁）内执行，禁止在此处调用 changeLog.record
+    // 另借连接池；撤销审计由调用方在事务提交后统一写入。
+    return manager.save(Settlement, s);
+  }
+
+  async refundReceived(id: number, dto: RefundEntryDto, userId: number) {
+    return this.dataSource.transaction(async manager => this.recordRefundEntryInTx(manager, id, dto, userId));
   }
 
   async reviewProfit(id: number, noRefund: boolean, userId: number) {

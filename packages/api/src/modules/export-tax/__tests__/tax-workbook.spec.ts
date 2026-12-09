@@ -33,6 +33,14 @@ describe('税务报关明细导入', () => {
     expect(() => parseTaxGrid([[...columns], badDay], filename)).toThrow('出口日期无效');
   });
 
+  it('重导「可使用 → 已使用」在预览里返回 statusChanges（前端浅绿高亮 / 状态已同步）', () => {
+    const book = parseTaxGrid([[...columns], values(first), values(second)], filename);
+    const used = { ...book.records[0].values, 数据类型: '已使用' } as TaxSourceValues;
+    const previous = { source_values: used, file_date: null } as TaxDeclaration;
+    const preview = planTaxImport(book, 1, new Map([[first, previous]]));
+    expect(preview.statusChanges).toEqual([{ declarationNo: first, contractNo: 'TEST-123-01', before: '已使用', after: '可使用' }]);
+  });
+
   it('更新预览显示具体字段，按下载日保护较新记录，预览只用于所选公司', () => {
     const book = parseTaxGrid([[...columns], values(first)], filename);
     const empty = new Map<string, TaxDeclaration>();

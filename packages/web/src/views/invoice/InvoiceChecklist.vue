@@ -47,7 +47,16 @@
               <el-popconfirm v-if="f.can_delete" :title="'删除本票归档的「'+f.name+'」？'" confirm-button-text="删除" cancel-button-text="取消" @confirm="removeDoc(f.id,bucket.kind)">
                 <template #reference><button type="button" class="remove" :disabled="busy.has(bucket.kind)">删除</button></template>
               </el-popconfirm></span>
-            <small v-if="!bucket.source_files.length && !bucket.uploaded_docs.length">{{ bucket.required ? '待补原件' : '选填' }}</small>
+            <!-- 系统核验记录：报关单 / 采购发票在税务系统已导入的对账单，视为原件齐备（2026-12-09 三源联动） -->
+            <div v-for="record in bucket.linked_records || []" :key="record.label + '|' + record.route" class="linked-record">
+              <span class="linked-check" aria-hidden="true">✓</span>
+              <span class="linked-text">
+                <strong>{{ record.label }}</strong>
+                <small>{{ record.detail }}</small>
+              </span>
+              <button type="button" class="text-btn linked-view" @click="act({ type: 'route', label: '查看', route: record.route }, bucket.kind)">查看</button>
+            </div>
+            <small v-if="!bucket.source_files.length && !bucket.uploaded_docs.length && !(bucket.linked_records?.length)">{{ bucket.required ? '待补原件' : '选填' }}</small>
           </div>
           <button v-if="canArchive" type="button" class="act" :aria-label="'上传'+bucket.kind" :disabled="busy.has(bucket.kind)" @click="pick(bucket.kind,bucket.kind)">{{ busy.has(bucket.kind) ? '处理中…' : '上传' }}</button>
         </li></ul>
@@ -151,8 +160,15 @@ function download() {
         rows:[[data.invoice_no,data.summary.headline,data.summary.archive_count+'/'+data.summary.archive_required,data.summary.blockers.join('、'),data.summary.missing_archives.join('、')]] },
       { kind:'table', title:'业务核对', head:['环节','事项','对应单据','进度','说明','经办岗位'],
         rows:data.stages.flatMap(s => s.items.length ? s.items.map(i => [s.title,i.title,i.scope,i.state_label,i.detail,i.owner]) : [[s.title,'','',s.summary,'','']]) },
-      { kind:'table', title:'本票原件', head:['类别','核对结果','文件及来源'], rows:data.archives.map(b => [b.kind,b.status==='todo'?'待补原件':b.source_files.length+b.uploaded_docs.length?'已有原件':'选填',
-        [...b.source_files.map(f=>f.name+'（'+f.source+'）'),...b.uploaded_docs.map(f=>f.name)].join('、')]) },
+      { kind:'table', title:'本票原件', head:['类别','核对结果','文件及来源'], rows:data.archives.map(b => {
+        const linked = b.linked_records ?? [];
+        const files = [...b.source_files.map(f=>f.name+'（'+f.source+'）'), ...b.uploaded_docs.map(f=>f.name)];
+        // 系统核验记录（三源联动）与手工原件同口径计入核对结果与来源列，保证页面与导出一致
+        const result = linked.length ? '系统核验：'+linked.map(r=>r.label).join('；')
+          : b.status==='todo' ? '待补原件' : files.length ? '已有原件' : '选填';
+        const sources = [...files, ...linked.map(r=>r.label+'：'+r.detail+'（'+r.route+'）')];
+        return [b.kind, result, sources.join('、')];
+      }) },
     ] });
 }
 </script>
@@ -198,6 +214,13 @@ function download() {
 .section-head { display:flex;align-items:center;gap:8px;margin:15px 0 6px; }.section-head label,.archive-title span { margin-left:auto; }
 .archives li { display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:6px 2px;border-top:1px solid var(--line); }
 .file-list { min-width:0; }.file-list button { overflow-wrap:anywhere;text-align:left; }.remove { color:var(--el-color-danger); }
+/* 系统核验条（三源联动）：浅绿底 + 绿色对勾，与「待补原件」空态互斥 */
+.linked-record { display:flex;align-items:center;gap:8px;width:100%;padding:5px 9px;border-radius:5px;background:#eef6f0;border:1px solid #cfe6da;box-sizing:border-box; }
+.linked-check { display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:#397b5d;color:#fff;font-size:11px;flex:none; }
+.linked-text { display:flex;flex-direction:column;min-width:0;flex:1; }
+.linked-text strong { color:#226748;font-size:13px; }
+.linked-text small { color:var(--el-text-color-secondary);overflow-wrap:anywhere; }
+.linked-view { color:var(--indigo);white-space:nowrap; }
 .reading,.read-error,.empty { padding:8px 12px;margin:0;font-size:13px; }.read-error {color:#9e4c27;}
 @media(max-width:920px){.stage-strip{display:none;}}
 @media(max-width:650px){.check-bar{gap:5px 8px;flex-wrap:wrap}.check-conclusion{flex:1 1 100%}.check-conclusion span{white-space:normal}.check-body{padding:9px}.stage-choices{grid-template-columns:repeat(2,minmax(0,1fr))}.items li{grid-template-columns:minmax(0,1fr) auto;gap:4px}.item-detail{grid-row:2;grid-column:1/-1}.item-action{grid-column:2;grid-row:1}.archives li{grid-template-columns:minmax(72px,auto) 1fr auto;gap:4px}.section-head{flex-wrap:wrap}}

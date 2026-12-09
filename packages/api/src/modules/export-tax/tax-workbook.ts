@@ -3,11 +3,11 @@ import { execFile } from 'node:child_process';
 import { unlink } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { TAX_DECLARATION_COLUMNS, type TaxColumn, type TaxSourceValues } from '@i9/types';
+import { TAX_DECLARATION_COLUMNS, type TaxColumn, type TaxImportKind, type TaxSourceValues } from '@i9/types';
 import { FileService } from '../../common/services/file.service';
 import { invoicePython } from '../upload/invoice-ocr';
 
-type Cell = string | number | null;
+export type Cell = string | number | null;
 export interface SourceRow { row: number; values: TaxSourceValues }
 export interface TaxWorkbook {
   filename: string;
@@ -15,6 +15,16 @@ export interface TaxWorkbook {
   records: SourceRow[];
   duplicateRows: number;
 }
+
+/** 统一三源读取器的模式：auto 由 Python 侧按表头特征识别文件类型。 */
+export type TaxExcelMode = TaxImportKind | 'auto';
+export interface ExcelWorkbook {
+  kind: TaxImportKind;
+  sheet: string;
+  filename: string;
+  rows: Cell[][];
+}
+
 const day = /^\d{4}-\d{2}-\d{2}$/;
 function validDay(value: string) {
   if (!day.test(value)) return false;
@@ -63,31 +73,54 @@ export function parseTaxGrid(rows: Cell[][], filename: string): TaxWorkbook {
 }
 
 const run = promisify(execFile);
-export async function readTaxWorkbook(file: Express.Multer.File | undefined, files: FileService) {
-  if (!file?.path) throw new BadRequestException('请选择税务系统下载的 Excel 文件。');
+
+/** multer 原始文件名在部分代理/浏览器下按 latin1 传输，中文名需要还原（与既有导入保持一致）。 */
+export function workbookFilename(originalname: string): string {
+  let filename = basename(originalname.replace(/\\/g, '/'));
+  if (!/[^\u0000-\u00ff]/.test(filename)) {
+    const utf8 = Buffer.from(filename, 'latin1').toString('utf8');
+    if (!utf8.includes('\uFFFD')) filename = utf8;
+  }
+  if (filename.length > 255) throw new BadRequestException('文件名超过 255 个字符。');
+  return filename;
+}
+
+/**
+ * 用统一的 Python 解析器读取各类税务原表（mode=auto 时自动识别报关单/全量发票/银行流水）。
+ * 解析器负责 Sheet 自动定位、行/列上限与 ZIP 解压上限；本函数负责文件类型、临时文件清理与错误透传。
+ */
+export async function readExcelRows(
+  file: Express.Multer.File | undefined,
+  files: FileService,
+  mode: TaxExcelMode = 'auto',
+): Promise<ExcelWorkbook> {
+  const declaration = mode === 'declaration';
+  const pick = declaration ? '请选择税务系统下载的 Excel 文件。' : '请选择要导入的 Excel 原文件。';
+  const typeError = declaration ? '请选择税务系统下载的 .xls 或 .xlsx 原文件。' : '请选择 .xls 或 .xlsx 原文件。';
+  if (!file?.path) throw new BadRequestException(pick);
   try {
     const type = extname(file.path).toLowerCase();
-    if (!['.xls', '.xlsx'].includes(type) || type !== files.detectExt(file.path)) {
-      throw new BadRequestException('请选择税务系统下载的 .xls 或 .xlsx 原文件。');
-    }
-    let filename = basename(file.originalname.replace(/\\/g, '/'));
-    if (!/[^\u0000-\u00ff]/.test(filename)) {
-      const utf8 = Buffer.from(filename, 'latin1').toString('utf8');
-      if (!utf8.includes('\uFFFD')) filename = utf8;
-    }
-    if (filename.length > 255) throw new BadRequestException('文件名超过 255 个字符。');
-    let result: { error?: string; rows: Cell[][] };
+    if (!['.xls', '.xlsx'].includes(type) || type !== files.detectExt(file.path)) throw new BadRequestException(typeError);
+    const filename = workbookFilename(file.originalname);
+    let result: { error?: string; kind?: TaxImportKind; sheet?: string; rows?: Cell[][] };
     try {
-      const { stdout } = await run(invoicePython(), [join(__dirname, '../upload/tax-declaration.py'), file.path], {
-        timeout: 30000, maxBuffer: 16 * 1024 * 1024,
+      const { stdout } = await run(invoicePython(), [join(__dirname, '../upload/tax-declaration.py'), file.path, mode], {
+        timeout: 60000, maxBuffer: 64 * 1024 * 1024,
       });
       result = JSON.parse(stdout);
     } catch {
-      throw new ServiceUnavailableException('报关单读取失败，请稍后重试。');
+      throw new ServiceUnavailableException(declaration ? '报关单读取失败，请稍后重试。' : '税务原表读取失败，请稍后重试。');
     }
     if (result.error) throw new BadRequestException(result.error);
-    return parseTaxGrid(result.rows, filename);
+    if (!result.rows || !result.kind) throw new ServiceUnavailableException(declaration ? '报关单读取失败，请稍后重试。' : '税务原表读取失败，请稍后重试。');
+    if (mode !== 'auto' && result.kind !== mode) throw new BadRequestException('文件类型与导入入口不一致，请重新选择文件或使用统一导入。');
+    return { kind: result.kind, sheet: result.sheet ?? '', filename, rows: result.rows };
   } finally {
-    await unlink(file.path);
+    await unlink(file.path).catch(() => undefined);
   }
+}
+
+export async function readTaxWorkbook(file: Express.Multer.File | undefined, files: FileService) {
+  const book = await readExcelRows(file, files, 'declaration');
+  return parseTaxGrid(book.rows, book.filename);
 }

@@ -1,7 +1,10 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { DataSource, EntityManager, In } from 'typeorm';
-import { TAX_DECLARATION_COLUMNS, type TaxImportAction, type TaxImportLine, type TaxImportPreview } from '@i9/types';
+import {
+  TAX_DECLARATION_COLUMNS, type TaxDeclarationStatusChange, type TaxImportAction, type TaxImportLine,
+  type TaxImportPreview,
+} from '@i9/types';
 import { currentCompanyId } from '../../common/company-scope';
 import { TaxDeclaration } from './tax-declaration.entity';
 import { type TaxWorkbook } from './tax-workbook';
@@ -14,6 +17,8 @@ function activeCompany() {
 
 export function planTaxImport(book: TaxWorkbook, companyId: number, existing: Map<string, TaxDeclaration>): TaxImportPreview {
   const counts = { add: 0, update: 0, unchanged: 0, older: 0 };
+  // 重导「可使用 → 已使用」等状态变更行：前端预览浅绿高亮 +「状态已同步」标签（§4.8 兼容增强）
+  const statusChanges: TaxDeclarationStatusChange[] = [];
   const fingerprint = createHash('sha256').update(JSON.stringify([companyId, book.filename, book.duplicateRows]));
   const lines = book.records.map(({ row, values }): TaxImportLine => {
     const declarationNo = values['出口货物报关单号'];
@@ -24,10 +29,15 @@ export function planTaxImport(book: TaxWorkbook, companyId: number, existing: Ma
     const action: TaxImportAction = !prior ? 'add' : !changes.length ? 'unchanged' : older ? 'older' : 'update';
     const line = { row, declarationNo, contractNo: values['出口合同号'], action, changes };
     counts[action]++;
+    const before = prior?.source_values?.['数据类型'];
+    const after = values['数据类型'];
+    if (prior && before !== after) {
+      statusChanges.push({ declarationNo, contractNo: values['出口合同号'], before: before ?? '', after: after ?? '' });
+    }
     fingerprint.update(JSON.stringify([line, prior?.file_date, TAX_DECLARATION_COLUMNS.map(key => values[key])]));
     return line;
   });
-  return { companyId, token: fingerprint.digest('hex'), counts, duplicateRows: book.duplicateRows, lines };
+  return { companyId, token: fingerprint.digest('hex'), counts, duplicateRows: book.duplicateRows, lines, statusChanges };
 }
 
 @Injectable()

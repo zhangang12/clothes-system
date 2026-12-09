@@ -1,5 +1,7 @@
 import { attachmentUrls, INVOICE_FEE_LABEL, isAdminRole, PAYMENT_SLIP_ROLES, resolveMenuKeys, UserRole } from '@i9/types';
-import type { ArchiveBucket, CheckAction, CheckItem, CheckStage, CheckStatus, InvoiceCheckResponse } from '@i9/types';
+import type {
+  ArchiveBucket, ArchiveLinkedRecord, CheckAction, CheckItem, CheckStage, CheckStatus, InvoiceCheckResponse,
+} from '@i9/types';
 import type { DataSource } from 'typeorm';
 import type { ExportInvoiceService } from './export-invoice.service';
 import { conversionStatus } from '../settlement/settlement-progress';
@@ -10,6 +12,10 @@ type Invoice = Awaited<ReturnType<ExportInvoiceService['findOne']>>;
 type Actor = { id: number; role: UserRole; menu_keys?: string[] };
 type Source = ArchiveBucket['source_files'][number];
 const money = (n: number | string) => Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+// 件数：整数不带小数（4,312 件），非整数最多 3 位
+const piece = (n: number | string) => Number(n).toLocaleString('zh-CN', {
+  minimumFractionDigits: 0, maximumFractionDigits: Number.isInteger(Number(n)) ? 0 : 3,
+});
 
 export function canDeleteArchive(actor: Actor, uploader: number | null) {
   return PAYMENT_SLIP_ROLES.includes(actor.role) && (isAdminRole(actor.role) || actor.role === UserRole.FINANCE || (uploader != null && Number(uploader) === +actor.id));
@@ -143,12 +149,55 @@ export async function invoiceChecklist(db: DataSource, inv: Invoice, actor: Acto
   const docs = await db.query(`SELECT d.id,d.kind,d.file_url,d.original_name,d.created_by,
     EXISTS(SELECT 1 FROM invoice_receipt r WHERE r.slip_url=d.file_url) AS used_slip
     FROM invoice_check_document d WHERE d.invoice_id=? ORDER BY d.id`, [inv.id]);
+  // §4.7 原件区联动：本票已导入的「电子税务局报关单 / 数电进项专票」记录摘要，
+  // 有系统核验记录即可视为该原件齐备（仍可由用户补传扫描件）。
+  const linked = new Map<string, ArchiveLinkedRecord[]>();
+  if ((financial || menu.includes('export-tax')) && inv.company_id != null) {
+    const keyword = encodeURIComponent(inv.invoice_no);
+    const declarations = await db.query(
+      `SELECT declaration_no,source_values FROM export_tax_declaration WHERE company_id=? AND contract_no=?`,
+      [inv.company_id, inv.invoice_no]);
+    if (declarations.length) {
+      const statuses = new Set<string>();
+      let pieceQty = 0;
+      let usd = 0;
+      for (const row of declarations) {
+        const values = typeof row.source_values === 'string' ? JSON.parse(row.source_values) : row.source_values ?? {};
+        pieceQty += Number(values['成交数量']) || 0;
+        usd += Number(values['美元离岸价']) || 0;
+        if (values['数据类型']) statuses.add(String(values['数据类型']).trim());
+      }
+      const taxState = statuses.size === 1 ? [...statuses][0] : '部分已使用';
+      linked.set('报关单', [{
+        label: '电子税务局报关单（' + declarations.length + ' 条 · ' + piece(pieceQty) + ' 件）',
+        detail: 'USD ' + money(usd) + ' · 状态：' + taxState,
+        route: '/export-tax?tab=declarations&keyword=' + keyword,
+      }]);
+    }
+    const [invoiceLines] = await db.query(
+      `SELECT COUNT(*) AS line_count,COALESCE(SUM(total_amount),0) AS total,COALESCE(SUM(refundable_amount),0) AS refundable
+       FROM export_tax_invoice_line WHERE company_id=? AND contract_no=? AND invoice_status='正常' AND is_positive=1`,
+      [inv.company_id, inv.invoice_no]);
+    if (invoiceLines && Number(invoiceLines.line_count) > 0) {
+      linked.set('采购发票', [{
+        label: '电子税务局数电进项专票（' + Number(invoiceLines.line_count) + ' 行）',
+        detail: '价税合计 ¥' + money(invoiceLines.total) + ' · 应退税额 ¥' + money(invoiceLines.refundable),
+        route: '/export-tax?tab=invoices&keyword=' + keyword,
+      }]);
+    }
+  }
   const archives: ArchiveBucket[] = CHECK_KINDS.map(kind => {
     const uploaded = docs.filter(d => d.kind === kind).map(d => ({ id: Number(d.id), name: d.original_name, url: d.file_url,
       created_by: d.created_by == null ? null : Number(d.created_by), can_delete: !Number(d.used_slip) && canDeleteArchive(actor, d.created_by) }));
     const sourceFiles = (sources.get(kind) || []).filter(f => !uploaded.some(d => d.url === f.url));
+    const linkedRecords = linked.get(kind) ?? [];
     const required = kind !== '其他凭证';
-    return { kind, required, status: required && !sourceFiles.length && !uploaded.length ? 'todo' : 'done', source_files: sourceFiles, uploaded_docs: uploaded };
+    return {
+      kind, required,
+      status: required && !sourceFiles.length && !uploaded.length && !linkedRecords.length ? 'todo' : 'done',
+      source_files: sourceFiles, uploaded_docs: uploaded,
+      ...(linkedRecords.length ? { linked_records: linkedRecords } : {}),
+    };
   });
   const pending = stages.flatMap(s => s.items.filter(i => i.status === 'todo' || i.status === 'warn'));
   const blockers = [...new Set(pending.map(i => i.state_label))];
