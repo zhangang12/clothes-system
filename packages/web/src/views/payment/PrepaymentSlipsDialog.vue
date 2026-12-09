@@ -10,6 +10,8 @@
         预付款 #{{ target?.id }}　登记金额 ¥{{ money(target?.amount) }}　已分摊 ¥{{
           money(data.allocated)
         }}　待补 ¥{{ money(data.pending) }}
+        <!-- #214：付款水单 OCR 识别的流水号（存在预付款单头，随列表带出） -->
+        <template v-if="target?.bank_serial_no">　水单流水号 {{ target.bank_serial_no }}</template>
       </p>
       <CompanyAssignmentHistory v-if="target" kind="prepayment" :doc-id="target.id" />
       <div class="dialog-section-bar">

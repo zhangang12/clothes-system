@@ -3,7 +3,9 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus';
 import ContractEditView from '../ContractEditView.vue';
+import { contractApi } from '@/api/contract';
 import { orderApi } from '@/api/order';
+import { currentCompany } from '@/utils/companyScope';
 import { commonStubs } from '@/test-utils/el-stubs';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
@@ -304,5 +306,136 @@ describe('ContractEditView 落款 · 盖章（纸质盖章件补传）', () => {
       anchor.remove();
       mockRoute.hash = '';
     }
+  });
+});
+
+// 2026-12-09 #217 YSM：补料合同=复制原合同、各行数量默认 0。她只填了第 6 行「胶袋 630 个」，
+// 保存被「数量须大于 0」拦下，还以为是「主标已经下过订单所以系统不让存」。
+// 目标：0 数量行代表「这次不补」，全 0 时给能照做的提示；混合时确认后自动剔除 0 行再保存。
+describe('ContractEditView 补料合同 0 数量行（#217）', () => {
+  const state = (w: any) => (w.vm as any).$.setupState;
+  const SOURCE = contract({
+    type: 'MATERIAL', factory_id: '12', order_id: '148', style_nos: 'LM1156.000.82972R',
+    materials: [
+      { item_name: '主标 S', qty: 100, unit_price: 2, order_material_id: 1 },
+      { item_name: '主标 M', qty: 100, unit_price: 2, order_material_id: 2 },
+      { item_name: '胶袋', qty: 100, unit_price: 0.5, order_material_id: 3 },
+    ],
+  });
+  // 复制来源合同 → 新建补料合同（?type=SUPPLEMENT&copy_from=334），各行数量应为 0
+  // 【注意】mountView 里的 authStore.setAuth() 会 resetCompany()，所以主体必须挂载后再设
+  const withCompany = <T,>(w: T): T => { currentCompany.value = { id: 1, name: '南京达泰服装有限公司' }; return w; };
+  async function mountByCopy() {
+    Object.assign(mockRoute, { params: {}, query: { type: 'SUPPLEMENT', copy_from: '334' }, fullPath: '/contracts/new?type=SUPPLEMENT&copy_from=334' });
+    mockContractGet.mockResolvedValue({ data: SOURCE });
+    const w = mountView();
+    await flushPromises();
+    return withCompany(w);
+  }
+  // 编辑一张已保存的补料合同（明细按参数给）
+  async function mountSupplement(materials: any[]) {
+    Object.assign(mockRoute, { params: { id: '334' }, query: {}, fullPath: '/contracts/334/edit' });
+    mockContractGet.mockResolvedValue({ data: contract({
+      type: 'SUPPLEMENT', factory_id: '12', order_id: '148', style_nos: 'LM1156.000.82972R', materials,
+    }) });
+    const w = mountView();
+    await flushPromises();
+    return withCompany(w);
+  }
+  // 只还原本组测试自己 spy 的方法：vi.restoreAllMocks() 会把模块级 mock（orderApi.get 等）的实现也清掉，
+  // 后续挂载 loadDocLinks 就会在 .then 上炸 unhandled rejection
+  let spies: Array<{ mockRestore: () => void }> = [];
+  const spy = <T extends object>(obj: T, method: keyof T) => {
+    const s = vi.spyOn(obj, method as any);
+    spies.push(s as any);
+    return s;
+  };
+  beforeEach(() => {
+    vi.mocked(contractApi.update).mockReset();
+    vi.mocked(contractApi.create).mockReset();
+  });
+  afterEach(() => {
+    spies.forEach((s) => s.mockRestore());
+    spies = [];
+    Object.assign(mockRoute, { params: { id: '334' }, query: {}, fullPath: '/contracts/334/edit', hash: '' });
+  });
+
+  it('复制原合同后各行数量默认 0，页面给出「留 0 即可、保存自动清理」的提示', async () => {
+    const w = await mountByCopy();
+    const st = state(w);
+    expect(st.form.type).toBe('SUPPLEMENT');
+    expect(st.form.materials).toHaveLength(3);
+    expect(st.form.materials.every((m: any) => Number(m.qty) === 0)).toBe(true);
+    expect(w.text()).toContain('只需填写本次要补的数量，不补的行留 0 即可，保存会自动清理');
+    // 工具栏按钮 + 数量角标（3 行待清理）
+    expect(w.findAll('button').some((b) => b.text() === '清理 0 数量行')).toBe(true);
+    expect(w.find('.zero-qty-badge .el-badge__content').text()).toBe('3');
+    // 0 数量行淡显（真实 el-table 的 row-class-name；jsdom 里用映射函数断言）
+    expect(st.goodsRowClass({ row: { qty: 0 } })).toBe('supplement-zero-row');
+    expect(st.goodsRowClass({ row: { qty: 5 } })).toBe('');
+    w.unmount();
+  });
+
+  it('全 0 直接保存：提示先填补料数量并中止，不弹清理确认、不发保存请求', async () => {
+    const w = await mountByCopy();
+    const st = state(w);
+    const warn = spy(ElMessage, 'warning');
+    const confirm = spy(ElMessageBox, 'confirm');
+    await st.save();
+    await flushPromises();
+    expect(warn).toHaveBeenCalledWith('请至少为 1 行需要补料的材料填写大于 0 的数量');
+    expect(confirm).not.toHaveBeenCalled();
+    expect(contractApi.create).not.toHaveBeenCalled();
+    expect(contractApi.update).not.toHaveBeenCalled();
+    expect(st.form.materials).toHaveLength(3); // 什么都不删，留在页面上继续填
+    w.unmount();
+  });
+
+  it('混合保存：确认「自动移除」后剔除 0 行再保存（只提交填了数量的补料行）', async () => {
+    const w = await mountSupplement([
+      { item_name: '主标 S', qty: 0, unit_price: 2, order_material_id: 1 },
+      { item_name: '主标 M', qty: 0, unit_price: 2, order_material_id: 2 },
+      { item_name: '胶袋', qty: 630, unit_price: 0.5, order_material_id: 3 },
+    ]);
+    const st = state(w);
+    st.contractId = 334; // 走 update 分支，便于断言提交载荷
+    const confirm = spy(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any);
+    await st.save();
+    await flushPromises();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(String(confirm.mock.calls[0][0])).toBe('检测到 2 行数量为 0 的未补料行，是否自动移除后保存本次补料合同？');
+    expect(contractApi.update).toHaveBeenCalledTimes(1);
+    const dto = vi.mocked(contractApi.update).mock.calls[0][1] as any;
+    expect(dto.materials.map((m: any) => m.item_name)).toEqual(['胶袋']);
+    expect(dto.materials[0].qty).toBe(630);
+    w.unmount();
+  });
+
+  it('混合保存点「取消」：不保存也不删行，回页面继续改', async () => {
+    const w = await mountSupplement([
+      { item_name: '主标 S', qty: 0, unit_price: 2 },
+      { item_name: '胶袋', qty: 630, unit_price: 0.5 },
+    ]);
+    const st = state(w);
+    spy(ElMessageBox, 'confirm').mockRejectedValue('cancel');
+    await st.save();
+    await flushPromises();
+    expect(contractApi.update).not.toHaveBeenCalled();
+    expect(st.form.materials).toHaveLength(2);
+    w.unmount();
+  });
+
+  it('工具栏「清理 0 数量行」：点击即剔除 0 行并提示行数', async () => {
+    const w = await mountSupplement([
+      { item_name: '主标 S', qty: 0, unit_price: 2 },
+      { item_name: '主标 M', qty: 0, unit_price: 2 },
+      { item_name: '胶袋', qty: 630, unit_price: 0.5 },
+    ]);
+    const st = state(w);
+    const ok = spy(ElMessage, 'success');
+    await w.findAll('button').find((b) => b.text() === '清理 0 数量行')!.trigger('click');
+    expect(st.form.materials.map((m: any) => m.item_name)).toEqual(['胶袋']);
+    expect(ok).toHaveBeenCalledWith('已移除 2 行数量为 0 的未补料行');
+    w.unmount();
   });
 });

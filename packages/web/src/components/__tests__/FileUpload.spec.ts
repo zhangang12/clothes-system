@@ -267,3 +267,34 @@ describe('附件上传状态', () => {
     expect(w.emitted('update:modelValue')).toBeUndefined();
   });
 });
+
+/** #214（2026-12-08 qiao）：上传成功要把原始 File 抛给调用方，用于再调 POST /payments/ocr-slip 预填水单信息 */
+describe('FileUpload fileUploaded 事件（水单 OCR 取原件）', () => {
+  it('上传成功后抛出实际入库的 File / url / 识别结果；没监听的上传框不受影响', async () => {
+    mockPost.mockResolvedValue({ data: { url: B, recognition: { amount: 3000 } } });
+    const w = mountFU({ modelValue: '', listType: 'text', accept: 'image/*,.pdf', recognizePaymentReceipt: true });
+    await flushPromises();
+    const file = new File(['x'], 'slip.png', { type: 'image/png' });
+    pasteFile(file);
+    await flushPromises();
+
+    const emitted = w.emitted('fileUploaded');
+    expect(emitted).toHaveLength(1);
+    const payload = emitted![0][0] as { file: File; url: string; recognition?: unknown };
+    expect(payload.file).toBeInstanceOf(File);
+    expect(payload.file.name).toBe('slip.png');
+    expect(payload.url).toBe(B);
+    expect(payload.recognition).toEqual({ amount: 3000 });
+    expect(w.emitted('receiptRead')?.[0][0]).toMatchObject({ url: B, amount: 3000 });
+  });
+
+  it('上传失败不抛 fileUploaded（调用方不会被失败件再触发一次 OCR）', async () => {
+    mockPost.mockRejectedValueOnce({ response: { data: { msg: '服务暂时不可用' } } });
+    const w = mountFU({ modelValue: '', listType: 'text', accept: 'image/*,.pdf' });
+    await flushPromises();
+    pasteFile(new File(['x'], 'bad.png', { type: 'image/png' }));
+    await flushPromises();
+    expect(w.emitted('fileUploaded')).toBeUndefined();
+  });
+});
+

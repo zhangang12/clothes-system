@@ -315,19 +315,45 @@ export class ExportInvoiceService {
     if (customerId !== undefined) base.customer_id = customerId; // #76 E：从「按客户应收」点进来看这家的发票
     // 订单→出口发票反查（关联单据 chip）：order_id 挂在款项行(export_invoice_item)上而非发票主表
     // （一票多款），故先取命中该订单的发票 id 再过滤；无命中直接空页，避免 In([]) 全表扫。
+    let orderInvIds: number[] | undefined;
     if (orderId !== undefined) {
       const lines = await this.itemRepo.find({ where: { order_id: orderId }, select: ['invoice_id'] });
       const invIds = [...new Set(lines.map((l) => +l.invoice_id))];
       if (!invIds.length) return { items: [], total: 0, page, size };
+      orderInvIds = invIds;
       base.id = In(invIds);
     }
-    const where = keyword
-      ? [{ ...base, invoice_no: Like(`%${keyword}%`) }, { ...base, customer_name: Like(`%${keyword}%`) }]
-      : base;
+    // #216：款号/PO/BDS 订单号都在款项行(export_invoice_item)上，主表没有这些列——
+    // 只搜 invoice_no/customer_name 时搜「I27.290.14855」或片段「14855」都出不来。
+    // keyword 非空时并行查子表命中发票 id（带公司/订单范围交集，口径与主表分支一致）；
+    // 子表查询本身不加公司条件：命中集合只作为 id 过滤，最终仍与 base 里的 company_id 求 AND，不会串主体。
+    const kw = String(keyword ?? '').trim();
+    if (!kw) {
+      const [items, total] = await this.repo.findAndCount({
+        where: base, skip: (page - 1) * size, take: size, order: { id: 'DESC' },
+      });
+      return this.decoratePage(items, total, page, size);
+    }
+    const like = `%${kw}%`;
+    const lineHits = await this.itemRepo.find({
+      where: [{ style_no: Like(like) }, { po_no: Like(like) }, { bds_order_no: Like(like) }],
+      select: ['invoice_id'],
+    });
+    const lineIds = [...new Set(lineHits.map((l) => +l.invoice_id))]
+      .filter((id) => orderInvIds === undefined || orderInvIds.includes(id));
+    const where: any[] = [
+      { ...base, invoice_no: Like(like) },
+      { ...base, customer_name: Like(like) },
+      ...(lineIds.length ? [{ ...base, id: In(lineIds) }] : []),
+    ];
     const [items, total] = await this.repo.findAndCount({
       where, skip: (page - 1) * size, take: size, order: { id: 'DESC' },
     });
-    // 先按发票分页，再读取本页的款项和收汇，同一笔结汇只随所属发票返回一次。
+    return this.decoratePage(items, total, page, size);
+  }
+
+  // 先按发票分页，再读取本页的款项和收汇，同一笔结汇只随所属发票返回一次。
+  private async decoratePage(items: ExportInvoice[], total: number, page: number, size: number) {
     if (items.length) {
       const ids = items.map((i) => +i.id);
       const [lines, receipts, uses, allFees] = await Promise.all([

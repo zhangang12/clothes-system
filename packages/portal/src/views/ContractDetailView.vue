@@ -127,7 +127,8 @@
             <div class="material-amount">¥{{ (+s.amount || 0).toFixed(2) }}</div>
             <van-tag v-if="s.reconcile_id" type="primary" plain>已对账</van-tag>
             <van-tag v-else-if="s.approval_status === 'APPROVED'" type="success">已审批</van-tag>
-            <van-tag v-else-if="s.approval_status === 'REJECTED'" type="danger">已驳回</van-tag>
+            <!-- #211：驳回批次不是「待审批」，也不计入累计已发，标签里把口径说清楚 -->
+            <van-tag v-else-if="s.approval_status === 'REJECTED'" type="danger">已驳回·不计入实发</van-tag>
             <van-tag v-else type="warning">待审批</van-tag>
             <van-button
               v-if="!s.reconcile_id && ['SHIPPING', 'RECONCILED'].includes(contract.portal_status)"
@@ -305,7 +306,7 @@
                 :disabled="s.approval_status !== 'APPROVED' || !!s.reconcile_id"
                 @click.stop
               >
-                第{{ i + 1 }}次 {{ (+s.qty) }}{{ s.reconcile_id ? '（已对账）' : (s.approval_status !== 'APPROVED' ? '（未审批）' : '') }}
+                第{{ i + 1 }}次 {{ (+s.qty) }}{{ s.reconcile_id ? '（已对账）' : s.approval_status === 'REJECTED' ? '（已驳回，不计入实发）' : (s.approval_status !== 'APPROVED' ? '（待审批）' : '') }}
               </van-checkbox>
             </template>
             <template #value>¥{{ (+s.amount || 0).toFixed(2) }}</template>
@@ -464,9 +465,12 @@ const reconcileSubmitting = ref(false); // 防连点：对账提交期间拦截�
 const selectedBatchIds = ref<number[]>([]);
 const reconcilableBatches = computed(() =>
   (contract.value.shipments ?? []).filter((s: any) => s.approval_status === 'APPROVED' && !s.reconcile_id));
+// #211 口径与 PC 端「累计实发」一致：已驳回批次不计入对账金额。
+// 当前勾选入口本来就只放行 APPROVED 批次（toggleBatch / reconcilableBatches），这里再兜一道，
+// 防止以后有人把勾选放开、或旧草稿里残留了驳回批次 id 时把金额算重。
 const selectedTotal = computed(() =>
   (contract.value.shipments ?? [])
-    .filter((s: any) => selectedBatchIds.value.includes(s.id))
+    .filter((s: any) => selectedBatchIds.value.includes(s.id) && s.approval_status !== 'REJECTED')
     .reduce((sum: number, s: any) => sum + (+s.amount || 0), 0));
 function toggleBatch(s: any) {
   if (s.approval_status !== 'APPROVED' || s.reconcile_id) return;

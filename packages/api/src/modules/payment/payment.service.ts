@@ -34,6 +34,12 @@ const sum4 = (xs: Array<{ amount: unknown }>): number =>
   xs.reduce((s, x) => s + Math.round(Number(x.amount) * 10000), 0) / 10000;
 const r4 = (x: number): number => Math.round(x * 10000) / 10000;
 
+// #214 银行水单流水号：'' 落 NULL（别存空串），最长 100 与列宽一致
+const serialNo = (v: unknown, max = 100): string | null => {
+  const s = String(v ?? '').trim();
+  return s ? s.slice(0, max) : null;
+};
+
 const isRealYmd = (s: unknown): boolean => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s ?? ''));
   if (!m) return false;
@@ -70,6 +76,7 @@ export class PaymentService {
         pay_date: dto.pay_date as any,
         style_no: dto.style_no ?? null,
         slip_url: dto.slip_url?.trim() || null, // #134：'' 也落 null，别存空串
+        bank_serial_no: serialNo(dto.bank_serial_no), // #214 水单流水号（OCR 预填，人工可改）
         statement_url: dto.statement_url?.trim() || null, // #145 对账单附件（可多份）
         invoice_no: dto.invoice_no?.trim() || null, // #170 发票
         invoice_url: dto.invoice_url?.trim() || null,
@@ -89,8 +96,16 @@ export class PaymentService {
   }
 
   /** 兼容旧版单水单入口。更换原件须留痕，已分摊的原件须由水单明细更正。 */
-  async attachPrepaySlip(id: number, slipUrl: string, userId: number | null = null): Promise<Prepayment> {
-    return savePrepaymentSlip(this.dataSource, id, slipUrl, userId);
+  async attachPrepaySlip(id: number, slipUrl: string, userId: number | null = null, bankSerialNo?: string): Promise<Prepayment> {
+    const prepay = await savePrepaymentSlip(this.dataSource, id, slipUrl, userId);
+    // #214 流水号只写主表这一列，不动水单 revision（明细/分摊留痕逻辑不变）；
+    // 不传=不改，传空串=清空（前端有时只换原件、不传流水号）
+    if (bankSerialNo !== undefined) {
+      const patch = { bank_serial_no: serialNo(bankSerialNo) };
+      await this.prepayRepo.update(id, patch);
+      Object.assign(prepay, patch);
+    }
+    return prepay;
   }
 
   getPrepaymentSlips(id: number) {
@@ -420,6 +435,7 @@ export class PaymentService {
         approval_status: PaymentApprovalStatus.DRAFT,
         description: dto.description ?? null,
         created_by: createdBy,
+        bank_serial_no: serialNo(dto.bank_serial_no), // #214
         bank_name: dto.bank_name ?? null,
         bank_account: dto.bank_account ?? null,
         invoice_no: dto.invoice_no ?? null,     // #92：非合同付款自行登记发票
@@ -683,6 +699,7 @@ export class PaymentService {
         pay_date: dto.pay_date,
         amount: +amount.toFixed(4),
         slip_url: dto.slip_url ?? null,
+        bank_serial_no: serialNo(dto.bank_serial_no), // #214 该笔水单流水号
         remark: dto.remark ?? null,
         created_by: userId,
       }));
@@ -694,6 +711,8 @@ export class PaymentService {
         pr.paid_by = userId;
         pr.slip_uploaded_at = new Date();
         if (dto.slip_url) pr.slip_url = dto.slip_url;
+        // #214 付清时单头同步这张水单的流水号（与 slip_url 同口径：只记最后一张）
+        if (dto.bank_serial_no !== undefined) pr.bank_serial_no = serialNo(dto.bank_serial_no);
         await this._syncPaidReconciles(manager, pr);
       }
       const saved = await manager.save(PaymentRequest, pr);
@@ -1128,7 +1147,7 @@ export class PaymentService {
    *  - **已付款**的单再传只是换水单（传错了要能补），金额与状态不动。
    * 应付口径与 addPaymentRecord / markPaid 一致：actual_pay（空则 amount）。锁申请行串行化并发付款。
    */
-  async attachSlip(id: number, slipUrl: string, userId: number): Promise<PaymentRequest> {
+  async attachSlip(id: number, slipUrl: string, userId: number, bankSerialNo?: string): Promise<PaymentRequest> {
     const url = String(slipUrl ?? '').trim();
     if (!url) throw new BadRequestException('请先上传水单');
     return this.dataSource.transaction('READ COMMITTED', async (manager) => {
@@ -1137,6 +1156,8 @@ export class PaymentService {
         throw new BadRequestException('付款申请批准后才能传水单（草稿/待审批的请先走审批）');
       }
       pr.slip_url = url;
+      // #214 不传=不改（可能只是换原件）；传空串=清空
+      if (bankSerialNo !== undefined) pr.bank_serial_no = serialNo(bankSerialNo);
       if (pr.approval_status === PaymentApprovalStatus.PAID) return manager.save(PaymentRequest, pr);
 
       await this.assertSourceCompany(manager, 'payment_request', +pr.id);
@@ -1151,6 +1172,7 @@ export class PaymentService {
           pay_date: todayLocal(),
           amount: remaining,
           slip_url: url,
+          bank_serial_no: serialNo(bankSerialNo), // #214
           remark: '上传水单，按未付余额付清',
           created_by: userId,
         }));
@@ -1166,7 +1188,7 @@ export class PaymentService {
     });
   }
 
-  async markPaid(id: number, slipUrl: string, paidBy: number): Promise<PaymentRequest> {
+  async markPaid(id: number, slipUrl: string, paidBy: number, bankSerialNo?: string): Promise<PaymentRequest> {
     if (!slipUrl) throw new BadRequestException('请上传银行水单后再标记付款');
     return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
@@ -1183,6 +1205,7 @@ export class PaymentService {
       if (pr.type === ReconcileType.CONTRACT) await lockPaymentFactory(manager, Number(pr.factory_id));
       pr.approval_status = PaymentApprovalStatus.PAID;
       pr.slip_url = slipUrl;
+      if (bankSerialNo !== undefined) pr.bank_serial_no = serialNo(bankSerialNo); // #214
       pr.paid_by = paidBy;
       pr.slip_uploaded_at = new Date();
       pr.paid_total = payable; // 一次性付清兼容口径：已付=应付
@@ -1199,6 +1222,7 @@ export class PaymentService {
           pay_date: todayLocal(),
           amount: remaining,
           slip_url: slipUrl,
+          bank_serial_no: serialNo(bankSerialNo), // #214
           remark: '确认付款（一次性付清）',
           created_by: paidBy,
         }));
@@ -1294,6 +1318,7 @@ export class PaymentService {
         prepay_offset: offset,
         actual_pay: +(amount - offset).toFixed(4),
         description: dto.description ?? pr.description,
+        bank_serial_no: dto.bank_serial_no !== undefined ? serialNo(dto.bank_serial_no) : pr.bank_serial_no, // #214
         bank_name: dto.bank_name ?? pr.bank_name,
         bank_account: dto.bank_account ?? pr.bank_account,
         invoice_no: dto.invoice_no ?? pr.invoice_no,     // #92

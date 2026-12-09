@@ -58,6 +58,10 @@
               <el-tag v-else type="warning" size="small">待传水单</el-tag>
             </template>
           </el-table-column>
+          <!-- #214：水单流水号（上传水单后 OCR 预填/人工填写，列表可见） -->
+          <el-table-column label="水单流水号" width="150" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.bank_serial_no || '—' }}</template>
+          </el-table-column>
           <el-table-column prop="used_amount" width="110" align="right">
             <template #header>
               <el-tooltip placement="top" content="已在付款申请里「冲抵预付款」用掉的部分">
@@ -375,18 +379,24 @@
             </template>
           </section>
         </el-form-item>
-        <el-form-item label="预付金额" prop="amount">
+        <el-form-item label="预付金额" prop="amount" :class="{ 'ocr-filled': prepayOcrFilled.amount }">
           <strong v-if="prepayForm.contract_ids.length">{{ prepayForm.amount == null ? '—' : '¥' + contractMoney(prepayForm.amount) }}</strong>
           <el-input-number v-else v-model="prepayForm.amount" :min="0.01" :precision="2" style="width:100%" />
         </el-form-item>
-        <el-form-item label="付款日期" prop="pay_date">
+        <el-form-item label="付款日期" prop="pay_date" :class="{ 'ocr-filled': prepayOcrFilled.txDate }">
           <el-date-picker v-model="prepayForm.pay_date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
         </el-form-item>
         <el-form-item label="相关款号">
           <el-input v-model="prepayForm.style_no" placeholder="预付归集用(选填,P3#40)" />
         </el-form-item>
         <el-form-item label="银行水单">
-          <FileUpload v-model="prepayForm.slip_url" :limit="1" accept="image/*,.pdf" list-type="text" sensitive tip="预付款的银行回单/截图（#134）；也可登记后在列表里补传" />
+          <FileUpload v-model="prepayForm.slip_url" :limit="1" accept="image/*,.pdf" list-type="text" sensitive
+            tip="预付款的银行回单/截图（#134）；上传后自动识别流水号/日期/金额（#214），也可登记后在列表里补传"
+            @file-uploaded="onPrepaySlipUploaded" />
+          <p v-if="prepayOcrNote" class="ocr-note" role="status">{{ prepayOcrNote }}</p>
+        </el-form-item>
+        <el-form-item label="水单流水号" :class="{ 'ocr-filled': prepayOcrFilled.bankSerialNo }">
+          <el-input v-model="prepayForm.bank_serial_no" maxlength="100" placeholder="上传水单后自动识别，可修改（选填）" />
         </el-form-item>
         <el-form-item label="对账单">
           <FileUpload v-model="prepayForm.statement_url" :limit="5" multiple accept="image/*,.pdf,.xlsx,.xls,.csv" list-type="text" sensitive tip="供应商对账单，图片 / PDF / Excel 都可以，最多 5 份；也可登记后在列表里补传" />
@@ -642,6 +652,7 @@
           <el-table-column prop="pay_date" label="付款日期" width="104" />
           <el-table-column prop="amount" label="金额" width="100" align="right"><template #default="{ row }">{{ (+row.amount).toFixed(2) }}</template></el-table-column>
           <el-table-column label="水单" width="70" align="center"><template #default="{ row }"><el-link v-if="row.slip_url" type="primary" @click="preview?.open(row.slip_url, '付款水单')">查看</el-link><span v-else>—</span></template></el-table-column>
+          <el-table-column prop="bank_serial_no" label="水单流水号" width="150" show-overflow-tooltip />
           <el-table-column prop="remark" label="备注" min-width="90" />
         </el-table>
       </template>
@@ -650,7 +661,7 @@
         该厂可用预付余额 <b>{{ payPrepayBalance.toFixed(2) }}</b>
         <el-button link type="primary" @click="openOffset">用预付冲抵</el-button>
       </div>
-      <el-form v-if="payMode" label-width="96px">
+      <el-form v-if="payMode" label-width="112px">
         <el-form-item label="付款方式" required>
           <el-radio-group v-model="payForm.pay_method">
             <el-radio value="BANK">银行转账</el-radio>
@@ -658,10 +669,10 @@
             <el-radio value="OTHER">其他</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="付款日期" required>
+        <el-form-item label="付款日期" required :class="{ 'ocr-filled': payOcrFilled.txDate }">
           <el-date-picker v-model="payForm.pay_date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
         </el-form-item>
-        <el-form-item label="本次付款金额" required>
+        <el-form-item label="本次付款金额" required :class="{ 'ocr-filled': payOcrFilled.amount }">
           <el-input-number v-model="payForm.amount" :min="0.01" :precision="2" :controls="false" style="width:100%" placeholder="默认=未付余额，可改小分批付" />
         </el-form-item>
         <el-form-item label="备注">
@@ -669,7 +680,7 @@
         </el-form-item>
       </el-form>
       <!-- 水单区两种人共用：财务付款时随记录一起交；业务/船务传水单（#130；10-12 #166 起已批准的单传水单即付清） -->
-      <el-form v-if="payMode || slipOnlyMode" label-width="96px">
+      <el-form v-if="payMode || slipOnlyMode" label-width="112px">
         <el-alert v-if="slipOnlyMode" :type="payTarget?.approval_status === 'PAID' ? 'info' : 'warning'" show-icon :closable="false" style="margin-bottom:10px"
           :title="payTarget?.approval_status === 'PAID' ? '这笔已付清，这里只是补传/更换水单，不会改动金额与状态' : slipPayOffText" />
         <el-form-item label="付款水单">
@@ -701,6 +712,11 @@
         <el-form-item label="水单URL">
           <el-input v-model="slipUrl" placeholder="上传后自动填入，也可手动粘贴地址" />
         </el-form-item>
+        <!-- #214：水单 OCR 预填流水号（金额/日期在「财务付款」模式下同时预填，均加浅绿高亮提示核对） -->
+        <el-form-item label="水单流水号" :class="{ 'ocr-filled': payOcrFilled.bankSerialNo }">
+          <el-input v-model="slipBankSerialNo" maxlength="100" placeholder="上传水单后自动识别，可修改（选填）" />
+        </el-form-item>
+        <p v-if="slipOcrNote" class="ocr-note" role="status">{{ slipOcrNote }}</p>
       </el-form>
       <template #footer>
         <el-button @click="markPaidVisible = false">关闭</el-button>
@@ -738,6 +754,7 @@
           <el-descriptions-item label="水单">
             <el-link v-if="prDetail.slip_url" type="primary" @click="preview?.open(prDetail.slip_url, '付款水单')">查看</el-link><span v-else>—</span>
           </el-descriptions-item>
+          <el-descriptions-item label="水单流水号">{{ prDetail.bank_serial_no || '—' }}</el-descriptions-item>
           <el-descriptions-item label="关联业务">{{ prDetail.related_business_names?.join('、') || '—' }}</el-descriptions-item>
           <el-descriptions-item label="申请人">{{ prDetail.created_by_name || '—' }} · {{ fmtDateTime(prDetail.created_at) || '—' }}</el-descriptions-item>
           <el-descriptions-item label="提交">{{ prDetail.submitted_by_name || '—' }}<template v-if="prDetail.submitted_at"> · {{ fmtDateTime(prDetail.submitted_at) }}</template></el-descriptions-item>
@@ -819,6 +836,7 @@
             <el-table-column prop="pay_date" label="付款日期" width="104" />
             <el-table-column label="金额" width="110" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
             <el-table-column label="水单" width="70" align="center"><template #default="{ row }"><el-link v-if="row.slip_url" type="primary" @click="preview?.open(row.slip_url, '付款水单')">查看</el-link><span v-else>—</span></template></el-table-column>
+            <el-table-column prop="bank_serial_no" label="水单流水号" width="150" show-overflow-tooltip />
             <el-table-column prop="remark" label="备注" min-width="90" />
           </el-table>
         </template>
@@ -922,12 +940,12 @@ import { Search, Refresh, Plus, UploadFilled, Download } from '@element-plus/ico
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import { contractMoney, moneyUnits } from './contractMoney';
 import PrepaymentAllocationDialog from './PrepaymentAllocationDialog.vue';
-import type { ContractBalanceReport } from '@/api/payment';
+import type { ContractBalanceReport, SlipOcrResult } from '@/api/payment';
 import PrepaymentSlipsDialog from './PrepaymentSlipsDialog.vue';
 import SupplierPaymentInvoices from './SupplierPaymentInvoices.vue';
 import FileUpload from '@/components/FileUpload.vue';
 import type { FormInstance, FormRules } from 'element-plus';
-import { prepaymentApi, paymentRequestApi } from '@/api/payment';
+import { prepaymentApi, paymentRequestApi, paymentSlipApi } from '@/api/payment';
 import FactorySelect from '@/components/FactorySelect.vue';
 import ContractPicker from '@/components/ContractPicker.vue';
 import ContractMultiPicker from '@/components/ContractMultiPicker.vue';
@@ -1037,6 +1055,7 @@ const prepayForm = reactive({
   style_no: '',
   remark: '',
   slip_url: '', // #134
+  bank_serial_no: '', // #214 水单流水号（OCR 预填/人工填写）
   statement_url: '', // #145 对账单附件（可多份）
   invoice_no: '', // #170 发票
   invoice_url: '',
@@ -1130,7 +1149,8 @@ function changePrepayFactory(factoryId: number | undefined) {
 }
 function openCreatePrepay() { createPrepayVisible.value = true; }
 function resetPrepayForm() {
-  Object.assign(prepayForm, { factory_id: undefined, contract_ids: [], amount: undefined, pay_date: '', style_no: '', remark: '', slip_url: '', statement_url: '', invoice_no: '', invoice_url: '' });
+  Object.assign(prepayForm, { factory_id: undefined, contract_ids: [], amount: undefined, pay_date: '', style_no: '', remark: '', slip_url: '', bank_serial_no: '', statement_url: '', invoice_no: '', invoice_url: '' });
+  resetOcrFlags(prepayOcrFilled); prepayOcrNote.value = '';
   editedAllocations.clear();
   loadContractBalances();
 }
@@ -1183,7 +1203,8 @@ async function doCreatePrepay() {
     await prepayFormRef.value?.validate();
     if (prepayProblem.value) return;
     const ids = [...prepayForm.contract_ids];
-    const dto = { ...prepayForm, contract_ids: ids, ...(ids.length ? {
+    // 流水号空串不发（DTO 是可选字段，避免存一个空串）
+    const dto = { ...prepayForm, bank_serial_no: prepayForm.bank_serial_no.trim() || undefined, contract_ids: ids, ...(ids.length ? {
       contract_allocations: ids.map(contract_id => ({ contract_id, amount: prepayAllocations.value[contract_id] })),
     } : {}) };
     try {
@@ -1422,6 +1443,59 @@ const slipUploading = ref(false);
 const payTarget = ref<any>(null);
 const payRecords = ref<any[]>([]);
 const payForm = reactive<any>({ pay_method: 'BANK', pay_date: todayStr(), amount: undefined, remark: '' });
+const slipBankSerialNo = ref('');
+
+// ─── #214 付款/预付款水单 OCR 预填（POST /payments/ocr-slip，multipart file）───
+// 只做「预填 + 高亮提醒核对」，不替用户保存；识别失败/超时一律不阻断人工填写。
+type SlipOcrFlags = { bankSerialNo: boolean; txDate: boolean; amount: boolean };
+const blankOcrFlags = (): SlipOcrFlags => ({ bankSerialNo: false, txDate: false, amount: false });
+const payOcrFilled = reactive<SlipOcrFlags>(blankOcrFlags());
+const prepayOcrFilled = reactive<SlipOcrFlags>(blankOcrFlags());
+const slipOcrNote = ref('');
+const prepayOcrNote = ref('');
+function resetOcrFlags(flags: SlipOcrFlags) {
+  flags.bankSerialNo = false; flags.txDate = false; flags.amount = false;
+}
+async function readSlipOcr(file: File): Promise<SlipOcrResult | null> {
+  try {
+    const res: any = await paymentSlipApi.ocr(file);
+    const data = res?.data ?? res;
+    return data && typeof data === 'object' ? (data as SlipOcrResult) : null;
+  } catch { return null; } // 识别失败不上红字：水单本身已上传成功，人工照常填
+}
+function ocrAmount(v: string | null | undefined): number | undefined {
+  if (v == null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : undefined;
+}
+function ocrNoteOf(filled: string[], ocr: SlipOcrResult | null): string {
+  if (!ocr) return '水单已上传，OCR 识别失败，请手工填写流水号 / 日期 / 金额。';
+  return filled.length
+    ? 'OCR 已预填：' + filled.join('、') + '，请核对后保存。'
+    : '水单已上传，OCR 未识别出流水号 / 日期 / 金额，请手工填写。';
+}
+/** 财务付款/传水单弹窗：识别结果预填流水号（付款模式下同时预填日期与金额） */
+function applyPaySlipOcr(ocr: SlipOcrResult | null) {
+  resetOcrFlags(payOcrFilled);
+  const filled: string[] = [];
+  if (ocr?.bankSerialNo) { slipBankSerialNo.value = ocr.bankSerialNo; payOcrFilled.bankSerialNo = true; filled.push('水单流水号'); }
+  if (ocr?.txDate && payMode.value) { payForm.pay_date = ocr.txDate; payOcrFilled.txDate = true; filled.push('付款日期'); }
+  const amount = ocrAmount(ocr?.amount);
+  if (amount != null && payMode.value) { payForm.amount = amount; payOcrFilled.amount = true; filled.push('本次付款金额'); }
+  slipOcrNote.value = ocrNoteOf(filled, ocr);
+}
+/** 创建预付款：识别结果预填流水号；日期只在空着时补；金额只在没挂合同时补（挂了合同按分摊算） */
+async function onPrepaySlipUploaded({ file }: { file: File }) {
+  if (!file) return;
+  const ocr = await readSlipOcr(file);
+  resetOcrFlags(prepayOcrFilled);
+  const filled: string[] = [];
+  if (ocr?.bankSerialNo) { prepayForm.bank_serial_no = ocr.bankSerialNo; prepayOcrFilled.bankSerialNo = true; filled.push('水单流水号'); }
+  if (ocr?.txDate && !prepayForm.pay_date) { prepayForm.pay_date = ocr.txDate; prepayOcrFilled.txDate = true; filled.push('付款日期'); }
+  const amount = ocrAmount(ocr?.amount);
+  if (amount != null && !prepayForm.contract_ids.length) { prepayForm.amount = amount; prepayOcrFilled.amount = true; filled.push('预付金额'); }
+  prepayOcrNote.value = ocrNoteOf(filled, ocr);
+}
 // 行着色（2026-08-10 qiao：已付清的要标一个颜色，付了一部分的标另一个颜色）。
 // 判定按**金额**而不是状态：状态可能因为审批流还没流转到 PAID，但钱确实已经付清了，
 // 财务看的是钱。余额<=0.01 视为付清（分批付款的小数尾差）。
@@ -1484,6 +1558,8 @@ async function openMarkPaid(row: any) {
   payTarget.value = row;
   loadPayPrepayBalance(row);
   slipUrl.value = row.slip_url ?? ''; // 申请上已挂的水单（业务先传的）带入，财务确认付款不用再传一遍
+  slipBankSerialNo.value = row.bank_serial_no ?? '';
+  resetOcrFlags(payOcrFilled); slipOcrNote.value = '';
 
   Object.assign(payForm, { pay_method: 'BANK', pay_date: todayStr(), amount: prBalance(row) > 0 ? prBalance(row) : undefined, remark: '' });
   try { payRecords.value = ((await paymentRequestApi.getRecords(row.id)) as any).data ?? []; } catch { payRecords.value = []; }
@@ -1495,9 +1571,11 @@ async function doAddRecord() {
   if (!(+payForm.amount > 0)) { ElMessage.warning('请填写本次付款金额'); return; }
   saving.value = true;
   try {
+    const serial = slipBankSerialNo.value.trim();
     const res: any = await paymentRequestApi.addRecord(payTarget.value.id, {
       pay_method: payForm.pay_method, pay_date: payForm.pay_date,
-      amount: +payForm.amount, slip_url: slipUrl.value || undefined, remark: payForm.remark || undefined,
+      amount: +payForm.amount, slip_url: slipUrl.value || undefined,
+      ...(serial ? { bank_serial_no: serial } : {}), remark: payForm.remark || undefined,
     });
     const d = res.data ?? res;
     ElMessage.success(d.balance <= 0.01 ? '已付清，整单转「已付款」' : `已登记本次付款，剩余未付 ${(+d.balance).toFixed(2)}`);
@@ -1523,7 +1601,10 @@ async function doAttachSlip() {
   }
   saving.value = true;
   try {
-    const res: any = await paymentRequestApi.attachSlip(payTarget.value.id, slipUrl.value);
+    const serial = slipBankSerialNo.value.trim();
+    const res: any = serial
+      ? await paymentRequestApi.attachSlip(payTarget.value.id, slipUrl.value, serial)
+      : await paymentRequestApi.attachSlip(payTarget.value.id, slipUrl.value);
     const d = res?.data ?? res;
     if (wasPaid) ElMessage.success('水单已更换');
     else ElMessage.success(+(d?.auto_paid ?? 0) > 0 ? `已付清 ¥${(+d.auto_paid).toFixed(2)}，整单转「已付款」` : '已转「已付款」');
@@ -1532,7 +1613,10 @@ async function doAttachSlip() {
   } catch (e: any) { errToast(e?.response?.data?.msg ?? '保存水单失败'); }
   finally { saving.value = false; }
 }
-function resetSlip() { slipUrl.value = ''; slipUploading.value = false; }
+function resetSlip() {
+  slipUrl.value = ''; slipUploading.value = false;
+  slipBankSerialNo.value = ''; slipOcrNote.value = ''; resetOcrFlags(payOcrFilled);
+}
 // 水单预览：private/ 目录的附件要换签名链接才显示得出来（B027）；PDF 走占位 + 查看
 const slipPreviewUrl = ref('');
 const slipPreviewKind = computed(() => kindOf(slipUrl.value));
@@ -1550,10 +1634,13 @@ watch(slipUrl, async (u) => {
 // 上传水单文件（点击/拖拽/粘贴共用）：走后端 /uploads，成功后写入 slip_url
 async function uploadSlipFile(file: File) {
   slipUploading.value = true;
+  slipOcrNote.value = '';
   try {
     const res: any = await uploadApi.upload(file, { sensitive: true }); // 水单属敏感附件
     slipUrl.value = (res?.data ?? res)?.url ?? '';
     if (slipUrl.value) ElMessage.success('水单上传成功');
+    // #214：上传成功后调 OCR 预填流水号/日期/金额（识别失败保持人工填写，不阻断保存）
+    if (slipUrl.value) applyPaySlipOcr(await readSlipOcr(file));
   } catch (e) {
     errToast(uploadErrMsg(e, '水单上传失败')); // #164：超限说清多大
   } finally { slipUploading.value = false; }
@@ -2060,6 +2147,13 @@ function lineActions(row: any): RowAction[] {
 </script>
 
 <style scoped>
+/* #214 水单 OCR 预填高亮：浅绿描边提示「这些是识别出来的，请核对」 */
+.ocr-filled :deep(.el-input__wrapper),
+.ocr-filled :deep(.el-textarea__inner) {
+  background: var(--el-color-success-light-9, #f0f9eb);
+  box-shadow: 0 0 0 1px var(--el-color-success, #67c23a) inset;
+}
+.ocr-note { margin: 0 0 6px; color: var(--el-color-success, #529b2e); font-size: 13px; line-height: 1.5; }
 .rec-search, .rec-retry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 10px; }
 .rec-search .el-input { flex: 1 1 220px; }
 .contract-balances { display:grid; gap:6px; width:100%; min-width:0; line-height:1.6; }

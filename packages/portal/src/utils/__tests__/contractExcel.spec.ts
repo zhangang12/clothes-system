@@ -89,6 +89,22 @@ describe('门户合同导出 Excel（反馈 #52）', () => {
   });
 });
 
+// 2026-12-09 #211/#212：驳回批次不是「待审批」，它在累计实发/对账里都不算数
+describe('发货批次状态口径（#211）', () => {
+  it('已驳回批次导出成「已驳回」，不能标成「待审批」', () => {
+    const out = captureExport({
+      ...DETAIL,
+      shipments: [
+        { ship_no: 'FH-001', qty: 50, amount: 425, ship_date: '2026-08-10', approval_status: 'REJECTED' },
+        { ship_no: 'FH-002', qty: 60, amount: 510, ship_date: '2026-08-11', approval_status: 'PENDING' },
+      ],
+    });
+    expect(out).toContain('已驳回');
+    expect(out).toContain('待审批'); // PENDING 那批照旧
+    expect(out).not.toContain('已驳回·'); // 导出是纯文本状态列，不沿用页面标签的装饰
+  });
+});
+
 // ── 真实合同版式（2026-08-08 用户给了实物合同截图）────────────────────────
 describe('第一条 货物 · 真实合同版式', () => {
   const ZIP = {

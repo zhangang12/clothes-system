@@ -1,5 +1,29 @@
 import { http } from './index';
 
+/**
+ * #214（2026-12-08 qiao「付款里上传的银行水单可以直接读取银行流水号、日期及金额」）：
+ * 后端 POST /payments/ocr-slip（multipart 字段 file，权限同 PAYMENT_SLIP_ROLES，≤20MB 图片/PDF）
+ * 返回识别结果，识别不到为 null（绝不编造）。前端只做预填，以人工核对后保存为准。
+ */
+export interface SlipOcrResult {
+  bankSerialNo: string | null;
+  txDate: string | null;
+  amount: string | null;
+  message?: string;
+}
+/** 水单 OCR 专用：本地识别引擎可能跑几十秒，不能用全局 15s 超时（同上传 B089 的口径） */
+export const SLIP_OCR_TIMEOUT_MS = 120_000;
+export const paymentSlipApi = {
+  ocr: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return http.post<unknown, { data: SlipOcrResult }>('/payments/ocr-slip', fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: SLIP_OCR_TIMEOUT_MS,
+    });
+  },
+};
+
 export interface ContractBalance {
   contract_id: number;
   contract_no: string;
@@ -43,9 +67,12 @@ export const prepaymentApi = {
   slips: (id: number) => http.get<unknown, any>(`/payments/prepayments/${id}/slips`),
   recognizeSlip: (id: number, key: string) => http.post<unknown,any>(`/payments/prepayments/${id}/slips/${encodeURIComponent(key)}/recognize`,{}, {timeout:115000}),
   saveSlip: (id: number, dto: Record<string, unknown>) => http.post<unknown, any>(`/payments/prepayments/${id}/slips`, dto),
-  // #134：给已登记的预付款挂/换银行水单
-  attachSlip: (id: number, slipUrl: string) =>
-    http.patch<unknown, any>(`/payments/prepayments/${id}/slip`, { slip_url: slipUrl }),
+  // #134：给已登记的预付款挂/换银行水单；#214 可带水单流水号（bank_serial_no，选填）
+  attachSlip: (id: number, slipUrl: string, bankSerialNo?: string) =>
+    http.patch<unknown, any>(`/payments/prepayments/${id}/slip`, {
+      slip_url: slipUrl,
+      ...(bankSerialNo ? { bank_serial_no: bankSerialNo } : {}),
+    }),
   // #145：给已登记的预付款挂/换对账单附件（传空串清除）
   attachStatement: (id: number, statementUrl: string) =>
     http.patch<unknown, any>(`/payments/prepayments/${id}/statement`, { statement_url: statementUrl }),
@@ -86,11 +113,18 @@ export const paymentRequestApi = {
   // #155 已批准/已付款后补传发票（只改发票号与附件）
   attachInvoice: (id: number, dto: { invoice_no?: string; invoice_url?: string }) =>
     http.patch<unknown, any>(`/payments/requests/${id}/invoice`, dto),
-  markPaid: (id: number, slipUrl: string) =>
-    http.patch<unknown, any>(`/payments/requests/${id}/paid`, { slip_url: slipUrl }),
+  // #214：水单可同时带 bank_serial_no（OCR 预填/手填，选填）
+  markPaid: (id: number, slipUrl: string, bankSerialNo?: string) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/paid`, {
+      slip_url: slipUrl,
+      ...(bankSerialNo ? { bank_serial_no: bankSerialNo } : {}),
+    }),
   // 只挂水单不记账（#130：业务/船务给已批准/已付款的申请传水单，财务确认付款时自动带入）
-  attachSlip: (id: number, slipUrl: string) =>
-    http.patch<unknown, any>(`/payments/requests/${id}/slip`, { slip_url: slipUrl }),
+  attachSlip: (id: number, slipUrl: string, bankSerialNo?: string) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/slip`, {
+      slip_url: slipUrl,
+      ...(bankSerialNo ? { bank_serial_no: bankSerialNo } : {}),
+    }),
   voidRequest: (id: number, reason: string) =>
     http.patch<unknown, any>(`/payments/requests/${id}/void`, { reason }),
   remove: (id: number) =>

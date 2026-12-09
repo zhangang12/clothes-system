@@ -242,6 +242,62 @@ describe('ExportInvoiceService', () => {
     expect(mockItemRepo.find).not.toHaveBeenCalled();
   });
 
+  // ── #216：出口发票搜款号/款号片段（style_no 在款项行 export_invoice_item 上）──
+
+  // UT-INV-04: 完整款号 → 并行查款项行三列，命中的发票 id 并入主表 OR 条件
+  it('UT-INV-04 findAll searches full style_no in invoice line items', async () => {
+    mockItemRepo.find.mockResolvedValueOnce([{ invoice_id: 21 }, { invoice_id: 21 }, { invoice_id: '34' }]);
+    await service.findAll(1, 20, 'I27.290.14855');
+    const child = mockItemRepo.find.mock.calls[0][0];
+    expect(child.select).toEqual(['invoice_id']);
+    expect(child.where.map((w: any) => w.style_no?.value ?? w.po_no?.value ?? w.bds_order_no?.value))
+      .toEqual(['%I27.290.14855%', '%I27.290.14855%', '%I27.290.14855%']);
+    const arg = mockRepo.findAndCount.mock.calls.at(-1)[0];
+    expect(arg.where).toHaveLength(3);
+    expect((arg.where[0] as any).invoice_no.value).toBe('%I27.290.14855%');
+    expect((arg.where[1] as any).customer_name.value).toBe('%I27.290.14855%');
+    expect(((arg.where[2] as any).id as any).value).toEqual([21, 34]); // 去重 + 数值化
+  });
+
+  // UT-INV-05: 片段缩写（后 5 位）同样命中
+  it('UT-INV-05 findAll searches style_no fragment like 14855', async () => {
+    mockItemRepo.find.mockResolvedValueOnce([{ invoice_id: 8 }]);
+    await service.findAll(1, 20, '14855');
+    const child = mockItemRepo.find.mock.calls[0][0];
+    expect(child.where[0].style_no.value).toBe('%14855%');
+    expect((mockRepo.findAndCount.mock.calls.at(-1)[0].where[2] as any).id.value).toEqual([8]);
+  });
+
+  // UT-INV-06: 只搜发票号/客户名时不应因款项行无命中就把它们过滤掉（where 仍是 2 个主表分支）
+  it('UT-INV-06 findAll keeps invoice_no/customer_name branches when no line matches', async () => {
+    mockItemRepo.find.mockResolvedValueOnce([]);
+    await service.findAll(1, 20, 'EX091');
+    const arg = mockRepo.findAndCount.mock.calls.at(-1)[0];
+    expect(arg.where).toHaveLength(2);
+    expect(arg.where.every((w: any) => w.id === undefined)).toBe(true);
+  });
+
+  // UT-INV-07: orderId + keyword 组合 → 款项行命中先与该订单的发票 id 取交集
+  it('UT-INV-07 findAll intersects order_id invoices with keyword line hits', async () => {
+    mockItemRepo.find
+      .mockResolvedValueOnce([{ invoice_id: 3 }, { invoice_id: 7 }])       // order_id 命中
+      .mockResolvedValueOnce([{ invoice_id: 3 }, { invoice_id: '9' }]);    // keyword 命中
+    await service.findAll(1, 20, '14855', 10);
+    expect(mockItemRepo.find).toHaveBeenCalledTimes(2);
+    expect(mockItemRepo.find.mock.calls[0][0].where).toEqual({ order_id: 10 });
+    const arg = mockRepo.findAndCount.mock.calls.at(-1)[0];
+    expect(arg.where).toHaveLength(3);
+    expect((arg.where[2] as any).id.value).toEqual([3]); // 3 在订单命中里，9 不在
+    // 交集为空时，主表 invoice_no/customer_name 分支仍受该订单发票 id 约束
+    mockItemRepo.find.mockReset()
+      .mockResolvedValueOnce([{ invoice_id: 3 }, { invoice_id: 7 }])
+      .mockResolvedValueOnce([{ invoice_id: 9 }]);
+    await service.findAll(1, 20, '14855', 10);
+    const arg2 = mockRepo.findAndCount.mock.calls.at(-1)[0];
+    expect(arg2.where).toHaveLength(2);
+    expect((arg2.where[0] as any).id.value).toEqual([3, 7]);
+  });
+
   it('按发票分页，一票多款同一结汇只列一次，预收、尾款与普通结汇保留各自汇率和日期', async () => {
     const invoice = { id: 8, invoice_no: 'SPLIT', currency: 'EUR', total_amount: 100, deposit_rate: 30 };
     mockRepo.findAndCount.mockResolvedValue([[invoice, { ...invoice, id: 7, deposit_rate: null }], 9]);

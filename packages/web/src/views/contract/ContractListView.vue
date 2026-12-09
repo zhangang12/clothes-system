@@ -102,7 +102,9 @@
 
         <template v-if="detail.shipments?.length">
           <h4 class="sec">发货批次（逐批锁价 · 审批通过后供应商方可勾选对账）</h4>
-          <el-table :data="detail.shipments" size="small" border>
+          <!-- #211：驳回后供应商重提会再插一批，累计实发/发货对比都只认未驳回批次；这里把口径说在明面上 -->
+          <div class="ship-tip">已驳回批次不计入累计实发与「发货对比」，重新发货请让供应商在门户重新提交批次。</div>
+          <el-table :data="detail.shipments" size="small" border :row-class-name="shipRowClass">
             <el-table-column prop="ship_no" label="发货单号" width="140" />
             <el-table-column prop="qty" label="数量" width="76" align="right" />
             <!-- #126：这一列是本批各行按合同单价加权后的均价（金额÷数量），不是某一行的单价——
@@ -134,11 +136,15 @@
                 <span v-else>—</span>
               </template>
             </el-table-column>
-            <el-table-column label="审批" width="86" align="center">
+            <el-table-column label="审批" width="110" align="center">
               <template #default="{ row }">
                 <el-tag v-if="row.reconcile_id" type="primary" size="small" effect="plain">已对账</el-tag>
                 <el-tag v-else-if="row.approval_status === 'APPROVED'" type="success" size="small">已审批</el-tag>
-                <el-tag v-else-if="row.approval_status === 'REJECTED'" type="danger" size="small">已驳回</el-tag>
+                <!-- #211：驳回批次不是「待审批」，而且不算进累计实发；整行同时置灰（shipRowClass） -->
+                <template v-else-if="row.approval_status === 'REJECTED'">
+                  <el-tag type="danger" size="small" effect="plain">已驳回</el-tag>
+                  <div class="ship-rejected-note">不计入累计实发</div>
+                </template>
                 <el-tag v-else type="warning" size="small">待审批</el-tag>
               </template>
             </el-table-column>
@@ -179,7 +185,7 @@
             </el-table-column>
           </el-table>
           <div class="cmp-tip">
-            差额 = 订单数 − 已发数：正数为未发完，<span class="text-danger">负数为超发</span>。
+            差额 = 订单数 − 已发数：正数为未发完，<span class="text-danger">负数为超发</span>；<b>已发数只计未驳回批次</b>。
             <template v-if="shipCompare.unassigned > 0">
               另有 <b>{{ nfmt(shipCompare.unassigned) }}</b> 来自 {{ shipCompare.unassignedBatches }} 个<b>未按物料行填报</b>的批次，
               无法归到具体色/码——需要精确对比的话，请供应商在门户发货时打开「按物料行填写实发数」。
@@ -346,6 +352,11 @@ const nfmt = (v: any) => {
  * 【为什么要单独统计「未按行填报」】门户发货时「按物料行填写实发数」是可选的，
  * 只填总量的批次没有 items，其数量**无法归到某个色/码**。若把它们忽略，某个色码会显示成
  * 「一件没发」——比不显示更误导。所以单列出来告诉用户差在哪、怎么让它变精确。
+ *
+ * 【#211/#212：必须跳过 REJECTED】驳回后供应商重新提交是**新插一批**，被驳回那批还留在
+ * detail.shipments 里。后端 recalcShippedQty 只累加未驳回批次（合同上方「累计实发」是准的），
+ * 这里若遍历全部批次，每驳回重提一次已发数就叠加一遍（Grace 反馈 14250→42900→99650，
+ * 正好 3 倍）。#212「让供应商撤回就清 0」正是被这个口径不一致逼出来的绕路。
  */
 const shipCompare = computed(() => {
   const mats: any[] = detail.value?.materials ?? [];
@@ -356,6 +367,8 @@ const shipCompare = computed(() => {
   let unassigned = 0;
   let unassignedBatches = 0;
   for (const b of ships) {
+    // 与后端 recalcShippedQty 同一口径：已驳回批次不计入实发（重提是另一批，见上方说明）
+    if (b?.approval_status === 'REJECTED') continue;
     const items: any[] = b?.items ?? [];
     const lined = items.reduce((sm, it) => sm + (Number(it?.qty) || 0), 0);
     for (const it of items) {
@@ -382,6 +395,10 @@ const shipCompare = computed(() => {
   const meaningful = rows.length > 1 || rows.some((r) => r.color || r.size);
   return { rows: meaningful ? rows : [], unassigned: +unassigned.toFixed(4), unassignedBatches };
 });
+/** #211：驳回批次整行置灰（真实 el-table 的 row-class-name；配合审批列「不计入累计实发」标注） */
+function shipRowClass({ row }: { row: any }): string {
+  return row?.approval_status === 'REJECTED' ? 'ship-rejected-row' : '';
+}
 const logs = ref<any[]>([]);
 async function viewDetail(row: any) {
   const [d, l]: any = await Promise.all([contractApi.get(row.id), contractApi.getLogs(row.id)]);
@@ -490,6 +507,10 @@ function contractActions(row: any): RowAction[] {
 <style scoped>
 .cmp-tip { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.7; margin-top: 6px; }
 .text-warn { color: var(--el-color-warning); }
+/* #211：发货批次的驳回行整行弱化（行内单元格在 el-table 内部，需 :deep 穿透 scoped） */
+:deep(.el-table .ship-rejected-row td.el-table__cell) { color: var(--el-text-color-placeholder); background: var(--el-fill-color-lighter); }
+.ship-rejected-note { margin-top: 2px; font-size: 11px; line-height: 1.4; color: var(--el-color-danger); }
+.ship-tip { margin: -4px 0 8px; font-size: 12px; line-height: 1.7; color: var(--el-text-color-secondary); }
 
 .list-page { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .toolbar-card, .table-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 6px; padding: 12px 14px; }

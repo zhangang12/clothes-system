@@ -71,6 +71,14 @@ export class SampleService {
       .join('\u0002');
   }
 
+  // #218 方向B：只有「供应商」这一列真的变了才去同步草稿报价（其它材料字段由既有 syncFromSample 管）。
+  // 行序与 buildMaterials 一致：品名+部位+供应商 拼签名，忽略空串行。
+  private supplierSignature(rows: Array<{ item_name?: string; part?: string; supplier_name?: string }>): string {
+    return rows
+      .map((r) => [String(r.item_name ?? '').trim(), String(r.part ?? '').trim(), String(r.supplier_name ?? '').trim()].join('\u0001'))
+      .join('\u0002');
+  }
+
   private buildShipRounds(sampleId: number, rounds: CreateSampleDto['shipRounds']): SampleShipRound[] {
     return (rounds ?? [])
       .filter((r) => r.size || r.qty != null || r.shipDate || r.shipNo || r.laborUnitPrice != null || r.laborAmount != null)
@@ -275,6 +283,7 @@ export class SampleService {
         buyerName = b?.name ?? null; buyerNo = b?.customer_no ?? null;
       } else { buyerName = null; buyerNo = null; }
     }
+    let quoteSupplierSynced = 0;
     const saved = await this.dataSource.transaction(async (manager) => {
       if (dto.categories !== undefined) entity.categories = dto.categories;
       if (dto.styleNo !== undefined) entity.style_no = dto.styleNo;
@@ -313,6 +322,12 @@ export class SampleService {
         const rows = this.buildMaterials(id, dto.materials);
         await manager.delete(SampleMaterial, { sample_id: id });
         await manager.save(SampleMaterial, rows);
+        // #218/#215 方向B：供应商变更 → 只同步 DRAFT/ADJUSTING 报价的供应商列（QUOTED/ORDERED 快照不覆盖），
+        // 返回更新张数给前端提示「已同步更新 X 张草稿报价的供应商」。先于整表材料同步执行，
+        // 否则 syncFromSample 会先把草稿行的供应商刷成新值、这里就数不出「本次同步了几张」。
+        if (this.supplierSignature(before ?? []) !== this.supplierSignature(rows)) {
+          quoteSupplierSynced = await this.quoteService.syncSupplierFromSample(id, manager);
+        }
         // 样衣材料修改→同步未成单报价(P1#11 已拍板):品名匹配保留议价,已成单不动。
         // 放进同一事务(B075)：原来在提交之后裸调，同步中途失败就「样衣已改、报价改了一半、接口 500」，重试又再删一遍明细
         // 只在材料真的变了时同步（见 quoteSyncSignature）：拍板的是「样衣材料修改」触发，不是「样衣保存」触发
@@ -327,6 +342,8 @@ export class SampleService {
       return updated;
     });
     await this.log(id, entity.version, 'UPDATE', operatorId ?? entity.created_by);
+    // 只有本次真的提交了材料明细才返回同步张数（前端据此提示；没材料的普通保存不误导）
+    if (dto.materials !== undefined) Object.assign(saved, { quoteSupplierSynced });
     return saved;
   }
 

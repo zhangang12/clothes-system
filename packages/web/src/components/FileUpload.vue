@@ -107,7 +107,14 @@ const props = withDefaults(defineProps<{
 }>(), {
   modelValue: '', multiple: false, accept: 'image/*', limit: 6, listType: 'picture-card', disabled: false, tip: '', sensitive: false, globalPaste: false,
 });
-const emit = defineEmits<{ (e: 'update:modelValue', v: string): void; (e:'busy', v:boolean):void; (e:'receiptRead', result:{url:string; amount?:number; message?:string}):void }>();
+const emit = defineEmits<{
+  (e: 'update:modelValue', v: string): void;
+  (e: 'busy', v: boolean): void;
+  (e: 'receiptRead', result: { url: string; amount?: number; message?: string }): void;
+  // #214：把上传成功后的原始 File 抛给调用方（用于再调水单 OCR 接口 /payments/ocr-slip）。
+  // 通用事件，没监听的上传框不受影响；传的是实际入库的那份（大图已压缩）。
+  (e: 'fileUploaded', payload: { file: File; url: string; recognition?: unknown }): void;
+}>();
 const wrapper = ref<HTMLElement>();
 let inFlight = 0, mounted = true;
 let uploadId = 0;
@@ -274,7 +281,9 @@ async function uploadFile(original: File) {
     if (!mounted) return;
     const next = props.multiple ? [...urls(), url] : [url];
     updateUrls(next);
-    if (props.recognizePaymentReceipt) emit('receiptRead', { url, ...(res.data ?? res).recognition });
+    const recognition = (res.data ?? res).recognition;
+    if (props.recognizePaymentReceipt) emit('receiptRead', { url, ...recognition });
+    emit('fileUploaded', { file, url, recognition });
     ElMessage.success('上传成功');
     return res;
   } catch (e: any) {

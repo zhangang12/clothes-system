@@ -13,13 +13,15 @@ CREATE TABLE IF NOT EXISTS `sys_user` (
   `username`     VARCHAR(50)  NOT NULL COMMENT '登录用户名',
   `password`     VARCHAR(255) NOT NULL COMMENT '密码(bcrypt)',
   `real_name`    VARCHAR(50)  NOT NULL COMMENT '真实姓名',
+  `employee_id_card` VARCHAR(100) DEFAULT NULL COMMENT '工号(身份证号,列表脱敏,仅管理员可维护)',
   `role`         ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS',
   `status`       TINYINT      NOT NULL DEFAULT 1 COMMENT '1=启用 0=停用',
   `menu_keys`    JSON         NULL COMMENT '账号级菜单权限(JSON数组);NULL=按角色默认菜单',
   `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_username` (`username`)
+  UNIQUE KEY `uk_username` (`username`),
+  KEY `idx_employee_id_card` (`employee_id_card`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统用户';
 
 CREATE TABLE IF NOT EXISTS `sys_sequence` (
@@ -456,6 +458,7 @@ CREATE TABLE IF NOT EXISTS `quotation_item` (
   `code_band`      VARCHAR(50)    DEFAULT NULL COMMENT '码带(样衣带入)',
   `color`          VARCHAR(200)    DEFAULT NULL COMMENT '颜色',
   `supplier`       VARCHAR(100)   DEFAULT NULL COMMENT '供应商(PDF隐藏)',
+  `sample_material_id` BIGINT     DEFAULT NULL COMMENT '来源样衣材料行ID(供应商精确双向同步)',
   `unit`           VARCHAR(20)    DEFAULT NULL COMMENT '计量单位',
   `quote_usage`    DECIMAL(15,4)  DEFAULT NULL COMMENT '报价耗用',
   `rmb_price`      DECIMAL(15,4)  DEFAULT NULL COMMENT '人民币单价',
@@ -838,6 +841,7 @@ CREATE TABLE IF NOT EXISTS `prepayment` (
   `created_by`     BIGINT        NOT NULL,
   `style_no`  VARCHAR(60) DEFAULT NULL COMMENT '相关款号(预付登记归集,P3#40)',
   `slip_url`  VARCHAR(500) DEFAULT NULL COMMENT '银行水单(2026-09-11 #134 预付也是真实付款,要留凭证)',
+  `bank_serial_no` VARCHAR(100) DEFAULT NULL COMMENT '银行水单流水号(OCR预填,人工可改)',
   `statement_url` VARCHAR(1000) DEFAULT NULL COMMENT '对账单附件(2026-09-20 #145 供应商对账单,图片/PDF/Excel,逗号分隔多份)',
   `invoice_no`    VARCHAR(100)  DEFAULT NULL COMMENT '发票号(2026-10-19 #170 预付款的发票,只存凭证不查重)',
   `invoice_url`   VARCHAR(1000) DEFAULT NULL COMMENT '发票附件(2026-10-19 #170 图片/PDF,逗号分隔多份)',
@@ -896,6 +900,7 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   `due_date`           DATE           DEFAULT NULL COMMENT '到期日=出货日+账期(逾期高亮)',
   `paid_total`         DECIMAL(15,4)  NOT NULL DEFAULT 0 COMMENT '已付总额(分批付款累计)',
   `slip_url`          VARCHAR(500)   DEFAULT NULL COMMENT '水单文件路径',
+  `bank_serial_no`    VARCHAR(100)   DEFAULT NULL COMMENT '银行水单流水号(OCR预填,人工可改)',
   `invoice_no`      VARCHAR(100)  DEFAULT NULL COMMENT '发票号(非合同付款自行登记,#92)',
   `invoice_url`     VARCHAR(500)  DEFAULT NULL COMMENT '发票附件(非合同付款自行上传;合同付款的发票在对账单上,#92)',
   `bank_name`       VARCHAR(100)  DEFAULT NULL COMMENT '收款银行(无合同付款,P3#40)',
@@ -937,6 +942,7 @@ CREATE TABLE IF NOT EXISTS `payment_record` (
   `pay_date`   DATE          NOT NULL,
   `amount`     DECIMAL(15,4) NOT NULL COMMENT '本次付款金额',
   `slip_url`   VARCHAR(500)  DEFAULT NULL COMMENT '付款凭证(水单)',
+  `bank_serial_no` VARCHAR(100) DEFAULT NULL COMMENT '银行水单流水号(OCR预填)',
   `remark`     VARCHAR(200)  DEFAULT NULL,
   `created_by` BIGINT        NOT NULL,
   `created_at` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,

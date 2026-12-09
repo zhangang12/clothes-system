@@ -22,6 +22,10 @@ export class PaymentRecord {
   @Column({ length: 500, nullable: true })
   slip_url: string; // 付款凭证（水单）
 
+  // #214 该笔银行水单的流水号（OCR 预填，人工可改）
+  @Column({ length: 100, nullable: true })
+  bank_serial_no: string | null;
+
   @Column({ length: 200, nullable: true })
   remark: string;
 

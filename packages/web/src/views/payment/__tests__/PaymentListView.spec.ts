@@ -53,8 +53,17 @@ const mockPROffsetPrepay = vi.fn();
 const mockPRAttachSlip = vi.fn();
 // 2026-10-14 #167 申请人筛选
 const mockPRApplicants = vi.fn().mockResolvedValue({ data: [] });
+// #214 水单 OCR：上传走 /uploads，识别走 POST /payments/ocr-slip
+const mockSlipUpload = vi.fn();
+const mockSlipOcr = vi.fn();
+
+vi.mock('@/api/upload', () => ({
+  uploadApi: { upload: (...a: any[]) => mockSlipUpload(...a) },
+  uploadErrMsg: (_e: any, fallback = '上传失败') => fallback,
+}));
 
 vi.mock('@/api/payment', () => ({
+  paymentSlipApi: { ocr: (...a: any[]) => mockSlipOcr(...a) },
   prepaymentApi: {
     list: (...a: any[]) => mockPrepayList(...a),
     contractBalances: (...a: any[]) => mockContractBalances(...a),
@@ -1677,5 +1686,115 @@ describe('#170 预付款发票', () => {
     const w = mountView(UserRole.PATTERNMAKER);
     await flushPromises();
     expect(btn(w, '传发票')).toHaveLength(0);
+  });
+});
+
+// ── 2026-12-08 #214 qiao「付款里上传的银行水单可以直接读取银行流水号、日期及金额」──
+describe('#214 付款/预付款水单 OCR 预填', () => {
+  const SLIP_URL = '/api/v1/uploads/file?p=private%2F2026%2F12%2Fslip.png';
+  const OCR: Record<string, unknown> = { bankSerialNo: 'SN-20261201-0001', txDate: '2026-12-01', amount: '3000.00' };
+  const btn = (w: any, text: string) => w.findAll('button').filter((b: any) => b.text() === text);
+  const slipFile = () => new File(['x'], 'slip.png', { type: 'image/png' });
+
+  beforeEach(() => {
+    mockPRList.mockResolvedValue({ data: [makePR({ id: 9, pr_no: 'PR-OCR', approval_status: 'APPROVED', amount: '3000.00', prepay_offset: '0.00', paid_total: '0.00' })], total: 1 });
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPrepayGetBalance.mockResolvedValue(0);
+    mockPRGetRecords.mockResolvedValue({ data: [] });
+    mockSlipUpload.mockReset().mockResolvedValue({ data: { url: SLIP_URL } });
+    mockSlipOcr.mockReset().mockResolvedValue({ data: { ...OCR } });
+    mockPRAddRecord.mockReset().mockResolvedValue({ data: { balance: 0 } });
+    mockPRAttachSlip.mockReset().mockResolvedValue({ data: { auto_paid: 3000 } });
+    ElMessageMock.success.mockClear();
+    localStorage.clear();
+  });
+
+  it('财务付款传水单：调 /payments/ocr-slip，预填流水号/付款日期/金额并提示核对；保存记录带 bank_serial_no', async () => {
+    const w: any = mountViewAs(UserRole.FINANCE, 3);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-OCR'));
+    await btn(w, '付款')[0].trigger('click');
+    await flushPromises();
+    const file = slipFile();
+    await w.vm.uploadSlipFile(file);
+    await flushPromises();
+
+    expect(mockSlipUpload).toHaveBeenCalledWith(file, { sensitive: true });
+    expect(mockSlipOcr).toHaveBeenCalledWith(file);
+    expect(w.vm.slipBankSerialNo).toBe('SN-20261201-0001');
+    expect(w.vm.payForm.pay_date).toBe('2026-12-01');
+    expect(w.vm.payForm.amount).toBe(3000);
+    expect(w.vm.slipOcrNote).toContain('OCR 已预填');
+    expect(w.text()).toContain('OCR 已预填');
+    // 预填字段要有浅绿高亮（流水号/付款日期/金额）
+    expect(w.findAll('.ocr-filled').length).toBeGreaterThanOrEqual(2);
+
+    await w.vm.doAddRecord();
+    await flushPromises();
+    expect(mockPRAddRecord).toHaveBeenCalledWith(9, expect.objectContaining({
+      bank_serial_no: 'SN-20261201-0001', pay_date: '2026-12-01', amount: 3000,
+      slip_url: expect.stringContaining('slip.png'),
+    }));
+  });
+
+  it('业务传水单（只挂水单）：流水号预填并随 attachSlip 提交，不改付款日期/金额', async () => {
+    const w: any = mountViewAs(UserRole.BUSINESS, 42);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-OCR'));
+    await btn(w, '传水单')[0].trigger('click');
+    await flushPromises();
+    const formBefore = { ...w.vm.payForm };
+    await w.vm.uploadSlipFile(slipFile());
+    await flushPromises();
+    expect(w.vm.slipBankSerialNo).toBe('SN-20261201-0001');
+    expect(w.vm.payForm.pay_date).toBe(formBefore.pay_date);
+    expect(w.vm.payForm.amount).toBe(formBefore.amount);
+
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValueOnce('confirm' as any);
+    await w.vm.doAttachSlip();
+    await flushPromises();
+    expect(mockPRAttachSlip).toHaveBeenCalledWith(9, SLIP_URL, 'SN-20261201-0001');
+    confirm.mockRestore();
+  });
+
+  it('OCR 失败不阻断水单上传：提示手工填写，流水号手输后照样保存', async () => {
+    mockSlipOcr.mockRejectedValueOnce(new Error('识别服务不可用'));
+    const w: any = mountViewAs(UserRole.FINANCE, 3);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-OCR'));
+    await btn(w, '付款')[0].trigger('click');
+    await flushPromises();
+    await w.vm.uploadSlipFile(slipFile());
+    await flushPromises();
+    expect(mockSlipOcr).toHaveBeenCalled();
+    expect(w.vm.slipOcrNote).toContain('识别失败');
+    expect(w.vm.slipBankSerialNo).toBe('');
+    w.vm.slipBankSerialNo = 'HAND-0001';
+    await w.vm.doAddRecord();
+    expect(mockPRAddRecord).toHaveBeenCalledWith(9, expect.objectContaining({ bank_serial_no: 'HAND-0001' }));
+  });
+
+  it('付款申请详情展示水单流水号（单头与付款记录）', async () => {
+    mockPRList.mockResolvedValue({ data: [makePR({ id: 11, pr_no: 'PR-DETAIL-OCR', approval_status: 'PAID' })], total: 1 });
+    mockPRGetDetail.mockResolvedValue({ data: {
+      ...makePR({ id: 11, pr_no: 'PR-DETAIL-OCR', approval_status: 'PAID' }),
+      bank_serial_no: 'SN-DETAIL-1',
+      records: [{ id: 1, pay_method: 'BANK', pay_date: '2026-12-01', amount: '3000.0000', bank_serial_no: 'SN-DETAIL-1' }],
+    } });
+    const w: any = mountViewAs(UserRole.FINANCE, 3);
+    await vi.waitFor(() => expect(w.text()).toContain('PR-DETAIL-OCR'));
+    await btn(w, '详情')[0].trigger('click');
+    await vi.waitFor(() => expect(w.text()).toContain('SN-DETAIL-1'));
+  });
+
+  it('创建预付款：FileUpload 上传成功事件触发 OCR，预填流水号/付款日期/金额（未挂合同时）', async () => {
+    const w: any = mountViewAs(UserRole.FINANCE, 3);
+    await flushPromises();
+    await btn(w, '创建预付款')[0].trigger('click');
+    await flushPromises();
+    await w.vm.onPrepaySlipUploaded({ file: slipFile() });
+    await flushPromises();
+    expect(mockSlipOcr).toHaveBeenCalled();
+    expect(w.vm.prepayForm.bank_serial_no).toBe('SN-20261201-0001');
+    expect(w.vm.prepayForm.pay_date).toBe('2026-12-01');
+    expect(w.vm.prepayForm.amount).toBe(3000);
+    expect(w.vm.prepayOcrNote).toContain('OCR 已预填');
   });
 });

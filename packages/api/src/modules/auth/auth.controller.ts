@@ -62,9 +62,9 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...ACCOUNT_MANAGERS)
   @ApiBearerAuth()
-  @ApiOperation({ summary: '内部用户管理列表（含状态与菜单权限）' })
-  adminListUsers() {
-    return this.authService.adminListUsers();
+  @ApiOperation({ summary: '内部用户管理列表（含状态、菜单权限与脱敏工号；keyword 匹配用户名/姓名/工号）' })
+  adminListUsers(@Query('keyword') keyword: string, @Request() req: any) {
+    return this.authService.adminListUsers(req.user, keyword);
   }
 
   @Post('admin/users')

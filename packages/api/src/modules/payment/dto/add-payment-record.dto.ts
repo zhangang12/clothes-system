@@ -27,6 +27,13 @@ export class AddPaymentRecordDto {
   @MaxLength(500)
   slip_url?: string;
 
+  // #214 水单 OCR 预填的银行流水号（随该笔付款记录留存，人工可改）
+  @ApiPropertyOptional({ description: '银行水单流水号（OCR 预填）' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  bank_serial_no?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

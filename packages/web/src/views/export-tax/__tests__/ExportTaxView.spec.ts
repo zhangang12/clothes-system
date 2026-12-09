@@ -135,6 +135,7 @@ function mountAs(role: UserRole) {
 beforeEach(() => {
   vi.clearAllMocks();
   Object.assign(mockRoute, { query: {}, params: {} });
+  window.history.replaceState({}, '', '/');
   setCompany();
   api.reconcile.mockResolvedValue({ data: [reconcileRow], total: 1, summary });
   api.list.mockResolvedValue({ data: [], total: 0 });
@@ -148,7 +149,7 @@ beforeEach(() => {
 });
 
 describe('出口退税 4-Tab 工作台', () => {
-  it('渲染 4 张 KPI 卡与 4 个页签，可切换并同步 URL Query', async () => {
+  it('渲染 4 张 KPI 卡与 4 个页签，可切换并同步 URL Query（且不新增布局页签）', async () => {
     const w = mountAs(UserRole.FINANCE);
     await flushPromises();
     expect(w.findAll('.kpi-card')).toHaveLength(4);
@@ -167,7 +168,9 @@ describe('出口退税 4-Tab 工作台', () => {
     await flushPromises();
     expect(w.get('[data-tab-panel]').attributes('data-tab-panel')).toBe('invoices');
     expect(api.listInvoices).toHaveBeenCalledWith(expect.objectContaining({ page: 1, size: 20 }));
-    expect(mockReplace).toHaveBeenCalledWith({ query: { tab: 'invoices' } });
+    // 内部 Tab 只写地址栏（replaceState），不得 router.replace，否则 MainLayout 会新增布局页签
+    expect(new URLSearchParams(window.location.search).get('tab')).toBe('invoices');
+    expect(mockReplace).not.toHaveBeenCalled();
 
     await w.get('[data-tab="bank"]').trigger('click');
     await flushPromises();
@@ -178,7 +181,8 @@ describe('出口退税 4-Tab 工作台', () => {
     await flushPromises();
     expect(w.get('[data-tab-panel]').attributes('data-tab-panel')).toBe('declarations');
     expect(api.list).toHaveBeenCalled();
-    expect(mockReplace).toHaveBeenLastCalledWith({ query: { tab: 'declarations' } });
+    expect(new URLSearchParams(window.location.search).get('tab')).toBe('declarations');
+    expect(mockReplace).not.toHaveBeenCalled();
     w.unmount();
   });
 

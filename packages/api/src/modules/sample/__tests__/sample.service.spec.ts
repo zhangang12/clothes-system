@@ -50,7 +50,10 @@ const mockSysUserRepo = { findOne: jest.fn() };
 
 const MATERIALS = [{ itemName: '32S 全棉府绸', part: '主面料' }];
 
-const mockQuoteServiceDep = { syncFromSample: jest.fn().mockResolvedValue(0) };
+const mockQuoteServiceDep = {
+  syncFromSample: jest.fn().mockResolvedValue(0),
+  syncSupplierFromSample: jest.fn().mockResolvedValue(0), // #218 方向B：供应商变更 → 草稿报价
+};
 const mockCustomerServiceDep = { visibleCustomerIds: jest.fn().mockResolvedValue(null) };
 
 describe('SampleService', () => {
@@ -486,6 +489,31 @@ describe('SampleService', () => {
         expect(mockQuoteServiceDep.syncFromSample).not.toHaveBeenCalled();
         await service.patternmakerSave(1, { materials: [{ id: '501', actualUsage: 1.25 }, { id: '502', actualUsage: 0.95 }] } as any, 7);
         expect(mockQuoteServiceDep.syncFromSample).toHaveBeenCalledWith(1, mockManager);
+      });
+
+      // #218/#215 方向B：样衣供应商变更 → 草稿报价 supplier 同步并回报张数
+      it('#218 改了供应商 → 调 syncSupplierFromSample（同一事务 manager），响应带 quoteSupplierSynced', async () => {
+        mockQuoteServiceDep.syncSupplierFromSample.mockResolvedValueOnce(2);
+        const saved: any = await service.update(1, {
+          materials: [{ ...sameDto[0], supplierName: '乙' }, sameDto[1]],
+        } as any, 10);
+        expect(mockQuoteServiceDep.syncSupplierFromSample).toHaveBeenCalledWith(1, mockManager);
+        expect(saved.quoteSupplierSynced).toBe(2);
+      });
+
+      it('#218 只改用量/颜色、供应商没变 → 不调报价供应商同步（由既有整表同步管），张数 0', async () => {
+        const saved: any = await service.update(1, {
+          materials: [{ ...sameDto[0], qty: 1.3, colors: '白' }, sameDto[1]],
+        } as any, 10);
+        expect(mockQuoteServiceDep.syncSupplierFromSample).not.toHaveBeenCalled();
+        expect(saved.quoteSupplierSynced).toBe(0);
+        expect(mockQuoteServiceDep.syncFromSample).toHaveBeenCalledWith(1, mockManager);
+      });
+
+      it('#218 没提交材料明细的普通保存 → 响应没有 quoteSupplierSynced（不误导前端）', async () => {
+        const saved: any = await service.update(1, { recipient: '张三' } as any, 10);
+        expect(saved.quoteSupplierSynced).toBeUndefined();
+        expect(mockQuoteServiceDep.syncSupplierFromSample).not.toHaveBeenCalled();
       });
     });
 

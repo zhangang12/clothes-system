@@ -144,9 +144,16 @@
       <h3 class="sec-title" tabindex="-1" data-document-section="货物明细">▣ 货物明细
         <span class="sec-sub">{{ isProcess ? '款式/数量/交期，填单价算总价' : '按分色/分码出表 · 数量取订单采购量(含损耗) · 交货期限默认该款交期−45天' }}</span>
       </h3>
+      <!-- #217 YSM：补料合同 = 复制原合同明细、各行数量默认 0；0 数量行代表「这次不补」，不是错误 -->
+      <el-alert v-if="isSupplement" class="supplement-tip" type="info" :closable="false" show-icon
+        title="只需填写本次要补的数量，不补的行留 0 即可，保存会自动清理" />
       <div v-if="editable" class="line-btns">
         <el-button size="small" @click="addLine">＋ 添加行</el-button>
         <el-button size="small" :disabled="!selectedLines.length" @click="removeSelectedLines">— 删除</el-button>
+        <!-- #217：补料合同一键清理「这次不补」的 0 数量行，角标=可清理行数 -->
+        <el-badge v-if="isSupplement" :value="zeroQtyRows.length" :hidden="!zeroQtyRows.length" type="warning" class="zero-qty-badge">
+          <el-button size="small" :disabled="!zeroQtyRows.length" @click="hitCleanZeroQtyLines">清理 0 数量行</el-button>
+        </el-badge>
         <el-tooltip placement="top" content="把勾中的行原样再来一份，插在它自己下面">
           <el-button size="small" :disabled="!selectedLines.length" @click="copySelectedLines">⧉ 复制选中</el-button>
         </el-tooltip>
@@ -164,7 +171,7 @@
         <el-button size="small" type="primary" plain @click="openImportDialog">📥 从订单带入</el-button>
       </div>
       <MaterialRowFinder :rows="form.materials" :table="materialLookupTable" name-key="item_name" detail-key="style_no" placeholder="搜索品名或款号" />
-      <el-table :data="form.materials" ref="materialLookupTable" border size="small" v-keynav @selection-change="(v: any[]) => (selectedLines = v)">
+      <el-table :data="form.materials" ref="materialLookupTable" border size="small" v-keynav :row-class-name="goodsRowClass" @selection-change="(v: any[]) => (selectedLines = v)">
         <el-table-column v-if="editable" type="selection" width="40" />
         <el-table-column type="index" label="#" width="44" />
         <template v-if="!isProcess">
@@ -628,6 +635,9 @@ async function fetchPriceHint(row: any) {
 const lineAmount = (row: any) => (((+row.qty || 0) * (+row.unit_price || 0))).toFixed(2);
 const totalAmount = computed(() => form.materials.reduce((s: number, m: any) => s + (+m.qty || 0) * (+m.unit_price || 0), 0));
 const totalQty = computed(() => form.materials.reduce((s: number, m: any) => s + (+m.qty || 0), 0));
+// #217 补料合同：数量为 0（或空）的行 = 本次不补的料，不是校验错误——
+// 保存时要先按补料口径处理（全 0 拦截 / 混合确认后剔除），否则会被 checkGoodsLines 当成「数量须大于 0」拦下
+const zeroQtyRows = computed(() => form.materials.filter((m: any) => !(Number(m.qty) > 0)));
 const emptyLine = () => ({
   item_name: '', spec: '', color: '', size: '', style_no: styleNoList.value[0] || '',
   puller: '', zipper_teeth: '', code_band: '',
@@ -640,6 +650,25 @@ function addLine() {
 function removeSelectedLines() {
   form.materials = form.materials.filter((m: any) => !selectedLines.value.includes(m));
   selectedLines.value = [];
+}
+/** 剔除数量 <= 0 的行（补料合同里它们代表「这次不补」）；返回剔除的行数 */
+function removeZeroQtyLines(): number {
+  const n = zeroQtyRows.value.length;
+  if (!n) return 0;
+  const keep = form.materials.filter((m: any) => Number(m.qty) > 0);
+  // 选中行里被删掉的对象也一并清掉，否则再点「删除」会拿旧对象去 filter（无效果但会困惑）
+  selectedLines.value = selectedLines.value.filter((m: any) => keep.includes(m));
+  form.materials = keep;
+  return n;
+}
+/** #217 工具栏「清理 0 数量行」：补料合同里手工再清一遍，不等保存 */
+function hitCleanZeroQtyLines() {
+  const n = removeZeroQtyLines();
+  if (n) ElMessage.success(`已移除 ${n} 行数量为 0 的未补料行`);
+}
+/** #217 补料合同数量为 0 的行淡显（不是错误，保存时会自动清理 / 也可手动清理） */
+function goodsRowClass({ row }: { row: any }): string {
+  return isSupplement.value && !(Number(row?.qty) > 0) ? 'supplement-zero-row' : '';
 }
 /**
  * 复制这一行，插到它下面（#97/#99 YSM）。
@@ -890,24 +919,58 @@ function buildDto(): Record<string, unknown> {
   }
   return dto;
 }
-function validateForm(): string | null {
+function validateForm(opts: { skipGoods?: boolean } = {}): string | null {
   if (!form.factory_id) return isProcess.value ? '请选择受托方（加工厂）' : '请选择甲方（供方）';
   // 材料合同允许无订单（#75）；此时款号也不强制——挂卡、销样面料本就没有款号
   if (!form.order_id && !isMaterial.value) return '请选择关联订单';
   if (!styleNoList.value.length && form.order_id) return '至少关联 1 个款号';
   // 点名到行（#111）：原来只说「品名必填、数量须大于 0」，二三十行里没人找得到是哪一行
-  const goodsErr = checkGoodsLines(form.materials);
-  if (goodsErr) return goodsErr;
+  // #217 补料合同先跳过明细数量校验（0 数量行合法），等 save() 里按补料口径清理完再跑一次
+  if (!opts.skipGoods) {
+    const goodsErr = checkGoodsLines(form.materials);
+    if (goodsErr) return goodsErr;
+  }
   if (ratioSum.value !== 100) return '定金+中期+尾款须等于 100%';
   // 新单的签约单位由顶栏主体确定。
   if (!currentCompany.value) return '请先选择本司主体，再保存合同';
   return null;
 }
+/**
+ * #217 补料合同保存前的 0 数量行处理。
+ * 补料合同的明细是从原合同复制的，数量默认 0——0 表示「这次不补」，不是填错。
+ * 全 0 说明用户还没填任何补料量（YSM 以为「主标下过订单所以不让存」），给一句能直接照做的提示；
+ * 混合则确认后自动剔除 0 行，免得用户逐行删几十行。
+ * @returns false = 中止保存
+ */
+async function prepareSupplementSave(): Promise<boolean> {
+  const zero = zeroQtyRows.value.length;
+  if (form.materials.length && zero === form.materials.length) {
+    ElMessage.warning('请至少为 1 行需要补料的材料填写大于 0 的数量');
+    return false;
+  }
+  if (!zero) return true;
+  try {
+    await ElMessageBox.confirm(
+      `检测到 ${zero} 行数量为 0 的未补料行，是否自动移除后保存本次补料合同？`,
+      '补料合同',
+      { type: 'warning', confirmButtonText: '移除并保存', cancelButtonText: '取消' },
+    );
+  } catch { return false; } // 点取消：留在页面上继续改
+  removeZeroQtyLines();
+  return true;
+}
 async function save() {
   if (saving.value) return;   // 防连点：早退在任何 await 之前
-  const err = validateForm();
+  // #217 补料合同先跳过明细数量校验（0 数量行合法），基础字段先校验，免得删完行才报别的错
+  const err = validateForm({ skipGoods: isSupplement.value });
   if (err) { ElMessage.warning(err); return; }
   saving.value = true;
+  // #217 补料：全 0 直接拦；混合确认后剔除 0 行，再按普通合同重新过明细校验
+  if (isSupplement.value && !(await prepareSupplementSave())) { saving.value = false; return; }
+  if (isSupplement.value) {
+    const goodsErr = checkGoodsLines(form.materials);
+    if (goodsErr) { ElMessage.warning(goodsErr); saving.value = false; return; }
+  }
   // B098：单价留空原来一声不吭就存了，总价 0 照样能推送给供应商盖章——存之前先问一句（不硬拦：草稿阶段确实可能先不填价）
   const noPrice = blankPriceMessage(blankPriceRows(form.materials));
   if (noPrice) {
@@ -1106,6 +1169,10 @@ onMounted(async () => {
 .style-tag { font-size: 14px; }
 .line-btns { margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 8px; }
 .line-btns > .el-button + .el-button { margin-inline-start: 0; }
+/* #217：补料合同 0 数量行相关（提示条 / 清理角标 / 淡显行） */
+.line-btns > .el-badge + .el-button { margin-inline-start: 0; }
+.supplement-tip { margin: -4px 0 10px; }
+:deep(.el-table .supplement-zero-row td.el-table__cell) { color: var(--el-text-color-placeholder); background: var(--el-fill-color-lighter); }
 .totals-row { margin-top: 10px; text-align: right; font-size: 14px; color: var(--el-text-color-regular); }
 .totals-row .grand { color: #C04042; font-size: 16px; }
 .price-extra { margin-top: 10px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 14px; }

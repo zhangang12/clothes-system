@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus from 'element-plus';
 import ContractListView from '../ContractListView.vue';
+import { contractApi } from '@/api/contract';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
 import { commonStubs } from '@/test-utils/el-stubs';
@@ -95,6 +96,59 @@ describe('ContractListView 删除草稿合同（#174）', () => {
     const f = mountAs(UserRole.FINANCE, 15);
     await flushPromises();
     expect(delCount(f)).toBe(0);
+  });
+});
+
+// 2026-12-09 #211/#212 Grace：供应商驳回后重新提交「已发数」翻倍（14250→42900→99650，约 3 倍）。
+// 根因：shipCompare 遍历 detail.shipments 时没跳过 REJECTED 批次，每驳回重提一次就叠加一遍。
+describe('ContractListView 发货对比排除驳回批次（#211/#212）', () => {
+  afterEach(async () => { await flushPromises(); while (mounted.length) mounted.pop()!.unmount(); });
+
+  // 2 行合同量（S=100 / M=200）；驳回批 100（S）+ 通过批 150（S=100、M=50）
+  const detail = {
+    id: 68, contract_no: 'HT-20260801-001', type: 'MATERIAL', portal_status: 'SHIPPING', factory_id: '5',
+    total_amount: '1000.0000',
+    materials: [
+      { id: 11, item_name: '主标', color: '黑', size: 'S', qty: 100 },
+      { id: 12, item_name: '主标', color: '黑', size: 'M', qty: 200 },
+    ],
+    shipments: [
+      { id: 1, ship_no: 'FH-001', qty: 100, approval_status: 'REJECTED', items: [{ material_id: '11', qty: 100 }] },
+      { id: 2, ship_no: 'FH-002', qty: 150, approval_status: 'APPROVED', items: [{ material_id: '11', qty: 100 }, { material_id: '12', qty: 50 }] },
+    ],
+    qtyStats: { contractQty: 300, shippedQty: 150, diffQty: 150 },
+  };
+  async function openDetail() {
+    (contractApi.get as any).mockResolvedValue({ data: detail });
+    (contractApi.getLogs as any).mockResolvedValue({ data: [] });
+    const w: any = mountView();
+    await flushPromises();
+    await w.vm.$.setupState.viewDetail({ id: 68 });
+    await flushPromises();
+    return w;
+  }
+
+  it('已发数只计未驳回批次，驳回前的数量不再叠加', async () => {
+    const w: any = await openDetail();
+    const rows = w.vm.$.setupState.shipCompare.rows;
+    // 若把 REJECTED 也算进去，S 会变成 200、M 仍是 50（截图里翻倍/三倍的形态）
+    expect(rows.map((r: any) => [r.size, r.ordered, r.shipped, r.diff])).toEqual([
+      ['S', 100, 100, 0],
+      ['M', 200, 50, 150],
+    ]);
+    expect(w.vm.$.setupState.shipCompare.unassigned).toBe(0);
+  });
+
+  it('驳回批次整行置灰并标注「已驳回 / 不计入累计实发」，口径在表头提示里写明', async () => {
+    const w: any = await openDetail();
+    const st = w.vm.$.setupState;
+    // el-table 的 row-class-name 回调签名是 ({ row, rowIndex })
+    expect(st.shipRowClass({ row: { approval_status: 'REJECTED' } })).toBe('ship-rejected-row');
+    expect(st.shipRowClass({ row: { approval_status: 'APPROVED' } })).toBe('');
+    const txt = w.text();
+    expect(txt).toContain('已驳回批次不计入累计实发与「发货对比」');
+    expect(txt).toContain('不计入累计实发');
+    expect(txt).toContain('已发数只计未驳回批次');
   });
 });
 

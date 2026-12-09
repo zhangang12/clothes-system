@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import ElementPlus, { ElMessage } from 'element-plus';
+import ElementPlus, { ElMessage, ElMessageBox, ElTooltip } from 'element-plus';
 import QuoteListView from '../QuoteListView.vue';
 import { useAuthStore } from '@/stores/auth';
 import { currentCompany, initializeCompany, resetCompany } from '@/utils/companyScope';
@@ -27,6 +27,7 @@ vi.mock('@/api/quote', () => ({
     get: vi.fn(),
     create: (...a: any[]) => mockQuoteCreate(...a),
     copy: vi.fn(),
+    claimCompany: vi.fn().mockResolvedValue({ data: { id: 8, company_id: 1 } }),
     submit: vi.fn(),
     adjust: vi.fn(),
     approve: vi.fn(),
@@ -271,6 +272,68 @@ describe('报价列表 · 本人已收起', () => {
     expect(mockList.mock.calls.map(([params]) => params.list_view)).toEqual(['daily', 'hidden']);
     expect(vm.list.map((r: any) => r.quote_no)).toEqual(['Q-HIDDEN']);
     w.unmount();
+  });
+});
+
+describe('历史共享标签说明（#219）', () => {
+  it('历史共享报价的标签带悬浮说明：解释含义并指引「归属本公司」', async () => {
+    const row = { id: 8, company_id: null, quote_no: 'Q-SHARED', status: 'DRAFT' };
+    mockList.mockResolvedValue({ data: [row], total: 1 });
+    const w = mountView(undefined, UserRole.ADMIN);
+    try {
+      await vi.waitFor(() => expect(w.text()).toContain('Q-SHARED'));
+      const tips = w.findAllComponents(ElTooltip);
+      const tip = tips.find(t => String(t.props('content') ?? '').includes('归属本公司'));
+      expect(tip).toBeTruthy();
+      const content = String(tip!.props('content'));
+      expect(content).toContain('双主体分账');
+      expect(content).toContain('可直接点击「归属本公司」');
+      // 标签本身仍在原位置，不改变现有操作
+      expect(w.findAll('.el-tag').some(t => t.text() === '历史共享')).toBe(true);
+    } finally { w.unmount(); }
+  });
+
+  it('本公司报价不出现「历史共享」标签', async () => {
+    mockList.mockResolvedValue({ data: [{ id: 9, company_id: 1, quote_no: 'Q-OWN', status: 'DRAFT' }], total: 1 });
+    const w = mountView(1, UserRole.ADMIN);
+    try {
+      await vi.waitFor(() => expect(w.text()).toContain('Q-OWN'));
+      expect(w.findAll('.el-tag').some(t => t.text() === '历史共享')).toBe(false);
+    } finally { w.unmount(); }
+  });
+});
+
+describe('历史共享报价直接归属本公司（#219 需求变更）', () => {
+  it('共享报价操作列出现「归属本公司」；二次确认文案含当前公司，确认后调归属接口并刷新', async () => {
+    const row = { id: 8, company_id: null, quote_no: 'Q-SHARED', status: 'DRAFT' };
+    mockList.mockResolvedValue({ data: [row], total: 1 });
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any);
+    const w = mountView(1, UserRole.ADMIN);
+    try {
+      await vi.waitFor(() => expect(w.text()).toContain('Q-SHARED'));
+      const claim = w.findAll('button').find(b => b.text() === '归属本公司');
+      expect(claim).toBeTruthy();
+      const loadsBefore = mockList.mock.calls.length;
+      await claim!.trigger('click');
+      await flushPromises();
+      expect(confirm).toHaveBeenCalledWith(
+        expect.stringContaining('确认将本报价归属至【测试公司】'),
+        '归属本公司',
+        expect.objectContaining({ confirmButtonText: '确认归属' }),
+      );
+      expect(confirm.mock.calls[0][0]).toContain('归属后将不再共享，另一家公司不可见');
+      expect(quoteApi.claimCompany).toHaveBeenCalledWith(8);
+      expect(mockList.mock.calls.length).toBeGreaterThan(loadsBefore);
+    } finally { confirm.mockRestore(); w.unmount(); }
+  });
+
+  it('本公司报价不出现「归属本公司」按钮', async () => {
+    mockList.mockResolvedValue({ data: [{ id: 9, company_id: 1, quote_no: 'Q-OWN', status: 'DRAFT' }], total: 1 });
+    const w = mountView(1, UserRole.ADMIN);
+    try {
+      await vi.waitFor(() => expect(w.text()).toContain('Q-OWN'));
+      expect(w.findAll('button').some(b => b.text() === '归属本公司')).toBe(false);
+    } finally { w.unmount(); }
   });
 });
 

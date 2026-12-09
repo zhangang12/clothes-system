@@ -1,15 +1,21 @@
 import {
   Controller, Get, Post, Delete, Patch, Body, Param, Query,
   BadRequestException, ParseIntPipe, DefaultValuePipe, UseGuards, Request,
+  UploadedFile, UseInterceptors,
 } from '@nestjs/common';
-import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiTags, ApiBearerAuth, ApiOperation, ApiConsumes } from '@nestjs/swagger';
+import { writeFile, unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { MenuGuard, MenuAccess } from '../../common/guards/menu.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
 import { FileService } from '../../common/services/file.service';
-import { readPaymentReceipt } from '../upload/invoice-ocr';
+import { readPaymentReceipt, readBankSlip } from '../upload/invoice-ocr';
 import { PaymentService } from './payment.service';
 import { ConfirmContractAllocationsDto, CreatePrepaymentDto } from './dto/create-prepayment.dto';
 import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
@@ -46,6 +52,32 @@ export class PaymentController {
     return this.service.createPrepayment(dto, req.user.id);
   }
 
+  // #214 qiao「付款里上传的银行水单可以直接读取银行流水号、日期及金额」：
+  // multipart 原文件只用于识别、不落盘（落盘仍走各单据自己的挂水单接口），避免产生孤儿附件。
+  // 20MB 上限由 PaymentModule 的 MulterModule（memoryStorage）把关，图片+PDF 白名单在这里再判一次；
+  // 识别不到返回 null（绝不编造），只有识别服务超时/忙时才带 message 提示人工填写。
+  @Post('ocr-slip')
+  @Roles(...PAYMENT_SLIP_ROLES)
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: '识别银行水单：银行流水号 / 交易日期 / 金额（图片或 PDF，≤20MB）' })
+  @UseInterceptors(FileInterceptor('file'))
+  async ocrSlip(@UploadedFile() file: Express.Multer.File) {
+    if (!file?.buffer?.length) throw new BadRequestException('请选择要识别的银行水单（图片或 PDF）');
+    const mime = String(file.mimetype || '').toLowerCase();
+    const name = String(file.originalname || '');
+    const ext = (name.match(/\.(png|jpe?g|webp|pdf)$/i)?.[0] || '').toLowerCase();
+    const allowed = /^(image\/(png|jpe?g|webp)|application\/pdf)$/.test(mime) || !!ext;
+    if (!allowed) throw new BadRequestException('仅支持 PNG/JPG/WEBP 图片或 PDF 格式的银行水单');
+    const suffix = ext || (mime === 'application/pdf' ? '.pdf' : '.png');
+    const temp = join(tmpdir(), `bank-slip-${randomUUID()}${suffix}`);
+    await writeFile(temp, file.buffer);
+    try {
+      return await readBankSlip(temp);
+    } finally {
+      await unlink(temp).catch(() => undefined);
+    }
+  }
+
   @Post('prepayments/:id/contract-allocations')
   @MenuAccess('payments')
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
@@ -71,7 +103,7 @@ export class PaymentController {
   @Roles(...PAYMENT_SLIP_ROLES)
   @ApiOperation({ summary: '给预付款挂/换银行水单（不改金额与余额）' })
   attachPrepaySlip(@Param('id', ParseIntPipe) id: number, @Body() dto: MarkPaidDto, @Request() req: any) {
-    return this.service.attachPrepaySlip(id, dto.slip_url, req.user.id);
+    return this.service.attachPrepaySlip(id, dto.slip_url, req.user.id, dto.bank_serial_no);
   }
 
   @Get('prepayments/:id/slips')
@@ -282,7 +314,7 @@ export class PaymentController {
     @Body() dto: MarkPaidDto,
     @Request() req: any,
   ) {
-    return this.service.attachSlip(id, dto.slip_url, req.user.id);
+    return this.service.attachSlip(id, dto.slip_url, req.user.id, dto.bank_serial_no);
   }
 
   @Patch('requests/:id/paid')
@@ -293,7 +325,7 @@ export class PaymentController {
     @Body() dto: MarkPaidDto,
     @Request() req: any,
   ) {
-    return this.service.markPaid(id, dto.slip_url, req.user.id);
+    return this.service.markPaid(id, dto.slip_url, req.user.id, dto.bank_serial_no);
   }
 
   // 改草稿（2026-08-10 King：非合同付款草稿建错了没法调）。放行 BUSINESS 但**只能改自己建的**，

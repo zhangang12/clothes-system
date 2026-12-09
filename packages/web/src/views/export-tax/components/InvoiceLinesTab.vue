@@ -101,6 +101,7 @@ import { ElMessage } from 'element-plus';
 import type { TaxInvoiceLineItem, TaxInvoiceMatchSource } from '@i9/types';
 import { exportTaxApi } from '@/api/exportTax';
 import { errToast } from '@/api';
+import { fetchAllPages } from '@/utils/fetchAll';
 import { currentCompany } from '@/utils/companyScope';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { fmtMoney, fmtNumber, fmtQty } from '../display';
@@ -196,9 +197,10 @@ async function loadBindOptions() {
   if (bindOptions.value.length || bindOptionsLoading.value) return;
   bindOptionsLoading.value = true;
   try {
-    const response = await exportTaxApi.reconcile({ page: 1, size: 200 });
+    // 后端分页上限 100：逐页拉全（原一页 200 条会 400、error_log 刷屏；单页截断会少合同号）
+    const rows: any[] = await fetchAllPages((page, size) => exportTaxApi.reconcile({ page, size }) as any);
     const map = new Map<string, ContractOption>();
-    for (const row of response.data ?? []) {
+    for (const row of rows) {
       if (!row.contractNo || map.has(row.contractNo)) continue;
       map.set(row.contractNo, { contractNo: row.contractNo, exportDate: row.exportDate, declaredRmb: Number(row.declaredRmb ?? 0) });
     }

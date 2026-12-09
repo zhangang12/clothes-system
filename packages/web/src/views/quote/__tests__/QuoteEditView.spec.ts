@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import ElementPlus from 'element-plus';
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus';
 import QuoteEditView from '../QuoteEditView.vue';
 import { quoteApi } from '@/api/quote';
 import { useAuthStore } from '@/stores/auth';
@@ -26,19 +26,25 @@ vi.mock('vue-router', () => ({
 // ── API mock ────────────────────────────────────────────────────────────────
 const mockQuoteGet = vi.fn();
 const mockQuoteCreate = vi.fn();
+const mockQuoteUpdate = vi.fn();
 const mockImportFromSample = vi.fn();
+const mockClaimCompany = vi.fn().mockResolvedValue({ data: { id: 7, company_id: 1 } });
 vi.mock('@/api/quote', () => ({
   quoteApi: {
     get: (...a: any[]) => mockQuoteGet(...a),
     create: (...a: any[]) => mockQuoteCreate(...a),
-    update: vi.fn(),
+    update: (...a: any[]) => mockQuoteUpdate(...a),
     copy: vi.fn(),
+    claimCompany: (...a: any[]) => mockClaimCompany(...a),
     submit: vi.fn(),
     adjust: vi.fn(),
     toContract: vi.fn(),
     importFromSample: (...a: any[]) => mockImportFromSample(...a),
   },
 }));
+// #218/#215：报价明细供应商下拉复用样衣管理的工厂档案口径 /factories/select
+const mockFactorySelect = vi.fn();
+vi.mock('@/api/factory', () => ({ factoryApi: { select: (...a: any[]) => mockFactorySelect(...a) } }));
 // errToast 是模块级函数，组件直接从 '@/api' 引入 —— 打成替身才能断言提示文案
 const mockErrToast = vi.fn();
 vi.mock('@/api', async (importOriginal) => ({ ...(await importOriginal<any>()), errToast: (...a: any[]) => mockErrToast(...a) }));
@@ -60,6 +66,9 @@ vi.mock('@/api/sample', () => ({
 }));
 vi.mock('@/api/company', () => ({ companyApi: { getDefault: vi.fn() } }));
 vi.mock('@/api/dict', () => ({ dictApi: { list: vi.fn() } }));
+
+// 供应商下拉默认可选两家工厂（#218/#215）；个别用例可覆盖
+mockFactorySelect.mockResolvedValue({ data: [{ id: 1, name: '甲供应商' }, { id: 2, name: '乙供应商' }] });
 
 // 报价详情：中间商 999 / 买家 888 / 样衣 777 均不在前 100 条选项里（size:100 截断场景）
 const detail = {
@@ -449,7 +458,7 @@ describe('QuoteEditView 报价明细颜色按色组分格（#168）', () => {
     const dto = vm.buildDto();
     expect(dto.items[0].color).toBe('深咖色，黑色');
     expect(Object.keys(dto.items[0]).sort()).toEqual(
-      ['codeBand', 'color', 'itemName', 'lossRate', 'part', 'puller', 'quoteUsage', 'remark', 'rmbPrice', 'sortOrder', 'supplier', 'unit', 'width', 'zipperTeeth']);
+      ['codeBand', 'color', 'itemName', 'lossRate', 'part', 'puller', 'quoteUsage', 'remark', 'rmbPrice', 'sampleMaterialId', 'sortOrder', 'supplier', 'unit', 'width', 'zipperTeeth']);
   });
 
   it('已报价锁定后色组格只读：不出「＋色组」和 ✕', async () => {
@@ -463,6 +472,167 @@ describe('QuoteEditView 报价明细颜色按色组分格（#168）', () => {
     expect(cell.props('disabled')).toBe(true);
     expect(cell.text()).not.toContain('＋色组');
     expect(cell.findAll('.cg-x')).toHaveLength(0);
+  });
+});
+
+
+// ── #218/#215 ZYT/Amanda：报价明细供应商改下拉选择，并与样衣管理同步 ──
+describe('QuoteEditView 供应商下拉与样衣同步（#218/#215）', () => {
+  beforeEach(() => {
+    mockCustomerList.mockResolvedValue({ data: [{ id: 1, customer_no: 'C-001', name: '在列客户' }] });
+    mockSampleList.mockResolvedValue({ data: [{ id: 1, sample_no: 'S-001', style_no: 'ST-001' }] });
+    mockCustomerGet.mockResolvedValue({ data: { id: 1, customer_no: 'C-001', name: '在列客户', contacts: [] } });
+    mockSampleGet.mockResolvedValue({ data: { id: 1, sample_no: 'S-001', style_no: 'ST-001', materials: [] } });
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, buyer_id: null, sample_id: 1, items: [
+      { item_name: '面料', part: '大身', supplier: '历史手填供应商', quote_usage: 2, rmb_price: 11, loss_rate: 3 },
+      { item_name: '拉链', part: '门襟', supplier: '', quote_usage: 1, rmb_price: 2, loss_rate: 3 },
+    ] } });
+  });
+  afterEach(() => { vi.clearAllMocks(); mockQuoteUpdate.mockReset(); mockRoute.params = { id: '7' }; mockRoute.meta = {}; });
+
+  it('供应商列是可筛选/可清空/可新建的下拉，选项来自工厂档案，历史手填名称不丢', async () => {
+    const w = mountView();
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.form.items.length).toBe(2));
+    expect(mockFactorySelect).toHaveBeenCalled();
+    expect(vm.supplierFactories.map((f: any) => f.name)).toEqual(['甲供应商', '乙供应商']);
+    // 供应商列的 el-select 必须带 allow-create：历史手填文本才不会在重开后变成空
+    const selects = w.findAllComponents({ name: 'ElSelect' });
+    const supplierSelect = selects.find((s) => s.attributes('allow-create') !== undefined);
+    expect(supplierSelect).toBeTruthy();
+    expect(supplierSelect!.props('clearable')).not.toBeUndefined();
+    expect(supplierSelect!.attributes('filterable')).not.toBeUndefined();
+    expect(supplierSelect!.attributes('default-first-option')).not.toBeUndefined();
+    expect(w.text()).toContain('甲供应商');
+    // 历史手填供应商名不在工厂档案里 → 原样保留，且保存不丢
+    expect(vm.form.items[0].supplier).toBe('历史手填供应商');
+    expect(vm.buildDto().items[0].supplier).toBe('历史手填供应商');
+    w.unmount();
+  });
+
+  it('「从样衣同步供应商」只刷供应商列，不动报价耗用/单价/损耗', async () => {
+    mockSampleGet.mockResolvedValue({ data: { id: 1, sample_no: 'S-001', materials: [
+      { id: 101, item_name: '面料', part: '大身', supplier_name: '甲供应商' },
+      { id: 102, item_name: '拉链', part: '门襟', supplier_name: '乙供应商' },
+    ] } });
+    const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({}) as any);
+    const w = mountView();
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.form.items.length).toBe(2));
+    const before = vm.form.items.map((i: any) => [i.quoteUsage, i.rmbPrice, i.lossRate]);
+    const button = w.findAll('button').find((b) => b.text() === '从样衣同步供应商')!;
+    expect(button).toBeTruthy();
+    await button.trigger('click');
+    await flushPromises();
+    expect(mockSampleGet).toHaveBeenCalledWith(1);
+    expect(vm.form.items.map((i: any) => i.supplier)).toEqual(['甲供应商', '乙供应商']);
+    expect(vm.form.items.map((i: any) => [i.quoteUsage, i.rmbPrice, i.lossRate])).toEqual(before);
+    expect(success).toHaveBeenCalledWith('已从样衣同步 2 行供应商');
+    success.mockRestore();
+    w.unmount();
+  });
+
+  it('有 sample_material_id 时按关联键精确匹配，同名同部位也不会串行', async () => {
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, buyer_id: null, sample_id: 1, items: [
+      { item_name: '面料', part: '大身', supplier: '旧供应商', sample_material_id: 202, quote_usage: 2, rmb_price: 11, loss_rate: 3 },
+    ] } });
+    mockSampleGet.mockResolvedValue({ data: { id: 1, sample_no: 'S-001', materials: [
+      { id: 101, item_name: '面料', part: '大身', supplier_name: '甲供应商' }, // 同名同部位，但不是这一行
+      { id: 202, item_name: '面料', part: '大身', supplier_name: '乙供应商' },
+    ] } });
+    const w = mountView();
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.form.status).toBe('DRAFT'));
+    await w.findAll('button').find((b) => b.text() === '从样衣同步供应商')!.trigger('click');
+    await flushPromises();
+    expect(vm.form.items[0].supplier).toBe('乙供应商'); // 按关联键命中 202，而不是按名称猜第一行
+    w.unmount();
+  });
+
+  it('历史数据没有 sample_material_id 时按品名+部位唯一匹配，不唯一就跳过（不乱猜）', async () => {
+    mockSampleGet.mockResolvedValue({ data: { id: 1, sample_no: 'S-001', materials: [
+      { item_name: '面料', part: '大身', supplier_name: '甲供应商' },
+      { item_name: '面料', part: '大身', supplier_name: '乙供应商' }, // 同名同部位两行 → 不能确定
+      { item_name: '拉链', part: '门襟', supplier_name: '乙供应商' },
+    ] } });
+    const info = vi.spyOn(ElMessage, 'info').mockImplementation(() => ({}) as any);
+    const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({}) as any);
+    const w = mountView();
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.form.items.length).toBe(2));
+    await w.findAll('button').find((b) => b.text() === '从样衣同步供应商')!.trigger('click');
+    await flushPromises();
+    expect(vm.form.items[0].supplier).toBe('历史手填供应商'); // 不唯一 → 保持原值
+    expect(vm.form.items[1].supplier).toBe('乙供应商');       // 唯一 → 同步
+    expect(success.mock.calls.at(-1)?.[0]).toContain('已从样衣同步 1 行供应商');
+    expect(String(success.mock.calls.at(-1)?.[0])).toContain('1 行品名+部位在样衣中不唯一，已跳过');
+    expect(info).not.toHaveBeenCalled();
+    success.mockRestore(); info.mockRestore();
+    w.unmount();
+  });
+
+  it('保存返回 supplierSync.sampleLocked 时提示「关联样衣已锁定，未回写」且保存照常成功', async () => {
+    const info = vi.spyOn(ElMessage, 'info').mockImplementation(() => ({}) as any);
+    mockQuoteUpdate.mockResolvedValue({ data: { id: 7, supplierSync: { sampleLocked: true, synced: 0 } } });
+    const w = mountView();
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.form.status).toBe('DRAFT'));
+    await vm.save();
+    expect(mockQuoteUpdate).toHaveBeenCalled();
+    expect(info).toHaveBeenCalledWith('报价已保存；关联样衣已锁定，未回写样衣供应商');
+    expect(mockPush).toHaveBeenCalledWith({ name: 'Quotes' });
+    info.mockRestore();
+    w.unmount();
+  });
+
+  it('保存返回 supplierSync.synced>0 时提示已回写样衣的行数', async () => {
+    const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({}) as any);
+    mockQuoteUpdate.mockResolvedValue({ data: { id: 7, supplierSync: { sampleLocked: false, synced: 2 } } });
+    const w = mountView();
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.form.status).toBe('DRAFT'));
+    await vm.save();
+    expect(success).toHaveBeenCalledWith('报价已保存，已回写 2 行供应商到样衣');
+    success.mockRestore();
+    w.unmount();
+  });
+
+  it('从样衣导入的行回传 sampleMaterialId（bigint 字符串归一为 number），手填行为 null', async () => {
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, buyer_id: null, sample_id: 1, items: [
+      { item_name: '面料', part: '大身', supplier: '甲', sample_material_id: '202', quote_usage: 1, rmb_price: 2, loss_rate: 3 },
+      { item_name: '手填辅料', supplier: '乙', quote_usage: 1, rmb_price: 1, loss_rate: 3 },
+    ] } });
+    const vm = mountView().vm as any;
+    await vi.waitFor(() => expect(vm.form.status).toBe('DRAFT'));
+    expect(vm.form.items[0].sampleMaterialId).toBe(202);
+    const dto = vm.buildDto();
+    expect(dto.items[0].sampleMaterialId).toBe(202);
+    expect(dto.items[1].sampleMaterialId).toBeNull();
+  });
+
+  it('复制行不继承样衣材料关联键（否则回写供应商会误改原样衣行）', async () => {
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, buyer_id: null, sample_id: 1, items: [
+      { item_name: '面料', part: '大身', supplier: '甲', sample_material_id: 202, quote_usage: 1, rmb_price: 2, loss_rate: 3 },
+    ] } });
+    const vm = mountView().vm as any;
+    await vi.waitFor(() => expect(vm.form.status).toBe('DRAFT'));
+    vm.selItems = [vm.form.items[0]];
+    vm.copyItems();
+    expect(vm.form.items[1].sampleMaterialId).toBeUndefined();
+    expect(vm.buildDto().items[1].sampleMaterialId).toBeNull();
+  });
+
+  it('未关联样衣时「从样衣同步供应商」禁用，避免误以为能同步', async () => {
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, buyer_id: null, sample_id: null, items: [
+      { item_name: '面料', supplier: '甲', quote_usage: 1, rmb_price: 1, loss_rate: 3 },
+    ] } });
+    const w = mountView();
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.form.status).toBe('DRAFT'));
+    const button = w.findAll('button').find((b) => b.text() === '从样衣同步供应商')!;
+    expect(button).toBeTruthy();
+    expect(button.attributes('disabled')).not.toBeUndefined();
+    w.unmount();
   });
 });
 
@@ -498,7 +668,7 @@ describe('历史共享报价原单编辑', () => {
       expect(mockSampleList).toHaveBeenLastCalledWith({ page: 1, size: 100, scope: 'shared', keyword: 'S-091' });
       vm.form.items[0].rmbPrice = 10;
       await vm.save();
-      expect(quoteApi.update).toHaveBeenCalledWith(7, expect.objectContaining({
+      expect(mockQuoteUpdate).toHaveBeenCalledWith(7, expect.objectContaining({
         sampleId: 777, items: [expect.objectContaining({ rmbPrice: 10, puller: '方形', zipperTeeth: '金属', codeBand: '黑' })],
       }));
       expect(mockQuoteCreate).not.toHaveBeenCalled();
@@ -517,7 +687,7 @@ describe('历史共享报价原单编辑', () => {
       expect(vm.contentDisabled).toBe(true);
       expect(w.findAll('.ops button').map(b => b.text())).not.toContain('保存');
       await vm.save();
-      expect(quoteApi.update).not.toHaveBeenCalled();
+      expect(mockQuoteUpdate).not.toHaveBeenCalled();
     } finally { w.unmount(); }
   });
   it('业务在查看页可以打开同一张可改的共享原单', async () => {
@@ -529,5 +699,29 @@ describe('历史共享报价原单编辑', () => {
       await w.findAll('.ops button').find(b => b.text() === '编辑原单')!.trigger('click');
       expect(mockPush).toHaveBeenCalledWith({ name: 'QuoteEdit', params: { id: 7 } });
     } finally { w.unmount(); }
+  });
+  it('历史共享报价顶栏提供「归属本公司」：二次确认后调归属接口并刷新（#219 需求变更）', async () => {
+    // 清掉其它用例遗留的表单草稿，避免挂载时先弹「恢复未保存草稿」把 confirm 的第一次调用占掉
+    localStorage.clear();
+    shared();
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as any);
+    const w = mountView(UserRole.BUSINESS);
+    try {
+      const vm = w.vm as any;
+      await vi.waitFor(() => expect(vm.form.status).toBe('DRAFT'));
+      const claim = w.findAll('.ops button').find(b => b.text() === '归属本公司');
+      expect(claim).toBeTruthy();
+      await claim!.trigger('click');
+      await vi.waitFor(() => {
+        expect(confirm.mock.calls.some((c: any[]) => c[1] === '归属本公司')).toBe(true);
+      });
+      const [message, title, options] = confirm.mock.calls.find((c: any[]) => c[1] === '归属本公司') as any[];
+      expect(message).toContain('确认将本报价归属至');
+      expect(message).toContain('归属后将不再共享，另一家公司不可见');
+      expect(title).toBe('归属本公司');
+      expect(options).toEqual(expect.objectContaining({ confirmButtonText: '确认归属' }));
+      expect(mockClaimCompany).toHaveBeenCalledWith(7);
+      await vi.waitFor(() => expect(mockQuoteGet).toHaveBeenCalledTimes(2));
+    } finally { confirm.mockRestore(); w.unmount(); }
   });
 });

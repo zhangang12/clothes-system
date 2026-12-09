@@ -100,7 +100,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import { Upload } from '@element-plus/icons-vue';
 import type {
   ReconcileDetailResponse, ReconcileRow, ReconcileSummary, TaxColumn, TaxDeclarationItem, TaxImportKind,
@@ -124,7 +124,6 @@ type TabKey = 'reconcile' | 'declarations' | 'invoices' | 'bank';
 const TAB_KEYS: TabKey[] = ['reconcile', 'declarations', 'invoices', 'bank'];
 
 const route = useRoute();
-const router = useRouter();
 const auth = useAuthStore();
 const canWrite = computed(() => auth.hasRole(UserRole.ADMIN) || auth.hasRole(UserRole.FINANCE));
 const companyName = computed(() => currentCompany.value?.name ?? '未选择公司');
@@ -188,11 +187,16 @@ function refreshAll() {
 }
 
 // ── URL Query 同步（tab / keyword；从单票核对跳入时自动筛选） ──
+// 【不能用 router.replace】MainLayout 的布局页签以 route.fullPath 为唯一键（stores/tabs.ts），
+// 每换一次 query 就会被当成新页面 push 一个「出口退税」页签。这里只改地址栏（replaceState），
+// 不触发路由导航，因而不会新增布局页签；刷新/分享仍能按 ?tab=&keyword= 还原。
 function syncUrl(query: Record<string, string>) {
-  const current = route.query;
-  const keys = Object.keys(query);
-  if (keys.length === Object.keys(current).length && keys.every((key) => String(current[key] ?? '') === query[key])) return;
-  void router.replace({ query });
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) if (value) params.set(key, value);
+  const search = params.toString();
+  if ((window.location.search || '').replace(/^\?/, '') === search) return;
+  const url = window.location.pathname + (search ? '?' + search : '') + (window.location.hash || '');
+  window.history.replaceState(window.history.state, '', url);
 }
 function switchTab(tab: TabKey) {
   if (activeTab.value === tab) return;

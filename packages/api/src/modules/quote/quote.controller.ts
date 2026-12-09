@@ -115,6 +115,13 @@ export class QuoteController {
     return this.service.toContract(id, req.user.id, req.user);
   }
 
+  @Post(':id/claim-company')
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.BUSINESS)
+  @ApiOperation({ summary: '历史共享报价归属当前公司（原单保留，校验下游订单与客户授权）' })
+  claimCompany(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.claimCompany(id, req.user);
+  }
+
   @Post(':id/copy')
   @Roles(UserRole.ADMIN, UserRole.BUSINESS)
   @ApiOperation({ summary: '复制报价单（新单草稿；with_items=false 仅复制基本信息）' })

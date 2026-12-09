@@ -14,6 +14,9 @@ export class CreateQuoteItemDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(50) codeBand?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(200) color?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(100) supplier?: string;
+  // #218 来源样衣材料行 id（从样衣导入时写入，供应商双向同步的精确关联键）
+  @ApiPropertyOptional({ description: '来源样衣材料行 id' })
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) sampleMaterialId?: number | null;
   @ApiPropertyOptional({ example: '米' }) @IsOptional() @IsString() @MaxLength(20) unit?: string;
   @ApiPropertyOptional({ example: 1.2 }) @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 4 }) @Min(0) quoteUsage?: number;
   @ApiPropertyOptional({ example: 28.5 }) @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 4 }) @Min(0) rmbPrice?: number;

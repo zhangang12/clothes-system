@@ -29,6 +29,32 @@ describe('供应商合同操作入口', () => {
     }
   });
 
+  // 2026-12-09 #211/#212：驳回批次不计入累计已发/对账金额，页面标签与勾选汇总口径必须一致
+  it('已驳回批次标注「不计入实发」，且不进对账勾选汇总（即使残留了批次 id）', async () => {
+    vi.mocked(portalContractApi.get).mockResolvedValue({
+      data: {
+        id: 1, portal_status: 'SHIPPING',
+        shipments: [
+          { id: 11, ship_no: 'FH-001', qty: 100, amount: 1000, approval_status: 'APPROVED' },
+          { id: 12, ship_no: 'FH-002', qty: 200, amount: 2000, approval_status: 'REJECTED' },
+        ],
+      },
+    } as any);
+    const wrapper = mount(ContractDetailView, { attachTo: document.body, global: { plugins: [Vant] } });
+    try {
+      await flushPromises();
+      expect(wrapper.text()).toContain('已驳回·不计入实发');
+      const st = (wrapper.vm as any).$.setupState;
+      // 可勾选批次只有 APPROVED 那批
+      expect(st.reconcilableBatches.map((s: any) => s.id)).toEqual([11]);
+      // 防御性口径：就算 id 被塞进来，驳回批次金额也不计入
+      st.selectedBatchIds = [11, 12];
+      expect(st.selectedTotal).toBe(1000);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it.each([
     ['PUSHED', ['确认盖章']],
     ['STAMPED', ['确认出货']],

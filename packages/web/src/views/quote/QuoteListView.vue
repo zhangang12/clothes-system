@@ -1,6 +1,6 @@
 <template>
   <div class="list-page">
-    <RuleHint>本公司报价选错主体时，在该行点击「修改公司主体」。历史共享报价处于草稿或客户调整时，可直接编辑原单。保存后两家公司均可查看修改。需要以本公司名义发出报价或建单时，使用「复制为本公司报价」。报价超过审批阈值须先经主管审批。</RuleHint>
+    <RuleHint>本公司报价选错主体时，在该行点击「修改公司主体」。历史共享报价处于草稿或客户调整时，可直接编辑原单；需要以本公司名义发出报价或建单时，点「归属本公司」把原单直接归入本公司（也可在更多菜单里复制为新草稿）。报价超过审批阈值须先经主管审批。</RuleHint>
     <div class="toolbar-card">
       <div class="toolbar">
         <div class="tools-left">
@@ -75,7 +75,13 @@
       <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="quote_no" label="报价单号" width="150" :sortable="sortableLocal">
-          <template #default="{ row }"><div>{{ row.quote_no }}</div><el-tag v-if="row.company_id === null" size="small" effect="plain">历史共享</el-tag></template>
+          <template #default="{ row }">
+            <div>{{ row.quote_no }}</div>
+            <!-- #219 Nina「历史分享为什么存在」：标签加悬浮说明，减少业务重复咨询；操作入口不变 -->
+            <el-tooltip v-if="row.company_id === null" :content="SHARED_QUOTE_TIP" placement="top">
+              <el-tag size="small" effect="plain">历史共享</el-tag>
+            </el-tooltip>
+          </template>
         </el-table-column>
         <el-table-column label="中间商" min-width="140" show-overflow-tooltip><template #default="{ row }">{{ row.middleman_name || '-' }}</template></el-table-column>
         <el-table-column label="最终买家" min-width="130" show-overflow-tooltip><template #default="{ row }">{{ row.buyer_name || '—' }}</template></el-table-column>
@@ -94,8 +100,11 @@
           </template>
         </el-table-column>
         <el-table-column prop="salesperson" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
-        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="200">
           <template #default="{ row }">
+            <!-- #219：历史共享报价直接归属本公司（保留「复制为本公司报价」在更多菜单里作备选） -->
+            <el-button v-if="row.company_id === null && canClaim" link type="primary" size="small"
+              :loading="claiming === row.id" @click.stop="claimRow(row)">归属本公司</el-button>
             <RowActions :items="quoteActions(row)" :context="row.quote_no" transfer-kind="quotation" :source="row" @transferred="load" />
           </template>
         </el-table-column>
@@ -202,11 +211,15 @@ async function doImport() {
 }
 const authStore = useAuthStore();
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS));
+// #219：归属本公司权限同报价编辑角色（后端 @Roles 同步为 ADMIN/SUPERVISOR/BUSINESS）
+const canClaim = computed(() => authStore.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.BUSINESS));
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canReview = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.SUPERVISOR));
 const statuses = Object.entries(QUOTE_STATUS_LABEL).map(([value, label]) => ({ value, label }));
 const statusLabel = (s: string) => (QUOTE_STATUS_LABEL as any)[s] ?? s;
 const statusTag = (s: string) => ({ DRAFT: 'info', QUOTED: 'primary', ADJUSTING: 'warning' } as any)[s] ?? 'info';
+/** #219（需求变更）：历史共享 = 双主体分账前的共用报价；现在可直接「归属本公司」后发出，不再只引导复制 */
+const SHARED_QUOTE_TIP = '双主体分账前的共用报价，可直接点击「归属本公司」转为本公司报价后发出';
 
 const selected = ref<any[]>([]);
 const copying = ref(false);   // 复制的 in-flight 守卫（后端 copy 无幂等，点几次建几条）
@@ -283,6 +296,29 @@ function reset() {
   load();
 }
 function goCreate() { router.push({ name: 'QuoteCreate' }); }
+// #219（需求变更）：历史共享报价直接归属本公司（原单保留；被其他公司订单引用时后端拒绝并提示复制）
+const claiming = ref<number | null>(null);
+async function claimRow(row: any) {
+  const companyName = currentCompany.value?.name || '本公司';
+  try {
+    await ElMessageBox.confirm(
+      `确认将本报价归属至【${companyName}】？归属后将不再共享，另一家公司不可见`,
+      '归属本公司',
+      { confirmButtonText: '确认归属', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch { return; }
+  if (claiming.value) return;
+  claiming.value = row.id;
+  try {
+    await quoteApi.claimCompany(row.id);
+    ElMessage.success(`已归属至${companyName}，现在可以直接发出报价/转销售合同`);
+    load();
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '归属失败');
+  } finally {
+    claiming.value = null;
+  }
+}
 function canOpenEdit(row: any) {
   return canEdit.value && (row.company_id !== null || QUOTE_EDITABLE_STATUSES.includes(row.status));
 }

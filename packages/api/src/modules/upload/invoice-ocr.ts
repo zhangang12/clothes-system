@@ -70,3 +70,17 @@ export function readPaymentReceipt(file: string): Promise<{ amount?: number; mes
     { message: '回单已上传，未能识别付款金额，请按原件填写。' },
     { message: '回单已上传，识别服务正忙，请按原件填写或稍后重传。' });
 }
+
+// #214 付款水单 OCR：流水号 / 交易日期 / 金额。字段识别不到返回 null（绝不编造），
+// 只有超时/服务忙等基础设施原因才带 message 让前端提示人工填写。
+export interface BankSlipOcrResult {
+  bankSerialNo: string | null;
+  txDate: string | null;
+  amount: string | null;
+  message?: string;
+}
+export function readBankSlip(file: string): Promise<BankSlipOcrResult> {
+  return readLocal<BankSlipOcrResult>('bank-slip-ocr.py', file,
+    { bankSerialNo: null, txDate: null, amount: null, message: '水单已上传，未能识别流水号/日期/金额，请按原件填写。' },
+    { bankSerialNo: null, txDate: null, amount: null, message: '水单已上传，识别服务正忙，请按原件填写或稍后重试。' });
+}

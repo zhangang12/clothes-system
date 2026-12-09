@@ -70,6 +70,13 @@ export class CreatePaymentRequestDto {
   @IsDateString()
   due_date?: string;
 
+  // #214 银行水单流水号（OCR 预填，人工可改）：草稿建单时可带，详情/列表原样返回
+  @ApiPropertyOptional({ description: '银行水单流水号（OCR 预填）' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  bank_serial_no?: string;
+
   // 发票（#92 King：「非合同付款可以我们自己上传发票吗？」）。
   // 合同付款的发票在对账单上，这里主要服务无合同付款；两者都允许填，不做类型限制——
   // 合同付款偶尔也有"对账时没票、付款时补票"的情况，卡死反而要业务绕路。

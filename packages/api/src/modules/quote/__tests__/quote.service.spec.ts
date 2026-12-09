@@ -63,6 +63,7 @@ const mockTxManager = {
   findOne: jest.fn(),
   create: jest.fn((_: any, v: any) => v),
   delete: jest.fn(),
+  query: jest.fn().mockResolvedValue([]), // #218 供应商→工厂档案精确匹配
 };
 const txFind = (map: Map<any, any[]>) => mockTxManager.find.mockImplementation((e: any) => Promise.resolve(map.get(e) ?? []));
 const mockDataSource = {
@@ -164,7 +165,12 @@ describe('报价机密行级安全 (H4/H6)', () => {
       expect(mockTxManager.findOne).toHaveBeenCalledWith(Quotation, {
         where: { id: 45, deleted: 0, company_id: Or(Equal(company), IsNull()) }, lock: { mode: 'pessimistic_write' },
       });
-      expect(mockSampleRepo.findOne).not.toHaveBeenCalled();
+      // 旧样衣关联不再当成「新选择」去校验（shared 的 sampleForEdit 用 company_id: IsNull()）；
+      // #218 供应商同步会按当前主体范围读同一样衣，是另一条查询形状，允许且只允许这一次
+      expect(mockSampleRepo.findOne).toHaveBeenCalledTimes(1);
+      expect(mockSampleRepo.findOne.mock.calls[0][0].where).toMatchObject({
+        id: 75, deleted: 0, company_id: Or(Equal(company), IsNull()),
+      });
       expect(result).toMatchObject({ id: 45, quote_no: 'Q-SHARED', company_id: null, rmb_total: 20, usd_total: 10 });
     });
 
@@ -514,6 +520,171 @@ describe('报价机密行级安全 (H4/H6)', () => {
     });
   });
 
+  // ── #218/#215 报价 ↔ 样衣 供应商双向同步（严守状态锁）──
+  describe('#218 供应商双向同步', () => {
+    const SAMPLE_ID = 75;
+    const editableSample = (over = {}) => ({ id: SAMPLE_ID, status: 'PENDING', deleted: 0, company_id: null, ...over });
+    const mat = (over = {}) => ({ id: 501, sample_id: SAMPLE_ID, sort_order: 0, item_name: '面料', part: '大身', supplier_name: '甲厂', supplier_id: 88, ...over });
+    const quoteOf = (over = {}) => ({ id: 300, company_id: null, sample_id: SAMPLE_ID, exchange_rate: 1, profit_rate: 0,
+      status: QuoteStatus.DRAFT, deleted: 0, customer_id: 1, buyer_id: null, ...over });
+    const customer = { id: 1, name: '中间商', customer_no: 'CN001' };
+    const updateCalls = (entity: any) => mockTxManager.update.mock.calls.filter((c: any[]) => c[0] === entity);
+    // 事务内 find 按实体分发：SampleMaterial 给材料行，其余空
+    const txFindBy = (map: Map<any, any[]>) => mockTxManager.find.mockImplementation((e: any) => Promise.resolve(map.get(e) ?? []));
+
+    beforeEach(() => {
+      mockCustomerService.visibleCustomerIds.mockResolvedValue(null);
+      mockCustomerRepo.findOne.mockResolvedValue(customer);
+      mockTxManager.query.mockResolvedValue([{ id: 88 }]); // 工厂档案精确匹配到 #88
+    });
+
+    describe('方向A：报价保存 → 回写样衣材料供应商', () => {
+      it('sample_material_id 精确匹配 → 回写 supplier_name + 档案 supplier_id，返回 supplierSync', async () => {
+        mockSampleRepo.findOne.mockResolvedValue(editableSample());
+        txFindBy(new Map([[SampleMaterial, [mat({ supplier_name: '旧厂', supplier_id: null })]]]));
+        const result: any = await service.create({
+          middlemanId: 1, sampleId: SAMPLE_ID,
+          items: [{ itemName: '面料', part: '大身', supplier: '甲厂', sampleMaterialId: 501 }],
+        } as any, 9, BIZ_USER);
+        expect(updateCalls(SampleMaterial)).toEqual([[SampleMaterial, { id: 501 }, { supplier_name: '甲厂', supplier_id: 88 }]]);
+        expect(result.supplierSync).toEqual({ sampleLocked: false, synced: 1 });
+      });
+
+      it('从样衣导入链路：quotation_item 持久化 sample_material_id（精确关联键不丢）', async () => {
+        mockQuoteRepo.findOne.mockResolvedValue(quoteOf({ company_id: null }));
+        mockSampleRepo.findOne.mockResolvedValue({ id: SAMPLE_ID, sample_no: 'S-75', style_no: 'X', company_id: null, deleted: 0 });
+        txFindBy(new Map([[SampleMaterial, [mat()]]]));
+        await service.importFromSample(300, SAMPLE_ID, BIZ_USER);
+        const saved = mockTxManager.save.mock.calls.find((c: any[]) => c[0] === QuotationItem)![1];
+        expect(saved[0]).toMatchObject({ sample_material_id: 501, supplier: '甲厂' });
+      });
+
+      it('样衣已锁定（非 PENDING/SAMPLING）→ 一行都不改，返回 { sampleLocked: true, synced: 0 }', async () => {
+        mockQuoteRepo.findOne.mockResolvedValue(quoteOf());
+        mockSampleRepo.findOne.mockResolvedValue(editableSample({ status: 'SHIPPED' }));
+        txFindBy(new Map([[SampleMaterial, [mat()]]]));
+        const result: any = await service.update(300, {
+          items: [{ itemName: '面料', part: '大身', supplier: '乙厂', sampleMaterialId: 501 }],
+        } as any, BIZ_USER);
+        expect(updateCalls(SampleMaterial)).toHaveLength(0);
+        expect(result.supplierSync).toEqual({ sampleLocked: true, synced: 0 });
+      });
+
+      it('历史数据无 sample_material_id → 品名+部位唯一匹配；不唯一则跳过不猜', async () => {
+        mockQuoteRepo.findOne.mockResolvedValue(quoteOf());
+        mockSampleRepo.findOne.mockResolvedValue(editableSample());
+        // 唯一：只有一行「面料/大身」→ 回写
+        txFindBy(new Map([[SampleMaterial, [mat({ supplier_name: '旧厂' })]]]));
+        await service.update(300, { items: [{ itemName: '面料', part: '大身', supplier: '乙厂' }] } as any, BIZ_USER);
+        expect(updateCalls(SampleMaterial)).toEqual([[SampleMaterial, { id: 501 }, { supplier_name: '乙厂', supplier_id: 88 }]]);
+        // 不唯一：两行同名同部位 → 跳过
+        mockTxManager.update.mockClear();
+        txFindBy(new Map([[SampleMaterial, [mat({ supplier_name: '旧厂' }), mat({ id: 502, supplier_name: '旧厂2' })]]]));
+        const result: any = await service.update(300, { items: [{ itemName: '面料', part: '大身', supplier: '乙厂' }] } as any, BIZ_USER);
+        expect(updateCalls(SampleMaterial)).toHaveLength(0);
+        expect(result.supplierSync).toEqual({ sampleLocked: false, synced: 0 });
+      });
+
+      it('工厂档案匹配不到 → 只写名称，旧 supplier_id 清空（不指向别家工厂）', async () => {
+        mockQuoteRepo.findOne.mockResolvedValue(quoteOf());
+        mockSampleRepo.findOne.mockResolvedValue(editableSample());
+        txFindBy(new Map([[SampleMaterial, [mat()]]]));
+        mockTxManager.query.mockResolvedValue([]);
+        await service.update(300, { items: [{ itemName: '面料', part: '大身', supplier: '没建档的小厂', sampleMaterialId: 501 }] } as any, BIZ_USER);
+        expect(updateCalls(SampleMaterial)).toEqual([[SampleMaterial, { id: 501 }, { supplier_name: '没建档的小厂', supplier_id: null }]]);
+      });
+
+      it('报价没关联样衣 / 供应商已一致 → 不写样衣、不返回 supplierSync', async () => {
+        mockQuoteRepo.findOne.mockResolvedValue(quoteOf({ sample_id: null }));
+        const noSample: any = await service.update(300, { items: [{ itemName: '面料', supplier: '甲厂' }] } as any, BIZ_USER);
+        expect(noSample.supplierSync).toBeUndefined();
+        expect(updateCalls(SampleMaterial)).toHaveLength(0);
+
+        mockTxManager.update.mockClear();
+        mockQuoteRepo.findOne.mockResolvedValue(quoteOf());
+        mockSampleRepo.findOne.mockResolvedValue(editableSample());
+        txFindBy(new Map([[SampleMaterial, [mat({ supplier_id: 88 })]]]));
+        const same: any = await service.update(300, { items: [{ itemName: '面料', part: '大身', supplier: '甲厂', sampleMaterialId: 501 }] } as any, BIZ_USER);
+        expect(updateCalls(SampleMaterial)).toHaveLength(0);
+        expect(same.supplierSync).toEqual({ sampleLocked: false, synced: 0 });
+      });
+
+      it('无样衣编辑权的角色（如财务）不回写', async () => {
+        mockSampleRepo.findOne.mockResolvedValue(editableSample());
+        txFindBy(new Map([[SampleMaterial, [mat()]]]));
+        const result: any = await service.update(300, {
+          items: [{ itemName: '面料', part: '大身', supplier: '乙厂', sampleMaterialId: 501 }],
+        } as any, { id: 9, role: 'FINANCE' });
+        expect(updateCalls(SampleMaterial)).toHaveLength(0);
+        expect(result.supplierSync).toBeUndefined();
+      });
+    });
+
+    describe('方向B：样衣保存 → 同步草稿报价 supplier（QUOTED/ORDERED 快照不覆盖）', () => {
+      const mats = [mat({ supplier_name: '乙厂' })];
+      const quoteItem = (over = {}) => ({ id: 1, quote_id: 300, item_name: '面料', part: '大身', supplier: '甲厂', sample_material_id: 501, ...over });
+
+      const mgrWith = (quotes: any[], items: any[], materials: any[]) => {
+        const mgr: any = {
+          find: jest.fn((e: any) => Promise.resolve(
+            e === Quotation ? quotes : e === SampleMaterial ? materials : e === QuotationItem ? items : [])),
+          update: jest.fn().mockResolvedValue({ affected: 1 }),
+        };
+        return mgr;
+      };
+
+      it('只查 DRAFT/ADJUSTING（where.status 就是 QUOTE_EDITABLE_STATUSES），QUOTED/ORDERED 根本不在查询范围', async () => {
+        const mgr = mgrWith([], [], mats);
+        await service.syncSupplierFromSample(SAMPLE_ID, mgr);
+        const arg = mgr.find.mock.calls.find(([e]: any[]) => e === Quotation)![1];
+        expect((arg.where.status as any).value).toEqual([QuoteStatus.DRAFT, QuoteStatus.ADJUSTING]);
+        expect(arg.where.status.value).not.toContain(QuoteStatus.QUOTED);
+        expect(arg.where.status.value).not.toContain(QuoteStatus.ORDERED);
+      });
+
+      it('sample_material_id 精确匹配 → 刷新 supplier；数量按「报价单张数」返回', async () => {
+        const q1 = { id: 300 };
+        const q2 = { id: 301 };
+        const mgr: any = { find: jest.fn((e: any, opts: any) => {
+          if (e === Quotation) return Promise.resolve([q1, q2]);
+          if (e === SampleMaterial) return Promise.resolve(mats);
+          if (e === QuotationItem) return Promise.resolve(opts?.where?.quote_id === 300 ? [quoteItem()] : [quoteItem({ id: 2, quote_id: 301, supplier: '乙厂' })]);
+          return Promise.resolve([]);
+        }), update: jest.fn().mockResolvedValue({ affected: 1 }) };
+        expect(await service.syncSupplierFromSample(SAMPLE_ID, mgr)).toBe(1); // 只有第一张真的改了
+        expect(mgr.update).toHaveBeenCalledWith(QuotationItem, { id: 1 }, { supplier: '乙厂' });
+      });
+
+      it('历史无 sample_material_id → 品名+部位唯一匹配并顺手补上关联键；不唯一跳过', async () => {
+        const mgr = mgrWith([{ id: 300 }], [quoteItem({ sample_material_id: null })], mats);
+        await service.syncSupplierFromSample(SAMPLE_ID, mgr);
+        expect(mgr.update).toHaveBeenCalledWith(QuotationItem, { id: 1 }, { supplier: '乙厂', sample_material_id: 501 });
+        // 同名两行 → 跳过（不猜）
+        const mgr2 = mgrWith([{ id: 300 }], [quoteItem({ sample_material_id: null })], [mat({ supplier_name: '乙厂' }), mat({ id: 502, supplier_name: '丙厂' })]);
+        expect(await service.syncSupplierFromSample(SAMPLE_ID, mgr2)).toBe(0);
+        expect(mgr2.update).not.toHaveBeenCalled();
+      });
+
+      it('样衣供应商被清空时，草稿报价行同步清空（样衣是方向B的来源）', async () => {
+        const mgr = mgrWith([{ id: 300 }], [quoteItem()], [mat({ supplier_name: null, supplier_id: null })]);
+        await service.syncSupplierFromSample(SAMPLE_ID, mgr);
+        expect(mgr.update).toHaveBeenCalledWith(QuotationItem, { id: 1 }, { supplier: null });
+      });
+    });
+
+    it('既有材料同步：QUOTED 报价的供应商列不被覆盖（保留发给客户的快照），DRAFT 才刷新', async () => {
+      const quoted = { id: 300, sample_id: 109, status: QuoteStatus.QUOTED, exchange_rate: 7, profit_rate: 0, deleted: 0 };
+      mockQuoteRepo.find.mockResolvedValue([quoted]);
+      mockSampleMaterialRepo.find.mockResolvedValue([{ id: 77, item_name: '面料', qty: 9, actual_usage: 9, supplier_name: '新厂' }]);
+      txFind(new Map<any, any[]>([[QuotationItem, [
+        { id: 1, sort_order: 0, item_name: '面料', part: null, supplier: '旧厂', quote_usage: 1.42, rmb_price: 9.9, loss_rate: 3 },
+      ]], [QuotationFee, []]]));
+      await service.syncFromSample(109);
+      const saved = mockTxManager.save.mock.calls.find((c: any[]) => c[0] === QuotationItem)![1];
+      expect(saved[0]).toMatchObject({ supplier: '旧厂', sample_material_id: 77 });
+    });
+  });
+
   describe('B061 / B066 / B067 杂项', () => {
     it('B061 询价日期取本地日历日，不是 UTC 日期', async () => {
       mockCustomerService.visibleCustomerIds.mockResolvedValue(null);
@@ -642,5 +813,55 @@ describe('报价机密行级安全 (H4/H6)', () => {
     mockCustomerService.visibleCustomerIds.mockResolvedValue([29, 30]);
     await expect(service.create({ middlemanId: 31, styleNo: 'I27.115.08581' } as any, 20, { id: 20, role: 'BUSINESS' }))
       .rejects.toThrow(/不存在或未授权给你.*客户管理.*授权/);
+  });
+
+  // #219（需求变更）：历史共享报价「归属本公司」
+  describe('#219 历史共享报价归属本公司', () => {
+    const SHARED = { id: 8, company_id: null, customer_id: 1, buyer_id: null, quote_no: 'Q-SHARED', status: QuoteStatus.DRAFT };
+
+    it('UT-QUO-CLAIM-01: 无其他公司订单引用 → 归属当前公司并写 change_log 留痕', async () => {
+      mockQuoteRepo.findOne.mockResolvedValue({ ...SHARED });
+      mockTxManager.find.mockResolvedValue([]);
+      mockTxManager.query.mockImplementation(async (sql: string) => (
+        String(sql).includes('company_profile') ? [{ name: '南京达泰' }] : []
+      ));
+      const result = await withCompany(11, () => service.claimCompany(8, { id: 1, role: 'ADMIN' }));
+      expect(result).toMatchObject({ id: 8, quote_no: 'Q-SHARED', company_id: 11, company_name: '南京达泰' });
+      expect(mockTxManager.findOne).toHaveBeenCalledWith(Quotation, expect.objectContaining({
+        where: { id: 8, deleted: 0 }, lock: { mode: 'pessimistic_write' },
+      }));
+      expect(mockTxManager.save).toHaveBeenCalledWith(Quotation, expect.objectContaining({ company_id: 11 }));
+      const logCall = mockTxManager.query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO change_log'));
+      expect(logCall?.[1]).toEqual(['QUOTE', 8, 'company_id', '历史共享', '归属南京达泰', 1]);
+    });
+
+    it('UT-QUO-CLAIM-02: 已被其他公司订单引用 → 拦截并引导复制', async () => {
+      mockQuoteRepo.findOne.mockResolvedValue({ ...SHARED });
+      mockTxManager.find.mockResolvedValue([{ id: 900, company_id: 22, deleted: 0 }]);
+      await expect(withCompany(11, () => service.claimCompany(8, { id: 1, role: 'ADMIN' })))
+        .rejects.toThrow('该历史共享报价已被其他公司订单引用，请使用「复制为本公司报价」');
+      expect(mockTxManager.save).not.toHaveBeenCalled();
+      expect(mockTxManager.query).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO change_log'), expect.anything());
+    });
+
+    it('UT-QUO-CLAIM-03: 已是本公司报价 → 拒绝重复归属', async () => {
+      mockQuoteRepo.findOne.mockResolvedValue({ ...SHARED, company_id: 11 });
+      await expect(withCompany(11, () => service.claimCompany(8, { id: 1, role: 'ADMIN' })))
+        .rejects.toThrow('该报价已归属公司，无需重复归属');
+      expect(mockTxManager.save).not.toHaveBeenCalled();
+    });
+
+    it('UT-QUO-CLAIM-04: 客户未授权 → 与不存在同响应 404，且不进入事务', async () => {
+      mockQuoteRepo.findOne.mockResolvedValue({ ...SHARED, customer_id: 99 });
+      mockCustomerService.visibleCustomerIds.mockResolvedValue([1, 2, 3]);
+      await expect(withCompany(11, () => service.claimCompany(8, BIZ_USER)))
+        .rejects.toThrow(NotFoundException);
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it('UT-QUO-CLAIM-05: 未选择当前公司主体 → 拒绝', async () => {
+      await expect(service.claimCompany(8, { id: 1, role: 'ADMIN' }))
+        .rejects.toThrow('请先选择当前公司主体');
+    });
   });
 });

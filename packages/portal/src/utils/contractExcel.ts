@@ -192,7 +192,8 @@ export function exportPortalContractExcel(detail: any): void {
     (detail.shipments ?? []).map((s: any, i: number) => [
       String(i + 1), String(s.ship_no ?? ''), String(s.qty ?? ''),
       String(s.express_company ?? ''), String(s.express_no ?? ''), d10(s.ship_date),
-      n2(s.amount), s.reconcile_id ? '已对账' : (s.approval_status === 'APPROVED' ? '已审批' : '待审批'),
+      // #211：驳回批次不是「待审批」——供应商拿这份文件去对账会误以为还在等审批
+      n2(s.amount), s.reconcile_id ? '已对账' : (s.approval_status === 'APPROVED' ? '已审批' : (s.approval_status === 'REJECTED' ? '已驳回' : '待审批')),
     ]),
   );
 

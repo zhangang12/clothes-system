@@ -12,7 +12,9 @@
         </el-form-item>
         <template v-if="view === 'list'">
           <el-form-item label="关键词">
-            <el-input v-model="keyword" placeholder="出口合同号 / 客户" clearable style="width:200px" @clear="search" />
+            <!-- #216 daisy：款号存在子表（一票多款），后端 findAll 已按发票号/客户/款号/PO/BDS 号片段检索；
+                 提示里写明支持片段缩写，避免用户以为必须输完整款号 -->
+            <el-input v-model="keyword" placeholder="发票号 / 客户 / 款号（支持后几位缩写）" clearable style="width:260px" @clear="search" />
           </el-form-item>
           <el-form-item v-if="customerFilter">
             <el-tag closable @close="clearCustomerFilter">客户：{{ customerFilter.name }}</el-tag>

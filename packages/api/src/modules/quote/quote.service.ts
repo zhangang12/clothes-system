@@ -18,7 +18,7 @@ import { OrderService } from '../order/order.service';
 import { OrderMain } from '../order/order-main.entity';
 import { CreateOrderDto } from '../order/dto/create-order.dto';
 import { SysConfigService } from '../../common/config/sys-config.service';
-import { QuoteStatus, SampleStatus, DEFAULT_QUOTE_FEES, ApprovalStatus, APPROVAL_THRESHOLD_KEYS, OrderStatus, QUOTE_EDITABLE_STATUSES } from '@i9/types';
+import { QuoteStatus, SampleStatus, DEFAULT_QUOTE_FEES, ApprovalStatus, APPROVAL_THRESHOLD_KEYS, OrderStatus, QUOTE_EDITABLE_STATUSES, SAMPLE_EDITABLE_STATUSES } from '@i9/types';
 import { CreateQuoteDto, CreateQuoteItemDto, CreateQuoteFeeDto } from './dto/create-quote.dto';
 import { UpdateQuoteDto } from './dto/update-quote.dto';
 import { QueryQuoteDto } from './dto/query-quote.dto';
@@ -28,6 +28,10 @@ import { todayLocal } from '../../common/utils/local-date';
 const today = () => todayLocal();
 const r4 = (n: number) => +n.toFixed(4);
 const r2 = (n: number) => +n.toFixed(2);
+
+// #218 供应商双向同步的匹配键：品名+部位（历史无 sample_material_id 时的降级匹配）
+const normText = (v: unknown): string => String(v ?? '').trim();
+const itemKey = (name: unknown, part: unknown): string => `${normText(name)}\u0001${normText(part)}`;
 
 // 含损金额 = 人民币单价 × 报价耗用 × (1 + 损耗%)（客户报价设计稿公式）
 export function calcLossAmount(rmbPrice = 0, usage = 0, lossRate = 0): number {
@@ -61,6 +65,7 @@ export class QuoteService {
       return this.itemRepo.create({
         quote_id: quoteId, sort_order: it.sortOrder ?? idx,
         part: it.part, item_name: it.itemName, width: it.width, color: it.color, supplier: it.supplier,
+        sample_material_id: it.sampleMaterialId ?? null, // #218 供应商双向同步的精确关联键
         puller: it.puller ?? null, zipper_teeth: it.zipperTeeth ?? null, code_band: it.codeBand ?? null,
         unit: it.unit, quote_usage: it.quoteUsage, rmb_price: it.rmbPrice,
         usd_price: rate > 0 ? r4(rmb / rate) : null,
@@ -160,7 +165,9 @@ export class QuoteService {
       if (items.length) await manager.save(QuotationItem, items);
       await manager.save(QuotationFee, fees);
       await this.persistTotals(manager, quote, items, fees);
-      return quote;
+      // #218 方向A：报价保存 → 回写关联样衣的材料供应商（样衣锁定则不动，响应里提示）
+      const supplierSync = await this.syncSuppliersToSample(manager, quote, items, user);
+      return Object.assign(quote, { supplierSync });
     });
   }
 
@@ -369,12 +376,14 @@ export class QuoteService {
         }
       }
       await this.persistTotals(manager, quote, items, fees);
-      return { quote, before };
+      // #218 方向A：报价保存 → 回写关联样衣的材料供应商（样衣锁定则不动，响应里提示）
+      const supplierSync = await this.syncSuppliersToSample(manager, quote, items, user);
+      return { quote, before, supplierSync };
     });
-    const { quote, before } = saved;
+    const { quote, before, supplierSync } = saved;
     await this.changeLog.record('QUOTE', id, (Object.keys(before) as Array<keyof typeof before>)
       .map(k => ({ field: k, old: before[k], new: quote[k] })), user?.id);
-    return quote;
+    return Object.assign(quote, { supplierSync });
   }
 
   private async sampleForEdit(manager: EntityManager, quote: Quotation, sampleId: number) {
@@ -426,7 +435,8 @@ export class QuoteService {
       await manager.delete(QuotationItem, { quote_id: id });
       const items = this.buildItems(id, materials.map((m) => ({
         part: m.part, itemName: m.item_name, width: m.width, color: m.colors,
-        supplier: m.supplier_name, unit: m.unit, quoteUsage: +m.actual_usage || +m.qty || 0, lossRate: 3,
+        supplier: m.supplier_name, sampleMaterialId: m.id != null ? Number(m.id) : undefined, // #218 保留来源行，供供应商双向同步
+        unit: m.unit, quoteUsage: +m.actual_usage || +m.qty || 0, lossRate: 3,
         // 拉链三件套随材料一路带下去，别让版师在样衣上填的东西到报价就断了
         puller: m.puller, zipperTeeth: m.zipper_teeth, codeBand: m.code_band,
       } as CreateQuoteItemDto)), rate);
@@ -491,7 +501,10 @@ export class QuoteService {
       const sampleUsage = +m.actual_usage > 0 ? +m.actual_usage : (+m.qty > 0 ? +m.qty : null);
       return {
         part: m.part, itemName: m.item_name, width: m.width, color: m.colors,
-        supplier: m.supplier_name,
+        // #218：QUOTED（已报价）是发给客户的历史快照——材料同步保留其它字段，但供应商不覆盖
+        // （供应商的双向同步只允许 DRAFT/ADJUSTING，见 syncSupplierFromSample）。
+        supplier: quote.status === QuoteStatus.QUOTED ? old?.supplier : m.supplier_name,
+        sampleMaterialId: m.id != null ? Number(m.id) : undefined,
         quoteUsage: sampleUsage ?? (old ? +old.quote_usage : 0),
         rmbPrice: old ? +old.rmb_price : undefined,
         lossRate: old != null ? +old.loss_rate : 3,
@@ -501,6 +514,7 @@ export class QuoteService {
     });
     const quoteOnly: CreateQuoteItemDto[] = oldItems.filter((i) => !matched.has(i)).map((i) => ({
       part: i.part, itemName: i.item_name, width: i.width, color: i.color, supplier: i.supplier,
+      sampleMaterialId: i.sample_material_id != null ? Number(i.sample_material_id) : undefined,
       quoteUsage: i.quote_usage as any, rmbPrice: i.rmb_price as any, lossRate: i.loss_rate != null ? +i.loss_rate : 3,
       unit: i.unit, remark: i.remark,
       puller: i.puller ?? undefined, zipperTeeth: i.zipper_teeth ?? undefined, codeBand: i.code_band ?? undefined,
@@ -516,6 +530,134 @@ export class QuoteService {
     quote.approval_status = ApprovalStatus.NONE;
     await manager.save(Quotation, quote);
     await this.persistTotals(manager, quote, items, fees);
+  }
+
+  /**
+   * #218 方向A（报价保存 → 样衣）：把报价明细的供应商回写到关联样衣的材料行。
+   *
+   * 状态锁：样衣仅在 PENDING/SAMPLING（SAMPLE_EDITABLE_STATUSES）可改；寄样/完成/成单等锁定态
+   * 一律不写，返回 { sampleLocked: true, synced: 0 } 由前端轻提示「报价已保存；关联样衣已锁定，未回写样衣供应商」，
+   * 不报错、不改历史数据。未关联样衣 / 样衣不在当前主体 / 调用者没有样衣编辑权时不做任何事（不返回该字段）。
+   *
+   * 匹配规则：quotation_item.sample_material_id 精确匹配；历史数据没有该键时降级「品名+部位」唯一匹配，
+   * 不唯一就跳过——同名多行的材料宁可不同步，也不猜错行把别人的供应商改掉。
+   *
+   * 回写内容：sample_material.supplier_name + 用工厂档案（名称/编号精确匹配）解析出的 supplier_id；
+   * 档案里匹配不到时只写名称并把旧 supplier_id 清空（留着旧 id 会指向另一家工厂）。
+   */
+  private async syncSuppliersToSample(
+    manager: EntityManager,
+    quote: Quotation,
+    items: QuotationItem[],
+    user?: { id: number; role?: string },
+  ): Promise<{ sampleLocked: boolean; synced: number } | undefined> {
+    const sampleId = Number(quote.sample_id ?? 0);
+    if (!sampleId) return undefined;
+    // 样衣编辑端点 @Roles(ADMIN, BUSINESS)；报价编辑也是同一档，其余角色（脚本直调）不回写
+    if (user?.role && ![UserRole.ADMIN, UserRole.BUSINESS].includes(user.role as UserRole)) return undefined;
+    const sample = await manager.findOne(SampleGarment, {
+      where: { id: sampleId, deleted: 0, ...sampleCompanyWhere() },
+    });
+    if (!sample) return undefined;
+    if (!SAMPLE_EDITABLE_STATUSES.includes(sample.status)) return { sampleLocked: true, synced: 0 };
+    const materials = await manager.find(SampleMaterial, {
+      where: { sample_id: sampleId }, order: { sort_order: 'ASC', id: 'ASC' },
+    });
+    if (!materials.length) return { sampleLocked: false, synced: 0 };
+    const byId = new Map<number, SampleMaterial>();
+    const byKey = new Map<string, SampleMaterial[]>();
+    for (const m of materials) {
+      byId.set(Number(m.id), m);
+      const key = itemKey(m.item_name, m.part);
+      byKey.set(key, [...(byKey.get(key) ?? []), m]);
+    }
+    const changes = new Map<number, { supplier_name: string; supplier_id: number | null }>();
+    // 同一张报价里供应商名通常只有几家，按名字缓存档案查询，避免逐行查工厂表
+    const factoryCache = new Map<string, number | null>();
+    for (const item of items) {
+      const supplier = normText(item.supplier);
+      if (!supplier) continue; // 报价行没填供应商 → 不回写，更不清空样衣已有供应商
+      let target: SampleMaterial | undefined;
+      if (item.sample_material_id) target = byId.get(Number(item.sample_material_id));
+      if (!target) {
+        const candidates = byKey.get(itemKey(item.item_name, item.part));
+        if (!candidates || candidates.length !== 1) continue; // 不唯一：跳过不猜
+        target = candidates[0];
+      }
+      // 名称已一致且已有 supplier_id：无需写库；名称一致但缺 id 时补写 id
+      if (normText(target.supplier_name) === supplier && target.supplier_id != null) continue;
+      if (!factoryCache.has(supplier)) factoryCache.set(supplier, await this.matchSupplierFactoryId(manager, supplier));
+      changes.set(Number(target.id), { supplier_name: supplier, supplier_id: factoryCache.get(supplier)! });
+    }
+    for (const [id, patch] of changes) await manager.update(SampleMaterial, { id }, patch);
+    return { sampleLocked: false, synced: changes.size };
+  }
+
+  /** 供应商名称 → 工厂档案 id：按名称/工厂编号/展示编号精确匹配；匹配不到返回 null（只写名称）。 */
+  private async matchSupplierFactoryId(manager: EntityManager, supplier: string): Promise<number | null> {
+    const rows: Array<{ id: any }> = await manager.query(
+      `SELECT id FROM factory WHERE deleted = 0 AND (name = ? OR factory_no = ? OR display_no = ?)
+        ORDER BY (name = ?) DESC, id ASC LIMIT 1`,
+      [supplier, supplier, supplier, supplier],
+    );
+    return rows?.length ? Number(rows[0].id) : null;
+  }
+
+  /**
+   * #218/#215 方向B（样衣保存 → 草稿报价）：样衣材料供应商变更后，把引用该样衣的
+   * **可编辑报价**（QUOTE_EDITABLE_STATUSES = DRAFT/ADJUSTING）明细行的 supplier 刷新成样衣当前供应商。
+   *
+   * QUOTED（已报价）/ORDERED（已成单）报价是历史快照：where 里只取 DRAFT/ADJUSTING，绝不静默覆盖。
+   * 匹配 sample_material_id 精确 → 降级「品名+部位」唯一匹配（不唯一跳过）；降级命中的行顺手补上
+   * sample_material_id，修复样衣材料行重建后留下的断链。返回被更新的报价单数量（供前端提示）。
+   */
+  async syncSupplierFromSample(sampleId: number, manager?: EntityManager): Promise<number> {
+    const where: FindOptionsWhere<Quotation> = {
+      ...sharedCompanyWhere(), sample_id: sampleId, deleted: 0,
+      status: In([QuoteStatus.DRAFT, QuoteStatus.ADJUSTING]),
+    };
+    const quotes: Quotation[] = manager ? await manager.find(Quotation, { where }) : await this.quoteRepo.find({ where });
+    if (!quotes.length) return 0;
+    const matOpts = { where: { sample_id: sampleId }, order: { sort_order: 'ASC' as const, id: 'ASC' as const } };
+    const materials: SampleMaterial[] = manager
+      ? await manager.find(SampleMaterial, matOpts)
+      : await this.sampleMaterialRepo.find(matOpts);
+    if (!materials.length) return 0;
+    const byId = new Map<number, SampleMaterial>();
+    const byKey = new Map<string, SampleMaterial[]>();
+    for (const m of materials) {
+      byId.set(Number(m.id), m);
+      const key = itemKey(m.item_name, m.part);
+      byKey.set(key, [...(byKey.get(key) ?? []), m]);
+    }
+    const run = async (m: EntityManager) => {
+      let synced = 0;
+      for (const quote of quotes) {
+        const items: QuotationItem[] = await m.find(QuotationItem, { where: { quote_id: quote.id } });
+        let changed = 0;
+        for (const item of items) {
+          let target: SampleMaterial | undefined;
+          let fromFallback = false;
+          if (item.sample_material_id) target = byId.get(Number(item.sample_material_id));
+          if (!target) {
+            const candidates = byKey.get(itemKey(item.item_name, item.part));
+            if (!candidates || candidates.length !== 1) continue; // 不唯一：跳过不猜
+            target = candidates[0];
+            fromFallback = true;
+          }
+          const nextSupplier = normText(target.supplier_name) || null;
+          const patch: Partial<QuotationItem> = {};
+          if (normText(item.supplier) !== normText(nextSupplier)) patch.supplier = nextSupplier as any;
+          if (fromFallback && Number(item.sample_material_id ?? 0) !== Number(target.id)) patch.sample_material_id = Number(target.id);
+          if (!Object.keys(patch).length) continue;
+          await m.update(QuotationItem, { id: item.id }, patch);
+          changed++;
+        }
+        if (changed) synced++;
+      }
+      return synced;
+    };
+    return manager ? run(manager) : this.dataSource.transaction(run);
   }
 
   // 保存/发出报价：草稿 → 已报价
@@ -782,6 +924,41 @@ export class QuoteService {
       if (fees.length) await manager.save(QuotationFee, fees);
       await this.persistTotals(manager, quote, items, fees);
       return quote;
+    });
+  }
+
+  /**
+   * #219（需求变更）：历史共享报价直接「归属本公司」。
+   * - 行锁校验仍为共享（company_id IS NULL）且未删除；
+   * - 下游订单已归属其他公司 → 拒绝并引导使用「复制为本公司报价」（避免把别家订单挂在没有归属的报价上）；
+   * - 通过后只改主体归属，保留原单号/原内容/原关联共享样衣，原单立即可以发出报价、转销售合同；
+   * - 主体归属写入 change_log 留痕（与「修改公司主体」同一张审计表）。
+   */
+  async claimCompany(id: number, user?: { id: number; role?: string }): Promise<{ id: number; quote_no: string; company_id: number; company_name: string }> {
+    const companyId = currentCompanyId();
+    if (!companyId) throw new BadRequestException('请先选择当前公司主体');
+    const quote = await this.quoteRepo.findOne({ where: { id, deleted: 0 } });
+    if (!quote) throw new NotFoundException(`报价单 #${id} 不存在`);
+    // 机密客户行级授权：不可见与「不存在」同响应（防探测）
+    await this.assertVisible(quote, user);
+    return this.dataSource.transaction(async (manager) => {
+      const locked = await manager.findOne(Quotation, { where: { id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      if (!locked) throw new NotFoundException(`报价单 #${id} 不存在`);
+      if (locked.company_id !== null) throw new BadRequestException('该报价已归属公司，无需重复归属');
+      const orders = await manager.find(OrderMain, { where: { quote_id: id, deleted: 0 } });
+      const foreignOrder = orders.find((o) => o.company_id != null && Number(o.company_id) !== Number(companyId));
+      if (foreignOrder) {
+        throw new BadRequestException('该历史共享报价已被其他公司订单引用，请使用「复制为本公司报价」');
+      }
+      const rows: any[] = await manager.query('SELECT name FROM company_profile WHERE id=? LIMIT 1', [companyId]);
+      const companyName: string = rows?.[0]?.name ?? `#${companyId}`;
+      locked.company_id = companyId;
+      await manager.save(Quotation, locked);
+      await manager.query(
+        'INSERT INTO change_log (biz_type,biz_id,field,old_value,new_value,operator_id) VALUES (?,?,?,?,?,?)',
+        ['QUOTE', id, 'company_id', '历史共享', `归属${companyName}`, user?.id ?? null],
+      );
+      return { id: locked.id, quote_no: locked.quote_no, company_id: locked.company_id, company_name: companyName };
     });
   }
 

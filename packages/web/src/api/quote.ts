@@ -31,6 +31,9 @@ export const quoteApi = {
     http.patch<unknown, { data: Quotation }>(`/quotes/${id}/to-contract`),
   copy: (id: number, withItems = true) =>
     http.post<unknown, { data: Quotation }>(`/quotes/${id}/copy`, { with_items: withItems }),
+  /** #219：历史共享报价直接归属当前公司（原单保留；被其他公司订单引用时后端拒绝） */
+  claimCompany: (id: number) =>
+    http.post<unknown, { data: { id: number; quote_no: string; company_id: number; company_name: string } }>(`/quotes/${id}/claim-company`),
   remove: (id: number) =>
     http.delete(`/quotes/${id}`),
 };

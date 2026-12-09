@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import ElementPlus from 'element-plus';
+import ElementPlus, { ElTooltip } from 'element-plus';
 import { canTransferDocument, UserRole } from '@i9/types';
 import CompanyTransferButton from '../CompanyTransferButton.vue';
 import { companyScopeApi, type PendingKind, type TransferPreview } from '@/api/companyScope';
@@ -46,9 +46,10 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 describe('修改公司主体', () => {
-  it('共享、待归类、其他主体及未授权角色均无入口', async () => {
+  it('历史共享样衣/报价、其他主体及未授权角色均无入口', async () => {
     const getPreview = vi.spyOn(companyScopeApi, 'previewTransfer');
-    for (const kind of ['quotation', 'sample_garment', 'contract'] as const) {
+    // 双主体分账前的历史共享样衣/报价：company_id=null 是正式状态，不是「待归类」，维持无声隐藏
+    for (const kind of ['quotation', 'sample_garment'] as const) {
       const { wrapper } = await fixture(kind, null);
       expect(wrapper.find('button').exists()).toBe(false);
       wrapper.unmount();
@@ -60,6 +61,30 @@ describe('修改公司主体', () => {
     await flushPromises();
     expect(wrapper.find('button').exists()).toBe(false);
     expect(getPreview).not.toHaveBeenCalled();
+  });
+
+  // #210 daisy：历史未归类单据以前连按钮一起消失，用户以为功能没上线；现在给灰态入口 + 归类提示
+  it('历史未归类单据显示禁用入口和「待归类」提示，不再无声隐藏', async () => {
+    const getPreview = vi.spyOn(companyScopeApi, 'previewTransfer');
+    const { wrapper } = await fixture('contract', null);
+    const button = wrapper.get('button');
+    expect(button.text()).toBe('修改公司主体');
+    expect(button.attributes('disabled')).toBeDefined();
+    const tip = wrapper.findComponent(ElTooltip);
+    expect(tip.exists()).toBe(true);
+    expect(String(tip.props('content'))).toContain('历史单据待归类');
+    expect(String(tip.props('content'))).toContain('工作台');
+    await button.trigger('click');
+    expect(getPreview).not.toHaveBeenCalled();
+    expect(wrapper.find('.el-dialog-stub').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('归类后也无权办理的账号不显示误导性提示', async () => {
+    useAuthStore().role = UserRole.FINANCE; // 财务对合同没有主体更正权限
+    const { wrapper } = await fixture('contract', null);
+    expect(wrapper.find('button').exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it('菜单授权、岗位与经办人范围与服务端相同', () => {

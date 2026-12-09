@@ -39,6 +39,10 @@ export class Prepayment {
   @Column({ length: 500, nullable: true })
   slip_url: string;
 
+  // #214 银行水单流水号（OCR 预填，人工可改）；与 slip_url 同源，水单 revision 明细另存
+  @Column({ length: 100, nullable: true })
+  bank_serial_no: string | null;
+
   // 供应商对账单（2026-09-20 #145 daisy：「预付款申请单那里需要加一个可以上传对账单的按钮，
   // 对账单有图片也有 excel 格式」）。多份逗号分隔，与其它附件字段同口径
   @Column({ length: 1000, nullable: true })

@@ -50,11 +50,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
     }
 
     // 服务器异常(≥500)自动归档到系统报错记录(去重+上下文);fire-and-forget,不阻塞响应
-    // 【400 也要记】(2026-08-13) 原来只记 5xx，结果「点保存报 400、但没人知道为什么」这类问题
-    // 在服务器上一点痕迹都没有——King 建结算单连点两次 400，事后只能靠猜。
-    // 400 是「系统明确拒绝了用户」，正是最该留下原因的一类。
-    // 401/403 不记：那是正常的登录态与权限噪音，量大且无信息量（日志里一天几十条）。
-    if ((status >= 500 || status === 400) && this.errorLog) {
+    // 2026-12-09 #213 降噪：只记 500/未预期异常。
+    //   · 400 是业务校验拒绝（DTO 参数不合法、size=200 越界、密码输错被拦成 401 等），
+    //     属于「系统正确拒绝了用户」，近 24h 105 条未处理里绝大多数都是这类，把 error_log 淹了；
+    //   · 401 登录态/密码错误、403 权限不足同样是正常噪音（登录失败本身已有 login 限流兜底）；
+    //   · 真正需要排查的 500（含非 HttpException 的未知异常、DB/Redis/第三方故障）照常归档。
+    // 去重聚合在 ErrorLogService.record 里按指纹做，本次不动。
+    if (status >= 500 && this.errorLog) {
       const user = (request as any).user;
       void this.errorLog.record({
         method: request.method,

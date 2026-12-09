@@ -17,17 +17,23 @@
         <el-button v-if="editId" :icon="Printer" @click="printDialog = true">打印/PDF</el-button>
         <el-button v-if="editId" :icon="Download" @click="exportExcel">导出Excel</el-button>
         <el-button v-if="!contentDisabled && editId" :icon="Download" :loading="importing" @click="importDialog = true">从样衣导入</el-button>
+        <!-- #218/#215：从样衣「只刷供应商列」（不动已调耗用与单价）。样衣里改了供应商后，草稿报价不用重新导入整表。
+             没有关联样衣时禁用；具体口径见 syncSampleSuppliers。 -->
+        <el-button v-if="!contentDisabled && editId" :icon="Refresh" :loading="syncingSuppliers" :disabled="!form.sampleId"
+          title="把关联样衣当前的供应商刷到明细供应商列；只改供应商，不动报价耗用与单价" @click="syncSampleSuppliers">从样衣同步供应商</el-button>
         <!-- 状态流转按钮一律带 loading（B110）：这些接口后端多数没有锁，网络慢时用户再点一次就会走两遍 -->
         <el-button v-if="canProcess && ['DRAFT', 'ADJUSTING'].includes(form.status)" type="warning" :loading="acting === 'submit'" @click="submitQuote">发出报价</el-button>
         <el-button v-if="canProcess && form.status === 'QUOTED'" plain :loading="acting === 'adjust'" @click="adjustQuote">客户调整</el-button>
         <el-button v-if="canProcess && ['QUOTED', 'ADJUSTING'].includes(form.status)" type="success" :icon="Promotion" :loading="acting === 'contract'" @click="toContract">转销售合同</el-button>
+        <!-- #219（需求变更）：历史共享报价可直接归属本公司，原单保留并立即可发出/转合同 -->
+        <el-button v-if="editId && sharedQuote && canClaim" type="primary" :loading="claiming" @click="claimCompany">归属本公司</el-button>
         <el-button v-if="editId && canEdit" :icon="CopyDocument" :loading="copying" @click="copy">{{ sharedQuote ? '复制为本公司报价' : '复制' }}</el-button>
       </div>
     </div>
 
     <el-alert v-if="statusLocked" type="warning" show-icon :closable="false" :title="lockHint" style="margin-bottom:12px" />
 
-    <el-alert v-else-if="sharedQuote" type="info" show-icon :closable="false" title="这张报价由两家公司共享。原单保存后，双方均可查看最新内容。需以本公司名义发出报价或建单时，使用「复制为本公司报价」。" style="margin-bottom:12px" />
+    <el-alert v-else-if="sharedQuote" type="info" show-icon :closable="false" title="这张报价由两家公司共享。原单保存后，双方均可查看最新内容。需以本公司名义发出报价或建单时，点「归属本公司」把原单直接归入本公司（也可复制为新草稿）。" style="margin-bottom:12px" />
 
     <CompanyAssignmentHistory v-if="editId && form.quoteNo && !sharedQuote" kind="quotation" :doc-id="editId" />
 
@@ -206,7 +212,15 @@
             <el-table-column label="门幅" width="80"><template #default="{ row }"><el-input v-model="row.width" size="small" /></template></el-table-column>
             <!-- #168 YSM：跟样衣一样按色组一组一格（库里仍是逗号串，从样衣导入/粘贴/保存都不变） -->
             <el-table-column label="颜色（色组）" min-width="180"><template #default="{ row }"><ColorGroupsInput v-model="row.color" :disabled="contentDisabled" /></template></el-table-column>
-            <el-table-column label="供应商" min-width="120"><template #default="{ row }"><el-input v-model="row.supplier" size="small" /></template></el-table-column>
+            <!-- #218/#215：供应商改为从工厂档案下拉选择（与样衣管理同口径：factoryApi.select()）；
+                 allow-create 保留历史手填名称，编辑旧报价不会把原来的文字丢掉 -->
+            <el-table-column label="供应商" min-width="150">
+              <template #default="{ row }">
+                <el-select v-model="row.supplier" size="small" filterable clearable allow-create default-first-option placeholder="选择或输入" style="width:100%">
+                  <el-option v-for="f in supplierFactories" :key="f.id" :label="f.name" :value="f.name" />
+                </el-select>
+              </template>
+            </el-table-column>
             <el-table-column label="单位" width="92">
               <template #default="{ row }">
                 <el-select v-model="row.unit" size="small" filterable allow-create default-first-option placeholder="选或输" style="width:100%">
@@ -295,12 +309,13 @@ import { ref, shallowRef, reactive, computed, onMounted, h } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { FormInstance, FormRules } from 'element-plus';
-import { Back, Bottom, Check, Plus, Minus, Download, Promotion, CopyDocument, Printer } from '@element-plus/icons-vue';
+import { Back, Bottom, Check, Plus, Minus, Download, Promotion, CopyDocument, Printer, Refresh } from '@element-plus/icons-vue';
 import { ElSelect, ElOption } from 'element-plus';
 import { quoteApi } from '@/api/quote';
 import { useAuthStore } from '@/stores/auth';
 import { customerApi } from '@/api/customer';
 import { sampleApi } from '@/api/sample';
+import { factoryApi } from '@/api/factory';
 import { useRemoteOptions, listParams } from '@/utils/remoteOptions';
 import { currentCompany } from '@/utils/companyScope';
 import GlobalDictSelect from '@/components/DictSelect.vue';
@@ -345,6 +360,9 @@ const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN, UserRole.BUSINESS));
+// #219：历史共享报价「归属本公司」权限同报价编辑角色（含主管），后端再校客户授权
+const canClaim = computed(() => authStore.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.BUSINESS));
+const claiming = ref(false);
 const sharedQuote = ref(false);
 const readonly = computed(() => !!route.meta.readonly || !canEdit.value);
 // 状态锁（2026-09-09 老板拍板）：已报价/已成单的报价单后端一律拒改（quote.service 与这里共用 QUOTE_EDITABLE_STATUSES）。
@@ -370,6 +388,8 @@ const tradeCountries = TRADE_COUNTRIES, dictPriceTerms = DICT_PRICE_TERMS, dictS
 const middlemen = ref<any[]>([]);
 const buyers = ref<any[]>([]);
 const samples = ref<any[]>([]);
+// #218/#215 报价明细供应商下拉选项：复用样衣管理的供应商口径（/factories/select 已启用工厂，含面料/辅料/其他）
+const supplierFactories = ref<any[]>([]);
 const importableSamples = computed(() => sharedQuote.value ? samples.value.filter(s => s.company_id === null) : samples.value);
 
 // 统一损耗%（用户反馈 2026-08-07 daisy：「需要在上面加一个统一的，不需要每行都填」）。
@@ -388,7 +408,8 @@ function applyBulkLoss() {
   form.items.forEach((r: any) => { r.lossRate = v; });
 }
 
-const emptyItem = () => ({ part: '', itemName: '', width: '', color: '', supplier: '', unit: '', quoteUsage: '', rmbPrice: '', lossRate: Number(bulkLoss.value) || DEFAULT_LOSS, remark: '' });
+// sampleMaterialId：从样衣导入的行带关联键（api-fb 契约：DTO items 回传 camelCase，后端持久化到 sample_material_id）
+const emptyItem = () => ({ part: '', itemName: '', width: '', color: '', supplier: '', unit: '', quoteUsage: '', rmbPrice: '', lossRate: Number(bulkLoss.value) || DEFAULT_LOSS, remark: '', sampleMaterialId: undefined as number | undefined });
 const emptyFee = (n = '') => ({ feeName: n, defaultName: n, rmbPrice: '', quoteUsage: 1 });
 // 客户下拉为空时说清原因（#141，非管理员多半是还没被授权客户）
 const customerEmpty = computed(() => customerEmptyText(authStore.hasRole(UserRole.ADMIN)));
@@ -472,7 +493,8 @@ function copyItems() {
   for (const src of selItems.value) {
     const at = form.items.indexOf(src);
     if (at < 0) continue;
-    form.items.splice(at + 1, 0, { ...src, usageIsEstimate: false, deviatedFromSample: false, sampleUsage: undefined });
+    // 复制出来的是报价侧新增行：清掉样衣材料关联键，否则回写供应商会误改原样衣行（#218/#215）
+    form.items.splice(at + 1, 0, { ...src, usageIsEstimate: false, deviatedFromSample: false, sampleUsage: undefined, sampleMaterialId: undefined });
   }
   ElMessage.success(`已复制 ${n} 行，新行在原行正下方`);
 }
@@ -712,6 +734,77 @@ async function pasteItems() {
   }
 }
 
+// ── #218/#215 供应商同步（方向 B 的手动入口：样衣 → 报价，只刷供应商列）──
+const syncingSuppliers = ref(false);
+const materialMatchKey = (name: unknown, part: unknown) => {
+  const n = String(name ?? '').trim();
+  const p = String(part ?? '').trim();
+  return n || p ? `${n}||${p}` : '';
+};
+/**
+ * 「从样衣同步供应商」：把关联样衣当前的材料供应商刷到本报价明细。
+ * 只改明细行的 supplier，不动报价耗用、单价、费用；也不动报价状态。
+ * 匹配规则（方案 §4.2）：优先用后端从样衣导入时写入的 sample_material_id（防同名材料误匹配）；
+ * 历史数据没有该键时按「品名+部位」**唯一命中**才回填，命中多行就跳过不乱猜。
+ * 样衣里该行没填供应商时保留报价原值——同步是补/改，不能把已有数据清空。
+ */
+async function syncSampleSuppliers() {
+  if (syncingSuppliers.value || contentDisabled.value) return;
+  if (!form.sampleId) { ElMessage.warning('请先在「关联样衣」选择样衣，再同步供应商'); return; }
+  syncingSuppliers.value = true;
+  try {
+    const res: any = await sampleApi.get(Number(form.sampleId));
+    const materials: any[] = (res?.data ?? res)?.materials ?? [];
+    if (!materials.length) { ElMessage.warning('关联样衣还没有材料明细，没有可同步的供应商'); return; }
+    const byLinkId = new Map<string, any>();
+    const byKey = new Map<string, any[]>();
+    for (const m of materials) {
+      if (m?.id != null) byLinkId.set(String(m.id), m);
+      const key = materialMatchKey(m?.item_name, m?.part);
+      if (!key) continue;
+      const list = byKey.get(key) ?? [];
+      list.push(m);
+      byKey.set(key, list);
+    }
+    let synced = 0, ambiguous = 0;
+    for (const row of form.items) {
+      if (!row?.itemName) continue;
+      let hit: any = row.sampleMaterialId != null ? byLinkId.get(String(row.sampleMaterialId)) : undefined;
+      if (!hit) {
+        const candidates = byKey.get(materialMatchKey(row.itemName, row.part)) ?? [];
+        if (candidates.length > 1) { ambiguous++; continue; }
+        hit = candidates[0];
+      }
+      const name = String(hit?.supplier_name ?? '').trim();
+      if (!hit || !name) continue;
+      if (String(row.supplier ?? '') !== name) { row.supplier = name; synced++; }
+    }
+    const skipped = ambiguous ? `；${ambiguous} 行品名+部位在样衣中不唯一，已跳过` : '';
+    if (synced) ElMessage.success(`已从样衣同步 ${synced} 行供应商${skipped}`);
+    else ElMessage.info(`报价明细的供应商已与样衣一致，无需更新${skipped}`);
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '从样衣同步供应商失败');
+  } finally {
+    syncingSuppliers.value = false;
+  }
+}
+
+/**
+ * 报价保存后的供应商回写提示（方向 A：报价 → 样衣）。
+ * 后端 update/create 响应带 supplierSync: { sampleLocked, synced }：
+ * 样衣已锁定（寄样/成单等）时只提示「未回写」，不报错、不打断保存。
+ */
+function supplierSyncMessage(result: any): { type: 'info' | 'success'; text: string } | null {
+  const data = result?.data ?? result;
+  const sync = data?.supplierSync ?? data?.supplier_sync;
+  if (!sync || typeof sync !== 'object') return null;
+  const sampleLocked = !!(sync.sampleLocked ?? sync.sample_locked);
+  const synced = Number(sync.synced ?? 0) || 0;
+  if (sampleLocked) return { type: 'info', text: '报价已保存；关联样衣已锁定，未回写样衣供应商' };
+  if (synced > 0) return { type: 'success', text: `报价已保存，已回写 ${synced} 行供应商到样衣` };
+  return null;
+}
+
 // 编辑页直接打印当前报价单（取详情及当前主体抬头）
 const printDialog = ref(false);
 const printOpts = reactive({ internal: false, withImages: true, withFees: true });
@@ -756,14 +849,18 @@ const { loading: sampleSearching, search: searchSamples } = useRemoteOptions<any
  */
 async function loadRefs() {
   const failed: string[] = [];
-  const [ms, bs, ss] = await Promise.all([
+  const [ms, bs, ss, fs] = await Promise.all([
     customerApi.list({ page: 1, size: 100, type: 'MIDDLEMAN' }).catch(() => { failed.push('中间商'); return { data: [] }; }),
     customerApi.list({ page: 1, size: 100, type: 'BUYER' }).catch(() => { failed.push('最终买家'); return { data: [] }; }),
     sampleApi.list(sampleParams('')).catch(() => { failed.push('样衣'); return { data: [] }; }),
+    // #218/#215：供应商下拉与样衣管理同一份工厂档案；失败只少下拉选项，手填 allow-create 仍可用
+    factoryApi.select().catch(() => { failed.push('供应商'); return { data: [] }; }),
   ]);
   middlemen.value = (ms as any).data ?? [];
   buyers.value = (bs as any).data ?? [];
   samples.value = (ss as any).data ?? [];
+  // bigint 主键经 mysql2 出来可能是字符串：选项 id 统一 Number，value 用名称（报价行只存名称）
+  supplierFactories.value = ((((fs as any).data ?? fs) as any[]) ?? []).map((f: any) => ({ ...f, id: Number(f.id) }));
   if (failed.length) ElMessage.warning(`${failed.join('、')}下拉加载失败，可刷新页面重试；单据内容不受影响`);
 }
 
@@ -854,6 +951,9 @@ async function load(initial = false) {
       puller: i.puller, zipperTeeth: i.zipper_teeth, codeBand: i.code_band,
       unit: i.unit, quoteUsage: i.quote_usage, rmbPrice: i.rmb_price, lossRate: i.loss_rate, remark: i.remark,
       usageIsEstimate: !!i.usage_is_estimate, deviatedFromSample: !!i.deviated_from_sample, sampleUsage: i.sample_usage,
+      // 关联键（后端从样衣导入时写入；历史数据可能没有）：「从样衣同步供应商」优先按它精确匹配。
+      // bigint 经 mysql2 出来是字符串，统一 Number 归一后再参与比较/回传
+      sampleMaterialId: i.sample_material_id != null ? Number(i.sample_material_id) : undefined,
     })) : [emptyItem()],
     fees: d.fees?.length ? d.fees.map((f: any, i: number) => ({
       feeName: f.fee_name, rmbPrice: f.rmb_price, quoteUsage: Number(f.quote_usage ?? 1),
@@ -897,6 +997,8 @@ function buildDto() {
     items: form.items.filter((i: any) => i.itemName).map((i: any, idx: number) => ({
       part: i.part, itemName: i.itemName, width: i.width, color: i.color, supplier: i.supplier, unit: i.unit,
       puller: i.puller, zipperTeeth: i.zipperTeeth, codeBand: i.codeBand,
+      // #218/#215：回传样衣材料关联键（后端据此把报价供应商回写对应样衣行；历史行/手填行按 null，后端再按品名+部位唯一匹配兜底）
+      sampleMaterialId: i.sampleMaterialId != null && Number.isFinite(Number(i.sampleMaterialId)) ? Number(i.sampleMaterialId) : null,
       quoteUsage: num(i.quoteUsage), rmbPrice: num(i.rmbPrice), lossRate: num(i.lossRate) ?? 3, remark: i.remark, sortOrder: idx,
     })),
     fees: form.fees.filter((f: any) => f.feeName).map((f: any, idx: number) => ({
@@ -922,8 +1024,12 @@ async function save() {
   if (!dto.items.length && !(form.sampleId && !editId.value)) { ElMessage.error('报价明细至少 1 行且品名必填'); saving.value = false; return; }
   try {
     if (editId.value) {
-      await quoteApi.update(editId.value, dto);
-      ElMessage.success('更新成功');
+      const saved: any = await quoteApi.update(editId.value, dto);
+      // #218/#215：后端会把供应商回写结果放进 supplierSync；锁定的样衣只提示不报错
+      const sync = supplierSyncMessage(saved);
+      if (sync?.type === 'success') ElMessage.success(sync.text);
+      else if (sync) ElMessage.info(sync.text);
+      else ElMessage.success('更新成功');
       draft.clear(); // 保存成功清草稿
       router.push({ name: 'Quotes' });
     } else {
@@ -944,7 +1050,10 @@ async function save() {
         await load();
         return;
       }
-      ElMessage.success('创建成功');
+      const sync = supplierSyncMessage(r);
+      if (sync?.type === 'success') ElMessage.success(sync.text);
+      else if (sync) ElMessage.info(sync.text);
+      else ElMessage.success('创建成功');
       draft.clear();
       router.push({ name: 'Quotes' });
     }
@@ -1008,6 +1117,29 @@ async function toContract() {
     } catch (e: any) { errToast(e?.response?.data?.msg ?? '转合同失败'); }
   });
 }
+// #219（需求变更）：历史共享报价归属本公司（原单保留，归属后原单即可发出报价/转销售合同）
+async function claimCompany() {
+  if (!editId.value) return;
+  const companyName = currentCompany.value?.name || '本公司';
+  try {
+    await ElMessageBox.confirm(
+      `确认将本报价归属至【${companyName}】？归属后将不再共享，另一家公司不可见`,
+      '归属本公司',
+      { confirmButtonText: '确认归属', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch { return; }
+  if (claiming.value) return;
+  claiming.value = true;
+  try {
+    await quoteApi.claimCompany(editId.value);
+    ElMessage.success(`已归属至${companyName}，现在可以直接发出报价/转销售合同`);
+    await load();
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '归属失败');
+  } finally {
+    claiming.value = false;
+  }
+}
 async function copy() {
   if (!editId.value) return;
   // 复制方式三选：确认=含明细/取消按钮=仅基本信息/右上关闭=不复制
@@ -1055,9 +1187,11 @@ onMounted(async () => {
 .doc-links-bar :deep(.doc-links) { flex: 1; min-width: 0; }
 .edit-page { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .toolbar { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center;
+  flex-wrap: wrap; row-gap: 8px;
   background: var(--el-bg-color); padding: 10px 14px; border: 1px solid var(--el-border-color-light); border-radius: 6px; }
-.title-wrap { display: flex; align-items: center; gap: 10px; }
-.title { font-size: 16px; font-weight: 600; color: #1E3A5F; }
+/* P2：按钮多了以后左侧标题曾被挤成竖排（截图 04）；标题不参与压缩，空间不够让按钮区换行 */
+.title-wrap { display: flex; align-items: center; gap: 10px; white-space: nowrap; flex-shrink: 0; }
+.title { font-size: 16px; font-weight: 600; color: #1E3A5F; white-space: nowrap; }
 .ops { display: flex; gap: 8px; flex-wrap: wrap; }
 .form-body { display: flex; flex-direction: column; gap: 14px; }
 .table-scroll { overflow-x: auto; }

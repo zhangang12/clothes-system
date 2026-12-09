@@ -179,6 +179,7 @@ import type {
   ReconcileDetailResponse, ReconcileSuggestion, SettlementAllocationCandidate, SettlementAllocationInput,
 } from '@i9/types';
 import { exportTaxApi } from '@/api/exportTax';
+import { fetchAllPages } from '@/utils/fetchAll';
 import { fmtDate } from '@/utils/format';
 import type { MatchBank, MatchRow } from '../display';
 import { fmtMoney, fmtPercent, refundStatusLabel } from '../display';
@@ -377,8 +378,9 @@ function suggestionBank(value: ReconcileSuggestion | null): MatchBank | null {
 }
 
 async function loadOpenContracts() {
-  const response = await exportTaxApi.reconcile({ page: 1, size: 200 });
-  const rows = (response.data ?? []).filter((row) => Number(row.refundableTotal) > 0 && !row.matchId);
+  // 后端分页上限 100：逐页拉全（原一页 200 条会 400、error_log 刷屏；单页截断又会漏合同）
+  const all: any[] = await fetchAllPages((page, size) => exportTaxApi.reconcile({ page, size }) as any);
+  const rows = all.filter((row) => Number(row.refundableTotal) > 0 && !row.matchId);
   contracts.value = rows.map((row) => createItem(row.contractNo, Number(row.refundableTotal), false));
 }
 

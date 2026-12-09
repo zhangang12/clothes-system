@@ -49,6 +49,10 @@ export class PaymentRequest {
   @Column({ length: 500, nullable: true })
   slip_url: string;
 
+  // #214 银行水单流水号（OCR 预填，人工可改）：付款流水的检索/对账凭证
+  @Column({ length: 100, nullable: true })
+  bank_serial_no: string | null;
+
   // 非合同付款的发票（#92 King：「非合同付款可以我们自己上传发票吗？」）。
   // 合同付款的发票挂在对账单上（reconciliation.invoice_no/invoice_url），不重复存这里。
   @Column({ length: 100, nullable: true })

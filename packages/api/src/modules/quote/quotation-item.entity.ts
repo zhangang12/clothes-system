@@ -39,6 +39,11 @@ export class QuotationItem {
   @Column({ length: 100, nullable: true })
   supplier: string; // 供应商（PDF 隐藏）
 
+  // #218/#215 来源样衣材料行 id：供应商双向同步的精确关联键。
+  // 历史数据为空 → 同步时降级按「品名+部位」唯一匹配，不唯一跳过不乱猜。
+  @Column({ type: 'bigint', nullable: true })
+  sample_material_id: number | null;
+
   @Column({ length: 20, nullable: true })
   unit: string; // 计量单位
 

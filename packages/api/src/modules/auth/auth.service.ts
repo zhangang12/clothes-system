@@ -1,14 +1,16 @@
-import { Injectable, UnauthorizedException, BadRequestException, NotFoundException, Inject, Logger } from '@nestjs/common';
+import { Injectable, UnauthorizedException, BadRequestException, NotFoundException, ForbiddenException, Inject, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Like, Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import Redis from 'ioredis';
-import { MENU_REGISTRY, isAdminRole } from '@i9/types';
+import { MENU_REGISTRY, isAdminRole, UserRole } from '@i9/types';
 import { SysUser } from './sys-user.entity';
 import { SupplierAccount } from './supplier-account.entity';
 import { Factory } from '../factory/factory.entity';
 import { REDIS_CLIENT } from '../../common/services/numbering.service';
+import { maskIdCard } from '../../common/masking/field-mask';
+import { ID_CARD_MSG, ID_CARD_PATTERN } from './dto/account.dto';
 
 export interface JwtPayload {
   sub: number;
@@ -135,34 +137,99 @@ export class AuthService {
   }
 
   // ── 账号管理：内部用户 ──
-  async adminListUsers() {
-    return this.userRepo.find({
-      select: ['id', 'username', 'real_name', 'role', 'status', 'menu_keys', 'created_at'],
+  /**
+   * #213 账号列表。keyword 同时匹配用户名/姓名/工号（身份证号，明文输入）。
+   * 列表一律只返回脱敏的 employee_id_card_masked：明文只允许从 ADMIN 的编辑响应里出去，
+   * 非管理员（SUPERVISOR 同权管理账号、但看身份证号不在其职责内）的任何响应都不含明文。
+   */
+  async adminListUsers(acting?: { role?: string }, keyword?: string) {
+    const kw = String(keyword ?? '').trim();
+    // #213 隐私边界：SUPERVISOR 与 ADMIN 同权管账号，但身份证号只允许 ADMIN 可见/维护；
+    // keyword 若对主管也匹配 employee_id_card，就能逐位试探出明文（Privacy Oracle），故按角色收窄搜索列。
+    const canSearchIdCard = acting?.role === UserRole.ADMIN;
+    const where = kw
+      ? [
+          { username: Like(`%${kw}%`) },
+          { real_name: Like(`%${kw}%`) },
+          ...(canSearchIdCard ? [{ employee_id_card: Like(`%${kw}%`) }] : []),
+        ]
+      : undefined;
+    const users = await this.userRepo.find({
+      where,
+      select: ['id', 'username', 'real_name', 'role', 'status', 'menu_keys', 'created_at', 'employee_id_card'],
       order: { id: 'ASC' },
+    });
+    return users.map((u: any) => {
+      const { employee_id_card, ...row } = u; // 明文不许出列表，连 ADMIN 也不例外
+      return { ...row, employee_id_card_masked: maskIdCard(employee_id_card) };
     });
   }
 
+  /** 服务层再兜一次格式与大小写（接口直调/脚本不经过 ValidationPipe 时也不会把脏数据写库） */
+  private normalizeIdCard(value: string | null | undefined): string | null {
+    if (value == null) return null;
+    const s = String(value).trim().toUpperCase();
+    if (!s) return null;
+    if (!ID_CARD_PATTERN.test(s)) throw new BadRequestException(ID_CARD_MSG);
+    return s;
+  }
+
+  /** 只有 ADMIN 能维护工号（身份证号）；SUPERVISOR 管理账号同权，但敏感身份字段不放开（#213 方案A：仅管理员可维护） */
+  private assertCanMaintainIdCard(acting: { role?: string } | undefined, hasValue: boolean) {
+    if (hasValue && acting?.role !== UserRole.ADMIN) {
+      throw new ForbiddenException('工号（身份证号）仅管理员可维护');
+    }
+  }
+
+  /** 同一身份证号只能挂一个账号（列上只有普通索引，唯一性在应用层判；格式已由 DTO 规范化）。 */
+  private async assertEmployeeIdCardFree(card: string | null | undefined, excludeId?: number) {
+    const value = String(card ?? '').trim();
+    if (!value) return;
+    const other = await this.userRepo.findOne({ where: { employee_id_card: value }, select: ['id', 'username'] as any });
+    if (other && Number(other.id) !== Number(excludeId ?? 0)) {
+      throw new BadRequestException(`工号（身份证号）${value} 已被账号「${other.username}」使用`);
+    }
+  }
+
+  /** 编辑接口的返回体：ADMIN 给明文（表单回显/保存确认），其它角色只给脱敏串 */
+  private idCardPayload(card: string | null | undefined, acting: { role?: string } | undefined) {
+    const plain = (card ?? null) as string | null;
+    const masked = maskIdCard(plain);
+    return acting?.role === UserRole.ADMIN ? { employee_id_card: plain, employee_id_card_masked: masked } : { employee_id_card_masked: masked };
+  }
+
   async createUser(
-    dto: { username: string; real_name: string; role: string; password: string; menuKeys?: string[] | null },
+    dto: { username: string; real_name: string; role: string; password: string; menuKeys?: string[] | null; employee_id_card?: string | null },
     acting: { role?: string },
   ) {
     const exists = await this.userRepo.findOne({ where: { username: dto.username } });
     if (exists) throw new BadRequestException(`用户名「${dto.username}」已存在`);
+    const idCard = this.normalizeIdCard(dto.employee_id_card);
+    this.assertCanMaintainIdCard(acting, !!idCard);
+    await this.assertEmployeeIdCardFree(idCard);
     const u = await this.userRepo.save(this.userRepo.create({
       username: dto.username, real_name: dto.real_name, role: dto.role as any,
       password: await bcrypt.hash(dto.password, 10), status: 1,
+      employee_id_card: idCard,
       menu_keys: normMenuKeys(dto.role, dto.menuKeys),
     } as any));
-    return { id: (u as any).id, username: dto.username };
+    return { id: (u as any).id, username: dto.username, ...this.idCardPayload(idCard, acting) };
   }
 
   async updateUser(
     id: number,
-    dto: { real_name?: string; role?: string; status?: number; menuKeys?: string[] | null },
+    dto: { real_name?: string; role?: string; status?: number; menuKeys?: string[] | null; employee_id_card?: string | null },
     acting: { id: number; role?: string },
   ) {
     const u = await this.userRepo.findOne({ where: { id } });
     if (!u) throw new NotFoundException('用户不存在');
+    // #213：字段出现即视为要改（含 null/空串=清除）；只有 ADMIN 能写，其余角色哪怕传空也拒，避免"看起来能改"
+    let idCard: string | null | undefined;
+    if (dto.employee_id_card !== undefined) {
+      this.assertCanMaintainIdCard(acting, true);
+      idCard = this.normalizeIdCard(dto.employee_id_card);
+      await this.assertEmployeeIdCardFree(idCard, id);
+    }
     // 兜底：不允许把最后一个启用的管理员降权/停用，避免自锁系统
     const demotingAdmin = u.role === 'ADMIN' && ((dto.role && dto.role !== 'ADMIN') || dto.status === 0);
     if (demotingAdmin) {
@@ -175,9 +242,11 @@ export class AuthService {
       ...(dto.real_name !== undefined && { real_name: dto.real_name }),
       ...(dto.role !== undefined && { role: dto.role as any }),
       ...(dto.status !== undefined && { status: dto.status }),
+      ...(dto.employee_id_card !== undefined && { employee_id_card: idCard }),
       ...(dto.menuKeys !== undefined && { menu_keys: normMenuKeys(nextRole, dto.menuKeys) }),
     });
-    return { ok: true };
+    const savedCard = dto.employee_id_card !== undefined ? idCard : (u as any).employee_id_card;
+    return { ok: true, ...this.idCardPayload(savedCard, acting) };
   }
 
   async resetUserPassword(id: number, newPwd: string, acting: { role?: string }) {

@@ -1,5 +1,14 @@
 <template>
-  <el-button v-if="available && !hideTrigger" v-bind="$attrs" @click.stop="open" @dblclick.stop>修改公司主体</el-button>
+  <!-- #210（daisy）：历史未归类单据（company_id IS NULL）以前会连按钮一起无声隐藏，用户以为「改主体」这个功能没上线。
+       改成在原位置给一个灰态入口 + 说明，引导先去工作台「历史单据待归类」归类后再改。
+       历史共享的样衣/报价 company_id=null 是正式状态（双主体分账前两家共用），保持原状不显示入口。 -->
+  <el-tooltip v-if="unclassified" :content="UNCLASSIFIED_HINT" placement="top">
+    <!-- disabled 的按钮不派发鼠标事件，el-tooltip 必须靠外层 span 接收 hover -->
+    <span class="transfer-pending" data-test="transfer-pending">
+      <el-button v-bind="$attrs" disabled>修改公司主体</el-button>
+    </span>
+  </el-tooltip>
+  <el-button v-else-if="available && !hideTrigger" v-bind="$attrs" @click.stop="open" @dblclick.stop>修改公司主体</el-button>
   <el-dialog v-if="visible" v-model="visible" title="修改公司主体" width="min(600px, 94vw)" append-to-body
     :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
     <div class="transfer-form">
@@ -63,9 +72,27 @@ const emit = defineEmits<{ transferred: [] }>();
 const auth = useAuthStore();
 const router = useRouter();
 const targets = computed(() => companyOptions.value.filter(company => company.id !== currentCompany.value?.id));
+/** #210：company_id 为 null 的历史未归类单据提示（明确指向工作台入口，避免用户到处找） */
+const UNCLASSIFIED_HINT = '历史单据待归类，请先在工作台『历史单据待归类』归类后再改主体';
+/** 双主体分账前的历史共享样衣/报价：company_id=null 是设计内状态，不是「待归类」 */
+const SHARED_KINDS: readonly PendingKind[] = ['quotation', 'sample_garment'];
 const available = computed(() => {
   const doc = props.source;
   if (!doc?.id || !currentCompany.value || Number(doc.company_id) !== currentCompany.value.id || !targets.value.length) return false;
+  return !!auth.role && canTransferDocument(props.kind, {
+    id: auth.userId ?? 0, role: auth.role, menu_keys: auth.menuKeys,
+  }, doc.created_by);
+});
+/**
+ * #210：历史未归类单据给灰态入口 + 说明，不再无声隐藏。
+ * 只认「显式 null」——source 还没加载（company_id undefined）时不闪提示；
+ * 归类后也无权办理的账号不提示（避免误导成「归类了就能改」）。
+ */
+const unclassified = computed(() => {
+  const doc = props.source;
+  if (props.hideTrigger || !doc?.id || doc.company_id !== null) return false;
+  if (!currentCompany.value || !targets.value.length) return false;
+  if (SHARED_KINDS.includes(props.kind)) return false;
   return !!auth.role && canTransferDocument(props.kind, {
     id: auth.userId ?? 0, role: auth.role, menu_keys: auth.menuKeys,
   }, doc.created_by);
@@ -96,7 +123,7 @@ function open() {
   visible.value = true;
   if (targetId.value) void loadPreview();
 }
-defineExpose({ available, open });
+defineExpose({ available, unclassified, open });
 watch(() => [props.kind, props.source?.id, props.source?.company_id, currentCompany.value?.id], () => { visible.value = false; });
 watch(visible, value => {
   if (!value) { ++sequence; loading.value = false; preview.value = undefined; }
@@ -174,6 +201,7 @@ function closeTransferredTabs(reviewed: TransferPreview) {
 .documents th { position: sticky; top: 0; background: var(--el-fill-color-light); }
 .documents tr + tr td { border-top: 1px solid var(--el-border-color-lighter); }
 .current { margin-left: 8px; color: var(--el-color-primary); font-size: 12px; }
+.transfer-pending { display: inline-flex; }
 .notice { background: var(--el-color-warning-light-9); padding: 9px 14px; color: var(--el-text-color-primary); border-radius: 4px; margin: 0; }
 ul.notice { padding-left: 28px; }
 </style>
