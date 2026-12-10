@@ -149,9 +149,13 @@
         <el-table-column label="本公司扣费" min-width="115" align="right"><template #default="{ row }">{{ money(row.invoice.confirmed_fee) }}</template></el-table-column>
         <el-table-column label="客户待收余额" min-width="135" align="right"><template #default="{ row }">{{ money(row.invoice.receipt_balance) }}</template></el-table-column>
         <el-table-column label="收款约定" width="125"><template #default="{ row }">{{ row.invoice.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.invoice.deposit_rate) + '% ＋ 尾款' }}</template></el-table-column>
-        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="300">
+        <!-- 操作列：桌面 3 个直显按钮+更多；窄屏只直显主操作，其余收进「更多」并收窄列，
+             避免「详情/收汇 / 单票核对 / 修改归属客户 / 更多」在窄屏互相挤压成「详情/...」 -->
+        <!-- 窄表遵循全局 .business-list-table 设计：不冻结右列，整行横向滚动；操作列收窄+少于直显按钮，
+             滚动到最右时「详情/收汇 + 更多」完整显示，不再被压成「详情/...」 -->
+        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" :width="smallScreen ? 170 : 360">
           <template #default="{ row }">
-            <RowActions :direct-count="3" :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
+            <RowActions :direct-count="smallScreen ? 1 : 3" :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
           </template>
         </el-table-column>
       </el-table>

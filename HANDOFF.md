@@ -627,6 +627,8 @@
 
 ## 最近变更（新→旧，保留最近若干条）
 
+- （本次·出口发票操作列 UI）fix(invoice) 出口发票列表操作列窄屏挤压：桌面列宽 300→360 保留 3 个直显按钮；窄屏（≤620px）列宽 170、仅直显「详情/收汇」，单票核对/修改归属客户等收进「更多」；沿用全局窄表不冻结右列规则，滚动到最右时按钮不再被省略成「详情/...」。vue-tsc/build 通过，463/1440 浏览器实测无截断。
+
 - （本次·合同实发/预付款/打印/发票客户）feat(feedback) 需求1-5全部落地：合同编辑页实发列+实发核算金额（共享 shipCompare 跳 REJECTED、buildDto 不带只读字段）；付款预付款余额拆解接口+横幅明细浮层+超发尾款提示；创建预付款比例快捷填入；printToolbar 一键1页/缩放/方向/页边距/图片高度/docKey 记忆并接入 sample/quote/order/contract/payment 五类打印；出口发票客户归类纠偏（PATCH /export-invoices/:id/customer、上传自动匹配、错位标签、修改入口）。次生修复：打印图片高度只约束 img 不裁容器（非 @media print，measure 按缩小高度算）；findAll/findOne 返回 customer_label+customer_legal_name，legal_name 命中不误报。无 DB 结构变更；API 63/1199、Web 1231 全绿，API/Web build OK。
 
 - （本次·发版经验）新增 `docs/发版经验.md`：复盘 2026-12-09 两次发版连续踩坑（Web 测试 flake、删列后 hotfix SQL 语法、API 测试 flake、amend 后非快进 push）及每次发版的「发版前/发版/发版后」检查清单、失败分支处理原则（先核对服务器 HEAD 与 last-deployed；不要 amend 已 push 的提交；结构变更必须真 MySQL 跑 hotfix；测试跳过必须凭本机全量通过证据）。
