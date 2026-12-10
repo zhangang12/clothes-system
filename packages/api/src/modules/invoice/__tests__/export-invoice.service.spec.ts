@@ -563,4 +563,79 @@ describe('ExportInvoiceService', () => {
       expect(header.total_amount).toBe(3.7038);
     });
   });
+
+  describe('需求5：已收汇发票修正归属客户', () => {
+    const invoice = {
+      id: 7, invoice_no: 'INV-7', customer_id: 1, customer_name: 'OLD NAME',
+      total_amount: 800, deleted: 0,
+    };
+    beforeEach(() => {
+      mockRepo.findOne.mockResolvedValue({ ...invoice, customer_id: 2, customer_name: 'NEW LEGAL' });
+      mockItemRepo.find.mockResolvedValue([]);
+      mockReceiptRepo.find.mockResolvedValue([]);
+    });
+
+    it('允许有收汇的发票改 customer_id：金额/收汇不动，可同步抬头并写审计', async () => {
+      mockManager.findOne.mockResolvedValue({ ...invoice });
+      mockManager.query.mockImplementation(async (sql: string) =>
+        String(sql).includes('FROM customer') ? [{ id: 2, name: '客户B', legal_name: 'NEW LEGAL' }] : []);
+      const result = await withCompany(2, () => service.updateCustomer(7,
+        { customer_id: 2, sync_customer_name: true }, { id: 9, role: UserRole.FINANCE }));
+      const saved = mockManager.save.mock.calls.at(-1)[1];
+      expect(saved).toMatchObject({ customer_id: 2, customer_name: 'NEW LEGAL', total_amount: 800 });
+      const audit = mockManager.query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO change_log'));
+      expect(audit?.[1]).toEqual(['EXPORT_INVOICE', 7, 'customer_id', '1', '2', 9]);
+      expect(result.customer_id).toBe(2);
+    });
+
+    it('不勾选同步抬头时只改 customer_id，保留原抬头', async () => {
+      mockManager.findOne.mockResolvedValue({ ...invoice });
+      mockManager.query.mockImplementation(async (sql: string) =>
+        String(sql).includes('FROM customer') ? [{ id: 2, name: '客户B', legal_name: 'NEW LEGAL' }] : []);
+      await service.updateCustomer(7, { customer_id: 2 }, { id: 9, role: UserRole.ADMIN });
+      expect(mockManager.save.mock.calls.at(-1)[1]).toMatchObject({ customer_id: 2, customer_name: 'OLD NAME' });
+    });
+
+    it('跨公司/不存在发票：companyWhere 查不到 → NotFound，不写库', async () => {
+      mockManager.findOne.mockResolvedValue(null);
+      await expect(withCompany(2, () => service.updateCustomer(7, { customer_id: 2 }, { id: 9, role: UserRole.FINANCE })))
+        .rejects.toThrow(NotFoundException);
+      expect(mockManager.save).not.toHaveBeenCalled();
+    });
+
+    it('目标客户不存在 → 400，不写库', async () => {
+      mockManager.findOne.mockResolvedValue({ ...invoice });
+      mockManager.query.mockResolvedValue([]);
+      await expect(service.updateCustomer(7, { customer_id: 999 }, { id: 9, role: UserRole.ADMIN }))
+        .rejects.toThrow('客户 #999 不存在');
+      expect(mockManager.save).not.toHaveBeenCalled();
+    });
+
+    it('列表返回 customer_label(name) 与 customer_legal_name(legal_name)，供前端「应收归属」标签使用', async () => {
+      mockRepo.findAndCount.mockResolvedValue([[{ id: 7, customer_id: 2, customer_name: '客户B LEGAL', total_amount: 100 }], 1]);
+      mockDataSource.query.mockImplementation(async (sql: string) =>
+        String(sql).includes('FROM customer') ? [{ id: 2, name: '客户B', legal_name: '客户B LEGAL' }] : []);
+      const result = await service.findAll(1, 20);
+      expect((result.items as any[])[0]).toMatchObject({ customer_label: '客户B', customer_legal_name: '客户B LEGAL' });
+    });
+
+    it('findOne 也返回 customer_label(name) 与 customer_legal_name(legal_name)，name≠legal_name 时分别可判', async () => {
+      mockRepo.findOne.mockResolvedValue({ id: 7, customer_id: 2, customer_name: '客户B LEGAL', total_amount: 100, deleted: 0 });
+      mockItemRepo.find.mockResolvedValue([]);
+      mockReceiptRepo.find.mockResolvedValue([]);
+      mockDataSource.query.mockImplementation(async (sql: string) =>
+        String(sql).includes('FROM customer') ? [{ name: '客户B', legal_name: '客户B LEGAL' }] : []);
+      const result = await service.findOne(7);
+      expect(result).toMatchObject({ customer_label: '客户B', customer_legal_name: '客户B LEGAL' });
+    });
+
+    it('orderOptions 带出订单客户 id/名称，供前端保存前预警', async () => {
+      mockDataSource.query.mockResolvedValue([{
+        id: '51', order_no: 'O-1', style_no: 'S-1', customer_po: '', matrix_pos: null,
+        order_qty: 10, unit_price: 2, currency: 'USD', customer_id: '5', customer_name: '客户A',
+      }]);
+      const rows = await service.orderOptions('O-1');
+      expect(rows[0]).toMatchObject({ id: '51', customer_id: 5, customer_name: '客户A' });
+    });
+  });
 });

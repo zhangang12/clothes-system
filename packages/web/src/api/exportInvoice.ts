@@ -19,6 +19,9 @@ export const exportInvoiceApi = {
     http.post<unknown, any>('/export-invoices', dto),
   update: (id: number, dto: Record<string, unknown>) =>
     http.put<unknown, any>(`/export-invoices/${id}`, dto),
+  // 需求5：修正「按客户应收」归属客户（仅 ADMIN/FINANCE；已收汇锁定的发票也允许修正，后端不触碰金额/收汇）
+  updateCustomer: (id: number, dto: { customer_id: number; sync_customer_name?: boolean }) =>
+    http.patch<unknown, any>(`/export-invoices/${id}/customer`, dto),
   addReceipt: (id: number, dto: Record<string, unknown>) =>
     http.post<unknown, any>(`/export-invoices/${id}/receipts`, dto),
   updateConversion: (id: number, receiptId: number, dto: Record<string, unknown>) =>

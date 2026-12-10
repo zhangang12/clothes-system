@@ -202,6 +202,15 @@
             </el-tooltip>
           </template>
         </el-table-column>
+        <!-- 需求 1（2026-12-09）：只读「实发数量」列，插在「数量」与「单价」之间。
+             数据来自发货批次按 material_id 归集（跳过驳回批次）；**绝不改写合同原数量/总价**，
+             超发只在数字旁标 +差额，合同额仍以 contract.total_amount 为准。 -->
+        <el-table-column v-if="showShippedColumn" label="实发数量" width="120" align="right">
+          <template #default="{ row }">
+            <span class="shipped-qty">{{ fmtQty(shippedQtyOf(row)) }}</span>
+            <span v-if="overShippedQtyOf(row) > 0" class="shipped-over" :title="`已超发 ${fmtQty(overShippedQtyOf(row))}`">+{{ fmtQty(overShippedQtyOf(row)) }}</span>
+          </template>
+        </el-table-column>
         <el-table-column :label="isProcess ? '加工单价(RMB) ✏️' : '单价(元)'" width="150">
           <template #default="{ row }">
             <div style="display:flex;align-items:center;gap:2px">
@@ -245,9 +254,18 @@
           </template>
         </el-table-column>
       </el-table>
+      <!-- 部分批次没按物料行填报（或行合计小于批次总量）时，差额归不到具体色/码，当面说清 -->
+      <div v-if="showShippedColumn && shippedUnassigned > 0" class="shipped-unassigned-tip">
+        有 {{ fmtQty(shippedUnassigned) }} 件未按物料行填报，无法归到具体色/码。
+      </div>
       <div class="totals-row">
         <span v-if="isProcess">合计数量：<b>{{ totalQty }}</b>　</span>
         总价合计：<b class="grand">{{ form.currency }} {{ totalAmount.toFixed(2) }}</b>
+        <!-- 需求 1：只读「实发核算金额」= Σ(实发数量 × 合同单价)；合同总价仍是上面的合同原额 -->
+        <span v-if="hasActiveShipments" class="shipped-total">
+          　实发核算金额：<b>{{ form.currency }} {{ shippedTotalAmount.toFixed(2) }}</b>
+          <span v-if="shippedUnassigned > 0" class="shipped-total-note">（存在未按物料行填报的批次，以对账单金额为准）</span>
+        </span>
       </div>
     </div>
 
@@ -424,6 +442,7 @@ import { useAuthStore } from '@/stores/auth';
 import { UNIT_OPTIONS } from '@/constants/units';
 import { duplicateAt, insertAbove, duplicateSelected } from '@/utils/rowOps';
 import { checkGoodsLines } from '@/utils/lineCheck';
+import { shipCompare } from './shipCompare';
 
 const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
 const preview = ref<InstanceType<typeof FilePreviewDialog>>();
@@ -435,6 +454,10 @@ const transferSource = shallowRef<TransferSource>();
 const contractId = ref<number | null>(route.params.id ? Number(route.params.id) : null);
 const loading = ref(false);
 const saving = ref(false);
+// 需求 1（2026-12-09）：合同详情里的发货批次，独立 ref 保存——**不进 form、不进 buildDto**。
+// 只用只读展示「实发数量」与「实发核算金额」，绝不能拿它改写合同原数量/总价（盖章件快照）。
+// 新建 / 复制 / 补料场景一律清空（applyDetail 里 asCopy 分支），避免复制件沿用源合同的实发。
+const detailShipments = ref<any[]>([]);
 
 // 价格包含项选项（设计稿 04 v1.3 加工合同：真实合同写法）
 const PRICE_INCLUDE_OPTIONS = ['工缴', '裁剪', '线', '后道', '运费', '纸箱', '拷贝纸', '干燥剂', '运杂费', '进仓费'];
@@ -635,6 +658,34 @@ async function fetchPriceHint(row: any) {
 const lineAmount = (row: any) => (((+row.qty || 0) * (+row.unit_price || 0))).toFixed(2);
 const totalAmount = computed(() => form.materials.reduce((s: number, m: any) => s + (+m.qty || 0) * (+m.unit_price || 0), 0));
 const totalQty = computed(() => form.materials.reduce((s: number, m: any) => s + (+m.qty || 0), 0));
+
+// ===== 需求 1（2026-12-09）：只读「实发数量」列 + 底部「实发核算金额」 =====
+// 汇总口径与合同列表页「发货对比」共用 ./shipCompare 纯函数（跳过 REJECTED、按 material_id 归集、
+// 未按物料行填报的批次单列 unassigned），保证两处数字一致。此处**只读**：
+// 不提供任何输入控件，也不把 id / 实发派生字段写进 buildDto()。
+const fmtQty = (v: any) => {
+  const n = Number(v) || 0;
+  return Number.isInteger(n) ? String(n) : n.toFixed(2);
+};
+const activeShipments = computed(() => detailShipments.value.filter((b: any) => b?.approval_status !== 'REJECTED'));
+const shippedCompare = computed(() => shipCompare(form.materials, detailShipments.value));
+const shippedRowByMaterial = computed(() => {
+  const map = new Map<number, any>();
+  for (const row of shippedCompare.value.rows) if (row.material_id != null) map.set(row.material_id, row);
+  return map;
+});
+/** 该行按 material_id 汇总的累计实发（未保存/新建行没有 id，恒为 0） */
+const shippedQtyOf = (row: any) => (row?.id != null ? (shippedRowByMaterial.value.get(+row.id)?.shipped ?? 0) : 0);
+/** 超发差额（shipped > ordered + 0.0001 时才 > 0）；只显示、不改数量 */
+const overShippedQtyOf = (row: any) => (row?.id != null ? (shippedRowByMaterial.value.get(+row.id)?.overShipped ?? 0) : 0);
+const hasActiveShipments = computed(() => activeShipments.value.length > 0);
+// 展示条件（方案 §3.1）：合同已保存，且（已推送盖章/出货/对账，或已有未驳回批次）。
+// 草稿且从没发过货的合同不显示，免得新建页莫名多一列。
+const showShippedColumn = computed(() => !!contractId.value && (form.portal_status !== 'DRAFT' || hasActiveShipments.value));
+// 实发核算金额 = Σ(实发数量 × 合同单价)；只读参考值，不等于合同总价，也不回写 total_amount
+const shippedTotalAmount = computed(() => form.materials.reduce(
+  (sum: number, m: any) => sum + shippedQtyOf(m) * (+m.unit_price || 0), 0));
+const shippedUnassigned = computed(() => shippedCompare.value.unassigned);
 // #217 补料合同：数量为 0（或空）的行 = 本次不补的料，不是校验错误——
 // 保存时要先按补料口径处理（全 0 拦截 / 混合确认后剔除），否则会被 checkGoodsLines 当成「数量须大于 0」拦下
 const zeroQtyRows = computed(() => form.materials.filter((m: any) => !(Number(m.qty) > 0)));
@@ -1100,7 +1151,12 @@ function applyDetail(d: any, opts: { asCopy?: boolean; zeroQty?: boolean } = {})
   }
   const tj = d.terms_json && typeof d.terms_json === 'object' ? d.terms_json : {};
   for (const t of (form.type === 'PROCESS' ? PROCESS_TERMS : MATERIAL_TERMS)) terms[t.key] = tj[t.key] ?? t.def;
+  // 需求 1：发货批次独立保存（新建 / 复制 / 补料一律清空，不能沿用源合同的实发）。
+  // form.materials 每行保留只读标识 id，供实发按 material_id 归集；id 绝不进 buildDto。
+  detailShipments.value = opts.asCopy ? [] : (Array.isArray(d.shipments) ? d.shipments : []);
   form.materials = (d.materials ?? []).map((m: any) => ({
+    // 只读标识：仅用于把发货批次物料行归到本行，buildDto() 提交字段清单里没有它
+    id: m.id != null ? Number(m.id) : undefined,
     item_name: m.item_name, spec: m.spec || '', color: m.color || '', size: m.size || '',
     style_no: m.style_no || '', unit: m.unit || '',
     // 拉链三件套：能填能存，但此前没读回来——打开合同再保存就把它们清空了
@@ -1175,6 +1231,12 @@ onMounted(async () => {
 :deep(.el-table .supplement-zero-row td.el-table__cell) { color: var(--el-text-color-placeholder); background: var(--el-fill-color-lighter); }
 .totals-row { margin-top: 10px; text-align: right; font-size: 14px; color: var(--el-text-color-regular); }
 .totals-row .grand { color: #C04042; font-size: 16px; }
+/* 需求 1：只读「实发数量」列 / 未按物料行填报提示 / 实发核算金额 */
+.shipped-qty { color: var(--el-text-color-regular); }
+.shipped-over { margin-left: 4px; color: #C04042; font-weight: 600; }
+.shipped-unassigned-tip { margin-top: 6px; font-size: 12px; line-height: 1.5; color: var(--el-color-warning); }
+.totals-row .shipped-total { margin-left: 4px; }
+.totals-row .shipped-total-note { font-size: 12px; color: var(--el-text-color-secondary); }
 .price-extra { margin-top: 10px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 14px; }
 .price-extra .excl { color: #C04042; }
 .term-row { margin-bottom: 12px; }

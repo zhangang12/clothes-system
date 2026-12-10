@@ -48,6 +48,33 @@ const isRealYmd = (s: unknown): boolean => {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 };
 
+export interface PrepayBalanceBreakdownItem {
+  id: number;
+  pay_date: string;
+  amount: number;
+  used_amount: number;
+  balance: number;
+  contract_nos: string[];
+  is_multi_contract: boolean;
+  remark: string | null;
+}
+export interface PrepayBalanceBreakdown {
+  factory_balance: number;
+  open_count: number;
+  contract_balance: number | null;
+  items: PrepayBalanceBreakdownItem[];
+}
+
+const toYmd = (value: unknown): string => {
+  if (value == null) return '';
+  const raw = String(value);
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw.slice(0, 10);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+};
+
 @Injectable()
 export class PaymentService {
   constructor(
@@ -242,6 +269,86 @@ export class PaymentService {
     // 余额是 DECIMAL(…,4)：按万分位整数累加再还原。直接浮点相加 0.7+0.1=0.7999…，页面「一键冲抵」按两位小数填 0.80，
     // 反被自己的余额拦下（「冲抵 0.8 超过可用余额 0.80」）；两笔以上有余额的工厂都可能撞上（2026-09-22 复查）
     return rows.reduce((sum, r) => sum + Math.round(+r.balance * 10000), 0) / 10000;
+  }
+
+  /**
+   * 预付款余额拆解（只读）：工厂跨合同合计 + 指定合同可冲抵估算。
+   * 原 GET /payments/prepayments/balance 继续返回纯数字，本方法只服务新建付款申请的横幅与明细。
+   */
+  async getPrepayBalanceBreakdown(factoryId: number, contractId?: number): Promise<PrepayBalanceBreakdown> {
+    const rows: Array<{
+      id: number; pay_date: unknown; amount: unknown; used_amount: unknown;
+      balance: unknown; contract_id: number | null; remark: string | null;
+    }> = await this.dataSource.query(
+      "SELECT p.id,DATE_FORMAT(p.pay_date,'%Y-%m-%d') AS pay_date,p.amount,p.used_amount,p.balance,p.contract_id,p.remark FROM prepayment p "
+      + 'WHERE p.factory_id=? AND p.balance>0' + companySql('p') + ' ORDER BY p.pay_date ASC,p.id ASC',
+      [factoryId],
+    );
+    if (!rows.length) {
+      return { factory_balance: 0, open_count: 0, contract_balance: contractId ? 0 : null, items: [] };
+    }
+    const ids = rows.map((row) => Number(row.id));
+    const links: Array<{ prepayment_id: number; contract_id: number; allocated_amount: unknown }> = await this.dataSource.query(
+      'SELECT l.prepayment_id,l.contract_id,l.allocated_amount FROM prepayment_contract l '
+      + 'JOIN prepayment p ON p.id=l.prepayment_id WHERE l.prepayment_id IN (?)' + companySql('p'),
+      [ids],
+    );
+    const contractIds = [...new Set([
+      ...rows.map((row) => Number(row.contract_id) || 0),
+      ...links.map((link) => Number(link.contract_id) || 0),
+    ].filter((id) => id > 0))];
+    const contracts: Array<{ id: number; contract_no: string }> = contractIds.length
+      ? await this.dataSource.query(
+        'SELECT c.id,c.contract_no FROM contract c WHERE c.id IN (?) AND c.deleted=0' + companySql('c'),
+        [contractIds],
+      )
+      : [];
+    const contractNos = new Map(contracts.map((contract) => [Number(contract.id), contract.contract_no]));
+    const linksByPrepay = new Map<number, Array<{ contract_id: number; allocated_amount: unknown }>>();
+    for (const link of links) {
+      const prepaymentId = Number(link.prepayment_id);
+      if (!linksByPrepay.has(prepaymentId)) linksByPrepay.set(prepaymentId, []);
+      linksByPrepay.get(prepaymentId)!.push(link);
+    }
+    const items: PrepayBalanceBreakdownItem[] = [];
+    let factoryUnits = 0;
+    let contractUnits = 0;
+    for (const row of rows) {
+      const balance = Number(row.balance) || 0;
+      const balanceUnits = Math.round(balance * 10000);
+      factoryUnits += balanceUnits;
+      const rowLinks = linksByPrepay.get(Number(row.id)) ?? [];
+      const linked = [...new Set([
+        Number(row.contract_id) || 0,
+        ...rowLinks.map((link) => Number(link.contract_id) || 0),
+      ].filter((id) => id > 0))];
+      const multi = linked.length > 1;
+      if (contractId && linked.includes(contractId)) {
+        if (!multi) {
+          contractUnits += balanceUnits;
+        } else {
+          const allocation = rowLinks.find((link) => Number(link.contract_id) === contractId)?.allocated_amount;
+          const capUnits = allocation != null ? Math.round((Number(allocation) || 0) * 10000) : balanceUnits;
+          contractUnits += Math.min(balanceUnits, capUnits);
+        }
+      }
+      items.push({
+        id: Number(row.id),
+        pay_date: toYmd(row.pay_date),
+        amount: r4(Number(row.amount) || 0),
+        used_amount: r4(Number(row.used_amount) || 0),
+        balance: r4(balance),
+        contract_nos: linked.map((id) => contractNos.get(id)).filter((no): no is string => !!no),
+        is_multi_contract: multi,
+        remark: row.remark ?? null,
+      });
+    }
+    return {
+      factory_balance: factoryUnits / 10000,
+      open_count: rows.length,
+      contract_balance: contractId ? contractUnits / 10000 : null,
+      items,
+    };
   }
 
   // ===== 付款申请的闸门（建单 / 改草稿共用，B009/B010/B011）=====

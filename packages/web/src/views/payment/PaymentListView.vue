@@ -351,6 +351,20 @@
               {{ balanceError }} <el-button link type="primary" @click="loadContractBalances">重新查询</el-button>
             </div>
             <template v-if="prepayReport">
+              <!-- 需求 3（2026-12-09）：多合同默认按 100% 未付填满，业务不知道 30% 定金怎么改。
+                   这里给比例快捷填入，逐行写「本次预付」，仍受每行 remaining 上限约束（不超未付）。 -->
+              <div v-if="prepayRatioBarVisible" class="prepay-ratio-bar">
+                <span class="prepay-ratio-label">按比例填入本次预付：</span>
+                <el-button size="small" @click="applyPrepayRatio(30)">30%</el-button>
+                <el-button size="small" @click="applyPrepayRatio(50)">50%</el-button>
+                <el-button size="small" @click="applyPrepayContractDepositRatio">按合同定金%</el-button>
+                <el-button size="small" @click="applyPrepayFullRemaining">全额未付</el-button>
+                <span class="prepay-ratio-custom">
+                  <el-input-number v-model="prepayCustomRatio" :min="1" :max="100" :precision="2" :controls="false" size="small" style="width:96px" aria-label="自定义预付比例" />
+                  <span class="prepay-ratio-unit">%</span>
+                  <el-button size="small" type="primary" plain @click="applyPrepayCustomRatio">应用</el-button>
+                </span>
+              </div>
               <el-table :data="prepayReport.contracts" size="small" border>
                 <el-table-column prop="contract_no" label="合同号" min-width="120" />
                 <el-table-column label="币种" prop="currency" width="65" />
@@ -382,6 +396,10 @@
         <el-form-item label="预付金额" prop="amount" :class="{ 'ocr-filled': prepayOcrFilled.amount }">
           <strong v-if="prepayForm.contract_ids.length">{{ prepayForm.amount == null ? '—' : '¥' + contractMoney(prepayForm.amount) }}</strong>
           <el-input-number v-else v-model="prepayForm.amount" :min="0.01" :precision="2" style="width:100%" />
+          <!-- 需求 3（2026-12-09）：这格由上方「本次预付」自动汇总、不可直接编辑，不说明业务会找不到改的地方 -->
+          <div v-if="prepayForm.contract_ids.length" class="small-tip prepay-total-hint">
+            由上方各合同「本次预付」自动汇总，请修改上表金额或使用上方比例快捷填入
+          </div>
         </el-form-item>
         <el-form-item label="付款日期" prop="pay_date" :class="{ 'ocr-filled': prepayOcrFilled.txDate }">
           <el-date-picker v-model="prepayForm.pay_date" type="date" value-format="YYYY-MM-DD" style="width:100%" />
@@ -474,7 +492,11 @@
         <el-form-item v-if="prForm.type === 'CONTRACT' && !prForm.reconcile_id && !prForm.recLines.length" label="按款号选合同">
           <contract-picker :key="prPickerKey" @pick="onPrPickContract" />
           <el-tag v-if="prDirectContract" closable @close="clearPrContract">货款所属合同　{{ prDirectContract.no }}</el-tag>
+          <!-- 需求 2（2026-12-09）：超发尾款/按实发结算走对账单，不是「预付款直付合同」入口 -->
+          <div class="small-tip pr-contract-hint">超发尾款或按实发结算，请点下方「＋ 挑对账单」按对账金额申请付款并冲抵预付。</div>
         </el-form-item>
+        <!-- 需求 2（2026-12-09）：「该工厂存在可用预付款余额」原口径是跨合同预付池合计，业务拿它跟单张合同对不上。
+             横幅拆成「工厂合计」+（选了合同时）「其中关联本合同约多少」，并给「查看明细」。 -->
         <el-alert
           v-if="prPrepayBalance > 0"
           type="warning"
@@ -483,7 +505,8 @@
           style="margin: 0 0 12px;"
         >
           <template #title>
-            该工厂存在可用预付款余额 ¥{{ prPrepayBalance.toFixed(2) }}
+            {{ prBalanceBannerText }}
+            <el-button v-if="prBalanceBreakdown?.items?.length" link type="primary" size="small" style="margin-left:8px" @click="prBalanceDetailVisible = true">查看明细</el-button>
             <el-button link type="primary" size="small" style="margin-left:8px" @click="applyPrepayOffset">一键冲抵</el-button>
           </template>
         </el-alert>
@@ -584,6 +607,28 @@
         <el-button @click="createPRVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="doCreatePR">保存</el-button>
       </template>
+    </el-dialog>
+
+    <!-- 需求 2（2026-12-09）：预付款余额明细（只读浮层，不离开新建付款申请表单） -->
+    <el-dialog v-model="prBalanceDetailVisible" title="未冲抵预付款明细（只读）" width="min(900px, 96vw)" append-to-body>
+      <div class="small-tip" style="margin: 0 0 8px">
+        工厂全部未冲抵预付款 {{ prBalanceBreakdown?.open_count ?? 0 }} 笔，合计 ¥{{ (prBalanceBreakdown?.factory_balance ?? 0).toFixed(2) }}；
+        按付款日期从早到晚排列（冲抵时同样从最早一笔开始扣）。此处仅查看，不改金额。
+      </div>
+      <el-table :data="prBalanceBreakdown?.items ?? []" size="small" border>
+        <el-table-column prop="pay_date" label="付款日期" width="108" />
+        <el-table-column label="关联合同" min-width="170" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ (row.contract_nos ?? []).join('、') || '—' }}
+            <el-tag v-if="row.is_multi_contract" type="info" size="small" effect="plain" class="sub-tag">多合同合并</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="预付金额" width="112" align="right"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
+        <el-table-column label="已冲抵" width="112" align="right"><template #default="{ row }">{{ money(row.used_amount) }}</template></el-table-column>
+        <el-table-column label="可冲抵余额" width="122" align="right"><template #default="{ row }"><b>{{ money(row.balance) }}</b></template></el-table-column>
+        <el-table-column label="备注" min-width="140" show-overflow-tooltip><template #default="{ row }">{{ row.remark || '—' }}</template></el-table-column>
+      </el-table>
+      <template #footer><el-button type="primary" @click="prBalanceDetailVisible = false">关闭</el-button></template>
     </el-dialog>
 
     <!-- 驳回弹窗 -->
@@ -940,7 +985,7 @@ import { Search, Refresh, Plus, UploadFilled, Download } from '@element-plus/ico
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import { contractMoney, moneyUnits } from './contractMoney';
 import PrepaymentAllocationDialog from './PrepaymentAllocationDialog.vue';
-import type { ContractBalanceReport, SlipOcrResult } from '@/api/payment';
+import type { ContractBalanceReport, PrepayBalanceBreakdown, SlipOcrResult } from '@/api/payment';
 import PrepaymentSlipsDialog from './PrepaymentSlipsDialog.vue';
 import SupplierPaymentInvoices from './SupplierPaymentInvoices.vue';
 import FileUpload from '@/components/FileUpload.vue';
@@ -1103,6 +1148,70 @@ function setPrepayAllocation(id: number, value: number | undefined) {
   prepayAllocations.value[id] = value;
   editedAllocations.set(id, value);
   updatePrepayTotal();
+}
+// ===== 需求 3（2026-12-09）：创建预付款「按比例一键填入定金」 =====
+// 背景：多合同默认按 100% 未付填满，底部「预付金额」变成只读汇总后，业务不知道怎么改成 30% 定金。
+// 规则（方案 §3.3）：target = min(remaining, round2(contract_amount × pct / 100))；
+// 逐行写入「本次预付」并记进 editedAllocations（沿用原逻辑），最后统一 updatePrepayTotal()；
+// 不允许超过每行 remaining（不超未付）。金额精度与 moneyUnits/updatePrepayTotal 一致（分位取整）。
+const prepayCustomRatio = ref<number>(30);
+const round2 = (v: number) => Math.round((Number(v) || 0) * 100) / 100;
+/** 只对「合同未付 known（remaining != null）」的行生效；待核行没有上限，不参与自动填 */
+const prepayFillableRows = computed(() => (prepayReport.value?.contracts ?? []).filter((row) => row.remaining != null));
+// 「存在可编辑行」：合同未付已知且 > 0；整组已付清（group_remaining=0）时工具栏没有意义，不显示
+const prepayRatioBarVisible = computed(() => !!prepayReport.value
+  && prepayReport.value.group_remaining !== 0
+  && prepayFillableRows.value.some((row) => (Number(row.remaining) || 0) > 0));
+function writePrepayAllocations(entries: Array<[number, number]>) {
+  for (const [id, target] of entries) {
+    prepayAllocations.value[id] = target;
+    editedAllocations.set(id, target);
+  }
+  updatePrepayTotal();
+}
+/** 按百分比填：逐行 min(未付, 合同原额×pct%)，不超 remaining */
+function applyPrepayRatio(pct: number) {
+  const ratio = Number(pct);
+  if (!Number.isFinite(ratio) || ratio <= 0) return;
+  const entries = prepayFillableRows.value.map((row) => {
+    const remaining = Math.max(0, Number(row.remaining) || 0);
+    const target = Math.min(remaining, round2((Number(row.contract_amount) || 0) * ratio / 100));
+    return [Number(row.contract_id), target] as [number, number];
+  });
+  writePrepayAllocations(entries);
+}
+/** 按各合同自己的定金比例填；全为 0 时只提示、不清空用户已填的金额 */
+function applyPrepayContractDepositRatio() {
+  const rows = prepayFillableRows.value;
+  if (!rows.length) return;
+  const ratios = rows.map((row) => Number(row.deposit_ratio) || 0);
+  if (!ratios.some((r) => r > 0)) {
+    ElMessage.info('所选合同定金比例均为 0%，请使用快捷比例或手工填写');
+    return;
+  }
+  const entries = rows.map((row) => {
+    const pct = Number(row.deposit_ratio) || 0;
+    const remaining = Math.max(0, Number(row.remaining) || 0);
+    const target = pct > 0 ? Math.min(remaining, round2((Number(row.contract_amount) || 0) * pct / 100)) : 0;
+    return [Number(row.contract_id), target] as [number, number];
+  });
+  writePrepayAllocations(entries);
+}
+/** 全额未付：恢复为每行 remaining */
+function applyPrepayFullRemaining() {
+  const entries = prepayFillableRows.value.map((row) => [
+    Number(row.contract_id), round2(Math.max(0, Number(row.remaining) || 0)),
+  ] as [number, number]);
+  writePrepayAllocations(entries);
+}
+/** 自定义比例（1~100，两位小数） */
+function applyPrepayCustomRatio() {
+  const pct = Number(prepayCustomRatio.value);
+  if (!Number.isFinite(pct) || pct < 1 || pct > 100) {
+    ElMessage.warning('自定义比例须在 1~100 之间');
+    return;
+  }
+  applyPrepayRatio(round2(pct));
 }
 async function loadContractBalances() {
   const sequence = ++contractBalanceSequence;
@@ -1819,6 +1928,11 @@ async function doPRRemove(id: number) {
 const createPRVisible = ref(false);
 const prFormRef = ref<FormInstance>();
 const prPrepayBalance = ref(0);
+// 需求 2（2026-12-09）：预付款余额拆解。原 /prepayments/balance 只回纯数字（跨合同合计），
+// 业务拿 ¥124,520 跟单张合同对不上；横幅文案与「查看明细」浮层用这份拆解数据。
+// 拆解接口失败/无数据时置空 → 横幅退化为原纯数字口径，绝不因此卡住表单。
+const prBalanceBreakdown = ref<PrepayBalanceBreakdown | null>(null);
+const prBalanceDetailVisible = ref(false);
 const prForm = reactive({
   type: 'CONTRACT',
   factory_id: undefined as number | undefined,
@@ -1986,21 +2100,56 @@ function resetPRForm() {
   clearPrContract();
   Object.assign(prForm, { type: 'CONTRACT', factory_id: undefined, reconcile_id: undefined, amount: undefined, prepay_offset: 0, description: '', bank_name: '', bank_account: '', related_style_no: '', invoice_no: '', invoice_url: '', lines: [], recLines: [] });
   prPrepayBalance.value = 0;
+  prBalanceBreakdown.value = null;
+  prBalanceDetailVisible.value = false;
 }
 // 选择工厂后自动提示是否存在可用预付款余额（付款申请设计稿：存在预付时提示冲抵）
 // 【请求序号】连续切两个工厂，第一个响应更慢会把第二个工厂的余额盖掉，「一键冲抵」填的就是别家的钱（B108）
 let balanceSeq = 0;
-// 也盯弹窗开关：编辑无合同草稿时 openEditPR 先改工厂、等明细接口回来才开弹窗，只盯工厂会因弹窗未开早退、余额一直是 0
-watch([() => prForm.factory_id, createPRVisible], async ([fid]) => {
+// 也盯弹窗开关：编辑无合同草稿时 openEditPR 先改工厂、等明细接口回来才开弹窗，只盯工厂会因弹窗未开早退、余额一直是 0。
+// 需求 2（2026-12-09）：同时盯「按款号选中的合同」——横幅要能区分「工厂合计」与「关联本合同约多少」。
+watch([() => prForm.factory_id, () => prDirectContract.value?.id, createPRVisible], async ([fid]) => {
   const mine = ++balanceSeq;
   prPrepayBalance.value = 0;
-  // getBalance 现在是 @Roles(ADMIN, FINANCE, BUSINESS)；版师等角色仍会被拦截器弹红字、
+  prBalanceBreakdown.value = null;
+  // 两个余额接口都是 @Roles(ADMIN, FINANCE, BUSINESS)；版师等角色仍会被拦截器弹红字、
   // 本地 catch 拦不住，所以这里按同一份权限早退
   if (!createPRVisible.value || !fid || !canPrepay.value) return;
+  const contractId = prDirectContract.value?.id;
+  // 先取拆解（带 contract_id 才回「关联本合同」估算额）
+  try {
+    const res: any = await prepaymentApi.getBalanceBreakdown(fid, contractId);
+    if (mine !== balanceSeq) return;
+    const d = res?.data ?? res;
+    if (d && typeof d === 'object' && Number.isFinite(+(d as any).factory_balance)) {
+      const b = d as PrepayBalanceBreakdown;
+      prBalanceBreakdown.value = {
+        factory_balance: +b.factory_balance || 0,
+        open_count: +b.open_count || 0,
+        contract_balance: b.contract_balance == null ? null : (+b.contract_balance || 0),
+        items: Array.isArray(b.items) ? b.items : [],
+      };
+      // 一键冲抵仍按「该工厂可用预付总额」，与 /balance 口径一致
+      prPrepayBalance.value = prBalanceBreakdown.value.factory_balance;
+      return;
+    }
+  } catch { /* 拆解接口失败 → 降级走原余额接口，不能让横幅把表单卡住 */ }
+  if (mine !== balanceSeq) return;
+  // 降级：原 GET /payments/prepayments/balance 保持纯数字（向后兼容），横幅只显示工厂合计
   try {
     const res: any = await prepaymentApi.getBalance(fid);
     if (mine === balanceSeq) prPrepayBalance.value = +(res?.data ?? res ?? 0) || 0;
   } catch { if (mine === balanceSeq) prPrepayBalance.value = 0; }
+});
+/** 需求 2：横幅文案（未选合同=工厂跨合同合计；已选合同=再点出其中关联本合同约多少） */
+const prBalanceBannerText = computed(() => {
+  const b = prBalanceBreakdown.value;
+  if (!b) return `该工厂全部未冲抵预付款余额 ¥${(prPrepayBalance.value || 0).toFixed(2)}`;
+  const factory = `该工厂全部未冲抵预付款余额 ¥${b.factory_balance.toFixed(2)}`;
+  if (prDirectContract.value?.id) {
+    return `${factory}（跨合同共 ${b.open_count} 笔；其中关联本合同约 ¥${(b.contract_balance ?? 0).toFixed(2)}）`;
+  }
+  return `${factory}（跨合同合计，共 ${b.open_count} 笔）`;
 });
 // 一键把可用预付款余额（不超过申请金额）填入冲抵栏
 function applyPrepayOffset() {
@@ -2157,6 +2306,13 @@ function lineActions(row: any): RowAction[] {
 .rec-search, .rec-retry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 10px; }
 .rec-search .el-input { flex: 1 1 220px; }
 .contract-balances { display:grid; gap:6px; width:100%; min-width:0; line-height:1.6; }
+/* 需求 3：合同余额表上方的比例快捷填入工具栏 */
+.prepay-ratio-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; font-size: 13px; }
+.prepay-ratio-label { color: var(--el-text-color-secondary); }
+.prepay-ratio-custom { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; }
+.prepay-ratio-unit { color: var(--el-text-color-secondary); }
+/* 需求 2/3：入口提示与只读预付金额旁的灰字说明 */
+.pr-contract-hint, .prepay-total-hint { flex-basis: 100%; margin-top: 4px; line-height: 1.5; }
 .detail-sub { margin: 14px 0 6px; font-weight: 600; color: var(--el-text-color-primary); }
 /* #157 明细行 */
 .sub-tag { margin-left: 4px; }

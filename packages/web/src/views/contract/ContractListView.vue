@@ -258,6 +258,7 @@ import { companyApi } from '@/api/company';
 import { useAuthStore } from '@/stores/auth';
 import { attachmentUrls, UserRole } from '@i9/types';
 import { localDateStr, isPastDue, amountText } from './contractChecks';
+import { shipCompare as compareShipments } from './shipCompare';
 
 const authStore = useAuthStore();
 const route = useRoute();
@@ -346,54 +347,14 @@ const nfmt = (v: any) => {
 
 /**
  * 发货对比（按色/码）——2026-08-08 King 反馈。
- * 合同行在「分色/分码/颜色+尺码」生成时本就是拆开的（见 contract.service.expandMaterialLines），
- * 所以对比的粒度直接用合同行；实发按批次的物料行 material_id 归集。
- *
- * 【为什么要单独统计「未按行填报」】门户发货时「按物料行填写实发数」是可选的，
- * 只填总量的批次没有 items，其数量**无法归到某个色/码**。若把它们忽略，某个色码会显示成
- * 「一件没发」——比不显示更误导。所以单列出来告诉用户差在哪、怎么让它变精确。
- *
- * 【#211/#212：必须跳过 REJECTED】驳回后供应商重新提交是**新插一批**，被驳回那批还留在
- * detail.shipments 里。后端 recalcShippedQty 只累加未驳回批次（合同上方「累计实发」是准的），
- * 这里若遍历全部批次，每驳回重提一次已发数就叠加一遍（Grace 反馈 14250→42900→99650，
- * 正好 3 倍）。#212「让供应商撤回就清 0」正是被这个口径不一致逼出来的绕路。
+ * 汇总口径（排除 REJECTED、按 material_id 归集、未按行填报单列）已抽到共享纯函数
+ * ./shipCompare，编辑页「实发数量」列复用同一份逻辑，别在这里再写一份。
+ * 只有一行且没有色/码时，这张表和上面的「发货核对」重复，不必再出（仅列表页这个展示取舍）。
  */
 const shipCompare = computed(() => {
-  const mats: any[] = detail.value?.materials ?? [];
-  const ships: any[] = detail.value?.shipments ?? [];
-  if (!mats.length) return { rows: [], unassigned: 0, unassignedBatches: 0 };
-
-  const shippedBy = new Map<number, number>();
-  let unassigned = 0;
-  let unassignedBatches = 0;
-  for (const b of ships) {
-    // 与后端 recalcShippedQty 同一口径：已驳回批次不计入实发（重提是另一批，见上方说明）
-    if (b?.approval_status === 'REJECTED') continue;
-    const items: any[] = b?.items ?? [];
-    const lined = items.reduce((sm, it) => sm + (Number(it?.qty) || 0), 0);
-    for (const it of items) {
-      const mid = it?.material_id != null ? +it.material_id : null;
-      if (mid == null) continue;
-      shippedBy.set(mid, (shippedBy.get(mid) ?? 0) + (Number(it.qty) || 0));
-    }
-    // 整批没按行填 / 行合计小于批次总量（部分填报）：差额都算作归不到色码的部分
-    const rest = (Number(b?.qty) || 0) - lined;
-    if (rest > 0.0001) { unassigned += rest; if (!items.length) unassignedBatches += 1; }
-  }
-
-  const rows = mats.map((m: any) => {
-    const ordered = Number(m.qty) || 0;
-    const shipped = shippedBy.get(+m.id) ?? 0;
-    const diff = +(ordered - shipped).toFixed(4);
-    return {
-      item_name: m.item_name, color: m.color, size: m.size,
-      ordered, shipped, diff,
-      pct: ordered > 0 ? Math.min(100, Math.round((shipped / ordered) * 100)) : 0,
-    };
-  });
-  // 只有一行且没有色/码时，这张表和上面的「发货核对」重复，不必再出
-  const meaningful = rows.length > 1 || rows.some((r) => r.color || r.size);
-  return { rows: meaningful ? rows : [], unassigned: +unassigned.toFixed(4), unassignedBatches };
+  const result = compareShipments(detail.value?.materials, detail.value?.shipments);
+  const meaningful = result.rows.length > 1 || result.rows.some((r) => r.color || r.size);
+  return { rows: meaningful ? result.rows : [], unassigned: result.unassigned, unassignedBatches: result.unassignedBatches };
 });
 /** #211：驳回批次整行置灰（真实 el-table 的 row-class-name；配合审批列「不计入累计实发」标注） */
 function shipRowClass({ row }: { row: any }): string {

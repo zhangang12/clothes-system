@@ -15,6 +15,7 @@ import { ExportInvoiceService } from './export-invoice.service';
 import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from './dto/create-export-invoice.dto';
 import { ReceiptFeeDto } from './dto/receipt-fee.dto';
 import { AddReceiptDto, ReceiptConversionDto } from './dto/add-receipt.dto';
+import { UpdateInvoiceCustomerDto } from './dto/update-invoice-customer.dto';
 
 @ApiTags('出口发票')
 @ApiBearerAuth()
@@ -127,6 +128,14 @@ export class ExportInvoiceController {
   @ApiOperation({ summary: '删除收汇记录' })
   removeReceipt(@Param('id', ParseIntPipe) id: number, @Param('receiptId', ParseIntPipe) receiptId: number) {
     return this.service.removeReceipt(id, receiptId);
+  }
+
+  // 需求5：已收汇发票纠偏「应收归属客户」，不受收汇锁阻断；仅改客户归属，不碰金额/收汇
+  @Patch(':id/customer')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  @ApiOperation({ summary: '修改出口发票归属客户（仅 ADMIN/FINANCE；不触碰金额与收汇）' })
+  updateCustomer(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateInvoiceCustomerDto, @Request() req: any) {
+    return this.service.updateCustomer(id, dto, req.user);
   }
 
   @Delete(':id')

@@ -133,7 +133,7 @@ export function printPaymentRequest(detail: any) {
   const html = buildDocXls({ ...doc, title: detail.company_name + '　' + doc.title });
   win.opener = null;
   win.document.open();
-  win.document.write(withPrintToolbar(html));
+  win.document.write(withPrintToolbar(html, { docKey: 'payment' })); // 需求 4：付款申请打印工具栏（docKey=payment）
   win.document.close();
   win.focus();
   win.print();

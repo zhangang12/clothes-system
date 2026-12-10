@@ -17,6 +17,7 @@ import { ReceiptFeeDto } from './dto/receipt-fee.dto';
 import { InvoiceReceiptFee } from './invoice-receipt-fee.entity';
 import { confirmedFeeSql, confirmedTotal, paymentPlan, readReceiptFees, reviewReceiptFee } from './receipt-fees';
 import { AddReceiptDto, ReceiptConversionDto } from './dto/add-receipt.dto';
+import { UpdateInvoiceCustomerDto } from './dto/update-invoice-customer.dto';
 import { toLocalDateStr, dateColToStr } from '../../common/utils/local-date';
 import { releasedInvoiceNo, isDupInvoiceNoError } from '../reconciliation/invoice-no.util';
 import { recomputeOrderSettled, ordersOfInvoice } from '../order/order-settled';
@@ -37,12 +38,15 @@ function lineDetails(line: { po_no?: string; quantity?: number; unit_price?: num
 type InvoiceOrderOption = {
   id: string; order_no: string; style_no: string; customer_po: string;
   matrix_pos: unknown; order_qty: number; unit_price: number; currency: string;
+  customer_id: string | number | null; customer_name: string | null;
 };
 
 // PO 可登记在订单头，也可分别登记在尺码矩阵的各批次列。仅取 PO 号，不读取尺码行。
 const orderOptionSelect = `SELECT o.id,o.order_no,o.style_no,o.customer_po,o.qty_total AS order_qty,o.unit_price,o.currency,
+  o.customer_id, COALESCE(c.name,c.legal_name) AS customer_name,
   JSON_EXTRACT(mx.matrix_data, '$.pos[*].po_no') AS matrix_pos
-  FROM order_main o LEFT JOIN order_size_matrix mx ON mx.order_id=o.id`;
+  FROM order_main o LEFT JOIN order_size_matrix mx ON mx.order_id=o.id
+  LEFT JOIN customer c ON c.id=o.customer_id`;
 const matrixPoTable = "JSON_TABLE(mx.matrix_data, '$.pos[*]' COLUMNS(po_no VARCHAR(100) PATH '$.po_no')) AS batch";
 
 function orderPoNumbers(order: InvoiceOrderOption): string[] {
@@ -155,7 +159,8 @@ export class ExportInvoiceService {
       const pos = orderPoNumbers(order);
       const exact = pos.find(po => po.toUpperCase() === search.toUpperCase());
       return { id: order.id, order_no: order.order_no, style_no: order.style_no, order_qty: order.order_qty,
-        unit_price: order.unit_price, currency: order.currency, po_no: exact || order.customer_po || (pos.length === 1 ? pos[0] : null) };
+        unit_price: order.unit_price, currency: order.currency, po_no: exact || order.customer_po || (pos.length === 1 ? pos[0] : null),
+        customer_id: order.customer_id == null ? null : Number(order.customer_id), customer_name: order.customer_name ?? null };
     });
   }
 
@@ -309,6 +314,40 @@ export class ExportInvoiceService {
     return { customerId, customerName: (typed || String(c[0].legal_name || c[0].name || '').trim()).slice(0, 100) || null };
   }
 
+  /**
+   * 需求5：只修正出口发票的应收归属客户。
+   * - 严格 companyWhere()：只能改当前主体的发票；
+   * - 不调用 lockMutable()：已有收汇的发票也能纠偏；
+   * - 只写 customer_id（可选同步 customer_name），绝不碰 total_amount/款项行/收汇记录；
+   * - 写 change_log 审计留痕，updated_at 由 TypeORM 自动更新。
+   */
+  async updateCustomer(id: number, dto: UpdateInvoiceCustomerDto, actor?: InvoiceActor) {
+    const customerId = Number(dto.customer_id);
+    if (!Number.isSafeInteger(customerId) || customerId < 1) throw new BadRequestException('客户参数不合法');
+    await this.dataSource.transaction(async manager => {
+      const invoice = await manager.findOne(ExportInvoice, {
+        where: { ...companyWhere(), id, deleted: 0 },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!invoice) throw new NotFoundException(`出口发票 #${id} 不存在`);
+      const rows: { id: number; name: string | null; legal_name: string | null }[] = await manager.query(
+        'SELECT id,name,legal_name FROM customer WHERE id=? AND deleted=0', [customerId],
+      );
+      if (!rows.length) throw new BadRequestException(`客户 #${customerId} 不存在`);
+      const previousCustomerId = invoice.customer_id;
+      invoice.customer_id = customerId;
+      if (dto.sync_customer_name) {
+        invoice.customer_name = String(rows[0].legal_name || rows[0].name || '').trim().slice(0, 100) || null;
+      }
+      await manager.save(ExportInvoice, invoice);
+      await manager.query(
+        'INSERT INTO change_log (biz_type,biz_id,field,old_value,new_value,operator_id) VALUES (?,?,?,?,?,?)',
+        ['EXPORT_INVOICE', id, 'customer_id', previousCustomerId == null ? null : String(previousCustomerId), String(customerId), actor?.id ?? null],
+      );
+    });
+    return this.findOne(id);
+  }
+
   async findAll(page = 1, size = 20, keyword?: string, orderId?: number, customerId?: number) {
     size = Math.min(Math.max(+size || 20, 1), 100); page = Math.max(+page || 1, 1);
     const base = { ...companyWhere(), deleted: 0 } as any;
@@ -365,8 +404,16 @@ export class ExportInvoiceService {
         }),
         this.settlementUses(this.dataSource, ids), readReceiptFees(this.dataSource, ids),
       ]);
+      const customerIds = [...new Set((items as any[]).map(i => Number(i.customer_id)).filter(Boolean))];
+      const customerRows: { id: number; name: string | null; legal_name: string | null }[] = customerIds.length
+        ? await this.dataSource.query('SELECT id,name,legal_name FROM customer WHERE id IN (?) AND deleted=0', [customerIds])
+        : [];
+      const customerMap = new Map(customerRows.map(c => [Number(c.id), c]));
       for (const inv of items as any[]) {
         inv.items = lines.filter((l) => +l.invoice_id === +inv.id);
+        const customer = customerMap.get(Number(inv.customer_id));
+        inv.customer_label = customer ? (customer.name || customer.legal_name || null) : null;
+        inv.customer_legal_name = customer?.legal_name ?? null;
         const rs = receipts.filter((rc) => +rc.invoice_id === +inv.id);
         const fees = allFees.filter(f => +f.invoice_id === +inv.id);
         Object.assign(inv, invoiceCollection(+inv.total_amount, r4(rs.reduce((sum, rc) => sum + +rc.amount, 0)), confirmedTotal(fees)));
@@ -392,7 +439,7 @@ export class ExportInvoiceService {
       this.itemRepo.find({ where: { invoice_id: id }, order: { id: 'ASC' } }),
       this.receiptRepo.find({ where: { invoice_id: id }, order: { receipt_date: 'ASC' } }),
       this.settlementUses(this.dataSource, [id]),
-      inv.customer_id ? this.dataSource.query('SELECT name FROM customer WHERE id=?', [inv.customer_id]) : [],
+      inv.customer_id ? this.dataSource.query('SELECT name,legal_name FROM customer WHERE id=?', [inv.customer_id]) : [],
       readReceiptFees(this.dataSource, [id]),
     ]);
     const orderIds = [...new Set(items.map(item => Number(item.order_id)).filter(Boolean))];
@@ -402,7 +449,8 @@ export class ExportInvoiceService {
     ) : [];
     const orders = new Map(orderRows.map(row => [+row.id, row]));
     const receipt_total = r4(receipts.reduce((s, rc) => s + +rc.amount, 0));
-    return { ...inv, ...paymentPlan(inv, receipts, fees), customer_label: customers[0]?.name, items: items.map(line => {
+    return { ...inv, ...paymentPlan(inv, receipts, fees), customer_label: customers[0]?.name || customers[0]?.legal_name || null,
+      customer_legal_name: customers[0]?.legal_name ?? null, items: items.map(line => {
         const order = orders.get(+line.order_id);
         return { ...line, order_no: order?.order_no, order_qty: order?.order_qty ?? null };
       }), receipts: receipts.map(r => ({ ...receiptWithConversion(r), fees: fees.filter(f => +f.receipt_id === +r.id) })),

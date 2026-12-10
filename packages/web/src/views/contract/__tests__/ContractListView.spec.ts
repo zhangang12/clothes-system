@@ -152,6 +152,45 @@ describe('ContractListView 发货对比排除驳回批次（#211/#212）', () =>
   });
 });
 
+// 需求 1（2026-12-09）：发货对比逻辑抽到共享纯函数 ./shipCompare 后，列表页仍按原口径展示
+// 「未按物料行填报」的件数/批次数（编辑页实发列复用同一函数，两处数字必须一致）。
+describe('ContractListView 发货对比未按物料行填报（共享 shipCompare）', () => {
+  afterEach(async () => { await flushPromises(); while (mounted.length) mounted.pop()!.unmount(); });
+
+  it('部分填报/整批未填的差额单列，不悄悄算成 0', async () => {
+    const detail = {
+      id: 68, contract_no: 'HT-20260801-001', type: 'MATERIAL', portal_status: 'SHIPPING', factory_id: '5',
+      materials: [
+        { id: 11, item_name: '主标', color: '黑', size: 'S', qty: 100 },
+        { id: 12, item_name: '主标', color: '黑', size: 'M', qty: 200 },
+      ],
+      shipments: [
+        // 部分填报：批次 150，物料行合计 100 → 50 归不到色码
+        { id: 2, ship_no: 'FH-002', qty: 150, approval_status: 'APPROVED', items: [{ material_id: 11, qty: 100 }] },
+        // 整批没按行填：80 件全归不到，且计 1 个批次
+        { id: 3, ship_no: 'FH-003', qty: 80, approval_status: 'APPROVED', items: [] },
+      ],
+      qtyStats: { contractQty: 300, shippedQty: 100, diffQty: 200 },
+    };
+    (contractApi.get as any).mockResolvedValue({ data: detail });
+    (contractApi.getLogs as any).mockResolvedValue({ data: [] });
+    const w: any = mountView();
+    await flushPromises();
+    await w.vm.$.setupState.viewDetail({ id: 68 });
+    await flushPromises();
+    const cmp = w.vm.$.setupState.shipCompare;
+    expect(cmp.rows.map((r: any) => [r.size, r.ordered, r.shipped, r.diff])).toEqual([
+      ['S', 100, 100, 0],
+      ['M', 200, 0, 200],
+    ]);
+    expect(cmp.unassigned).toBe(130);        // 50 + 80
+    expect(cmp.unassignedBatches).toBe(1);   // 只有整批没填的那批
+    expect(w.text()).toContain('另有');
+    expect(w.text()).toContain('130');
+    expect(w.text()).toContain('未按物料行填报');
+  });
+});
+
 // 2026-12-09 单票核对闭环：PC 端补传纸质盖章件后，门户流水不能露出原始英文 PAPER_STAMP
 describe('ContractListView 门户流水文案', () => {
   afterEach(async () => { await flushPromises(); while (mounted.length) mounted.pop()!.unmount(); });

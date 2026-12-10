@@ -256,6 +256,7 @@ export function printSample(detail: any, layout?: Partial<PrintLayout>): void {
   const win = window.open('', '_blank', 'width=900,height=1000');
   if (!win) throw new Error('无法打开打印窗口，请允许弹出窗口后重试');
   win.document.open();
-  win.document.write(withPrintToolbar(buildSampleHtml(detail, layout, true))); // #143 操作条只加在打印窗口，不进预览
+  // #143 操作条只加在打印窗口，不进预览；需求 4：docKey=sample 让工具栏记忆按单据分开
+  win.document.write(withPrintToolbar(buildSampleHtml(detail, layout, true), { docKey: 'sample' }));
   win.document.close();
 }

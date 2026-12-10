@@ -121,8 +121,16 @@
         <el-table-column prop="invoice.invoice_date" label="开票日期" width="110">
           <template #default="{ row }">{{ row.invoice.invoice_date || '—' }}</template>
         </el-table-column>
-        <el-table-column prop="invoice.customer_name" label="抬头客户" width="140" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.invoice.customer_name || '—' }}</template>
+        <!-- 需求5：抬头客户与「按客户应收」归属不一致时，显性标出真正参与汇总的客户 -->
+        <el-table-column prop="invoice.customer_name" label="抬头客户" min-width="200">
+          <template #default="{ row }">
+            <div class="customer-title">
+              <span>{{ row.invoice.customer_name || '—' }}</span>
+              <el-tag v-if="receivableOwnerLabel(row.invoice)" type="warning" size="small" effect="dark" class="receivable-owner-tag">
+                应收归属：{{ receivableOwnerLabel(row.invoice) }}
+              </el-tag>
+            </div>
+          </template>
         </el-table-column>
         <el-table-column label="款项行" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">
@@ -141,9 +149,9 @@
         <el-table-column label="本公司扣费" min-width="115" align="right"><template #default="{ row }">{{ money(row.invoice.confirmed_fee) }}</template></el-table-column>
         <el-table-column label="客户待收余额" min-width="135" align="right"><template #default="{ row }">{{ money(row.invoice.receipt_balance) }}</template></el-table-column>
         <el-table-column label="收款约定" width="125"><template #default="{ row }">{{ row.invoice.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.invoice.deposit_rate) + '% ＋ 尾款' }}</template></el-table-column>
-        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="238">
+        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" width="300">
           <template #default="{ row }">
-            <RowActions :direct-count="2" :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
+            <RowActions :direct-count="3" :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
           </template>
         </el-table-column>
       </el-table>
@@ -169,6 +177,8 @@
         </div>
       </div>
       <el-alert v-if="formError" type="error" :title="formError" :closable="false" show-icon class="form-error" />
+      <!-- 需求5：抬头客户与「按客户应收」归属客户错位、或上传识别未匹配到客户时醒目提示（不阻断保存，保存前再确认） -->
+      <el-alert v-if="customerAlertText" type="warning" :title="customerAlertText" :closable="false" show-icon class="customer-warning" />
       <el-form :model="form" label-width="90px" :disabled="importing || saving">
         <el-form-item label="出口合同号" required>
           <el-input v-model="form.invoice_no" placeholder="唯一" />
@@ -188,7 +198,7 @@
         <el-row :gutter="16">
           <el-col :xs="24" :sm="12">
             <!-- #76 E：挂上客户才进得了「按客户应收」；不选时按款项行订单的客户带出（订单都属于同一家时） -->
-            <el-form-item label="客户">
+            <el-form-item label="客户（应收归类）" label-width="118px" :class="{ 'customer-owner-mismatch': !!customerAlertText }">
               <el-select v-model="form.customer_id" filterable remote clearable :remote-method="searchCustomers" :loading="customersLoading"
                 placeholder="不选按订单的客户带出" style="width:100%" @change="onPickCustomer">
                 <el-option v-if="form.customer_id && !customers.some(c => Number(c.id) === form.customer_id)"
@@ -259,7 +269,7 @@
     <el-dialog v-model="detailVisible" title="发票详情 · 逐笔收汇" width="min(1100px, 96vw)" destroy-on-close>
       <template #header="{ titleId, titleClass }">
         <DialogHeading :title-id="titleId" :title-class="titleClass" title="发票详情 · 逐笔收汇" :reference="detail ? '出口合同号 ' + detail.invoice_no : ''">
-          <RowActions v-if="detail" toolbar :items="invoiceDetailActions(detail)" :context="detail.invoice_no"
+          <RowActions v-if="detail" toolbar :direct-count="2" :items="invoiceDetailActions(detail)" :context="detail.invoice_no"
             transfer-kind="export_invoice" :source="detail" @transferred="afterTransfer" />
         </DialogHeading>
       </template>
@@ -390,6 +400,35 @@
         <el-button type="primary" :loading="saving" @click="doAddReceipt">{{ conversionReceipt ? '保存结汇' : '确认收汇' }}</el-button>
       </template>
     </el-dialog>
+
+    <!-- 需求5：已收汇锁定的发票也可单独修正「按客户应收」归属客户（仅 ADMIN/FINANCE） -->
+    <el-dialog v-model="assignVisible" title="修改归属客户" width="min(560px, 96vw)"
+      :close-on-click-modal="false" :close-on-press-escape="!assignSaving" :show-close="!assignSaving" append-to-body>
+      <el-alert v-if="assignError" type="error" :title="assignError" :closable="false" show-icon class="form-error" />
+      <p v-if="assignInvoice" class="assign-context">
+        出口合同号 <b>{{ assignInvoice.invoice_no }}</b> · 当前抬头客户 <b>{{ assignInvoice.customer_name || '—' }}</b>
+        <template v-if="assignInvoice.customer_label"> · 当前应收归属 <b>{{ assignInvoice.customer_label }}</b></template>
+      </p>
+      <el-form label-width="130px" :disabled="assignSaving">
+        <el-form-item label="客户（应收归类）" required>
+          <el-select v-model="assignCustomerId" filterable remote clearable :remote-method="searchCustomers" :loading="customersLoading"
+            placeholder="输入客户名称搜索" style="width:100%" @change="onAssignCustomerChange">
+            <el-option v-if="assignCustomerId && !customers.some(c => Number(c.id) === Number(assignCustomerId))"
+              :value="assignCustomerId" :label="assignCustomerLabel || ('已关联客户 #' + assignCustomerId)" />
+            <el-option v-for="c in customers" :key="c.id" :label="c.name" :value="Number(c.id)" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="抬头客户">
+          <el-checkbox v-model="assignSyncName">同步更新抬头客户</el-checkbox>
+          <small class="input-help">勾选后把发票抬头文字一并改为所选客户名称；不勾选只修正「按客户应收」的归类。</small>
+        </el-form-item>
+      </el-form>
+      <p class="assign-note">只修正归属客户，不改动发票金额、款项行和收汇记录；已收汇锁定的发票同样适用。</p>
+      <template #footer>
+        <el-button :disabled="assignSaving" @click="assignVisible = false">取消</el-button>
+        <el-button type="primary" :loading="assignSaving" @click="doAssignCustomer">确认修改</el-button>
+      </template>
+    </el-dialog>
   </div>
 
     <FilePreviewDialog ref="preview" />
@@ -442,6 +481,8 @@ const canRecordReceipt = computed(() => authStore.hasRole(...PAYMENT_SLIP_ROLES)
 const canEdit = computed(() => isAdmin.value || authStore.hasRole(UserRole.FINANCE) || authStore.hasRole(UserRole.BUSINESS));
 // 按客户应收接口只给管理员/财务（后端 @Roles 同口径），别人不显示入口
 const canSeeReceivables = computed(() => isAdmin.value || authStore.hasRole(UserRole.FINANCE));
+// 需求5：修正「按客户应收」归属客户仅 ADMIN/FINANCE（后端 @Roles 同口径；已收汇锁定不拦）
+const canAssignCustomer = computed(() => isAdmin.value || authStore.hasRole(UserRole.FINANCE));
 
 const loading = ref(false);
 const saving = ref(false);
@@ -526,12 +567,22 @@ function showCustomerInvoices(row: any) {
 }
 function clearCustomerFilter() { customerFilter.value = null; search(); }
 const money = (v: any) => (Number(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// 需求5：列表「抬头客户」列——归属客户名与抬头不一致时，显性标出真正参与「按客户应收」汇总的客户
+function receivableOwnerLabel(invoice: any): string {
+  const owner = String(invoice?.customer_label ?? '').trim();
+  const legalName = String(invoice?.customer_legal_name ?? '').trim();
+  const title = String(invoice?.customer_name ?? '').trim();
+  if (!(Number(invoice?.customer_id) > 0) || !title || (!owner && !legalName)) return '';
+  // 客户的 name 与 legal_name 可能不同：抬头命中任一都视为同一归属，不能只按 name 误报错位
+  return sameCustomerName(owner, title) || sameCustomerName(legalName, title) ? '' : (owner || legalName);
+}
 
 // 登记发票的客户下拉：远程搜索（客户接口一页最多 100 条）
 const { options: customers, loading: customersLoading, search: searchCustomers } = useRemoteOptions<any>({
   fetch: async (kw) => ((await customerApi.list({ page: 1, size: 50, ...(kw ? { keyword: kw } : {}) } as any)) as any).data ?? [],
 });
 function onPickCustomer(id: any) {
+  customerMatchMissing.value = false;
   const c = customers.value.find((x: any) => Number(x.id) === Number(id));
   selectedCustomerLabel.value = c?.name || '';
   // 抬头空着时顺手用客户的英文全称（没有就用名称）补上；已经填了就不动
@@ -601,6 +652,134 @@ const form = reactive({
   source_url: '', invoice_no: '', invoice_date: '', etd: '', currency: 'USD', customer_name: '', customer_id: undefined as number | undefined, remark: '',
   deposit_rate: null as number | null, items: [newItem()],
 });
+
+// ── 需求5：出口发票客户归类错位修复（上传识别自动匹配 / 错位预警 / 列表标签 / 修改归属）──
+type CustomerOption = { id: number | string; name?: string | null; legal_name?: string | null };
+const customerMatchMissing = ref(false);
+const normalizeCustomerName = (value: unknown) => String(value ?? '').trim().toLowerCase();
+/** 客户名/抬头文本比较：忽略大小写与首尾空格；空串不算命中 */
+function sameCustomerName(left: unknown, right: unknown) {
+  const a = normalizeCustomerName(left), b = normalizeCustomerName(right);
+  return !!a && a === b;
+}
+/** 在客户列表里按 name 或 legal_name 精确匹配（忽略大小写/首尾空格） */
+function findCustomerByName(name: unknown, pool: CustomerOption[] = customers.value as CustomerOption[]): CustomerOption | null {
+  const key = normalizeCustomerName(name);
+  if (!key) return null;
+  return pool.find(c => normalizeCustomerName(c.name) === key || normalizeCustomerName(c.legal_name) === key) ?? null;
+}
+/** 把搜索到的客户并入下拉选项（id 统一成 number，避免 bigint 字符串裸 ID 回显） */
+function mergeCustomerOptions(rows: any[]) {
+  const known = new Set((customers.value as CustomerOption[]).map(c => Number(c.id)));
+  const fresh = (rows ?? []).filter(row => row && Number(row.id) > 0 && !known.has(Number(row.id)))
+    .map(row => ({ ...row, id: Number(row.id) }));
+  if (fresh.length) customers.value = [...(customers.value as CustomerOption[]), ...fresh];
+  return customers.value as CustomerOption[];
+}
+const customerTitle = computed(() => String(form.customer_name ?? '').trim());
+const selectedCustomer = computed<CustomerOption | null>(() => {
+  const id = Number(form.customer_id);
+  return id > 0 ? ((customers.value as CustomerOption[]).find(c => Number(c.id) === id) ?? null) : null;
+});
+const selectedCustomerOwnerLabel = computed(() => {
+  const picked = selectedCustomer.value;
+  return String(picked?.name || picked?.legal_name || selectedCustomerLabel.value || '').trim()
+    || (Number(form.customer_id) > 0 ? `已关联客户 #${form.customer_id}` : '未选择');
+});
+type OrderCustomer = { customer_id?: number; customer_name: string };
+/** 所选款项行订单的客户（orderOptions 每行新增 customer_id/customer_name；订单未带客户信息时为空） */
+const orderCustomers = computed<OrderCustomer[]>(() => {
+  const rows: OrderCustomer[] = [];
+  for (const item of form.items) {
+    const orderId = Number(item.order_id);
+    if (!(orderId > 0)) continue;
+    const order = (orders.value as any[]).find(candidate => Number(candidate.id) === orderId);
+    const customerId = Number(order?.customer_id);
+    const customer: OrderCustomer = {
+      customer_id: customerId > 0 ? customerId : undefined,
+      customer_name: String(order?.customer_name ?? '').trim(),
+    };
+    if (!customer.customer_id && !customer.customer_name) continue;
+    if (rows.some(row => (customer.customer_id && row.customer_id === customer.customer_id)
+      || (customer.customer_name && sameCustomerName(row.customer_name, customer.customer_name)))) continue;
+    rows.push(customer);
+  }
+  return rows;
+});
+const orderCustomerLabel = (customer: OrderCustomer) => customer.customer_name || `客户 #${customer.customer_id}`;
+/** 订单客户与「抬头 / 已选应收归属客户」是否冲突：有 customer_id 时以 id 为准，否则比名称 */
+function orderCustomerConflicts(customer: OrderCustomer, title: string, pickedId: number, pickedNames: string[]) {
+  if (customer.customer_id && pickedId && customer.customer_id === pickedId) return false;
+  if (customer.customer_name && (sameCustomerName(customer.customer_name, title) || pickedNames.includes(normalizeCustomerName(customer.customer_name)))) return false;
+  return true;
+}
+/** 抬头客户 vs 应收归属客户/所选订单客户 的错位警示文案（空串=无错位） */
+const customerWarning = computed(() => {
+  const title = customerTitle.value;
+  if (!title) return '';
+  const orderRows = orderCustomers.value;
+  const pickedId = Number(form.customer_id) > 0 ? Number(form.customer_id) : 0;
+  if (!pickedId) {
+    // 没选应收归属客户：保存时后端会回退取订单客户——订单客户与抬头不一致或无从回退都是错位风险
+    const mismatchedOrders = orderRows.filter(customer => orderCustomerConflicts(customer, title, 0, []));
+    if (orderRows.length && !mismatchedOrders.length) return '';
+    const owner = mismatchedOrders.map(orderCustomerLabel)[0] || '未选择';
+    return `发票抬头「${title}」与应收归属客户「${owner}」不一致，请确认『客户（应收归类）』`
+      + (mismatchedOrders.length > 1 ? `（关联订单客户：${mismatchedOrders.map(orderCustomerLabel).join('、')}）` : '');
+  }
+  const ownerNames = [selectedCustomer.value?.name, selectedCustomer.value?.legal_name, selectedCustomerLabel.value]
+    .map(normalizeCustomerName).filter(Boolean);
+  const owner = selectedCustomerOwnerLabel.value;
+  const mismatchedOrders = orderRows.filter(customer => orderCustomerConflicts(customer, title, pickedId, ownerNames));
+  if (!ownerNames.includes(normalizeCustomerName(title))) {
+    return `发票抬头「${title}」与应收归属客户「${owner}」不一致，请确认『客户（应收归类）』`
+      + (mismatchedOrders.length ? `；所选订单客户为「${mismatchedOrders.map(orderCustomerLabel).join('、')}」` : '');
+  }
+  if (mismatchedOrders.length) {
+    return `发票抬头「${title}」与所选订单客户「${mismatchedOrders.map(orderCustomerLabel).join('、')}」不一致（应收归属：${owner}），请确认『客户（应收归类）』`;
+  }
+  return '';
+});
+const customerAlertText = computed(() => {
+  if (!customerTitle.value) return '';
+  if (customerMatchMissing.value && !(Number(form.customer_id) > 0)) return '未匹配到客户，请手工选择『客户（应收归类）』';
+  return customerWarning.value;
+});
+/** 上传识别出的抬头客户 → 在客户列表里精确匹配应收归属客户；客户列表没加载时先搜索/补一页再匹配，不阻塞上面的识别结果填充 */
+async function matchImportedCustomer(name: string): Promise<CustomerOption | null> {
+  const local = findCustomerByName(name);
+  if (local) return local;
+  try {
+    const keywordPage: any = await customerApi.list({ page: 1, size: 100, keyword: name.slice(0, 50) });
+    const byKeyword = findCustomerByName(name, mergeCustomerOptions(keywordPage?.data ?? []));
+    if (byKeyword) return byKeyword;
+    // 后端客户搜索只检索名称/编号、不检索 legal_name：再补一页客户做 legal_name 的精确匹配
+    const fullPage: any = await customerApi.list({ page: 1, size: 100 });
+    return findCustomerByName(name, mergeCustomerOptions(fullPage?.data ?? []));
+  } catch {
+    return null;
+  }
+}
+async function applyImportedCustomer(name: unknown, version: number) {
+  const text = String(name ?? '').trim();
+  customerMatchMissing.value = false;
+  if (!text) {
+    form.customer_id = undefined;
+    selectedCustomerLabel.value = '';
+    return;
+  }
+  const matched = await matchImportedCustomer(text);
+  if (version !== importVersion || !createVisible.value) return; // 弹窗已关闭/换过附件：不覆盖用户当前选择
+  if (matched) {
+    form.customer_id = Number(matched.id);
+    selectedCustomerLabel.value = matched.name || matched.legal_name || '';
+  } else {
+    form.customer_id = undefined;
+    selectedCustomerLabel.value = '';
+    customerMatchMissing.value = true;
+  }
+}
+
 const itemsTotal = computed(() => form.items.reduce((sum, it) => sum + Math.round((Number(it.amount) || 0) * 10000), 0) / 10000);
 const splitPayment = ref(false);
 const plannedDeposit = computed(() => Math.min(itemsTotal.value, invoiceMoneyProduct(itemsTotal.value, form.deposit_rate || 0, true)));
@@ -629,6 +808,7 @@ function resetForm() {
   invalidateImport();
   editing.value = null;
   selectedCustomerLabel.value = '';
+  customerMatchMissing.value = false;
   formError.value = '';
   importNotes.value = [];
   splitPayment.value = false;
@@ -706,6 +886,8 @@ async function importSource(event:Event) {
       return newItem({ ...r, order_no: r.order_label });
     });
     form.items=rows.length ? rows : [newItem()];
+    // 需求5：抬头客户先照常填好，再按客户 name/legal_name 自动匹配「客户（应收归类）」；未命中高亮提示、不静默留空
+    await applyImportedCustomer(data.customer_name, version);
     if (data.error) ElMessage.warning('附件已保留，请按原件填写');
     else ElMessage.success('识别结果已填入，请核对后保存');
   } catch(e:any) { if (version===importVersion) errToast(e?.response?.data?.msg || '附件上传失败，请重试'); }
@@ -728,6 +910,15 @@ async function doCreate() {
   }
   const items = form.items.filter((it) => Number(it.amount) > 0);
   if (!items.length) { ElMessage.warning('请至少填写一行款项(金额>0)'); return; }
+  // 需求5：抬头客户与「按客户应收」归属客户错位/未匹配时保存前再确认一次（确认后仍可保存，避免静默存成错位单据）
+  if (customerAlertText.value) {
+    try {
+      await ElMessageBox.confirm(
+        `${customerAlertText.value}\n请核对『客户（应收归类）』后再保存；确认无误可选择继续保存。`,
+        '应收归类核对', { type: 'warning', confirmButtonText: '仍要保存', cancelButtonText: '返回核对' },
+      );
+    } catch { return; }
+  }
   saving.value = true;
   try {
     const current = editing.value;
@@ -936,6 +1127,55 @@ async function doRemoveReceipt(rid: number) {
   } catch (e: any) { errToast(e?.response?.data?.msg || '删除收汇失败'); }
 }
 
+// ── 需求5：修改归属客户（仅 ADMIN/FINANCE；已收汇锁定的发票也允许修正）──
+const assignVisible = ref(false);
+const assignInvoice = ref<any>(null);
+const assignCustomerId = ref<number | undefined>(undefined);
+const assignCustomerLabel = ref('');
+const assignSyncName = ref(false);
+const assignSaving = ref(false);
+const assignError = ref('');
+function openAssignCustomer(invoice: any) {
+  if (!canAssignCustomer.value || !invoice) return;
+  assignInvoice.value = invoice;
+  assignCustomerId.value = invoice.customer_id != null && Number(invoice.customer_id) > 0 ? Number(invoice.customer_id) : undefined;
+  assignCustomerLabel.value = invoice.customer_label || '';
+  assignSyncName.value = false;
+  assignError.value = '';
+  if (!customers.value.length) void searchCustomers('');
+  assignVisible.value = true;
+}
+function onAssignCustomerChange(value: any) {
+  assignCustomerId.value = value == null || value === '' ? undefined : Number(value);
+  const picked = customers.value.find((c: any) => Number(c.id) === Number(assignCustomerId.value));
+  assignCustomerLabel.value = picked?.name || '';
+}
+async function doAssignCustomer() {
+  if (assignSaving.value || !assignInvoice.value) return;
+  const customerId = Number(assignCustomerId.value);
+  const invoiceId = Number(assignInvoice.value.id);
+  if (!(customerId > 0)) { assignError.value = '请选择客户（应收归类）'; return; }
+  assignSaving.value = true;
+  assignError.value = '';
+  try {
+    const result: any = await exportInvoiceApi.updateCustomer(invoiceId, { customer_id: customerId, sync_customer_name: assignSyncName.value });
+    if (!mounted) return;
+    const updated = result?.data ?? result;
+    if (updated && typeof updated === 'object') {
+      // 先就地回写，接口刷新失败时列表也不会短暂显示旧归类
+      const row = (list.value as any[]).find((invoice: any) => Number(invoice.id) === invoiceId);
+      if (row) Object.assign(row, updated);
+      if (detailVisible.value && Number(detail.value?.id) === invoiceId) detail.value = { ...detail.value, ...updated };
+    }
+    assignVisible.value = false;
+    ElMessage.success(assignSyncName.value ? '应收归属与抬头客户已更新' : '应收归属客户已更新');
+    await refreshAfterChange(invoiceId);
+  } catch (e: any) {
+    assignError.value = e?.response?.data?.msg || '修改归属客户失败';
+    errToast(assignError.value);
+  } finally { assignSaving.value = false; }
+}
+
 function invoiceRowActions(row: any): RowAction[] {
   const invoice = row.invoice;
   const allowed = canMaintain(invoice);
@@ -944,6 +1184,7 @@ function invoiceRowActions(row: any): RowAction[] {
   return [
     { label: '详情/收汇', run: () => viewDetail(row.id) },
     { label: '单票核对', run: () => viewDetail(row.id, true) },
+    { label: '修改归属客户', hidden: !canAssignCustomer.value, run: () => openAssignCustomer(invoice) },
     { label: '修改', hidden: !editable, loading: loadingEditId.value === Number(row.id), run: () => openEdit(invoice) },
     { label: '已锁定', hidden: !reason, disabled: true, hint: reason },
     { label: '删除', danger: true, hidden: !editable, disabled: deletingId.value !== null, run: () => confirmRemove(invoice) },
@@ -954,6 +1195,7 @@ function invoiceDetailActions(invoice: any): RowAction[] {
   const editable = canEdit.value && canMaintain(invoice) && !blockReason(invoice);
   return [
     { label: '修改发票', hidden: !editable, loading: loadingEditId.value === Number(invoice.id), run: () => openEdit(invoice) },
+    { label: '修改归属客户', hidden: !canAssignCustomer.value, run: () => openAssignCustomer(invoice) },
     { label: '删除发票', danger: true, hidden: !editable, disabled: deletingId.value !== null, run: () => confirmRemove(invoice) },
   ];
 }
@@ -1016,4 +1258,11 @@ function receiptRowActions(row: any): RowAction[] {
 }
 .text-danger { color: #f56c6c; }
 .hint { font-size: 13px; color: var(--el-text-color-secondary); }
+/* 需求5：客户归类错位 */
+.customer-title { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; white-space: normal; line-height: 1.35; }
+.receivable-owner-tag { max-width: 100%; height: auto; align-items: flex-start; white-space: normal; line-height: 1.35; padding: 1px 6px; }
+.customer-warning { margin-bottom: 12px; }
+.customer-owner-mismatch :deep(.el-form-item__label) { color: var(--el-color-warning); font-weight: 600; }
+.assign-context { margin: 0 0 16px; color: var(--el-text-color-regular); }
+.assign-note { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; }
 </style>

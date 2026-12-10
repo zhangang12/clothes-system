@@ -174,7 +174,7 @@ function openPrintWindow(title: string, body: string): void {
     throw new Error('无法打开打印窗口，请允许弹出窗口后重试');
   }
   win.document.open();
-  win.document.write(withPrintToolbar(html)); // #143 打印框取消后也能再打印/存 PDF
+  win.document.write(withPrintToolbar(html, { docKey: 'quote' })); // #143 打印框取消后也能再打印/存 PDF；需求 4 打印工具栏
   win.document.close();
 }
 

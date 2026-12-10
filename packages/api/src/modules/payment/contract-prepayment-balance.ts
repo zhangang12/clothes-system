@@ -48,8 +48,8 @@ export async function readContractPrepaymentBalances(db: EntityManager, factoryI
     throw new BadRequestException('请选择工厂及 1 至 200 份合同');
   }
   const ids = distinct(contractIds);
-  const contracts: {id: number; contract_no: string; currency: string; total_amount: RawAmount}[] = await db.query(
-    'SELECT id,contract_no,currency,total_amount FROM contract WHERE factory_id=? AND deleted=0 AND id IN (?)' + companySql(),
+  const contracts: {id: number; contract_no: string; currency: string; total_amount: RawAmount; deposit_ratio: RawAmount}[] = await db.query(
+    'SELECT id,contract_no,currency,total_amount,deposit_ratio FROM contract WHERE factory_id=? AND deleted=0 AND id IN (?)' + companySql(),
     [factoryId, ids],
   );
   if (contracts.length !== ids.length) throw new BadRequestException('所选合同不存在、已删除或不属于该工厂');
@@ -200,6 +200,7 @@ export async function readContractPrepaymentBalances(db: EntityManager, factoryI
       groupKnown = false;
     }
     return {contract_id: id, contract_no: c.contract_no, currency: c.currency, contract_amount: money(face),
+      deposit_ratio: Number(c.deposit_ratio) || 0,
       prepaid_amount: money(advance), cash_paid_amount: money(cash),
       remaining: reasons.has(id) ? null : money(available), reason: reasons.get(id) ?? null};
   });

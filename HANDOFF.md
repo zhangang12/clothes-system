@@ -6,7 +6,9 @@
 
 ---
 
-## 一句话现状（最后更新 2026-12-09）
+## 一句话现状（最后更新 2026-12-10）
+
+本次（2026-12-10）完成「合同实发列与预付款余额及定金比例」方案需求 1–5：合同编辑页只读实发数量/实发核算金额（共享 shipCompare，跳过 REJECTED、不改合同原量与原额）；预付款余额新增只读拆解接口 `GET /payments/prepayments/balance-breakdown` + 付款申请横幅拆分/明细浮层 + 超发尾款走对账单提示；创建预付款支持 30%/50%/按合同定金/全额未付/自定义比例快捷填入；打印工具栏统一升级（一键 1 页/缩放/方向/页边距/图片高度/按 docKey 记忆）并接入 5 类打印；出口发票新增 `PATCH /export-invoices/:id/customer` 修正在应收归属客户（不受收汇锁阻断、不碰金额/收汇），前端上传自动匹配客户/错位预警/应收归属标签/修改入口。另修复审查次生缺陷：打印图片高度只压 img 不裁容器且非 @media print（一键缩放按真实缩小高度）、出口发票 findAll/findOne 统一返回 customer_label + customer_legal_name（legal_name 命中不再误报错位）。本轮无 DB 结构变更；API 63 suites/1199、Web 1231，前后端 typecheck/build 全绿。
 
 > 2026-12-09 追加：应业务要求，**#213「工号直接用身份证号」改动已全部从代码回退**（sys_user.employee_id_card、账号管理工号字段/脱敏/搜索、idCard 工具及相关测试），生产将随下次发版去掉该入口；生产库中该列暂保留但代码不再读写。线上反馈 #213 的回复已清空并恢复为待处理，待业务核对真实场景后再定方案。
 
@@ -624,6 +626,10 @@
 - **改 schema**：delta 同时进 `init.sql` + `hotfix-schema.sql`，并用真库验证（红线一）。
 
 ## 最近变更（新→旧，保留最近若干条）
+
+- （本次·合同实发/预付款/打印/发票客户）feat(feedback) 需求1-5全部落地：合同编辑页实发列+实发核算金额（共享 shipCompare 跳 REJECTED、buildDto 不带只读字段）；付款预付款余额拆解接口+横幅明细浮层+超发尾款提示；创建预付款比例快捷填入；printToolbar 一键1页/缩放/方向/页边距/图片高度/docKey 记忆并接入 sample/quote/order/contract/payment 五类打印；出口发票客户归类纠偏（PATCH /export-invoices/:id/customer、上传自动匹配、错位标签、修改入口）。次生修复：打印图片高度只约束 img 不裁容器（非 @media print，measure 按缩小高度算）；findAll/findOne 返回 customer_label+customer_legal_name，legal_name 命中不误报。无 DB 结构变更；API 63/1199、Web 1231 全绿，API/Web build OK。
+
+- （本次·发版经验）新增 `docs/发版经验.md`：复盘 2026-12-09 两次发版连续踩坑（Web 测试 flake、删列后 hotfix SQL 语法、API 测试 flake、amend 后非快进 push）及每次发版的「发版前/发版/发版后」检查清单、失败分支处理原则（先核对服务器 HEAD 与 last-deployed；不要 amend 已 push 的提交；结构变更必须真 MySQL 跑 hotfix；测试跳过必须凭本机全量通过证据）。
 - （本次·回退 #213）revert(feedback) 工号（身份证号）改动全量回退：sys_user.employee_id_card 实体/列表/创建/编辑/搜索、maskIdCard、前端账号管理工号字段与 idCard 工具、相关测试；init.sql 去掉该列与索引（gen-column-sync 61 表/894 列/118 索引）；生产库该列暂留但代码不再使用；线上反馈 #213 回复清空并恢复待处理，待业务核对后再定。API 1186、Web 1168 全绿。
 
 - （本次·生产反馈批次）fix(feedback) #211/#212 发货对比跳过 REJECTED；#216 出口发票按款号/片段检索子表；#217 补料合同 0 数量行保存清理/确认；#218/#215 报价供应商下拉+与样衣草稿态双向同步；#210 未归类单据禁用提示（权限维持现状，不向业务/财务放开）；#219 历史共享报价「归属本公司」原单归属+change_log 留痕；#214 水单 OCR（bank-slip-ocr.py + /payments/ocr-slip，三表 bank_serial_no）；#213 工号仅 ADMIN 可维护/可见、主管 keyword 不再匹配身份证号（隐私探测修复）、error_log 降噪/size>100 清理；P2 报价标题单行、付款弹窗 label 112px、OCR 正则锚定、账号新建工号/清空开关。schema 5 列（61 表/895 列/119 索引，hotfix 幂等）；API 61/1197、Web 1179、Portal 43、Python 16 全绿；截图与 E2E-RESULTS 在 docs/qa/feedback-2026-12-09（未入 git）

@@ -222,6 +222,6 @@ export function printContract(
   const win = window.open('', '_blank', 'width=900,height=1000');
   if (!win) throw new Error('无法打开打印窗口，请允许弹出窗口后重试');
   win.document.open();
-  win.document.write(withPrintToolbar(html)); // #143 打印框取消后也能再打印/存 PDF
+  win.document.write(withPrintToolbar(html, { docKey: 'contract' })); // #143 打印框取消后也能再打印/存 PDF；需求 4 打印工具栏
   win.document.close();
 }

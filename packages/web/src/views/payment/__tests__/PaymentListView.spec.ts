@@ -23,6 +23,9 @@ vi.mock('@/api/factory', () => ({ factoryApi: { select: vi.fn().mockResolvedValu
 // ── API mocks ────────────────────────────────────────────────────────────────
 const mockPrepayList = vi.fn();
 const mockPrepayGetBalance = vi.fn();
+// 需求 2（2026-12-09）：预付款余额拆解（横幅文案 + 明细浮层）。默认不设置返回 → 组件降级走 getBalance，
+// 既有用例保持原口径；新用例需要拆解时再 mockResolvedValue。
+const mockPrepayBalanceBreakdown = vi.fn();
 const mockPrepayCreate = vi.fn();
 const mockContractBalances = vi.fn();
 const mockConfirmAllocations = vi.fn();
@@ -69,6 +72,7 @@ vi.mock('@/api/payment', () => ({
     contractBalances: (...a: any[]) => mockContractBalances(...a),
     confirmAllocations: (...a: any[]) => mockConfirmAllocations(...a),
     getBalance: (...a: any[]) => mockPrepayGetBalance(...a),
+    getBalanceBreakdown: (...a: any[]) => mockPrepayBalanceBreakdown(...a),
     create: (...a: any[]) => mockPrepayCreate(...a),
     attachSlip: vi.fn(),
     attachStatement: vi.fn(),
@@ -1093,8 +1097,11 @@ describe('#135 预付挂多张合同 / 合同付款挑多张对账单', () => {
     const picker = w.findComponent({ name: 'ContractMultiPicker' });
     picker.vm.$emit('pick', [pick(1)]);
     await flushPromises();
-    const field = w.find('.contract-balances').findComponent({ name: 'ElInputNumber' });
-    field.vm.$emit('update:modelValue', 500);
+    // 需求 3 起合同余额表上方多了「自定义比例」输入框，这里按 aria-label 精确定位各合同的「本次预付」输入
+    const field = w.findAllComponents({ name: 'ElInputNumber' })
+      .find((c: any) => String(c.props('ariaLabel') ?? '').includes('本次预付'));
+    expect(field).toBeTruthy();
+    field!.vm.$emit('update:modelValue', 500);
     picker.vm.$emit('pick', [pick(1), pick(2)]);
     await flushPromises();
     expect(vm.prepayForm.amount).toBe(520);
@@ -1591,7 +1598,8 @@ describe('付款申请「冲抵预付款」栏：没余额不显示', () => {
     expect(mockPrepayGetBalance).toHaveBeenCalledWith(6);
     expect(w.vm.$.setupState.prPrepayBalance).toBe(1000);
     expect(hasOffsetField(w)).toBe(true);
-    expect(w.text()).toContain('该工厂存在可用预付款余额 ¥1000.00');
+    // 需求 2 文案：拆解接口不可用（本用例只 mock 了原余额接口）时降级为工厂合计口径
+    expect(w.text()).toContain('该工厂全部未冲抵预付款余额 ¥1000.00');
   });
 
   it('改草稿：接口里的工厂 ID 是字符串 "6"，带进表单要转成数字，工厂下拉才认得出（原来框里显示成 6）', async () => {
@@ -1796,5 +1804,215 @@ describe('#214 付款/预付款水单 OCR 预填', () => {
     expect(w.vm.prepayForm.pay_date).toBe('2026-12-01');
     expect(w.vm.prepayForm.amount).toBe(3000);
     expect(w.vm.prepayOcrNote).toContain('OCR 已预填');
+  });
+});
+
+// ===== 需求 2（2026-12-09）：预付款余额横幅拆解 + 明细浮层 =====
+// 原横幅只显示跨合同预付池合计（S171 案例 ¥124,520），业务拿它跟单张合同（定金 86,000）对不上。
+// 新口径：工厂合计 +（选了合同时）关联本合同估算额，并给只读明细；拆解接口失败仍要能填表单。
+describe('需求2 预付款余额拆解横幅与明细浮层（2026-12-09）', () => {
+  const BREAKDOWN = {
+    factory_balance: 124520,
+    open_count: 2,
+    contract_balance: 86000,
+    items: [
+      { id: 1, pay_date: '2026-09-01', amount: 86000, used_amount: 0, balance: 86000, contract_nos: ['HT-20260901-002'], is_multi_contract: false, remark: '定金' },
+      { id: 2, pay_date: '2026-09-10', amount: 38520, used_amount: 0, balance: 38520, contract_nos: ['HT-20260801-001', 'HT-20260815-003'], is_multi_contract: true, remark: null },
+    ],
+  };
+  beforeEach(() => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPRList.mockResolvedValue({ data: [], total: 0 });
+    mockPrepayGetBalance.mockReset();
+    mockPrepayBalanceBreakdown.mockReset();
+    localStorage.clear();
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.params = {}; mockRoute.query = {}; });
+  async function openPR(fid = 5) {
+    const w: any = mountView(UserRole.BUSINESS);
+    await flushPromises();
+    const vm = w.vm as any;
+    vm.openCreatePR();
+    vm.prForm.factory_id = fid;
+    await flushPromises();
+    return { w, vm };
+  }
+
+  it('未选合同：横幅＝工厂跨合同合计 + 笔数，并给出「查看明细 / 一键冲抵」', async () => {
+    mockPrepayBalanceBreakdown.mockResolvedValue({ data: BREAKDOWN });
+    const { w, vm } = await openPR();
+    expect(mockPrepayBalanceBreakdown).toHaveBeenLastCalledWith(5, undefined);
+    expect(vm.prPrepayBalance).toBe(124520);
+    expect(w.text()).toContain('该工厂全部未冲抵预付款余额 ¥124520.00（跨合同合计，共 2 笔）');
+    expect(w.text()).toContain('查看明细');
+    expect(w.text()).toContain('一键冲抵');
+    w.unmount();
+  });
+
+  it('已选合同：横幅再点出「其中关联本合同约 ¥多少」', async () => {
+    mockPrepayBalanceBreakdown.mockResolvedValue({ data: BREAKDOWN });
+    const { w, vm } = await openPR();
+    vm.onPrPickContract({ id: 189, factory_id: 5, contract_no: 'HT-20260901-002' });
+    await flushPromises();
+    expect(mockPrepayBalanceBreakdown).toHaveBeenLastCalledWith(5, 189);
+    expect(w.text()).toContain('该工厂全部未冲抵预付款余额 ¥124520.00（跨合同共 2 笔；其中关联本合同约 ¥86000.00）');
+    w.unmount();
+  });
+
+  it('「查看明细」只读浮层列付款日期/关联合同/预付/已冲抵/可冲抵/备注，不离开表单', async () => {
+    mockPrepayBalanceBreakdown.mockResolvedValue({ data: BREAKDOWN });
+    const { w, vm } = await openPR();
+    await w.findAll('button').find((b: any) => b.text() === '查看明细')!.trigger('click');
+    await flushPromises();
+    expect(vm.prBalanceDetailVisible).toBe(true);
+    expect(vm.createPRVisible).toBe(true); // 仍在新建付款申请表单上
+    const txt = w.text();
+    expect(txt).toContain('未冲抵预付款明细（只读）');
+    expect(txt).toContain('HT-20260901-002');
+    expect(txt).toContain('HT-20260801-001、HT-20260815-003');
+    expect(txt).toContain('多合同合并');
+    expect(txt).toContain('86000.00');
+    expect(txt).toContain('38520.00');
+    expect(txt).toContain('定金');
+    await w.findAll('button').find((b: any) => b.text() === '关闭')!.trigger('click');
+    expect(vm.prBalanceDetailVisible).toBe(false);
+    w.unmount();
+  });
+
+  it('拆解接口失败：降级为原纯数字余额（一键冲抵照旧），不卡表单、不出现 NaN', async () => {
+    mockPrepayBalanceBreakdown.mockRejectedValue(new Error('breakdown down'));
+    mockPrepayGetBalance.mockResolvedValue({ data: 1000 });
+    const { w, vm } = await openPR();
+    expect(mockPrepayGetBalance).toHaveBeenLastCalledWith(5);
+    expect(vm.prForm.factory_id).toBe(5);
+    expect(vm.prPrepayBalance).toBe(1000);
+    expect(w.text()).toContain('该工厂全部未冲抵预付款余额 ¥1000.00');
+    expect(w.text()).not.toContain('查看明细'); // 没有明细数据就不给假入口
+    expect(w.text()).not.toContain('NaN');
+    w.unmount();
+  });
+
+  it('无可用预付：横幅不显示，也不出现 NaN', async () => {
+    mockPrepayBalanceBreakdown.mockResolvedValue({ data: { factory_balance: 0, open_count: 0, contract_balance: null, items: [] } });
+    const { w } = await openPR();
+    expect(w.text()).not.toContain('该工厂全部未冲抵预付款余额');
+    expect(w.text()).not.toContain('NaN');
+    w.unmount();
+  });
+
+  it('「按款号选合同」下方提示超发尾款/按实发结算走「＋ 挑对账单」', async () => {
+    mockPrepayBalanceBreakdown.mockResolvedValue({ data: BREAKDOWN });
+    const { w } = await openPR();
+    expect(w.text()).toContain('超发尾款或按实发结算，请点下方「＋ 挑对账单」按对账金额申请付款并冲抵预付。');
+    w.unmount();
+  });
+});
+
+// ===== 需求 3（2026-12-09）：创建预付款按比例快捷填入定金 =====
+describe('需求3 创建预付款按比例快捷填入（2026-12-09）', () => {
+  const balanceRow = (id: number, over: Record<string, unknown> = {}) => ({
+    contract_id: id, contract_no: 'HT-' + id, currency: 'CNY', contract_amount: 10000,
+    prepaid_amount: 0, cash_paid_amount: 0, remaining: 10000, reason: null, deposit_ratio: 0, ...over,
+  });
+  const btn = (w: any, text: string) => w.findAll('button').filter((b: any) => b.text() === text);
+  beforeEach(() => {
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPRList.mockResolvedValue({ data: [], total: 0 });
+    mockPrepayGetBalance.mockReset().mockResolvedValue(0);
+    mockContractBalances.mockReset();
+    ElMessageMock.info.mockClear();
+    ElMessageMock.warning.mockClear();
+    localStorage.clear();
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.params = {}; mockRoute.query = {}; });
+  async function openPrepay(contracts: any[]) {
+    mockContractBalances.mockResolvedValue({ data: { contracts, group_remaining: null, issues: [] } });
+    const w: any = mountView(UserRole.FINANCE);
+    await flushPromises();
+    const vm = w.vm as any;
+    vm.openCreatePrepay();
+    await vm.onPrepayPickContracts(contracts.map((c) => ({ id: c.contract_id, factory_id: 5, contract_no: c.contract_no })));
+    await flushPromises();
+    return { w, vm };
+  }
+
+  it('30%：逐行 min(未付, 合同额×30%)，超 remaining 的按 remaining，底部汇总同步', async () => {
+    const { w, vm } = await openPrepay([
+      balanceRow(1, { contract_amount: 10000, remaining: 10000 }),
+      balanceRow(2, { contract_amount: 20000, remaining: 1000 }),
+    ]);
+    expect(w.text()).toContain('按比例填入本次预付');
+    await btn(w, '30%')[0].trigger('click');
+    expect(vm.prepayAllocations[1]).toBe(3000);
+    expect(vm.prepayAllocations[2]).toBe(1000); // 不超未付 1000
+    expect(vm.prepayForm.amount).toBe(4000);
+    expect(vm.prepayProblem).toBe('');
+    w.unmount();
+  });
+
+  it('按合同定金%：逐行用各自 deposit_ratio（30% / 50%）', async () => {
+    const { w, vm } = await openPrepay([
+      balanceRow(1, { contract_amount: 10000, remaining: 10000, deposit_ratio: 30 }),
+      balanceRow(2, { contract_amount: 20000, remaining: 20000, deposit_ratio: 50 }),
+    ]);
+    await btn(w, '按合同定金%')[0].trigger('click');
+    expect(vm.prepayAllocations[1]).toBe(3000);
+    expect(vm.prepayAllocations[2]).toBe(10000);
+    expect(vm.prepayForm.amount).toBe(13000);
+    w.unmount();
+  });
+
+  it('按合同定金%：所选合同全为 0% 时只提示、不清空已填金额', async () => {
+    const { w, vm } = await openPrepay([
+      balanceRow(1, { contract_amount: 10000, remaining: 10000, deposit_ratio: 0 }),
+      balanceRow(2, { contract_amount: 20000, remaining: 20000, deposit_ratio: 0 }),
+    ]);
+    vm.setPrepayAllocation(1, 500);
+    await btn(w, '按合同定金%')[0].trigger('click');
+    expect(ElMessageMock.info).toHaveBeenCalledWith('所选合同定金比例均为 0%，请使用快捷比例或手工填写');
+    expect(vm.prepayAllocations[1]).toBe(500);
+    expect(vm.prepayAllocations[2]).toBe(20000); // 原有默认值也不动
+    w.unmount();
+  });
+
+  it('全额未付：恢复每行 remaining；自定义比例 12.5% 与非法比例提示', async () => {
+    const { w, vm } = await openPrepay([
+      balanceRow(1, { contract_amount: 10000, remaining: 10000 }),
+      balanceRow(2, { contract_amount: 20000, remaining: 20000 }),
+    ]);
+    await btn(w, '30%')[0].trigger('click');
+    expect(vm.prepayForm.amount).toBe(3000 + 6000);
+    await btn(w, '全额未付')[0].trigger('click');
+    expect(vm.prepayAllocations[1]).toBe(10000);
+    expect(vm.prepayAllocations[2]).toBe(20000);
+    expect(vm.prepayForm.amount).toBe(30000);
+    vm.prepayCustomRatio = 12.5;
+    await btn(w, '应用')[0].trigger('click');
+    expect(vm.prepayAllocations[1]).toBe(1250);
+    expect(vm.prepayAllocations[2]).toBe(2500);
+    const infoCalls = ElMessageMock.warning.mock.calls.length;
+    vm.prepayCustomRatio = 0;
+    await btn(w, '应用')[0].trigger('click');
+    expect(ElMessageMock.warning.mock.calls.length).toBe(infoCalls + 1);
+    expect(ElMessageMock.warning).toHaveBeenLastCalledWith('自定义比例须在 1~100 之间');
+    expect(vm.prepayAllocations[1]).toBe(1250); // 非法比例不改已有输入
+    w.unmount();
+  });
+
+  it('金额精度：合同额×比例按两位小数四舍五入，且不超未付', async () => {
+    const { w, vm } = await openPrepay([balanceRow(1, { contract_amount: 1234.56, remaining: 5000 })]);
+    vm.prepayCustomRatio = 30;
+    await btn(w, '应用')[0].trigger('click');
+    expect(vm.prepayAllocations[1]).toBe(370.37); // 1234.56×30% = 370.368 → 370.37
+    expect(vm.prepayForm.amount).toBe(370.37);
+    expect(Number.isFinite(vm.prepayForm.amount)).toBe(true);
+    w.unmount();
+  });
+
+  it('合同余额待核（remaining 为空）时不出比例工具栏；底部「预付金额」旁有灰字说明', async () => {
+    const { w } = await openPrepay([balanceRow(1, { remaining: null, reason: '历史合同分摊待核实' })]);
+    expect(w.text()).not.toContain('按比例填入本次预付');
+    expect(w.text()).toContain('由上方各合同「本次预付」自动汇总，请修改上表金额或使用上方比例快捷填入');
+    w.unmount();
   });
 });

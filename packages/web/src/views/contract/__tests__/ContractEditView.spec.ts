@@ -439,3 +439,123 @@ describe('ContractEditView 补料合同 0 数量行（#217）', () => {
     w.unmount();
   });
 });
+
+// 需求 1（2026-12-09）：合同编辑页货物明细新增只读「实发数量」列与底部「实发核算金额」。
+// 红线：只读展示，绝不能改合同原数量/总价；buildDto() 不得携带 id 或任何实发派生字段。
+describe('ContractEditView 只读实发数量列与实发核算金额（需求1）', () => {
+  const state = (w: any) => (w.vm as any).$.setupState;
+  // 真实 el-table（不用 table stub）才能断言列顺序与表头文案
+  function mountReal() {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useAuthStore().setAuth({ access_token: 'tok', role: UserRole.BUSINESS, real_name: '大王' });
+    return mount(ContractEditView, {
+      global: { plugins: [pinia, ElementPlus], stubs: { FileUpload: true, RuleHint: true, DocLinks: true } },
+    });
+  }
+  const SHIPPED = contract({
+    portal_status: 'SHIPPING', factory_id: '12', order_id: '148', currency: 'CNY',
+    materials: [
+      { id: 11, item_name: '主标', color: '黑', size: 'S', qty: 100, unit_price: 2 },
+      { id: 12, item_name: '主标', color: '黑', size: 'M', qty: 200, unit_price: 0.5 },
+    ],
+    shipments: [
+      { id: 1, ship_no: 'FH-001', qty: 100, approval_status: 'REJECTED', items: [{ material_id: '11', qty: 100 }] },
+      { id: 2, ship_no: 'FH-002', qty: 400, approval_status: 'APPROVED', items: [{ material_id: 11, qty: 400 }, { material_id: 12, qty: 50 }] },
+    ],
+  });
+  async function mountShipped(override: Record<string, unknown> = {}) {
+    mockContractGet.mockResolvedValue({ data: contract({ ...SHIPPED, ...override }) });
+    const w = mountReal();
+    await flushPromises();
+    return w;
+  }
+  afterEach(() => {
+    Object.assign(mockRoute, { params: { id: '334' }, query: {}, fullPath: '/contracts/334/edit', hash: '' });
+  });
+
+  it('已发货合同：数量与单价之间是只读「实发数量」，驳回批次不计入，超发标 +差额', async () => {
+    const w = await mountShipped();
+    const headers = w.findAll('.el-table__header th').map((th) => th.text());
+    const iQty = headers.indexOf('数量');
+    const iShipped = headers.indexOf('实发数量');
+    const iPrice = headers.indexOf('单价(元)');
+    expect(iQty).toBeGreaterThanOrEqual(0);
+    expect(iShipped).toBeGreaterThan(iQty);   // 在「数量」之后
+    expect(iPrice).toBeGreaterThan(iShipped); // 在「单价(元)」之前
+    const st = state(w);
+    // 实发：行 11 = 400（驳回的 100 不算）；行 12 = 50；合同原数量一字不改
+    expect(st.shippedQtyOf(st.form.materials[0])).toBe(400);
+    expect(st.shippedQtyOf(st.form.materials[1])).toBe(50);
+    expect(st.form.materials.map((m: any) => m.qty)).toEqual([100, 200]);
+    expect(st.overShippedQtyOf(st.form.materials[0])).toBe(300);
+    expect(st.overShippedQtyOf(st.form.materials[1])).toBe(0);
+    // 超发差额显示成「+300」，合同总价仍按原数量算 CNY 300.00
+    expect(w.text()).toContain('+300');
+    expect(w.text()).toContain('CNY 300.00');
+    // 实发核算金额 = 400×2 + 50×0.5 = 825.00（只读参考，不回写合同总价）
+    expect(st.shippedTotalAmount).toBe(825);
+    expect(w.text()).toContain('实发核算金额');
+    expect(w.text()).toContain('CNY 825.00');
+    w.unmount();
+  });
+
+  it('部分批次未按物料行填报：表底提示件数，实发核算金额标注以对账单金额为准', async () => {
+    const w = await mountShipped({
+      materials: [{ id: 11, item_name: '主标', color: '黑', size: 'S', qty: 100, unit_price: 2 }],
+      shipments: [{ id: 3, ship_no: 'FH-003', qty: 150, approval_status: 'APPROVED', items: [{ material_id: 11, qty: 100 }] }],
+    });
+    const st = state(w);
+    expect(st.shippedUnassigned).toBe(50);
+    expect(w.text()).toContain('有 50 件未按物料行填报，无法归到具体色/码');
+    expect(w.text()).toContain('以对账单金额为准');
+    expect(st.shippedTotalAmount).toBe(200);
+    w.unmount();
+  });
+
+  it('草稿且从未发货：不显示实发列，也不显示实发核算金额', async () => {
+    mockContractGet.mockResolvedValue({ data: contract({
+      portal_status: 'DRAFT', factory_id: '12', order_id: '148',
+      materials: [{ id: 11, item_name: '主标', color: '黑', size: 'S', qty: 100, unit_price: 2 }],
+      shipments: [],
+    }) });
+    const w = mountReal();
+    await flushPromises();
+    const headers = w.findAll('.el-table__header th').map((th) => th.text());
+    expect(headers).not.toContain('实发数量');
+    expect(w.text()).not.toContain('实发核算金额');
+    expect(state(w).showShippedColumn).toBe(false);
+    w.unmount();
+  });
+
+  it('复制/补料新建：不沿用源合同的发货批次（复制件不能冒充已发货）', async () => {
+    Object.assign(mockRoute, { params: {}, query: { type: 'MATERIAL', copy_from: '334' }, fullPath: '/contracts/new?type=MATERIAL&copy_from=334' });
+    mockContractGet.mockResolvedValue({ data: SHIPPED });
+    const w = mountReal();
+    await flushPromises();
+    const st = state(w);
+    expect(st.contractId).toBeNull();
+    expect(st.detailShipments).toEqual([]);
+    expect(st.showShippedColumn).toBe(false);
+    // 复制件仍保留行 id（只读标识，仅供实发匹配），但合同行数量/金额独立
+    expect(st.form.materials.map((m: any) => m.id)).toEqual([11, 12]);
+    w.unmount();
+  });
+
+  it('buildDto() 绝不携带 id 或实发派生字段（防把只读数据写进合同）', async () => {
+    const w = await mountShipped();
+    const dto = state(w).buildDto();
+    expect(dto.materials).toHaveLength(2);
+    for (const row of dto.materials) {
+      const keys = Object.keys(row);
+      expect(keys).not.toContain('id');
+      expect(keys).not.toContain('shipped');
+      expect(keys).not.toContain('overShipped');
+      expect(keys).not.toContain('diff');
+      expect(keys).not.toContain('material_id');
+    }
+    // 提交的仍是合同原数量，不是实发数量
+    expect((dto.materials as any[]).map((m) => m.qty)).toEqual([100, 200]);
+    w.unmount();
+  });
+});

@@ -21,12 +21,14 @@ const mockImport = vi.fn();
 const mockReceipt = vi.fn();
 const mockConversion = vi.fn();
 const mockOrders = vi.fn();
+const mockUpdateCustomer = vi.fn();
 vi.mock('@/api/exportInvoice', () => ({
   exportInvoiceApi: {
     check: vi.fn().mockResolvedValue({data:null}),
     importFile: (...args: any[]) => mockImport(...args),
     list: (...a: any[]) => mockList(...a), receivables: (...a: any[]) => mockRec(...a), create: (...a: any[]) => mockCreate(...a),
     orderOptions: (...a: any[]) => mockOrders(...a), get: (...args: any[]) => mockGet(...args), update: (...args: any[]) => mockUpdate(...args),
+    updateCustomer: (...args: any[]) => mockUpdateCustomer(...args),
     addReceipt: (...a: any[]) => mockReceipt(...a), updateConversion: (...a: any[]) => mockConversion(...a), removeReceipt: vi.fn(), remove: (...args: any[]) => mockRemove(...args),
   },
 }));
@@ -51,13 +53,19 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockList.mockResolvedValue({ data: [], total: 0 });
   mockRec.mockResolvedValue({ data: REC });
-  mockCustomers.mockResolvedValue({ data: [{ id: '21', name: 'BDS', legal_name: 'BDS TRADE LIMITED' }, { id: '30', name: 'TARCO', legal_name: null }] });
+  mockCustomers.mockResolvedValue({ data: [
+    { id: '21', name: 'BDS', legal_name: 'BDS TRADE LIMITED' },
+    { id: '30', name: 'TARCO', legal_name: null },
+    // 需求5：编辑页 customer_id=91 需要能在客户列表里回显（否则会按「抬头≠归属」误报错位）
+    { id: '91', name: 'ACME SRL', legal_name: 'ACME SRL LIMITED' },
+  ] });
   mockOrders.mockResolvedValue({data:[]});
   mockReceipt.mockResolvedValue({});
   mockConversion.mockResolvedValue({});
   mockCreate.mockResolvedValue({});
   mockUpdate.mockResolvedValue({});
   mockRemove.mockResolvedValue({});
+  mockUpdateCustomer.mockResolvedValue({});
 });
 
 describe('#76 E 按客户应收', () => {
@@ -122,8 +130,13 @@ describe('#76 E 登记发票挂客户', () => {
     form.customer_name = 'TARCO S.A.'; w.vm.onPickCustomer(21);
     expect(form.customer_name).toBe('TARCO S.A.');
     Object.assign(form, { invoice_no: 'INV-9', items: [{ order_id: undefined, style_no: 'A1', amount: 100 }] });
-    await w.vm.doCreate();
-    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ invoice_no: 'INV-9', customer_id: 30, customer_name: 'TARCO S.A.' }));
+    // 需求5：抬头「TARCO S.A.」与应收归属客户「TARCO」不一致时保存前会再确认一次（确认后仍可保存）
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);
+    try {
+      await w.vm.doCreate();
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ invoice_no: 'INV-9', customer_id: 30, customer_name: 'TARCO S.A.' }));
+    } finally { confirm.mockRestore(); }
   });
 });
 
@@ -443,3 +456,204 @@ describe('单票核对入口与办理', () => {
     biz.unmount();
   });
 });
+
+// ── 需求5：出口发票客户归类错位修复（§3.5）──
+// 后端契约（lead 并行实现，这里按契约 mock）：
+//   PATCH /export-invoices/:id/customer  body { customer_id, sync_customer_name? }，仅 ADMIN/FINANCE，已收汇锁定也可用；
+//   GET /export-invoices 列表 items 增加 customer_label（当前归属客户名，可为 null）；
+//   GET /export-invoices/order-options 每行增加 customer_id/customer_name（订单客户）。
+describe('需求5 出口发票客户归类错位修复', () => {
+  const fileEvent = () => ({ target: { files: [new File(['x'], 'invoice.pdf')], value: '' } });
+  const imported = { invoice_no: 'INV-MATCH-1', invoice_date: '2026-12-08', currency: 'USD', source_url: '/uploads/a.pdf', items: [{ amount: 100, style_no: 'A' }] };
+  const invoiceRow = {
+    id: '88', invoice_no: 'INV-EUR-12', created_by: '15', currency: 'EUR', total_amount: '25.4321',
+    customer_id: '91', customer_label: 'ACME SRL', customer_name: 'ACME SRL', edit_version: 'a'.repeat(64),
+    receipt_count: 0, receipts: [], items: [{ id: 7, style_no: 'A', amount: '12.4321' }],
+  };
+
+  it('上传识别按客户名称（name）精确匹配，自动填「客户（应收归类）」；客户列表未加载时先搜索再匹配', async () => {
+    // 挂载时客户列表还没加载到（第一页为空），识别后按关键词搜索才拿到客户
+    mockCustomers
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValue({ data: [{ id: '30', name: 'TARCO', legal_name: null }] });
+    mockImport.mockResolvedValueOnce({ data: { ...imported, customer_name: '  tarco ' } });
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    w.vm.openCreate();
+    await w.vm.importSource(fileEvent());
+    await flushPromises();
+    expect(w.vm.form.customer_id).toBe(30);
+    expect(w.vm.selectedCustomerLabel).toBe('TARCO');
+    expect(w.text()).not.toContain('未匹配到客户');
+    expect(mockCustomers).toHaveBeenCalledWith(expect.objectContaining({ page: 1, size: 100, keyword: 'tarco' }));
+  });
+
+  it('上传识别按客户法定名称（legal_name）精确匹配（忽略大小写/首尾空格），后端关键词搜不到时补一页客户再匹配', async () => {
+    mockCustomers
+      .mockResolvedValueOnce({ data: [] })   // 挂载时还没加载到客户
+      .mockResolvedValueOnce({ data: [] })   // 关键词搜索（后端不检索 legal_name）
+      .mockResolvedValue({ data: [{ id: '91', name: 'ACME SRL', legal_name: 'ACME SRL LIMITED' }] }); // 补一页全量客户
+    mockImport.mockResolvedValueOnce({ data: { ...imported, customer_name: ' acme srl limited ' } });
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    w.vm.openCreate();
+    await w.vm.importSource(fileEvent());
+    await flushPromises();
+    expect(w.vm.form.customer_id).toBe(91);
+    expect(w.vm.selectedCustomerLabel).toBe('ACME SRL');
+    expect(w.text()).not.toContain('未匹配到客户');
+  });
+
+  it('识别出的抬头匹配不到客户时置空并高亮提示；保存前再确认，确认后仍可保存（不静默存成错位）', async () => {
+    mockCustomers.mockResolvedValue({ data: [{ id: '21', name: 'BDS', legal_name: null }] });
+    mockImport.mockResolvedValueOnce({ data: { ...imported, customer_name: 'UNKNOWN BUYER' } });
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    w.vm.openCreate();
+    await w.vm.importSource(fileEvent());
+    await flushPromises();
+    expect(w.vm.form.customer_id).toBeUndefined();
+    expect(w.vm.form.customer_name).toBe('UNKNOWN BUYER');
+    expect(w.text()).toContain('未匹配到客户，请手工选择『客户（应收归类）』');
+    w.vm.checkedImport = true;
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);
+    try {
+      await w.vm.doCreate();
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(confirm.mock.calls[0][0]).toContain('未匹配到客户');
+      const dto = mockCreate.mock.calls[0][0];
+      expect(dto.customer_name).toBe('UNKNOWN BUYER');
+      expect(dto.customer_id).toBeUndefined();
+    } finally { confirm.mockRestore(); }
+  });
+
+  it('抬头客户与所选「客户（应收归类）」不一致时显示醒目警示，选回一致客户后消失', async () => {
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    w.vm.openCreate();
+    w.vm.form.customer_name = 'ACME SRL';
+    w.vm.form.customer_id = 21; // BDS
+    await flushPromises();
+    expect(w.text()).toContain('发票抬头「ACME SRL」与应收归属客户「BDS」不一致，请确认『客户（应收归类）』');
+    w.vm.form.customer_id = 91; // ACME SRL
+    await flushPromises();
+    expect(w.text()).not.toContain('与应收归属客户「ACME SRL」不一致');
+  });
+
+  it('所选订单客户与抬头不一致也在警示中体现（orderOptions 新增 customer_id/customer_name）', async () => {
+    mockOrders.mockResolvedValue({ data: [
+      { id: '7', order_no: 'O-7', style_no: 'A', customer_id: '21', customer_name: 'BDS' },
+      { id: '8', order_no: 'O-8', style_no: 'B', customer_id: '30', customer_name: 'TARCO' },
+    ] });
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    w.vm.openCreate();
+    w.vm.form.customer_name = 'ACME SRL';
+    w.vm.form.customer_id = 30; // TARCO：抬头与应收归属不一致
+    const line = w.vm.form.items[0];
+    line.order_id = 7;
+    w.vm.onPickOrder(line, 7); // 订单客户 BDS：与抬头、应收归属都不同
+    await flushPromises();
+    expect(w.text()).toContain('与应收归属客户「TARCO」不一致');
+    expect(w.text()).toContain('所选订单客户为「BDS」');
+    // 订单客户与所选归属相同（customer_id 命中）→ 订单不再是矛盾点
+    line.order_id = 8;
+    w.vm.onPickOrder(line, 8); // 订单客户 TARCO = 已选归属客户 30
+    await flushPromises();
+    expect(w.text()).not.toContain('所选订单客户');
+    // 抬头与归属一致、但订单客户不一致时，警示里也要点出订单客户
+    w.vm.form.customer_name = 'BDS';
+    w.vm.form.customer_id = 21;
+    line.order_id = 8;
+    w.vm.onPickOrder(line, 8);
+    await flushPromises();
+    expect(w.text()).toContain('与所选订单客户「TARCO」不一致（应收归属：BDS）');
+  });
+
+  it('列表「抬头客户」列对错位发票显示「应收归属」标签；一致或未挂客户时不显示', async () => {
+    const mismatched = { ...invoiceRow, customer_name: 'ACME LOGISTICS', customer_label: 'ACME SRL' };
+    mockList.mockResolvedValue({ data: [mismatched], total: 1 });
+    let w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    expect(w.get('.invoice-register').text()).toContain('应收归属：ACME SRL');
+    w.unmount();
+
+    // 忽略大小写/首尾空格后一致 → 不显示
+    mockList.mockResolvedValue({ data: [{ ...mismatched, customer_label: ' acme logistics ' }], total: 1 });
+    w = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    expect(w.get('.invoice-register').text()).not.toContain('应收归属：');
+    w.unmount();
+
+    // 抬头命中 legal_name（name 与 legal_name 不同）→ 同一客户，不误报
+    mockList.mockResolvedValue({ data: [{
+      ...mismatched, customer_name: 'ACME SRL LEGAL', customer_label: 'ACME SRL', customer_legal_name: 'ACME SRL LEGAL',
+    }], total: 1 });
+    w = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    expect(w.get('.invoice-register').text()).not.toContain('应收归属：');
+    w.unmount();
+
+    // 没挂客户（customer_id 为空）→ 不显示
+    mockList.mockResolvedValue({ data: [{ ...mismatched, customer_id: null }], total: 1 });
+    w = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    expect(w.get('.invoice-register').text()).not.toContain('应收归属：');
+    w.unmount();
+  });
+
+  it('已收汇锁定的错位发票：FINANCE 操作列仍有「修改归属客户」，确认后调新接口并刷新列表与按客户应收', async () => {
+    const locked = { ...invoiceRow, customer_name: 'ACME LOGISTICS', customer_label: 'ACME SRL', receipt_count: 1, receipts: [{ id: 15, amount: 100, receipt_date: '2026-12-01', receipt_type: 'GENERAL' }] };
+    mockList.mockResolvedValue({ data: [locked], total: 1 });
+    mockGet.mockResolvedValue({ data: locked });
+    mockUpdateCustomer.mockResolvedValue({ data: { ...locked, customer_id: 30, customer_label: 'TARCO', customer_name: 'TARCO' } });
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    w.vm.$.setupState.view = 'receivables';
+    w.vm.onViewChange('receivables');
+    await flushPromises();
+    mockRec.mockClear();
+    // 已收汇锁定 → 修改/删除不显示，但修正归属入口仍可用
+    const buttons = w.findAll('button').map((b: any) => b.text());
+    expect(buttons).not.toContain('修改');
+    const assignButton = w.findAll('button').find((b: any) => b.text() === '修改归属客户');
+    expect(assignButton).toBeDefined();
+    await assignButton.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('同步更新抬头客户');
+    w.vm.assignCustomerId = 30;
+    w.vm.onAssignCustomerChange(30);
+    w.vm.assignSyncName = true;
+    await w.vm.doAssignCustomer();
+    expect(mockUpdateCustomer).toHaveBeenCalledWith(88, { customer_id: 30, sync_customer_name: true });
+    expect(w.vm.assignVisible).toBe(false);
+    expect(mockList).toHaveBeenCalledTimes(2); // 挂载 + 成功后刷新列表
+    expect(mockRec).toHaveBeenCalledTimes(1);  // 当前在「按客户应收」也要刷新
+  });
+
+  it('修改归属客户失败提示后端 msg 且弹窗保留；只有 ADMIN/FINANCE 有入口', async () => {
+    mockList.mockResolvedValue({ data: [invoiceRow], total: 1 });
+    mockUpdateCustomer.mockRejectedValueOnce({ response: { data: { msg: '目标客户不存在' } } });
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    w.vm.openAssignCustomer(invoiceRow);
+    w.vm.assignCustomerId = 30;
+    w.vm.onAssignCustomerChange(30);
+    await w.vm.doAssignCustomer();
+    expect(mockErr).toHaveBeenCalledWith('目标客户不存在');
+    expect(w.vm.assignVisible).toBe(true);
+    expect(w.vm.assignError).toBe('目标客户不存在');
+    w.unmount();
+
+    const admin: any = mountAs(UserRole.ADMIN);
+    await flushPromises();
+    expect(admin.findAll('button').some((b: any) => b.text() === '修改归属客户')).toBe(true);
+    admin.unmount();
+
+    const biz: any = mountAs(UserRole.BUSINESS);
+    await flushPromises();
+    expect(biz.findAll('button').some((b: any) => b.text() === '修改归属客户')).toBe(false);
+    biz.unmount();
+  });
+});
+

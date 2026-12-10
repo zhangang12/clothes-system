@@ -33,6 +33,31 @@ export interface ContractBalance {
   cash_paid_amount: number;
   remaining: number | null;
   reason: string | null;
+  /** 需求 3（2026-12-09）：合同定金比例（0~100），创建预付款「按合同定金%」快捷填入用；
+   *  老缓存/老接口可能没带，按 0 处理（缺省时不猜比例）。 */
+  deposit_ratio?: number;
+}
+/** 需求 2（2026-12-09）：预付款余额拆解（只读）。工厂合计与指定合同估算分开给，避免「¥124,520 跟单张合同对不上」。 */
+export interface PrepayBalanceBreakdownItem {
+  id: number;
+  /** YYYY-MM-DD（后端已按本地日期格式化） */
+  pay_date: string;
+  amount: number;
+  used_amount: number;
+  balance: number;
+  /** 关联合同号（可能多张=prepayment_contract 分摊） */
+  contract_nos: string[];
+  is_multi_contract: boolean;
+  remark: string | null;
+}
+export interface PrepayBalanceBreakdown {
+  /** 该工厂全部未冲抵预付款余额合计（跨合同，四位小数口径与 /prepayments/balance 一致） */
+  factory_balance: number;
+  /** 未冲抵预付款笔数 */
+  open_count: number;
+  /** 传入 contract_id 时：关联该合同的可用预付估算额；未传为 null */
+  contract_balance: number | null;
+  items: PrepayBalanceBreakdownItem[];
 }
 export interface ContractBalanceReport {
   contracts: ContractBalance[];
@@ -62,6 +87,15 @@ export const prepaymentApi = {
     http.get<unknown, any>('/payments/prepayments', { params }),
   getBalance: (factoryId: number) =>
     http.get<unknown, any>('/payments/prepayments/balance', { params: { factory_id: factoryId } }),
+  /**
+   * 需求 2（2026-12-09）：预付款余额拆解（只读，ADMIN/FINANCE/BUSINESS）。
+   * 原 /prepayments/balance 仍返回纯数字（一键冲抵用），本接口只给横幅文案与明细浮层用；
+   * contract_id 选传——传了才返回 contract_balance（关联该合同的可用预付估算额）。
+   */
+  getBalanceBreakdown: (factoryId: number, contractId?: number) =>
+    http.get<unknown, { data: PrepayBalanceBreakdown }>('/payments/prepayments/balance-breakdown', {
+      params: { factory_id: factoryId, ...(contractId != null ? { contract_id: contractId } : {}) },
+    }),
   create: (dto: Record<string, unknown>) =>
     http.post<unknown, any>('/payments/prepayments', dto),
   slips: (id: number) => http.get<unknown, any>(`/payments/prepayments/${id}/slips`),

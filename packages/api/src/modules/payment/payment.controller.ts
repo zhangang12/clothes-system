@@ -160,6 +160,20 @@ export class PaymentController {
     return this.service.getContractPrepaymentBalances(factoryId, ids.split(',').map(Number));
   }
 
+  @Get('prepayments/balance-breakdown')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '预付款余额拆解（工厂合计 + 指定合同估算，只读）' })
+  getPrepayBalanceBreakdown(
+    @Query('factory_id', ParseIntPipe) factoryId: number,
+    @Query('contract_id') contractId?: string,
+  ) {
+    if (contractId != null && contractId !== '') {
+      if (!/^[1-9]\d*$/.test(contractId)) throw new BadRequestException('合同参数不合法');
+      return this.service.getPrepayBalanceBreakdown(factoryId, Number(contractId));
+    }
+    return this.service.getPrepayBalanceBreakdown(factoryId);
+  }
+
   @Get('prepayments/balance')
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @ApiOperation({ summary: '查询工厂预付款余额（管理员/主管/财务/业务）' })
