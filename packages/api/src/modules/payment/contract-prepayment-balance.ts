@@ -42,7 +42,12 @@ export interface Issue {
   amount: number; contract_ids: number[];
 }
 
-export async function readContractPrepaymentBalances(db: EntityManager, factoryId: number, contractIds: number[]) {
+export async function readContractPrepaymentBalances(
+  db: EntityManager,
+  factoryId: number,
+  contractIds: number[],
+  excludePrepaymentId?: number,
+) {
   if (!Number.isSafeInteger(factoryId) || factoryId < 1 || !contractIds.length || contractIds.length > 200
       || contractIds.some(id => !Number.isSafeInteger(id) || id < 1)) {
     throw new BadRequestException('请选择工厂及 1 至 200 份合同');
@@ -77,11 +82,13 @@ export async function readContractPrepaymentBalances(db: EntityManager, factoryI
     else groupKnown = false;
   }
 
+  const excludeSql = excludePrepaymentId ? ' AND p.id<>?' : '';
+  const prepayParams = excludePrepaymentId ? [factoryId, excludePrepaymentId, ids, ids] : [factoryId, ids, ids];
   const prepays: {id: number; contract_id: number; amount: RawAmount; link_id: number; allocated_amount: RawAmount}[] = await db.query(
     `SELECT p.id,p.contract_id,p.amount,l.contract_id link_id,l.allocated_amount FROM prepayment p
-       LEFT JOIN prepayment_contract l ON l.prepayment_id=p.id WHERE p.factory_id=?${companySql('p')}
+       LEFT JOIN prepayment_contract l ON l.prepayment_id=p.id WHERE p.factory_id=?${companySql('p')}${excludeSql}
        AND (p.contract_id IN (?) OR EXISTS (SELECT 1 FROM prepayment_contract x
-         WHERE x.prepayment_id=p.id AND x.contract_id IN (?)))`, [factoryId, ids, ids]);
+         WHERE x.prepayment_id=p.id AND x.contract_id IN (?)))`, prepayParams);
   for (const rows of byId(prepays).values()) {
     const p = rows[0];
     const linked = distinct([+p.contract_id, ...rows.map(r => +r.link_id)]);

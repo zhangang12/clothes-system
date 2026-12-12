@@ -49,7 +49,11 @@ function validatedAmounts(ids: number[], total: number, rows: ContractAllocation
   return amounts;
 }
 
-export async function preparePrepaymentContracts(manager: EntityManager, dto: CreatePrepaymentDto) {
+export async function preparePrepaymentContracts(
+  manager: EntityManager,
+  dto: CreatePrepaymentDto,
+  excludePrepaymentId?: number,
+) {
   const requested = dto.contract_ids?.length ? dto.contract_ids
     : dto.contract_id != null ? [dto.contract_id] : dto.contract_allocations?.map((r) => r.contract_id) ?? [];
   const ids = [...new Set(requested)];
@@ -59,7 +63,7 @@ export async function preparePrepaymentContracts(manager: EntityManager, dto: Cr
     ? validatedAmounts(ids, dto.amount, dto.contract_allocations) : null;
   await lockPaymentFactory(manager, dto.factory_id);
   await lockContracts(manager, dto.factory_id, ids);
-  const balance = await readContractPrepaymentBalances(manager, dto.factory_id, ids);
+  const balance = await readContractPrepaymentBalances(manager, dto.factory_id, ids, excludePrepaymentId);
   const perContract = new Map(balance.contracts.map((r) => [r.contract_id, r]));
   for (const id of ids) {
     const row = perContract.get(id);

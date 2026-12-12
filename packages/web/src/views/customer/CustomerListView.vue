@@ -50,8 +50,10 @@
               <el-date-picker v-model="query.develop_end" type="date" value-format="YYYY-MM-DD" placeholder="止" style="width:130px" @change="search" />
             </el-form-item>
             <el-form-item label="客户类型">
-              <el-select v-model="query.type" clearable placeholder="全部" style="width:130px" @change="search">
-                <el-option label="中间商" value="MIDDLEMAN" /><el-option label="最终买家" value="BUYER" />
+              <el-select v-model="query.type" clearable placeholder="全部" style="width:150px" @change="search">
+                <el-option label="中间商" value="MIDDLEMAN" />
+                <el-option label="最终买家" value="BUYER" />
+                <el-option label="中间商/最终买家" value="BOTH" />
               </el-select>
             </el-form-item>
             <el-form-item label="信用等级">
@@ -72,9 +74,13 @@
         <el-table-column type="selection" width="42" />
         <el-table-column prop="customer_no" label="编号" width="100" sortable />
         <el-table-column prop="name" label="客户名称" min-width="180" show-overflow-tooltip />
-        <el-table-column label="类型" width="100">
+        <el-table-column label="类型" width="140">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.type === 'BUYER' ? 'warning' : 'primary'" effect="light">{{ typeLabel(row.type) }}</el-tag>
+            <template v-if="row.type === 'BOTH'">
+              <el-tag size="small" type="primary" effect="light">中间商</el-tag>
+              <el-tag size="small" type="warning" effect="light" style="margin-left:4px">最终买家</el-tag>
+            </template>
+            <el-tag v-else size="small" :type="row.type === 'BUYER' ? 'warning' : 'primary'" effect="light">{{ typeLabel(row.type) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column v-if="showCol('trade_country')" prop="trade_country" label="国别" width="90"><template #default="{ row }">{{ row.trade_country || '-' }}</template></el-table-column>
@@ -229,14 +235,20 @@ async function batchRemove() {
 // ── Excel/CSV 批量导入 ──
 const showImport = ref(false);
 const importHeaders = ['客户名称', '客户类型', '信用等级', '贸易国别', '所在城市', '详细地址', '联系人姓名', '联系人手机', '币种'];
-const TYPE_BY_LABEL: Record<string, string> = Object.fromEntries(
-  Object.entries(CUSTOMER_TYPE_LABEL).map(([code, label]) => [label, code]),
-);
+const TYPE_BY_LABEL: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(CUSTOMER_TYPE_LABEL).map(([code, label]) => [label, code])),
+  '中间商兼最终买家': 'BOTH',
+  '中间商+最终买家': 'BOTH',
+  '中间商,最终买家': 'BOTH',
+  '中间商，最终买家': 'BOTH',
+  '最终买家/中间商': 'BOTH',
+  'BOTH': 'BOTH',
+};
 const GRADE_BY_LABEL: Record<string, string> = { A级: 'A', B级: 'B', C级: 'C', A: 'A', B: 'B', C: 'C' };
 function parseCustomerRow(c: Record<string, string>) {
   const type = TYPE_BY_LABEL[c['客户类型']];
   const contactName = c['联系人姓名'];
-  if (!type) return { row: null, error: `客户类型无效(需 中间商/最终买家)` };
+  if (!type) return { row: null, error: `客户类型无效(需 中间商/最终买家/中间商兼最终买家)` };
   if (!contactName) return { row: null, error: '联系人姓名必填' };
   // 「最终买家必须关联中间商」这条规则 2026-07-27 已按用户反馈取消（直接客户没有中间商，
   // 后端 customer.service 与 UT-CUS-14 都已放宽），前端导入却还拿它整行拒收 → 最终买家一直导不进来。

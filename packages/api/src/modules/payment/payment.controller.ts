@@ -1,5 +1,5 @@
 import {
-  Controller, Get, Post, Delete, Patch, Body, Param, Query,
+  Controller, Get, Post, Put, Delete, Patch, Body, Param, Query,
   BadRequestException, ParseIntPipe, DefaultValuePipe, UseGuards, Request,
   UploadedFile, UseInterceptors,
 } from '@nestjs/common';
@@ -18,6 +18,7 @@ import { FileService } from '../../common/services/file.service';
 import { readPaymentReceipt, readBankSlip } from '../upload/invoice-ocr';
 import { PaymentService } from './payment.service';
 import { ConfirmContractAllocationsDto, CreatePrepaymentDto } from './dto/create-prepayment.dto';
+import { UpdatePrepaymentDto } from './dto/update-prepayment.dto';
 import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
 import { UpdatePaymentRequestDto } from './dto/update-payment-request.dto';
 import { AddPaymentRecordDto } from './dto/add-payment-record.dto';
@@ -50,6 +51,22 @@ export class PaymentController {
   @ApiOperation({ summary: '创建预付款（管理员/主管/财务/业务）' })
   createPrepayment(@Body() dto: CreatePrepaymentDto, @Request() req: any) {
     return this.service.createPrepayment(dto, req.user.id);
+  }
+
+  // #220 王玲「预付款无法更改调整」：允许编辑调整（经办人可改本人，财务/主管/管理员可改任意）
+  @Put('prepayments/:id')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '编辑调整预付款（经办人本人 / 财务 / 主管 / 管理员）' })
+  updatePrepayment(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePrepaymentDto, @Request() req: any) {
+    return this.service.updatePrepayment(id, dto, req.user);
+  }
+
+  // #220 删除误录预付款（仅未冲抵且未传水单）
+  @Delete('prepayments/:id')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '删除未冲抵且未传水单的预付款（经办人本人 / 财务 / 主管 / 管理员）' })
+  deletePrepayment(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.deletePrepayment(id, req.user);
   }
 
   // #214 qiao「付款里上传的银行水单可以直接读取银行流水号、日期及金额」：
@@ -153,11 +170,20 @@ export class PaymentController {
   @Get('prepayments/contract-balances')
   @MenuAccess('payments')
   @ApiOperation({ summary: '按合同查询可登记的预付款余额' })
-  getContractPrepaymentBalances(@Query('factory_id', ParseIntPipe) factoryId: number, @Query('contract_ids') ids: string) {
+  getContractPrepaymentBalances(
+    @Query('factory_id', ParseIntPipe) factoryId: number,
+    @Query('contract_ids') ids: string,
+    @Query('exclude_prepayment_id') excludePrepaymentId?: string,
+  ) {
     if (typeof ids !== 'string' || !/^[1-9]\d*(,[1-9]\d*)*$/.test(ids)) {
       throw new BadRequestException('请选择有效的合同');
     }
-    return this.service.getContractPrepaymentBalances(factoryId, ids.split(',').map(Number));
+    let excludeId: number | undefined;
+    if (excludePrepaymentId != null && excludePrepaymentId !== '') {
+      if (!/^[1-9]\d*$/.test(excludePrepaymentId)) throw new BadRequestException('预付款参数不合法');
+      excludeId = Number(excludePrepaymentId);
+    }
+    return this.service.getContractPrepaymentBalances(factoryId, ids.split(',').map(Number), excludeId);
   }
 
   @Get('prepayments/balance-breakdown')

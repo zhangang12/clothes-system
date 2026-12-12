@@ -35,8 +35,13 @@ import { ElMessage } from 'element-plus';
 import { errToast } from '@/api';
 import { contractApi } from '@/api/contract';
 
-const props = withDefaults(defineProps<{ modelValue?: number[]; factoryId?: number; placeholder?: string }>(), {
-  modelValue: () => [], factoryId: undefined,
+const props = withDefaults(defineProps<{
+  modelValue?: number[];
+  factoryId?: number;
+  placeholder?: string;
+  initialPicked?: Array<{ id: number; contract_no: string; factory_id?: number }>;
+}>(), {
+  modelValue: () => [], factoryId: undefined, initialPicked: () => [],
   placeholder: '订单号 / 客户 PO 号 / 款号 / 合同号，可以一次输多个（空格或逗号隔开）',
 });
 const emit = defineEmits<{
@@ -48,7 +53,9 @@ const q = ref('');
 const loading = ref(false);
 const results = ref<any[]>([]);
 // 勾过的合同按 id 存整行：换个关键字再搜，之前勾的还在
-const pickedMap = ref(new Map<number, any>());
+const pickedMap = ref(new Map<number, any>(
+  (props.initialPicked ?? []).map((c) => [Number(c.id), { ...c, id: Number(c.id) }]),
+));
 const picked = computed(() => [...pickedMap.value.values()]);
 // 只能挑同一家：页面上选了工厂按工厂，没选就按第一张勾的合同的工厂
 const lockFactory = computed(() => props.factoryId ?? picked.value[0]?.factory_id);
@@ -85,7 +92,12 @@ async function search() {
     errToast(e?.response?.data?.msg ?? '查询合同失败');
   } finally { loading.value = false; }
 }
-// 父组件清空（弹窗关掉重开）时同步清掉
+// 父组件清空（弹窗关掉重开）或切换编辑对象时同步
+watch(() => props.initialPicked, (list) => {
+  if (list?.length) {
+    pickedMap.value = new Map(list.map((c) => [Number(c.id), { ...c, id: Number(c.id) }]));
+  }
+});
 watch(() => props.modelValue, (v) => {
   if (!v?.length && pickedMap.value.size) { pickedMap.value = new Map(); }
 });

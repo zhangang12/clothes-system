@@ -333,16 +333,17 @@
       </template>
     </el-dialog>
 
-    <!-- 创建预付款弹窗 -->
-    <el-dialog v-model="createPrepayVisible" title="创建预付款" width="min(950px, 96vw)" :show-close="!saving" :close-on-press-escape="!saving" :close-on-click-modal="!saving" destroy-on-close @closed="resetPrepayForm">
+    <!-- 创建 / 编辑预付款弹窗（#220 支持编辑调整） -->
+    <el-dialog v-model="createPrepayVisible" :title="editingPrepayId ? `编辑预付款 #${editingPrepayId}` : '创建预付款'" width="min(950px, 96vw)" :show-close="!saving" :close-on-press-escape="!saving" :close-on-click-modal="!saving" destroy-on-close @closed="resetPrepayForm">
       <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="prepayFormRef" :disabled="saving" :model="prepayForm" :rules="prepayRules" label-width="90px">
         <el-form-item label="付款主体">{{ currentCompany?.name }}</el-form-item>
         <el-form-item label="工厂" prop="factory_id">
-          <factory-select :model-value="prepayForm.factory_id" @update:model-value="changePrepayFactory" />
+          <factory-select :model-value="prepayForm.factory_id" :disabled="editingPrepayLockedFactory" @update:model-value="changePrepayFactory" />
+          <div v-if="editingPrepayLockedFactory" class="small-tip">已上传水单或已有冲抵记录，工厂不可更换</div>
         </el-form-item>
         <!-- #135 daisy「申请预付款需要同时能搜不同订单号」：一笔预付挂多张合同，订单号/PO/款号一次输多个 -->
         <el-form-item label="涉及合同">
-          <contract-multi-picker :key="prepayPickerKey" :model-value="prepayForm.contract_ids" :factory-id="prepayForm.factory_id" @pick="onPrepayPickContracts" />
+          <contract-multi-picker :key="prepayPickerKey" :model-value="prepayForm.contract_ids" :initial-picked="editingPrepayInitialContracts" :factory-id="prepayForm.factory_id" @pick="onPrepayPickContracts" />
         </el-form-item>
         <el-form-item v-if="prepayForm.contract_ids.length" label="合同余额">
           <section class="contract-balances" aria-label="合同余额与本次分摊">
@@ -395,10 +396,13 @@
         </el-form-item>
         <el-form-item label="预付金额" prop="amount" :class="{ 'ocr-filled': prepayOcrFilled.amount }">
           <strong v-if="prepayForm.contract_ids.length">{{ prepayForm.amount == null ? '—' : '¥' + contractMoney(prepayForm.amount) }}</strong>
-          <el-input-number v-else v-model="prepayForm.amount" :min="0.01" :precision="2" style="width:100%" />
+          <el-input-number v-else v-model="prepayForm.amount" :min="editingPrepayMinAmount" :precision="2" style="width:100%" />
           <!-- 需求 3（2026-12-09）：这格由上方「本次预付」自动汇总、不可直接编辑，不说明业务会找不到改的地方 -->
           <div v-if="prepayForm.contract_ids.length" class="small-tip prepay-total-hint">
             由上方各合同「本次预付」自动汇总，请修改上表金额或使用上方比例快捷填入
+          </div>
+          <div v-if="editingPrepayUsedAmount > 0" class="small-tip prepay-total-hint">
+            已冲抵 ¥{{ contractMoney(editingPrepayUsedAmount) }}，调整后的预付金额不能小于已冲抵金额
           </div>
         </el-form-item>
         <el-form-item label="付款日期" prop="pay_date" :class="{ 'ocr-filled': prepayOcrFilled.txDate }">
@@ -407,7 +411,7 @@
         <el-form-item label="相关款号">
           <el-input v-model="prepayForm.style_no" placeholder="预付归集用(选填,P3#40)" />
         </el-form-item>
-        <el-form-item label="银行水单">
+        <el-form-item v-if="!editingPrepayHasSlips" label="银行水单">
           <FileUpload v-model="prepayForm.slip_url" :limit="1" accept="image/*,.pdf" list-type="text" sensitive
             tip="预付款的银行回单/截图（#134）；上传后自动识别流水号/日期/金额（#214），也可登记后在列表里补传"
             @file-uploaded="onPrepaySlipUploaded" />
@@ -1091,6 +1095,14 @@ function resetPrepay() {
 }
 
 const createPrepayVisible = ref(false);
+const editingPrepayId = ref<number | null>(null);
+const editingPrepayUsedAmount = ref(0);
+const editingPrepayHasSlips = ref(false);
+const editingPrepayInitialContracts = ref<Array<{ id: number; contract_no: string; factory_id?: number }>>([]);
+const editingPrepayLockedFactory = computed(() => editingPrepayId.value != null && (editingPrepayUsedAmount.value > 0 || editingPrepayHasSlips.value));
+const editingPrepayMinAmount = computed(() => (editingPrepayUsedAmount.value > 0 ? editingPrepayUsedAmount.value : 0.01));
+const canManagePrepay = (row: any) => canEdit.value || (authStore.hasRole(UserRole.BUSINESS) && isMine(row?.created_by));
+const canDeletePrepay = (row: any) => canManagePrepay(row) && (+row.used_amount || 0) <= 0 && !row.slip_count && !row.slip_url;
 const prepayFormRef = ref<FormInstance>();
 const prepayForm = reactive({
   factory_id: undefined as number | undefined,
@@ -1118,6 +1130,9 @@ const balanceLoading = ref(false);
 const balanceError = ref('');
 let contractBalanceSequence = 0;
 const prepayProblem = computed(() => {
+  if (editingPrepayUsedAmount.value > 0 && prepayForm.amount != null && moneyUnits(prepayForm.amount) < moneyUnits(editingPrepayUsedAmount.value)) {
+    return `调整后的预付金额不能小于已冲抵金额 ¥${contractMoney(editingPrepayUsedAmount.value)}。`;
+  }
   if (!prepayForm.contract_ids.length) return '';
   if (balanceLoading.value) return '正在查询合同余额';
   if (!prepayReport.value) return balanceError.value || '请查询合同余额';
@@ -1224,7 +1239,9 @@ async function loadContractBalances() {
   if (!ids.length || !prepayForm.factory_id) return;
   balanceLoading.value = true;
   try {
-    const { data } = await prepaymentApi.contractBalances(prepayForm.factory_id, ids);
+    const { data } = editingPrepayId.value != null
+      ? await prepaymentApi.contractBalances(prepayForm.factory_id, ids, editingPrepayId.value)
+      : await prepaymentApi.contractBalances(prepayForm.factory_id, ids);
     if (sequence !== contractBalanceSequence) return;
     const byId = new Map(data.contracts.map(row => [Number(row.contract_id), row]));
     if (byId.size !== ids.length || ids.some(id => !byId.has(id))) throw Error('合同余额数据不完整');
@@ -1256,12 +1273,74 @@ function changePrepayFactory(factoryId: number | undefined) {
   prepayPickerKey.value++;
   if (prepayForm.contract_ids.length) onPrepayPickContracts([]);
 }
-function openCreatePrepay() { createPrepayVisible.value = true; }
+function openCreatePrepay() {
+  editingPrepayId.value = null;
+  editingPrepayUsedAmount.value = 0;
+  editingPrepayHasSlips.value = false;
+  editingPrepayInitialContracts.value = [];
+  prepayPickerKey.value++;
+  createPrepayVisible.value = true;
+}
+function openEditPrepay(row: any) {
+  editingPrepayId.value = Number(row.id);
+  editingPrepayUsedAmount.value = Number(row.used_amount) || 0;
+  editingPrepayHasSlips.value = !!(row.slip_count || row.slip_url);
+  const allocs: Array<{ contract_id: number; contract_no?: string; amount?: number | null }> = row.contract_allocations?.length
+    ? row.contract_allocations
+    : (row.contract_ids?.length
+      ? row.contract_ids.map((cid: number, idx: number) => ({
+        contract_id: Number(cid),
+        contract_no: row.contract_nos?.[idx] || `合同#${cid}`,
+        amount: row.contract_ids.length === 1 ? Number(row.amount) : null,
+      }))
+      : row.contract_id
+        ? [{ contract_id: Number(row.contract_id), contract_no: row.contract_no || `合同#${row.contract_id}`, amount: Number(row.amount) }]
+        : []);
+  const cids = allocs.map((a) => Number(a.contract_id));
+  editingPrepayInitialContracts.value = allocs.map((a) => ({
+    id: Number(a.contract_id),
+    contract_no: a.contract_no || `合同#${a.contract_id}`,
+    factory_id: Number(row.factory_id),
+  }));
+  editedAllocations.clear();
+  for (const a of allocs) {
+    if (a.amount != null) editedAllocations.set(Number(a.contract_id), Number(a.amount));
+  }
+  Object.assign(prepayForm, {
+    factory_id: Number(row.factory_id),
+    contract_ids: cids,
+    amount: Number(row.amount),
+    pay_date: String(row.pay_date ?? '').slice(0, 10),
+    style_no: row.style_no ?? '',
+    remark: row.remark ?? '',
+    slip_url: row.slip_url ?? '',
+    bank_serial_no: row.bank_serial_no ?? '',
+    statement_url: row.statement_url ?? '',
+    invoice_no: row.invoice_no ?? '',
+    invoice_url: row.invoice_url ?? '',
+  });
+  resetOcrFlags(prepayOcrFilled); prepayOcrNote.value = '';
+  prepayPickerKey.value++;
+  createPrepayVisible.value = true;
+  if (cids.length) loadContractBalances();
+}
 function resetPrepayForm() {
+  editingPrepayId.value = null;
+  editingPrepayUsedAmount.value = 0;
+  editingPrepayHasSlips.value = false;
+  editingPrepayInitialContracts.value = [];
   Object.assign(prepayForm, { factory_id: undefined, contract_ids: [], amount: undefined, pay_date: '', style_no: '', remark: '', slip_url: '', bank_serial_no: '', statement_url: '', invoice_no: '', invoice_url: '' });
   resetOcrFlags(prepayOcrFilled); prepayOcrNote.value = '';
   editedAllocations.clear();
   loadContractBalances();
+}
+async function doDeletePrepay(id: number) {
+  try {
+    await prepaymentApi.remove(id);
+    ElMessage.success('已删除预付款');
+    loadPrepay();
+    if (prepayQuery.factory_id) loadBalance();
+  } catch (e: any) { errToast(e?.response?.data?.msg ?? '删除预付款失败'); }
 }
 const allocationDialog = ref<InstanceType<typeof PrepaymentAllocationDialog>>();
 const slipsDialog = ref<InstanceType<typeof PrepaymentSlipsDialog>>();
@@ -1312,17 +1391,25 @@ async function doCreatePrepay() {
     await prepayFormRef.value?.validate();
     if (prepayProblem.value) return;
     const ids = [...prepayForm.contract_ids];
-    // 流水号空串不发（DTO 是可选字段，避免存一个空串）
-    const dto = { ...prepayForm, bank_serial_no: prepayForm.bank_serial_no.trim() || undefined, contract_ids: ids, ...(ids.length ? {
-      contract_allocations: ids.map(contract_id => ({ contract_id, amount: prepayAllocations.value[contract_id] })),
-    } : {}) };
+    const isEdit = editingPrepayId.value != null;
+    // 流水号：新建时为空不发；编辑时发空串允许清空（后端 serialNo 转 null）
+    const dto: Record<string, unknown> = {
+      ...prepayForm,
+      bank_serial_no: isEdit ? prepayForm.bank_serial_no.trim() : (prepayForm.bank_serial_no.trim() || undefined),
+      contract_ids: ids,
+      ...(ids.length ? {
+        contract_allocations: ids.map(contract_id => ({ contract_id, amount: prepayAllocations.value[contract_id] })),
+      } : {}),
+    };
+    if (isEdit && editingPrepayHasSlips.value) delete dto.slip_url;
     try {
-      await prepaymentApi.create(dto);
+      if (isEdit) await prepaymentApi.update(editingPrepayId.value!, dto);
+      else await prepaymentApi.create(dto);
     } catch (e: any) {
       if (ids.length && [400, 409].includes(e?.response?.status)) await loadContractBalances();
       return; // 请求拦截器已显示服务端错误
     }
-    ElMessage.success('创建成功');
+    ElMessage.success(isEdit ? '预付款已更新' : '创建成功');
     createPrepayVisible.value = false;
     loadPrepay();
     if (prepayQuery.factory_id) loadBalance();
@@ -2249,10 +2336,12 @@ function clearReconcileFilter() {
 
 function prepaymentActions(row: any): RowAction[] {
   return [
+    { label: '编辑', hidden: !canManagePrepay(row), run: () => openEditPrepay(row) },
     { label: '维护水单', hidden: !canUploadSlip.value, run: () => slipsDialog.value?.open(row) },
     { label: row.statement_url ? '换对账单' : '传对账单', hidden: !canUploadSlip.value, run: () => openPrepayStatement(row) },
     { label: row.invoice_no || row.invoice_url ? '换发票' : '传发票', hidden: !canUploadSlip.value, run: () => openPrepayInvoice(row) },
     { label: '导出Excel', run: () => exportPrepayRow(row) },
+    { label: '删除', hidden: !canDeletePrepay(row), danger: true, confirm: '确认删除这笔未冲抵且未传水单的预付款？', run: () => doDeletePrepay(row.id) },
   ];
 }
 

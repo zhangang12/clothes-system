@@ -27,6 +27,8 @@ const mockPrepayGetBalance = vi.fn();
 // 既有用例保持原口径；新用例需要拆解时再 mockResolvedValue。
 const mockPrepayBalanceBreakdown = vi.fn();
 const mockPrepayCreate = vi.fn();
+const mockPrepayUpdate = vi.fn();
+const mockPrepayRemove = vi.fn();
 const mockContractBalances = vi.fn();
 const mockConfirmAllocations = vi.fn();
 const mockPrepayAttachInvoice = vi.fn(); // 2026-10-19 #170
@@ -74,6 +76,8 @@ vi.mock('@/api/payment', () => ({
     getBalance: (...a: any[]) => mockPrepayGetBalance(...a),
     getBalanceBreakdown: (...a: any[]) => mockPrepayBalanceBreakdown(...a),
     create: (...a: any[]) => mockPrepayCreate(...a),
+    update: (...a: any[]) => mockPrepayUpdate(...a),
+    remove: (...a: any[]) => mockPrepayRemove(...a),
     attachSlip: vi.fn(),
     attachStatement: vi.fn(),
     attachInvoice: (...a: any[]) => mockPrepayAttachInvoice(...a),
@@ -2013,6 +2017,79 @@ describe('需求3 创建预付款按比例快捷填入（2026-12-09）', () => {
     const { w } = await openPrepay([balanceRow(1, { remaining: null, reason: '历史合同分摊待核实' })]);
     expect(w.text()).not.toContain('按比例填入本次预付');
     expect(w.text()).toContain('由上方各合同「本次预付」自动汇总，请修改上表金额或使用上方比例快捷填入');
+    w.unmount();
+  });
+});
+
+describe('PaymentListView · #220 预付款编辑与删除', () => {
+  beforeEach(() => {
+    mockPrepayUpdate.mockReset().mockResolvedValue({ data: { id: 125 } });
+    mockPrepayRemove.mockReset().mockResolvedValue({ data: { deleted: true, id: 125 } });
+    mockContractBalances.mockReset();
+    mockPrepayList.mockResolvedValue({ data: [], total: 0 });
+    mockPRList.mockResolvedValue({ data: [], total: 0 });
+  });
+
+  it('经办人可编辑/删除本人未冲抵未传水单的预付款；他人业务员不可见；已冲抵或已传水单时隐藏删除', async () => {
+    const w = mountViewAs(UserRole.BUSINESS, 20);
+    const vm = w.vm as any;
+
+    const mineClean = { id: 125, factory_id: 10, amount: 76860, used_amount: 0, balance: 76860, pay_date: '2026-12-11', created_by: 20, slip_count: 0, slip_url: null };
+    const acts1 = vm.prepaymentActions(mineClean).filter((a: any) => !a.hidden).map((a: any) => a.label);
+    expect(acts1).toContain('编辑');
+    expect(acts1).toContain('删除');
+
+    const mineSlipped = { ...mineClean, slip_count: 1 };
+    const acts2 = vm.prepaymentActions(mineSlipped).filter((a: any) => !a.hidden).map((a: any) => a.label);
+    expect(acts2).toContain('编辑');
+    expect(acts2).not.toContain('删除');
+
+    const othersClean = { ...mineClean, created_by: 99 };
+    const acts3 = vm.prepaymentActions(othersClean).filter((a: any) => !a.hidden).map((a: any) => a.label);
+    expect(acts3).not.toContain('编辑');
+    expect(acts3).not.toContain('删除');
+
+    w.unmount();
+  });
+
+  it('编辑预付款回显字段、查询合同余额传 exclude_prepayment_id，保存走 update 且校验不小于已冲抵金额', async () => {
+    mockContractBalances.mockResolvedValue({
+      data: {
+        contracts: [{ contract_id: 101, contract_no: 'HT-101', currency: 'CNY', contract_amount: 100000, deposit_ratio: 30, prepaid_amount: 0, cash_paid_amount: 0, remaining: 100000 }],
+        group_remaining: 100000, issues: [], unlinked_cash_count: 0,
+      },
+    });
+    const w = mountView(UserRole.FINANCE);
+    const vm = w.vm as any;
+    vm.openEditPrepay({
+      id: 125, factory_id: 10, amount: 30000, used_amount: 10000, balance: 20000,
+      pay_date: '2026-12-11', remark: '旧备注', created_by: 20, slip_count: 0,
+      contract_allocations: [{ contract_id: 101, contract_no: 'HT-101', amount: 30000 }],
+    });
+    await flushPromises();
+
+    expect(vm.editingPrepayId).toBe(125);
+    expect(vm.editingPrepayLockedFactory).toBe(true);
+    expect(mockContractBalances).toHaveBeenCalledWith(10, [101], 125);
+    expect(vm.prepayForm.amount).toBe(30000);
+
+    // 金额改到小于已冲抵 10000 → prepayProblem 拦截
+    vm.setPrepayAllocation(101, 5000);
+    expect(vm.prepayProblem).toContain('不能小于已冲抵金额');
+
+    // 改到合法值 35000 → 提交调用 prepaymentApi.update
+    vm.setPrepayAllocation(101, 35000);
+    expect(vm.prepayProblem).toBe('');
+    vm.prepayForm.remark = '新备注';
+    await vm.doCreatePrepay();
+    expect(mockPrepayUpdate).toHaveBeenCalledWith(125, expect.objectContaining({
+      factory_id: 10,
+      amount: 35000,
+      remark: '新备注',
+      contract_ids: [101],
+      contract_allocations: [{ contract_id: 101, amount: 35000 }],
+    }));
+
     w.unmount();
   });
 });

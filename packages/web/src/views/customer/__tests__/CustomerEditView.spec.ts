@@ -233,4 +233,30 @@ describe('#76 单据抬头字段', () => {
     await vi.waitFor(() => expect(ro.vm.form.legalName).toBe('SALPIMAR S.A.'));
     expect(ro.findAll('button').find((b: any) => b.text() === '照抄全称、地址、税号')).toBeUndefined();
   });
+
+  it('#221 客户类型可同时勾选中间商和最终买家（BOTH），显示关联中间商且过滤掉自己', async () => {
+    mockRoute.params = { id: '5' };
+    mockCustomerGet.mockResolvedValue({ data: makeCustomer({ id: 5, type: 'BOTH', related_middleman: '8' }) });
+    mockCustomerList.mockResolvedValue({
+      data: [
+        { id: 5, customer_no: 'CM005', name: '自己' },
+        { id: 8, customer_no: 'CM008', name: '其他中间商' },
+      ],
+    });
+    const w: any = mountView();
+    await vi.waitFor(() => expect(w.vm.form.type).toBe('BOTH'));
+
+    expect(w.vm.selectedTypes).toEqual(['MIDDLEMAN', 'BUYER']);
+    expect(w.vm.availableMiddlemen.map((m: any) => m.id)).toEqual([8]);
+    expect(w.vm.buildDto().type).toBe('BOTH');
+
+    // 取消勾选最终买家 → 退回 MIDDLEMAN 且清空关联中间商
+    w.vm.selectedTypes = ['MIDDLEMAN'];
+    expect(w.vm.form.type).toBe('MIDDLEMAN');
+    expect(w.vm.form.relatedMiddleman).toBe('');
+
+    // 重新勾选两者 → BOTH
+    w.vm.selectedTypes = ['MIDDLEMAN', 'BUYER'];
+    expect(w.vm.form.type).toBe('BOTH');
+  });
 });

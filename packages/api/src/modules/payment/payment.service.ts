@@ -22,6 +22,7 @@ import { PrepaymentSlipDto } from './dto/prepayment-slip.dto';
 import { todayLocal } from '../../common/utils/local-date';
 import { PaymentApprovalStatus, ReconcileType, UserRole, isAdminRole } from '@i9/types';
 import { ConfirmContractAllocationsDto, CreatePrepaymentDto } from './dto/create-prepayment.dto';
+import { UpdatePrepaymentDto } from './dto/update-prepayment.dto';
 import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
 import { UpdatePaymentRequestDto } from './dto/update-payment-request.dto';
 import { AddPaymentRecordDto } from './dto/add-payment-record.dto';
@@ -115,6 +116,180 @@ export class PaymentService {
           manager.create(PrepaymentContract, { prepayment_id: saved.id, ...row })));
       }
       return saved;
+    });
+  }
+
+  private assertCanManagePrepayment(prepay: Prepayment, user?: { id: number; role?: string }) {
+    if (!user || isAdminRole(user.role) || user.role === UserRole.FINANCE) return;
+    if (+prepay.created_by !== +user.id) {
+      throw new ForbiddenException('只能修改或删除自己创建的预付款，如需调整请联系财务或管理员');
+    }
+  }
+
+  /**
+   * #220 预付款编辑调整：支持修改金额、关联合同及分摊、付款日期、款号、备注与未传水单时的工厂/附件。
+   * 行锁保护：已冲抵或已传水单时锁定工厂；金额不得小于已冲抵金额或已核对水单分摊金额；合同分摊按排除本笔后的剩余可付校验。
+   */
+  async updatePrepayment(id: number, dto: UpdatePrepaymentDto, user: { id: number; role?: string }): Promise<Prepayment> {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
+      const first = await manager.findOneBy(Prepayment, { ...companyWhere(), id });
+      if (!first) throw new NotFoundException(`预付款 #${id} 不存在`);
+      this.assertCanManagePrepayment(first, user);
+
+      const nextFactoryId = dto.factory_id != null ? Number(dto.factory_id) : Number(first.factory_id);
+      const factoryIdsToLock = [...new Set([Number(first.factory_id), nextFactoryId])].sort((a, b) => a - b);
+      for (const fid of factoryIdsToLock) {
+        await lockPaymentFactory(manager, fid);
+      }
+
+      const prepay = await manager.findOne(Prepayment, {
+        where: { ...companyWhere(), id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!prepay) throw new NotFoundException(`预付款 #${id} 不存在`);
+      this.assertCanManagePrepayment(prepay, user);
+
+      const [slipRow] = await manager.query(
+        `SELECT COUNT(*) cnt, COALESCE(SUM(v.allocated_amount), 0) allocated
+           FROM prepayment_slip_revision v
+          WHERE v.prepayment_id = ?
+            AND NOT EXISTS (
+              SELECT 1 FROM prepayment_slip_revision newer
+               WHERE newer.prepayment_id = v.prepayment_id
+                 AND newer.slip_key = v.slip_key
+                 AND newer.revision > v.revision
+            )`,
+        [id],
+      );
+      const hasSlips = Number(slipRow?.cnt ?? 0) > 0 || !!prepay.slip_url;
+      const slipAllocated = Number(slipRow?.allocated ?? 0);
+      const usedAmount = Number(prepay.used_amount) || 0;
+
+      if (nextFactoryId !== Number(prepay.factory_id)) {
+        if (Math.round(usedAmount * 10000) > 0) {
+          throw new BadRequestException('该预付款已有冲抵记录，不能更换工厂');
+        }
+        if (hasSlips) {
+          throw new BadRequestException('该预付款已上传水单，不能更换工厂');
+        }
+      }
+
+      const nextAmount = dto.amount != null ? Number(dto.amount) : Number(prepay.amount);
+      const nextAmountUnits = Math.round(nextAmount * 10000);
+      const usedUnits = Math.round(usedAmount * 10000);
+      const slipUnits = Math.round(slipAllocated * 10000);
+      if (nextAmountUnits <= 0) {
+        throw new BadRequestException('预付金额须大于 0');
+      }
+      if (nextAmountUnits < usedUnits) {
+        throw new BadRequestException(`调整后的预付金额不能小于已冲抵金额 ${usedAmount.toFixed(2)}`);
+      }
+      if (slipUnits > 0 && nextAmountUnits < slipUnits) {
+        throw new BadRequestException(`调整后的预付金额不能小于已核对水单分摊金额 ${slipAllocated.toFixed(2)}`);
+      }
+      const nextBalance = (nextAmountUnits - usedUnits) / 10000;
+
+      const hasContractInput = dto.contract_ids !== undefined
+        || dto.contract_id !== undefined
+        || dto.contract_allocations !== undefined;
+      const amountChanged = nextAmountUnits !== Math.round(Number(prepay.amount) * 10000);
+
+      if (hasContractInput) {
+        const contracts = await preparePrepaymentContracts(
+          manager,
+          { ...dto, factory_id: nextFactoryId, amount: nextAmount } as CreatePrepaymentDto,
+          id,
+        );
+        await manager.delete(PrepaymentContract, { prepayment_id: id });
+        if (contracts.length) {
+          await manager.save(PrepaymentContract, contracts.map((row) =>
+            manager.create(PrepaymentContract, { prepayment_id: id, ...row })));
+        }
+        prepay.contract_id = (contracts[0]?.contract_id ?? null) as any;
+        prepay.allocated_by = null;
+        prepay.allocated_at = null;
+        prepay.allocation_note = null;
+      } else if (amountChanged || nextFactoryId !== Number(prepay.factory_id)) {
+        const existingLinks = await manager.find(PrepaymentContract, {
+          where: { prepayment_id: id },
+          order: { id: 'ASC' },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const linkedIds = [...new Set([
+          ...existingLinks.map((l) => Number(l.contract_id)),
+          ...(prepay.contract_id ? [Number(prepay.contract_id)] : []),
+        ])];
+        if (linkedIds.length === 1) {
+          const cid = linkedIds[0];
+          const contracts = await preparePrepaymentContracts(
+            manager,
+            {
+              factory_id: nextFactoryId,
+              amount: nextAmount,
+              contract_ids: [cid],
+              contract_allocations: [{ contract_id: cid, amount: nextAmount }],
+            } as CreatePrepaymentDto,
+            id,
+          );
+          await manager.delete(PrepaymentContract, { prepayment_id: id });
+          await manager.save(PrepaymentContract, contracts.map((row) =>
+            manager.create(PrepaymentContract, { prepayment_id: id, ...row })));
+          prepay.contract_id = cid;
+        } else if (linkedIds.length > 1) {
+          throw new BadRequestException('多合同预付款调整金额时请同时提交各合同分摊金额');
+        }
+      }
+
+      prepay.factory_id = nextFactoryId;
+      prepay.amount = nextAmount;
+      prepay.balance = nextBalance;
+      if (dto.pay_date !== undefined) prepay.pay_date = dto.pay_date as any;
+      if (dto.style_no !== undefined) prepay.style_no = (dto.style_no?.trim() || null) as any;
+      if (dto.remark !== undefined) prepay.remark = (dto.remark?.trim() || null) as any;
+      if (dto.bank_serial_no !== undefined) prepay.bank_serial_no = serialNo(dto.bank_serial_no);
+      if (dto.statement_url !== undefined) prepay.statement_url = (dto.statement_url?.trim() || null) as any;
+      if (dto.invoice_no !== undefined) prepay.invoice_no = (dto.invoice_no?.trim() || null) as any;
+      if (dto.invoice_url !== undefined) prepay.invoice_url = (dto.invoice_url?.trim() || null) as any;
+      // 尚未上传水单时允许在编辑弹窗里顺带补传水单；已有水单则走「维护水单」保留修订留痕
+      if (!hasSlips && dto.slip_url !== undefined) {
+        prepay.slip_url = (dto.slip_url?.trim() || null) as any;
+      }
+
+      return manager.save(Prepayment, prepay);
+    });
+  }
+
+  /**
+   * #220 删除误录预付款：仅限未冲抵且未传水单的预付款；经办人可删本人、财务/主管/管理员可删任意。
+   */
+  async deletePrepayment(id: number, user: { id: number; role?: string }): Promise<{ deleted: true; id: number }> {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
+      const first = await manager.findOneBy(Prepayment, { ...companyWhere(), id });
+      if (!first) throw new NotFoundException(`预付款 #${id} 不存在`);
+      this.assertCanManagePrepayment(first, user);
+
+      await lockPaymentFactory(manager, Number(first.factory_id));
+      const prepay = await manager.findOne(Prepayment, {
+        where: { ...companyWhere(), id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!prepay) throw new NotFoundException(`预付款 #${id} 不存在`);
+      this.assertCanManagePrepayment(prepay, user);
+
+      const usedAmount = Number(prepay.used_amount) || 0;
+      if (Math.round(usedAmount * 10000) > 0) {
+        throw new BadRequestException(`该预付款已有冲抵记录（已冲抵 ${usedAmount.toFixed(2)}），不能删除`);
+      }
+      const [slipRow] = await manager.query(
+        'SELECT COUNT(*) cnt FROM prepayment_slip_revision WHERE prepayment_id = ?',
+        [id],
+      );
+      if (prepay.slip_url || Number(slipRow?.cnt ?? 0) > 0) {
+        throw new BadRequestException('该预付款已上传水单，不能删除');
+      }
+      await manager.delete(PrepaymentContract, { prepayment_id: id });
+      await manager.delete(Prepayment, { id });
+      return { deleted: true, id };
     });
   }
 
@@ -257,8 +432,9 @@ export class PaymentService {
   }
 
   // 事务内传 manager（B084：持锁时别再从连接池借第二条连接），事务外用注入仓储
-  async getContractPrepaymentBalances(factoryId: number, contractIds: number[]) {
-    return this.dataSource.transaction('REPEATABLE READ', db => readContractPrepaymentBalances(db, factoryId, contractIds));
+  async getContractPrepaymentBalances(factoryId: number, contractIds: number[], excludePrepaymentId?: number) {
+    return this.dataSource.transaction('REPEATABLE READ', db =>
+      readContractPrepaymentBalances(db, factoryId, contractIds, excludePrepaymentId));
   }
 
   async getAvailablePrepayBalance(factoryId: number, manager?: EntityManager): Promise<number> {

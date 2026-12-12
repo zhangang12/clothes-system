@@ -149,11 +149,28 @@ describe('CustomerService', () => {
       expect(call.where).toMatchObject({ grade: CustomerGrade.A });
     });
 
-    it('UT-CUS-16: filters by customer type when provided', async () => {
+    it('UT-CUS-16: filters by customer type when provided (#221: BUYER/MIDDLEMAN include BOTH)', async () => {
       mockRepo.findAndCount.mockResolvedValue([[], 0]);
       await service.findAll({ page: 1, size: 20, type: CustomerType.BUYER } as any);
-      const call = mockRepo.findAndCount.mock.calls[0][0];
-      expect(call.where).toMatchObject({ type: CustomerType.BUYER });
+      const callBuyer = mockRepo.findAndCount.mock.calls[0][0];
+      expect(callBuyer.where.type).toMatchObject({ _type: 'in', _value: [CustomerType.BUYER, CustomerType.BOTH] });
+
+      await service.findAll({ page: 1, size: 20, type: CustomerType.MIDDLEMAN } as any);
+      const callMid = mockRepo.findAndCount.mock.calls[1][0];
+      expect(callMid.where.type).toMatchObject({ _type: 'in', _value: [CustomerType.MIDDLEMAN, CustomerType.BOTH] });
+
+      await service.findAll({ page: 1, size: 20, type: CustomerType.BOTH } as any);
+      const callBoth = mockRepo.findAndCount.mock.calls[2][0];
+      expect(callBoth.where).toMatchObject({ type: CustomerType.BOTH });
+    });
+
+    it('UT-CUS-221: create BOTH customer uses CM prefix and persists type=BOTH', async () => {
+      mockRedis.incr.mockResolvedValue(12);
+      const res = await service.create(
+        { name: '既是中间商又是买家公司', type: CustomerType.BOTH, contacts: CONTACTS } as any, 1,
+      );
+      expect(res.customer_no).toBe('CM012');
+      expect(res.type).toBe(CustomerType.BOTH);
     });
 
     it('B063 keyword 与同名高级筛选（trade_country）同用时为 AND，不被 OR 分支覆盖', async () => {
@@ -356,9 +373,13 @@ describe('CustomerService', () => {
       await expect(service.update(3, { name: '改名' } as any, biz)).rejects.toThrow('仅有查看权限');
     });
 
+    const isBuyerQuery = (opts: any) =>
+      opts?.where?.type === 'BUYER'
+      || (opts?.where?.type?._type === 'in' && opts.where.type._value?.includes('BUYER'));
+
     it('UT-CUS-G6: 中间商授权自动带上它名下的最终买家（related_middleman 逗号串，认 id 不认名字）', async () => {
       mockGrantRepo.find.mockResolvedValue([{ customer_id: 31 }]);
-      mockRepo.find.mockImplementation(async (opts: any) => (opts?.where?.type === 'BUYER'
+      mockRepo.find.mockImplementation(async (opts: any) => (isBuyerQuery(opts)
         ? [
           { id: 32, related_middleman: '31' },
           { id: 33, related_middleman: '25,31' },
@@ -373,16 +394,16 @@ describe('CustomerService', () => {
 
     it('UT-CUS-G6b: 什么授权都没有时不去查买家表，也不会因空 Set 带出任何买家', async () => {
       mockGrantRepo.find.mockResolvedValue([]);
-      mockRepo.find.mockImplementation(async (opts: any) => (opts?.where?.type === 'BUYER' ? [{ id: 32, related_middleman: '31' }] : []));
+      mockRepo.find.mockImplementation(async (opts: any) => (isBuyerQuery(opts) ? [{ id: 32, related_middleman: '31' }] : []));
       expect(await service.visibleCustomerIds(biz)).toEqual([]);
-      expect(mockRepo.find.mock.calls.some((c: any[]) => c[0]?.where?.type === 'BUYER')).toBe(false);
+      expect(mockRepo.find.mock.calls.some((c: any[]) => isBuyerQuery(c[0]))).toBe(false);
     });
 
     it('UT-CUS-G7: 随中间商带出来的买家只能看：update → 403 说明「随授权带出」，而不是 404', async () => {
       mockRepo.findOne.mockResolvedValue({ id: 32, name: '荟品仓', created_by: 6, deleted: 0, type: 'BUYER' });
       mockGrantRepo.findOne.mockResolvedValue(null); // 对这家买家没有直接授权
       mockGrantRepo.find.mockResolvedValue([{ customer_id: 31 }]);
-      mockRepo.find.mockImplementation(async (opts: any) => (opts?.where?.type === 'BUYER' ? [{ id: 32, related_middleman: '31' }] : []));
+      mockRepo.find.mockImplementation(async (opts: any) => (isBuyerQuery(opts) ? [{ id: 32, related_middleman: '31' }] : []));
       await expect(service.update(32, { name: '改名' } as any, biz)).rejects.toThrow(/随其关联中间商的授权带出/);
     });
 

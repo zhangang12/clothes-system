@@ -67,7 +67,7 @@ export class CustomerService {
     // 随中间商带出来的买家**只看不能改**（见 assertEditable）。客户表很小，取回来在内存里配。
     if (ids.size) {
       const buyers = await this.repo.find({
-        where: { type: CustomerType.BUYER, deleted: 0 }, select: ['id', 'related_middleman'],
+        where: { type: In([CustomerType.BUYER, CustomerType.BOTH]), deleted: 0 }, select: ['id', 'related_middleman'],
       });
       for (const id of buyersUnderMiddlemen(buyers ?? [], ids)) ids.add(id);
     }
@@ -266,10 +266,17 @@ export class CustomerService {
       develop_start, develop_end } = query as any;
     // 机密行级过滤：非管理员只见 自建 + 被授权 客户（设计稿 01：客户属机密单据）
     const visibleIds = await this.visibleCustomerIds(user);
+    // #221：同时为中间商和最终买家（BOTH）的客户，按 MIDDLEMAN 或 BUYER 筛选/下拉时都应命中；
+    // 只有显式筛 BOTH 时才只返回双身份客户
+    const typeFilter = type === CustomerType.MIDDLEMAN
+      ? In([CustomerType.MIDDLEMAN, CustomerType.BOTH])
+      : type === CustomerType.BUYER
+        ? In([CustomerType.BUYER, CustomerType.BOTH])
+        : type;
     const base: FindOptionsWhere<Customer> = {
       deleted: 0,
       ...(visibleIds !== null && { id: In(visibleIds.length ? visibleIds : [0]) }),
-      ...(type !== undefined && { type }),
+      ...(typeFilter !== undefined && { type: typeFilter }),
       ...(grade !== undefined && { grade }),
       ...(status !== undefined && { status }),
       // 高级筛选(设计稿 §2.2):国别/合作等级/来源/外销员/开发时间范围

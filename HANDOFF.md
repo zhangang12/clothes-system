@@ -6,9 +6,14 @@
 
 ---
 
-## 一句话现状（最后更新 2026-12-10）
+## 一句话现状（最后更新 2026-12-12）
 
-本次（2026-12-10）完成「合同实发列与预付款余额及定金比例」方案需求 1–5：合同编辑页只读实发数量/实发核算金额（共享 shipCompare，跳过 REJECTED、不改合同原量与原额）；预付款余额新增只读拆解接口 `GET /payments/prepayments/balance-breakdown` + 付款申请横幅拆分/明细浮层 + 超发尾款走对账单提示；创建预付款支持 30%/50%/按合同定金/全额未付/自定义比例快捷填入；打印工具栏统一升级（一键 1 页/缩放/方向/页边距/图片高度/按 docKey 记忆）并接入 5 类打印；出口发票新增 `PATCH /export-invoices/:id/customer` 修正在应收归属客户（不受收汇锁阻断、不碰金额/收汇），前端上传自动匹配客户/错位预警/应收归属标签/修改入口。另修复审查次生缺陷：打印图片高度只压 img 不裁容器且非 @media print（一键缩放按真实缩小高度）、出口发票 findAll/findOne 统一返回 customer_label + customer_legal_name（legal_name 命中不再误报错位）。本轮无 DB 结构变更；API 63 suites/1199、Web 1231，前后端 typecheck/build 全绿。
+本次（2026-12-12）处理生产反馈 #220、#221（#213 仍按 12-09 业务要求暂搁待确认）：
+- **#221 客户支持同时为中间商和最终买家**：`@i9/types` 新增 `CustomerType.BOTH`（中间商/最终买家）；`customer.type` 枚举扩展为 `ENUM('MIDDLEMAN','BUYER','BOTH')`（`init.sql` + `gen-column-sync.py` 已更新幂等 `hotfix-schema.sql`）；`CustomerService.findAll` 按 `MIDDLEMAN`/`BUYER` 筛选时自动包含 `BOTH`（样衣/报价的中间商和最终买家下拉均可选中），`visibleCustomerIds` 授权级联同步包含 `BOTH`；`CustomerEditView` 改为多选勾选且过滤自身，`CustomerListView` 支持 `BOTH` 筛选、双标签展示及 CSV 导入。
+- **#220 预付款支持编辑调整与误录删除**：新增 `PUT /payments/prepayments/:id` 与 `DELETE /payments/prepayments/:id`（`UpdatePrepaymentDto`），`GET /payments/prepayments/contract-balances` 支持 `exclude_prepayment_id` 排除本笔占用；权限为经办人本人或财务/主管/管理员；事务行锁保护（已有冲抵或已传水单时锁定工厂、金额不得低于已冲抵额及水单已核对分摊额、余额按万分位精确重算；删除仅限未冲抵且未传水单）；前端 `PaymentListView` 预付款操作列新增「编辑」「删除」，`ContractMultiPicker` 支持 `initialPicked` 回显已选合同。
+- **验证**：四包构建与类型检查全绿；API 64 suites/1208、Web 98 files/1234、Portal 7 files/43 全绿；真库实测 `hotfix-schema.sql` 升级 `customer.type` 及二次幂等通过；本地真 MySQL 8 + Redis + 生产模式 API 端到端验证 #221/#220 全通过。
+
+> 前一条（2026-12-10）：完成「合同实发列与预付款余额及定金比例」方案需求 1–5：合同编辑页只读实发数量/实发核算金额（共享 shipCompare，跳过 REJECTED、不改合同原量与原额）；预付款余额新增只读拆解接口 `GET /payments/prepayments/balance-breakdown` + 付款申请横幅拆分/明细浮层 + 超发尾款走对账单提示；创建预付款支持 30%/50%/按合同定金/全额未付/自定义比例快捷填入；打印工具栏统一升级（一键 1 页/缩放/方向/页边距/图片高度/按 docKey 记忆）并接入 5 类打印；出口发票新增 `PATCH /export-invoices/:id/customer` 修正在应收归属客户（不受收汇锁阻断、不碰金额/收汇），前端上传自动匹配客户/错位预警/应收归属标签/修改入口。另修复审查次生缺陷：打印图片高度只压 img 不裁容器且非 @media print（一键缩放按真实缩小高度）、出口发票 findAll/findOne 统一返回 customer_label + customer_legal_name（legal_name 命中不再误报错位）。本轮无 DB 结构变更；API 63 suites/1199、Web 1231，前后端 typecheck/build 全绿。
 
 > 2026-12-09 追加：应业务要求，**#213「工号直接用身份证号」改动已全部从代码回退**（sys_user.employee_id_card、账号管理工号字段/脱敏/搜索、idCard 工具及相关测试），生产将随下次发版去掉该入口；生产库中该列暂保留但代码不再读写。线上反馈 #213 的回复已清空并恢复为待处理，待业务核对真实场景后再定方案。
 

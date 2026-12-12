@@ -77,9 +77,13 @@ export interface PrepaymentWithAllocations {
 }
 
 export const prepaymentApi = {
-  contractBalances: (factoryId: number, contractIds: number[]) =>
+  contractBalances: (factoryId: number, contractIds: number[], excludePrepaymentId?: number) =>
     http.get<unknown, { data: ContractBalanceReport }>('/payments/prepayments/contract-balances', {
-      params: { factory_id: factoryId, contract_ids: contractIds.join(',') },
+      params: {
+        factory_id: factoryId,
+        contract_ids: contractIds.join(','),
+        ...(excludePrepaymentId != null ? { exclude_prepayment_id: excludePrepaymentId } : {}),
+      },
     }),
   confirmAllocations: (id: number, contract_allocations: ContractAllocation[], note: string) =>
     http.post(`/payments/prepayments/${id}/contract-allocations`, { contract_allocations, note }),
@@ -98,6 +102,10 @@ export const prepaymentApi = {
     }),
   create: (dto: Record<string, unknown>) =>
     http.post<unknown, any>('/payments/prepayments', dto),
+  update: (id: number, dto: Record<string, unknown>) =>
+    http.put<unknown, any>(`/payments/prepayments/${id}`, dto),
+  remove: (id: number) =>
+    http.delete<unknown, any>(`/payments/prepayments/${id}`),
   slips: (id: number) => http.get<unknown, any>(`/payments/prepayments/${id}/slips`),
   recognizeSlip: (id: number, key: string) => http.post<unknown,any>(`/payments/prepayments/${id}/slips/${encodeURIComponent(key)}/recognize`,{}, {timeout:115000}),
   saveSlip: (id: number, dto: Record<string, unknown>) => http.post<unknown, any>(`/payments/prepayments/${id}/slips`, dto),

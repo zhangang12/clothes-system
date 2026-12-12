@@ -291,7 +291,7 @@ CREATE TABLE IF NOT EXISTS `customer` (
   `customer_no`     VARCHAR(20)   NOT NULL COMMENT '客户编号 CN001（自动生成/唯一）',
   `name`            VARCHAR(100)  NOT NULL COMMENT '客户名称（唯一）',
   `short_name`      VARCHAR(50)   DEFAULT NULL,
-  `type`            ENUM('MIDDLEMAN','BUYER') NOT NULL DEFAULT 'MIDDLEMAN' COMMENT '客户类型 中间商/最终买家',
+  `type`            ENUM('MIDDLEMAN','BUYER','BOTH') NOT NULL DEFAULT 'MIDDLEMAN' COMMENT '客户类型 中间商/最终买家/两者兼任',
   `related_middleman` VARCHAR(200) DEFAULT NULL COMMENT '关联中间商（买家必填，中间商ID逗号串）',
   `trade_country`   VARCHAR(50)   DEFAULT NULL COMMENT '贸易国别',
   `country_region`  VARCHAR(50)   DEFAULT NULL COMMENT '国家区域（随贸易国别带出）',
@@ -1655,8 +1655,8 @@ CALL _i9_add_col('customer','name',"VARCHAR(100)  NOT NULL COMMENT '客户名称
 CALL _i9_sync_col('customer','name',"VARCHAR(100)","VARCHAR(100)  NOT NULL COMMENT '客户名称（唯一）'");
 CALL _i9_add_col('customer','short_name',"VARCHAR(50)   DEFAULT NULL");
 CALL _i9_sync_col('customer','short_name',"VARCHAR(50)","VARCHAR(50)   DEFAULT NULL");
-CALL _i9_add_col('customer','type',"ENUM('MIDDLEMAN','BUYER') NOT NULL DEFAULT 'MIDDLEMAN' COMMENT '客户类型 中间商/最终买家'");
-CALL _i9_sync_col('customer','type',"ENUM('MIDDLEMAN','BUYER')","ENUM('MIDDLEMAN','BUYER') NOT NULL DEFAULT 'MIDDLEMAN' COMMENT '客户类型 中间商/最终买家'");
+CALL _i9_add_col('customer','type',"ENUM('MIDDLEMAN','BUYER','BOTH') NOT NULL DEFAULT 'MIDDLEMAN' COMMENT '客户类型 中间商/最终买家/两者兼任'");
+CALL _i9_sync_col('customer','type',"ENUM('MIDDLEMAN','BUYER','BOTH')","ENUM('MIDDLEMAN','BUYER','BOTH') NOT NULL DEFAULT 'MIDDLEMAN' COMMENT '客户类型 中间商/最终买家/两者兼任'");
 CALL _i9_add_col('customer','related_middleman',"VARCHAR(200) DEFAULT NULL COMMENT '关联中间商（买家必填，中间商ID逗号串）'");
 CALL _i9_sync_col('customer','related_middleman',"VARCHAR(200)","VARCHAR(200) DEFAULT NULL COMMENT '关联中间商（买家必填，中间商ID逗号串）'");
 CALL _i9_add_col('customer','trade_country',"VARCHAR(50)   DEFAULT NULL COMMENT '贸易国别'");

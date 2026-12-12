@@ -142,15 +142,17 @@ export const FACTORY_TYPE_LABEL: Record<FactoryType, string> = {
   [FactoryType.OTHER]: '其他',
 };
 
-// 客户类型（基础资料设计稿 §2.1：中间商 / 最终买家）
+// 客户类型（基础资料设计稿 §2.1：中间商 / 最终买家；#221 支持同时兼任两者）
 export enum CustomerType {
   MIDDLEMAN = 'MIDDLEMAN', // 中间商
   BUYER = 'BUYER',         // 最终买家
+  BOTH = 'BOTH',           // 中间商/最终买家
 }
 
 export const CUSTOMER_TYPE_LABEL: Record<CustomerType, string> = {
   [CustomerType.MIDDLEMAN]: '中间商',
   [CustomerType.BUYER]: '最终买家',
+  [CustomerType.BOTH]: '中间商/最终买家',
 };
 
 // 信用等级（客户资料「信用等级」字典字段）

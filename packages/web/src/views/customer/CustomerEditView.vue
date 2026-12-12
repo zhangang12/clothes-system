@@ -19,19 +19,21 @@
           <el-col :span="8"><el-form-item label="客户名称" prop="name"><el-input v-model="form.name" placeholder="不可与已有客户重复" /></el-form-item></el-col>
           <el-col :span="8">
             <el-form-item label="客户类型" prop="type" required>
-              <el-select v-model="form.type" placeholder="请选择" style="width:100%" @change="onTypeChange">
-                <el-option v-for="t in customerTypes" :key="t.value" :label="t.label" :value="t.value" />
-              </el-select>
+              <!-- #221：同一客户可同时是中间商与最终买家，用复选映射为 MIDDLEMAN / BUYER / BOTH -->
+              <el-checkbox-group v-model="selectedTypes">
+                <el-checkbox value="MIDDLEMAN">中间商</el-checkbox>
+                <el-checkbox value="BUYER">最终买家</el-checkbox>
+              </el-checkbox-group>
             </el-form-item>
           </el-col>
           <el-col :span="8"><el-form-item label="客户编号"><el-input v-model="form.customerNo" placeholder="保存后自动生成 CN001" readonly /></el-form-item></el-col>
-          <el-col v-if="form.type === 'BUYER'" :span="16">
+          <el-col v-if="form.type === 'BUYER' || form.type === 'BOTH'" :span="16">
             <!-- 别加回 required：el-form-item 的 required 属性会自绑一条必填规则，
                  报出 "relatedMiddleman is required"——7-27 摘 rules 时漏了它，等于放宽没生效
                  （2026-08-04 daisy 反馈：直接客户没有中间商，被这条挡住整个客户存不了） -->
             <el-form-item label="关联中间商" prop="relatedMiddleman">
               <el-select v-model="middlemanIds" multiple filterable placeholder="选择归属的中间商" style="width:100%" class="highlight-field">
-                <el-option v-for="m in middlemen" :key="m.id" :label="`${m.customer_no ?? m.customerNo} · ${m.name}`" :value="String(m.id)" />
+                <el-option v-for="m in availableMiddlemen" :key="m.id" :label="`${m.customer_no ?? m.customerNo} · ${m.name}`" :value="String(m.id)" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -151,7 +153,6 @@ import { todayStr } from '@/utils/format';
 import DictField from '@/components/DictSelect.vue';
 import { useAuthStore } from '@/stores/auth';
 import { factoryApi } from '@/api/factory';
-import { CUSTOMER_TYPE_LABEL } from '@i9/types';
 import {
   TRADE_COUNTRIES, COUNTRY_REGION, DICT_PRICE_TERMS, DICT_SETTLEMENT,
   DICT_COOPERATION, DICT_CUSTOMER_SOURCE, DICT_DEPARTMENT, DICT_TITLE,
@@ -185,7 +186,6 @@ const readonly = computed(() => !!route.meta.readonly);
 const editId = computed(() => (route.params.id ? Number(route.params.id) : null));
 const modeLabel = computed(() => (readonly.value ? '查看' : editId.value ? '编辑' : '新建'));
 
-const customerTypes = Object.entries(CUSTOMER_TYPE_LABEL).map(([value, label]) => ({ value, label }));
 const tradeCountries = TRADE_COUNTRIES;
 const dictPriceTerms = DICT_PRICE_TERMS, dictSettlement = DICT_SETTLEMENT, dictCooperation = DICT_COOPERATION;
 const dictSource = DICT_CUSTOMER_SOURCE, dictDept = DICT_DEPARTMENT, dictTitle = DICT_TITLE;
@@ -209,7 +209,17 @@ const form = reactive<any>({
 });
 
 const middlemen = ref<any[]>([]);
+const availableMiddlemen = computed(() => middlemen.value.filter((m) => !editId.value || Number(m.id) !== editId.value));
 const forwarders = ref<string[]>([]);
+const selectedTypes = computed<string[]>({
+  get: () => (form.type === 'BOTH' ? ['MIDDLEMAN', 'BUYER'] : form.type ? [form.type] : []),
+  set: (vals: string[]) => {
+    const hasM = vals.includes('MIDDLEMAN');
+    const hasB = vals.includes('BUYER');
+    form.type = hasM && hasB ? 'BOTH' : hasM ? 'MIDDLEMAN' : hasB ? 'BUYER' : '';
+    onTypeChange();
+  },
+});
 const middlemanIds = computed({
   get: () => (form.relatedMiddleman ? String(form.relatedMiddleman).split(',').filter(Boolean) : []),
   set: (v: string[]) => { form.relatedMiddleman = v.join(','); },
@@ -225,7 +235,7 @@ const rules: FormRules = {
   // 关联中间商不再强制（用户反馈：直接客户没有中间商，选不到也无法手填，导致整个客户存不了）
 };
 
-function onTypeChange() { if (form.type !== 'BUYER') form.relatedMiddleman = ''; }
+function onTypeChange() { if (form.type !== 'BUYER' && form.type !== 'BOTH') form.relatedMiddleman = ''; }
 function openUrl(u: string) { if (u) window.open(/^https?:/.test(u) ? u : 'https://' + u, '_blank'); }
 function mailTo(m: string) { if (m) window.location.href = 'mailto:' + m; }
 watch(() => form.tradeCountry, () => { form.countryRegion = COUNTRY_REGION[form.tradeCountry] ?? form.countryRegion; });
