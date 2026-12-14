@@ -61,8 +61,16 @@ export class ExportInvoiceController {
     @Query('keyword') keyword?: string,
     @Query('order_id') orderId?: string,
     @Query('customer_id') customerId?: string,
+    @Query('customer_name') customerName?: string,
   ) {
-    return this.service.findAll(page, size, keyword, orderId ? Number(orderId) : undefined, customerId ? Number(customerId) : undefined);
+    return this.service.findAll(
+      page,
+      size,
+      keyword,
+      orderId ? Number(orderId) : undefined,
+      customerId ? Number(customerId) : undefined,
+      customerName,
+    );
   }
 
   // #76 E 按客户应收（已开票 / 已收汇 / 未收汇）。要在 :id 之前声明

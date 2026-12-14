@@ -570,35 +570,20 @@ describe('需求5 出口发票客户归类错位修复', () => {
     expect(w.text()).toContain('与所选订单客户「TARCO」不一致（应收归属：BDS）');
   });
 
-  it('列表「抬头客户」列对错位发票显示「应收归属」标签；一致或未挂客户时不显示', async () => {
-    const mismatched = { ...invoiceRow, customer_name: 'ACME LOGISTICS', customer_label: 'ACME SRL' };
+  it('列表「抬头客户」列直接显示抬头客户（与按客户应收口径一致，不再显示错位「应收归属」标签）；按抬头客户下钻精确传 customer_name', async () => {
+    const mismatched = { ...invoiceRow, customer_name: 'FASHION BUSINESS COMERCIO DE ROUPAS LTDA', customer_label: 'DATEX INTERNATIONAL LIMITED' };
     mockList.mockResolvedValue({ data: [mismatched], total: 1 });
-    let w: any = mountAs(UserRole.FINANCE);
+    const w: any = mountAs(UserRole.FINANCE);
     await flushPromises();
-    expect(w.get('.invoice-register').text()).toContain('应收归属：ACME SRL');
-    w.unmount();
-
-    // 忽略大小写/首尾空格后一致 → 不显示
-    mockList.mockResolvedValue({ data: [{ ...mismatched, customer_label: ' acme logistics ' }], total: 1 });
-    w = mountAs(UserRole.FINANCE);
-    await flushPromises();
+    expect(w.get('.invoice-register').text()).toContain('FASHION BUSINESS COMERCIO DE ROUPAS LTDA');
     expect(w.get('.invoice-register').text()).not.toContain('应收归属：');
-    w.unmount();
 
-    // 抬头命中 legal_name（name 与 legal_name 不同）→ 同一客户，不误报
-    mockList.mockResolvedValue({ data: [{
-      ...mismatched, customer_name: 'ACME SRL LEGAL', customer_label: 'ACME SRL', customer_legal_name: 'ACME SRL LEGAL',
-    }], total: 1 });
-    w = mountAs(UserRole.FINANCE);
+    mockList.mockClear();
+    w.vm.showCustomerInvoices({ customer_id: null, customer_name: 'FASHION BUSINESS COMERCIO DE ROUPAS LTDA', customer: 'FASHION BUSINESS COMERCIO DE ROUPAS LTDA' });
     await flushPromises();
-    expect(w.get('.invoice-register').text()).not.toContain('应收归属：');
-    w.unmount();
-
-    // 没挂客户（customer_id 为空）→ 不显示
-    mockList.mockResolvedValue({ data: [{ ...mismatched, customer_id: null }], total: 1 });
-    w = mountAs(UserRole.FINANCE);
-    await flushPromises();
-    expect(w.get('.invoice-register').text()).not.toContain('应收归属：');
+    expect(mockList).toHaveBeenCalledWith(expect.objectContaining({
+      customer_name: 'FASHION BUSINESS COMERCIO DE ROUPAS LTDA',
+    }));
     w.unmount();
   });
 

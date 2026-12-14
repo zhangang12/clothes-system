@@ -6,9 +6,13 @@
 
 ---
 
-## 一句话现状（最后更新 2026-12-12）
+## 一句话现状（最后更新 2026-12-14）
 
-本次（2026-12-12）处理生产反馈 #220、#221（#213 仍按 12-09 业务要求暂搁待确认）：
+本次（2026-12-14）调整出口发票「按客户应收」统计口径，使其与出口发票列表的「抬头客户」保持完全一致：
+- **后端**：`ExportInvoiceService.receivables()` 改为以出口发票的抬头客户（`customer_name`，忽略首尾空格与大小写）作为归组与展示口径（不再被 `customer_id` 对应的中间商档案名覆盖；仅抬头为空时才兜底 `customer_id` 档案名或「未填客户」）；`GET /export-invoices` 新增 `customer_name` 精确筛选参数（支持 `__EMPTY__`），与下钻「看发票」严丝合缝；`resolveCustomer()` 在已填/识别出抬头客户且未选客户时先按抬头精确匹配客户档案，未命中保持 `customer_id=null`，不再把订单中间商硬塞进 `customer_id`。
+- **前端**：`ExportInvoiceView.vue` 的「抬头客户」列去掉误导性的「应收归属」错位标签，从「按客户应收」点「看发票」按 `customer_name` 精确筛选；「修改归属客户」弹窗默认勾选同步更新抬头客户。本轮零 DB 结构变更。
+
+> 前一条（2026-12-12）：处理生产反馈 #220、#221（#213 仍按 12-09 业务要求暂搁待确认）：
 - **#221 客户支持同时为中间商和最终买家**：`@i9/types` 新增 `CustomerType.BOTH`（中间商/最终买家）；`customer.type` 枚举扩展为 `ENUM('MIDDLEMAN','BUYER','BOTH')`（`init.sql` + `gen-column-sync.py` 已更新幂等 `hotfix-schema.sql`）；`CustomerService.findAll` 按 `MIDDLEMAN`/`BUYER` 筛选时自动包含 `BOTH`（样衣/报价的中间商和最终买家下拉均可选中），`visibleCustomerIds` 授权级联同步包含 `BOTH`；`CustomerEditView` 改为多选勾选且过滤自身，`CustomerListView` 支持 `BOTH` 筛选、双标签展示及 CSV 导入。
 - **#220 预付款支持编辑调整与误录删除**：新增 `PUT /payments/prepayments/:id` 与 `DELETE /payments/prepayments/:id`（`UpdatePrepaymentDto`），`GET /payments/prepayments/contract-balances` 支持 `exclude_prepayment_id` 排除本笔占用；权限为经办人本人或财务/主管/管理员；事务行锁保护（已有冲抵或已传水单时锁定工厂、金额不得低于已冲抵额及水单已核对分摊额、余额按万分位精确重算；删除仅限未冲抵且未传水单）；前端 `PaymentListView` 预付款操作列新增「编辑」「删除」，`ContractMultiPicker` 支持 `initialPicked` 回显已选合同。
 - **验证**：四包构建与类型检查全绿；API 64 suites/1208、Web 98 files/1234、Portal 7 files/43 全绿；真库实测 `hotfix-schema.sql` 升级 `customer.type` 及二次幂等通过；本地真 MySQL 8 + Redis + 生产模式 API 端到端验证 #221/#220 全通过。

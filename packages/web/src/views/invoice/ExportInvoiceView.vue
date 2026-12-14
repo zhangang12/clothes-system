@@ -121,14 +121,11 @@
         <el-table-column prop="invoice.invoice_date" label="开票日期" width="110">
           <template #default="{ row }">{{ row.invoice.invoice_date || '—' }}</template>
         </el-table-column>
-        <!-- 需求5：抬头客户与「按客户应收」归属不一致时，显性标出真正参与汇总的客户 -->
+        <!-- 抬头客户（与「按客户应收」统计口径完全一致） -->
         <el-table-column prop="invoice.customer_name" label="抬头客户" min-width="200">
           <template #default="{ row }">
             <div class="customer-title">
-              <span>{{ row.invoice.customer_name || '—' }}</span>
-              <el-tag v-if="receivableOwnerLabel(row.invoice)" type="warning" size="small" effect="dark" class="receivable-owner-tag">
-                应收归属：{{ receivableOwnerLabel(row.invoice) }}
-              </el-tag>
+              <span>{{ row.invoice.customer_name || row.invoice.customer_label || '—' }}</span>
             </div>
           </template>
         </el-table-column>
@@ -525,7 +522,11 @@ async function load() {
   loading.value = true;
   try {
     const res: any = await exportInvoiceApi.list({
-      page: page.value, size: size.value, keyword: keyword.value || undefined, customer_id: customerFilter.value?.id,
+      page: page.value,
+      size: size.value,
+      keyword: keyword.value || undefined,
+      customer_id: customerFilter.value?.id,
+      ...(customerFilter.value?.customerName ? { customer_name: customerFilter.value.customerName } : {}),
     });
     list.value = res?.data ?? [];
     total.value = res?.total ?? 0;
@@ -539,7 +540,7 @@ function search() { page.value = 1; load(); }
 const view = ref<'list' | 'receivables'>('list');
 const receivables = ref<any[]>([]);
 const recLoading = ref(false);
-const customerFilter = ref<{ id: number; name: string } | null>(null);
+const customerFilter = ref<{ id?: number; customerName?: string; name: string } | null>(null);
 function afterTransfer() {
   detailVisible.value = false;
   detail.value = null;
@@ -565,8 +566,16 @@ const recTotals = computed(() => {
 /** 看某家客户的发票：有客户的按客户筛；没挂客户的按抬头文字搜（「未填客户」那组没法筛，只回到全部） */
 function showCustomerInvoices(row: any) {
   view.value = 'list';
-  if (row.customer_id != null) { customerFilter.value = { id: Number(row.customer_id), name: row.customer }; keyword.value = ''; }
-  else { customerFilter.value = null; keyword.value = row.customer === '未填客户' ? '' : row.customer; }
+  if (row.customer_name) {
+    customerFilter.value = { customerName: row.customer_name, name: row.customer };
+    keyword.value = '';
+  } else if (row.customer_id != null) {
+    customerFilter.value = { id: Number(row.customer_id), name: row.customer };
+    keyword.value = '';
+  } else {
+    customerFilter.value = null;
+    keyword.value = row.customer === '未填客户' ? '' : row.customer;
+  }
   search();
 }
 function clearCustomerFilter() { customerFilter.value = null; search(); }
@@ -1136,7 +1145,7 @@ const assignVisible = ref(false);
 const assignInvoice = ref<any>(null);
 const assignCustomerId = ref<number | undefined>(undefined);
 const assignCustomerLabel = ref('');
-const assignSyncName = ref(false);
+const assignSyncName = ref(true);
 const assignSaving = ref(false);
 const assignError = ref('');
 function openAssignCustomer(invoice: any) {
@@ -1144,7 +1153,7 @@ function openAssignCustomer(invoice: any) {
   assignInvoice.value = invoice;
   assignCustomerId.value = invoice.customer_id != null && Number(invoice.customer_id) > 0 ? Number(invoice.customer_id) : undefined;
   assignCustomerLabel.value = invoice.customer_label || '';
-  assignSyncName.value = false;
+  assignSyncName.value = true;
   assignError.value = '';
   if (!customers.value.length) void searchCustomers('');
   assignVisible.value = true;

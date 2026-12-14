@@ -91,6 +91,32 @@ describe('#76 E 出口发票的客户', () => {
     expect(st[1]).toEqual([7, 8]);
   });
 
+  it('填了抬头客户但没选客户：按抬头客户精确匹配档案；未命中保持 customer_id=null，绝不把订单中间商硬塞进去', async () => {
+    dsQuery = jest.fn(async (sql: string) => {
+      if (sql.includes('LOWER(TRIM(name))')) return [];
+      if (sql.includes('DISTINCT customer_id')) return [{ customer_id: 21 }]; // 若误查订单就会把中间商 21 挂进去
+      return [];
+    });
+    const svc = await build();
+    await svc.create({ invoice_no: 'INV-2B', customer_name: '  FASHION BUSINESS COMERCIO DE ROUPAS LTDA  ', items } as any, 1);
+    expect(manager.save.mock.calls[0][1]).toMatchObject({
+      customer_id: null,
+      customer_name: 'FASHION BUSINESS COMERCIO DE ROUPAS LTDA',
+    });
+    expect(dsQuery.mock.calls.some((c) => /DISTINCT customer_id/.test(c[0]))).toBe(false);
+  });
+
+  it('列表按抬头客户精确筛选（customer_name）', async () => {
+    dsQuery = jest.fn(async (sql: string) => {
+      if (sql.includes('LOWER(TRIM(customer_name))')) return [{ id: 23 }, { id: 24 }];
+      return [];
+    });
+    repo.findAndCount.mockResolvedValue([[], 0]);
+    const svc = await build();
+    await svc.findAll(1, 20, undefined, undefined, undefined, 'FASHION BUSINESS COMERCIO DE ROUPAS LTDA');
+    expect(repo.findAndCount.mock.calls[0][0].where.id).toMatchObject({ _type: 'in', _value: [23, 24] });
+  });
+
   it('列表按客户筛', async () => {
     dsQuery = jest.fn();
     repo.findAndCount.mockResolvedValue([[], 0]);
@@ -113,11 +139,13 @@ describe('#76 E 按客户应收', () => {
     });
   });
 
-  it('同客户同币种相加；没客户按抬头文字、都没有归「未填客户」；币种分开；未收齐张数与最早开票日；按未收汇倒序', async () => {
+  it('按客户应收与抬头客户保持一致：抬头非空时以抬头客户归组（不被中间商 customer_id 覆盖）；抬头为空兜底档案名/未填客户；币种分开', async () => {
     dsQuery = jest.fn(async () => [
-      { id: 1, invoice_date: '2026-09-01', currency: 'USD', total_amount: '1000.0000', customer_id: '21', customer_name: 'BDS TRADE LIMITED', cust_name: 'BDS', received: '1000.0000' },
-      // 真库里 mysql2 把 DATE 列给成 Date 对象（本地零点）——本地 API 实测踩到过「Sat Sep 05」
-      { id: 2, invoice_date: new Date(2026, 7, 15), currency: 'USD', total_amount: '2000', customer_id: 21, customer_name: 'X', cust_name: 'BDS', received: '500' },
+      // 同一抬头客户（忽略大小写与首尾空格）归为一组，即使 customer_id 挂了中间商 DATEX
+      { id: 1, invoice_date: '2026-09-01', currency: 'USD', total_amount: '1000.0000', customer_id: '10', customer_name: 'FASHION BUSINESS COMERCIO DE ROUPAS LTDA', cust_name: 'DATEX INTERNATIONAL LIMITED', received: '1000.0000' },
+      // 真库里 mysql2 把 DATE 列给成 Date 对象（本地零点）
+      { id: 2, invoice_date: new Date(2026, 7, 15), currency: 'USD', total_amount: '2000', customer_id: 10, customer_name: ' fashion business comercio de roupas ltda ', cust_name: 'DATEX INTERNATIONAL LIMITED', received: '500' },
+      // 抬头为空时兜底 customer_id 档案名
       { id: 3, invoice_date: '2026-09-20', currency: 'USD', total_amount: '300', customer_id: 21, customer_name: null, cust_name: 'BDS', received: '0' },
       { id: 4, invoice_date: null, currency: 'EUR', total_amount: '100', customer_id: 21, customer_name: null, cust_name: 'BDS', received: '0' },
       { id: 5, invoice_date: '2026-07-01', currency: 'USD', total_amount: '50', customer_id: null, customer_name: 'SALPIMAR S.A.', cust_name: null, received: '0' },
@@ -127,13 +155,17 @@ describe('#76 E 按客户应收', () => {
     const svc = await build();
     const rows = await svc.receivables();
     expect(rows.map((r: any) => [r.customer, r.currency, r.invoice_count, r.invoiced, r.received, r.outstanding, r.open_count, r.oldest_open_date])).toEqual([
-      ['BDS', 'USD', 3, 3300, 1500, 1800, 2, '2026-08-15'],
+      ['FASHION BUSINESS COMERCIO DE ROUPAS LTDA', 'USD', 2, 3000, 1500, 1500, 1, '2026-08-15'],
+      ['BDS', 'USD', 1, 300, 0, 300, 1, '2026-09-20'],
       ['BDS', 'EUR', 1, 100, 0, 100, 1, null],
       ['SALPIMAR S.A.', 'USD', 1, 50, 0, 50, 1, '2026-07-01'],
       ['未填客户', 'USD', 2, 100, 99.995, 0.005, 0, null],
     ]);
-    expect(rows[0].customer_id).toBe(21);
-    expect(rows[2].customer_id).toBeNull();
+    expect(rows[0].customer_name).toBe('FASHION BUSINESS COMERCIO DE ROUPAS LTDA');
+    expect(rows[0].customer_id).toBeNull();
+    expect(rows[1].customer_id).toBe(21);
+    expect(rows[1].customer_name).toBeNull();
+    expect(rows[4].customer_name).toBe('__EMPTY__');
     expect(dsQuery.mock.calls[0][0]).toMatch(/WHERE e\.deleted = 0/);
   });
 });

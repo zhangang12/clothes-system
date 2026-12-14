@@ -296,6 +296,14 @@ export class ExportInvoiceService {
     let customerId: number | null = null;
     if (dto.customer_id) {
       customerId = Number(dto.customer_id);
+    } else if (typed) {
+      // 抬头客户已填写/识别时，先按抬头客户精确匹配客户档案；未命中则保持 customer_id=null，
+      // 绝不拿订单上的中间商 customer_id 硬挂导致「抬头客户」与归属客户错配。
+      const matched: any[] = (await db.query(
+        'SELECT id FROM customer WHERE deleted = 0 AND (LOWER(TRIM(name)) = LOWER(?) OR LOWER(TRIM(legal_name)) = LOWER(?)) LIMIT 1',
+        [typed, typed],
+      )) ?? [];
+      if (matched.length && matched[0]?.id != null) customerId = Number(matched[0].id);
     } else {
       const orderIds = [...new Set(dto.items.map((it) => Number(it.order_id)).filter((x) => x > 0))];
       if (orderIds.length) {
@@ -348,18 +356,38 @@ export class ExportInvoiceService {
     return this.findOne(id);
   }
 
-  async findAll(page = 1, size = 20, keyword?: string, orderId?: number, customerId?: number) {
+  async findAll(page = 1, size = 20, keyword?: string, orderId?: number, customerId?: number, customerName?: string) {
     size = Math.min(Math.max(+size || 20, 1), 100); page = Math.max(+page || 1, 1);
     const base = { ...companyWhere(), deleted: 0 } as any;
-    if (customerId !== undefined) base.customer_id = customerId; // #76 E：从「按客户应收」点进来看这家的发票
+    if (customerId !== undefined) base.customer_id = customerId; // #76 E：按客户 ID 筛选
+    // 按抬头客户精确筛选（与「按客户应收」归组口径完全一致）
+    let scopedInvIds: number[] | undefined;
+    const cname = String(customerName ?? '').trim();
+    if (cname) {
+      const rows: Array<{ id: number | string }> = cname === '__EMPTY__'
+        ? ((await this.dataSource.query(
+          `SELECT id FROM export_invoice WHERE deleted = 0${companySql()} AND (customer_name IS NULL OR TRIM(customer_name) = '') AND customer_id IS NULL`,
+        )) ?? [])
+        : ((await this.dataSource.query(
+          `SELECT id FROM export_invoice WHERE deleted = 0${companySql()} AND LOWER(TRIM(customer_name)) = LOWER(?)`,
+          [cname],
+        )) ?? []);
+      const ids = rows.map((r) => Number(r.id)).filter((n) => n > 0);
+      if (!ids.length) return { items: [], total: 0, page, size };
+      scopedInvIds = ids;
+      base.id = In(ids);
+    }
     // 订单→出口发票反查（关联单据 chip）：order_id 挂在款项行(export_invoice_item)上而非发票主表
     // （一票多款），故先取命中该订单的发票 id 再过滤；无命中直接空页，避免 In([]) 全表扫。
-    let orderInvIds: number[] | undefined;
     if (orderId !== undefined) {
       const lines = await this.itemRepo.find({ where: { order_id: orderId }, select: ['invoice_id'] });
-      const invIds = [...new Set(lines.map((l) => +l.invoice_id))];
+      let invIds = [...new Set(lines.map((l) => +l.invoice_id))];
+      if (scopedInvIds !== undefined) {
+        const allow = new Set(scopedInvIds);
+        invIds = invIds.filter((id) => allow.has(id));
+      }
       if (!invIds.length) return { items: [], total: 0, page, size };
-      orderInvIds = invIds;
+      scopedInvIds = invIds;
       base.id = In(invIds);
     }
     // #216：款号/PO/BDS 订单号都在款项行(export_invoice_item)上，主表没有这些列——
@@ -379,7 +407,7 @@ export class ExportInvoiceService {
       select: ['invoice_id'],
     });
     const lineIds = [...new Set(lineHits.map((l) => +l.invoice_id))]
-      .filter((id) => orderInvIds === undefined || orderInvIds.includes(id));
+      .filter((id) => scopedInvIds === undefined || scopedInvIds.includes(id));
     const where: any[] = [
       { ...base, invoice_no: Like(like) },
       { ...base, customer_name: Like(like) },
@@ -627,7 +655,8 @@ export class ExportInvoiceService {
 
   /**
    * #76 E 按客户应收：每家（同币种）已开票、已收汇、未收汇，没收齐的发票几张、最早一张的开票日期。
-   * 有客户的按客户归组；没客户的按抬头文字归组（都没有的归「未填客户」）。币种不同分开，不相加。
+   * 与出口发票列表的「抬头客户」保持一致：抬头客户非空时一律以抬头客户（customer_name，忽略大小写与首尾空格）归组与展示；
+   * 仅当抬头客户为空时，才兜底用关联客户档案名（customer_id）或归「未填客户」。币种不同分开，不相加。
    */
   async receivables() {
     const rows: any[] = (await this.dataSource.query(
@@ -640,12 +669,23 @@ export class ExportInvoiceService {
     const by = new Map<string, any>();
     for (const r of rows) {
       const cid = r.customer_id != null ? Number(r.customer_id) : null;
-      const label = cid != null ? String(r.cust_name ?? r.customer_name ?? `客户#${cid}`) : (String(r.customer_name ?? '').trim() || '未填客户');
+      const title = String(r.customer_name ?? '').trim();
+      const label = title || (cid != null ? String(r.cust_name ?? `客户#${cid}`) : '未填客户');
       const currency = String(r.currency ?? 'USD');
-      const key = `${cid != null ? `id:${cid}` : `name:${label}`}\u0001${currency}`;
+      const groupKey = title
+        ? `title:${title.toUpperCase()}`
+        : (cid != null ? `id:${cid}` : 'empty');
+      const key = `${groupKey}\u0001${currency}`;
       let g = by.get(key);
       if (!g) {
-        g = { customer_id: cid, customer: label, currency, invoice_count: 0, invoiced: 0, received: 0, confirmed_fee: 0, outstanding: 0, open_count: 0, oldest_open_date: null as string | null };
+        g = {
+          customer_id: title ? null : cid,
+          customer_name: title || (cid != null ? null : '__EMPTY__'),
+          customer: label,
+          currency,
+          invoice_count: 0, invoiced: 0, received: 0, confirmed_fee: 0, outstanding: 0,
+          open_count: 0, oldest_open_date: null as string | null,
+        };
         by.set(key, g);
       }
       const total = r4(+r.total_amount);
