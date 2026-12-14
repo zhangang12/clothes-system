@@ -5,7 +5,10 @@
         <h2 class="page-title">出口退税管理</h2>
         <span class="company-chip">当前主体：{{ companyName }}</span>
       </div>
-      <el-button v-if="canWrite" type="primary" :icon="Upload" @click="importVisible = true">一键导入原始文件</el-button>
+      <div class="head-actions" v-if="canWrite">
+        <el-button type="primary" :icon="Upload" @click="importVisible = true">一键导入原始文件</el-button>
+        <el-button type="primary" plain @click="filingVisible = true">退税申报表配水单</el-button>
+      </div>
     </header>
 
     <section class="kpi-grid" aria-label="待处理概览">
@@ -80,6 +83,7 @@
     </section>
 
     <UnifiedImportDialog v-model="importVisible" @imported="onImported" />
+    <RefundFilingMatchDialog v-model="filingVisible" @matched="onMatchConfirmed" />
 
     <ReconcileDetailDrawer :contract-no="detailContractNo" :refresh-key="refreshKey" :can-write="canWrite" @close="detailContractNo = null"
       @open-match="openMatchFromDetail" @open-merge="openMergeFromDetail" @open-sync="openSyncFromDetail" @changed="refreshAll" />
@@ -112,6 +116,7 @@ import { currentCompany } from '@/utils/companyScope';
 import { useAuthStore } from '@/stores/auth';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import UnifiedImportDialog from './components/UnifiedImportDialog.vue';
+import RefundFilingMatchDialog from './components/RefundFilingMatchDialog.vue';
 import ReconcileTab from './components/ReconcileTab.vue';
 import ReconcileDetailDrawer from './components/ReconcileDetailDrawer.vue';
 import ConfirmMatchDialog from './components/ConfirmMatchDialog.vue';
@@ -136,6 +141,7 @@ const bankFocus = ref('');
 const summary = ref<ReconcileSummary | null>(null);
 const refreshKey = ref(0);
 const importVisible = ref(false);
+const filingVisible = ref(false);
 
 const reconcileTab = ref<InstanceType<typeof ReconcileTab> | null>(null);
 
@@ -380,6 +386,7 @@ onMounted(() => {
 .tax-page { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .head-left { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .page-title { margin: 0; font-size: 20px; color: var(--gray-9); }
 .company-chip {
   padding: 3px 10px; border-radius: 999px; background: var(--el-color-primary-light-9);

@@ -17,9 +17,11 @@ export interface TaxWorkbook {
 }
 
 /** 统一三源读取器的模式：auto 由 Python 侧按表头特征识别文件类型。 */
-export type TaxExcelMode = TaxImportKind | 'auto';
-export interface ExcelWorkbook {
-  kind: TaxImportKind;
+export type FilingKind = 'refund_purchase' | 'refund_export';
+export type AnyTaxKind = TaxImportKind | FilingKind;
+export type TaxExcelMode = AnyTaxKind | 'auto';
+export interface ExcelWorkbook<K extends AnyTaxKind = TaxImportKind> {
+  kind: K;
   sheet: string;
   filename: string;
   rows: Cell[][];
@@ -93,7 +95,7 @@ export async function readExcelRows(
   file: Express.Multer.File | undefined,
   files: FileService,
   mode: TaxExcelMode = 'auto',
-): Promise<ExcelWorkbook> {
+): Promise<ExcelWorkbook<AnyTaxKind>> {
   const declaration = mode === 'declaration';
   const pick = declaration ? '请选择税务系统下载的 Excel 文件。' : '请选择要导入的 Excel 原文件。';
   const typeError = declaration ? '请选择税务系统下载的 .xls 或 .xlsx 原文件。' : '请选择 .xls 或 .xlsx 原文件。';
@@ -102,7 +104,7 @@ export async function readExcelRows(
     const type = extname(file.path).toLowerCase();
     if (!['.xls', '.xlsx'].includes(type) || type !== files.detectExt(file.path)) throw new BadRequestException(typeError);
     const filename = workbookFilename(file.originalname);
-    let result: { error?: string; kind?: TaxImportKind; sheet?: string; rows?: Cell[][] };
+    let result: { error?: string; kind?: AnyTaxKind; sheet?: string; rows?: Cell[][] };
     try {
       const { stdout } = await run(invoicePython(), [join(__dirname, '../upload/tax-declaration.py'), file.path, mode], {
         timeout: 60000, maxBuffer: 64 * 1024 * 1024,
@@ -118,6 +120,17 @@ export async function readExcelRows(
   } finally {
     await unlink(file.path).catch(() => undefined);
   }
+}
+
+export async function readFilingWorkbook(
+  file: Express.Multer.File | undefined,
+  files: FileService,
+): Promise<ExcelWorkbook<FilingKind>> {
+  const book = await readExcelRows(file, files, 'auto');
+  if (book.kind !== 'refund_purchase' && book.kind !== 'refund_export') {
+    throw new BadRequestException('请上传电子税务局导出的《外贸企业出口退税进货明细申报表》和《外贸企业出口退税出口明细申报表》。');
+  }
+  return book as ExcelWorkbook<FilingKind>;
 }
 
 export async function readTaxWorkbook(file: Express.Multer.File | undefined, files: FileService) {

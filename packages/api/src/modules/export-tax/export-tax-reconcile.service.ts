@@ -11,6 +11,10 @@ import { ChangeLogService } from '../../common/changelog/change-log.service';
 import { SettlementService } from '../settlement/settlement.service';
 import { BankRefundStatement } from './bank-refund-statement.entity';
 import { TaxRefundMatch } from './tax-refund-match.entity';
+import {
+  pairRefundFiling, parseRefundExportGrid, parseRefundPurchaseGrid, type PairedRefundFiling,
+} from './tax-refund-filing-workbook';
+import type { Cell } from './tax-workbook';
 
 const r2 = (n: number) => +Number(n).toFixed(2);
 const qty = (n: number) => Number(n.toFixed(3));
@@ -761,7 +765,7 @@ export class ExportTaxReconcileService {
       const remaining = r2(num(bank.credit_amount) - num(bank.allocated_amount));
       const items = dto.items ?? [];
       if (!items.length) throw new BadRequestException('请选择要核销的出口合同号。');
-      if (items.length > 20) throw new BadRequestException('单次最多核销 20 个出口合同号。');
+      if (items.length > 100) throw new BadRequestException('单次最多核销 100 个出口合同号。');
       const contracts = items.map(item => String(item.contractNo ?? '').trim());
       for (const item of items) {
         const contractNo = String(item.contractNo ?? '').trim();
@@ -824,6 +828,99 @@ export class ExportTaxReconcileService {
       await this.changeLog.record('EXPORT_TAX', log.matchId, [{ field: 'REFUND_MATCH', new: log.text }], userId);
     }
     return result;
+  }
+
+  /**
+   * 退税申报表配对预览：解析《进货明细申报表》+《出口明细申报表》，按「关联号」关联并汇总各出口合同号退税额，
+   * 自动匹配本公司未核销的银行退库流水，并预查每个出口合同号在系统内的结算单候选（单结算单自动带出默认回写分摊）。
+   */
+  async previewRefundFiling(
+    purchaseInput: { rows: Cell[][]; filename: string },
+    exportInput: { rows: Cell[][]; filename: string },
+  ) {
+    const companyId = activeCompany();
+    const [profile] = await this.db.query('SELECT name,tax_no FROM company_profile WHERE id=? AND deleted=0', [companyId]);
+    const purchase = parseRefundPurchaseGrid(purchaseInput.rows, purchaseInput.filename);
+    const exportDoc = parseRefundExportGrid(exportInput.rows, exportInput.filename);
+    const paired: PairedRefundFiling = pairRefundFiling(purchase, exportDoc, {
+      name: profile?.name ?? null,
+      taxNo: profile?.tax_no ?? null,
+    });
+
+    const bankRows: Array<{
+      id: number; tx_date: string; bank_serial_no: string; credit_amount: string; allocated_amount: string;
+      match_status: string; counterparty_name: string | null; remark: string | null;
+    }> = await this.db.query(
+      `SELECT id, DATE_FORMAT(tx_date,'%Y-%m-%d') AS tx_date, bank_serial_no, credit_amount, allocated_amount,
+              match_status, counterparty_name, remark
+         FROM bank_refund_statement
+        WHERE company_id = ? AND (credit_amount - allocated_amount) > 0.005
+        ORDER BY tx_date DESC, id DESC`,
+      [companyId],
+    );
+
+    const bankCandidates = bankRows.map(b => {
+      const creditAmount = r2(num(b.credit_amount));
+      const allocatedAmount = r2(num(b.allocated_amount));
+      const remaining = r2(creditAmount - allocatedAmount);
+      const exactMatch = Math.abs(remaining - paired.totalAmount) <= 0.01;
+      return {
+        id: Number(b.id),
+        txDate: b.tx_date,
+        bankSerialNo: b.bank_serial_no,
+        creditAmount,
+        allocatedAmount,
+        remaining,
+        matchStatus: b.match_status,
+        counterpartyName: b.counterparty_name,
+        remark: b.remark,
+        exactMatch,
+      };
+    });
+
+    const recommendedBank = bankCandidates.find(b => b.exactMatch) ?? null;
+
+    // 查当前已核销（针对推荐水单，防重复）
+    const existingSet = new Set<string>();
+    if (recommendedBank && paired.contracts.length) {
+      const existRows: Array<{ contract_no: string }> = await this.db.query(
+        'SELECT contract_no FROM export_tax_refund_match WHERE company_id=? AND bank_statement_id=? AND contract_no IN (?)',
+        [companyId, recommendedBank.id, paired.contracts.map(c => c.contractNo)],
+      );
+      for (const r of existRows) existingSet.add(String(r.contract_no));
+    }
+
+    // 查每个合同号的出口发票 & 结算单候选（复用现有 settlementCandidates 按货值占比自动分摊）
+    const contracts = await Promise.all(paired.contracts.map(async c => {
+      const cand = await this.settlementCandidates(c.contractNo, c.matchedAmount);
+      const settlements = cand.items ?? [];
+      const unlocked = settlements.length > 0 && settlements.every(it => !it.profitReviewedAt);
+      const defaultAllocations = unlocked
+        ? settlements
+          .filter(it => Number(it.defaultAmount) > 0)
+          .map(it => ({ settlementId: Number(it.settlementId), amount: r2(Number(it.defaultAmount)), complete: true }))
+        : [];
+      return {
+        ...c,
+        alreadyMatched: existingSet.has(c.contractNo),
+        hasSettlement: cand.hasSettlement,
+        settlementCount: settlements.length,
+        settlements,
+        defaultAllocations,
+      };
+    }));
+
+    return {
+      meta: paired.meta,
+      purchaseFilename: paired.purchaseFilename,
+      exportFilename: paired.exportFilename,
+      totalAmount: paired.totalAmount,
+      lineCount: paired.lineCount,
+      contractCount: contracts.length,
+      recommendedBank,
+      bankCandidates,
+      contracts,
+    };
   }
 
   /** 事后一键补回写结算单（核销时未建结算单 / 未同步）。 */

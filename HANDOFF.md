@@ -8,7 +8,11 @@
 
 ## 一句话现状（最后更新 2026-12-14）
 
-本次（2026-12-14 追加）修复出口退税「一键导入原始文件」上传南京银行网银直接导出的 `.xlsx` 时报「无法识别文件类型」的问题：
+本次（2026-12-14 晚）新增出口退税「退税申报表配水单」自动匹配核销能力（零 DB 结构变更）：
+- **后端**：`tax-declaration.py` 新增识别《外贸企业出口退税进货明细申报表》（`refund_purchase`）与《出口明细申报表》（`refund_export`）；新增 `tax-refund-filing-workbook.ts` 支持跳过打印分页表头/签章、防串公司校验、申报年月/批次校验、按「关联号」1:1 关联并按出口发票号（出口合同号）汇总退税额；新增 `POST /export-tax/refund-filing/preview`（一次上传 2 表不限顺序），自动匹配本公司未核销的银行电子退库流水（精确命中金额标星推荐）并预查各合同号结算单候选自动带入未复核结算单分摊；`ConfirmRefundMatchDto` 与 `ExportTaxReconcileService.match()` 单次核销上限由 20 放宽至 100 票，直接复用既有事务行锁、回写结算单与审计留痕链路。
+- **前端**：出口退税页顶部新增「退税申报表配水单」入口与 `RefundFilingMatchDialog.vue`，支持一次选两张申报表预览批次合计、自动命中水单、逐票查看结算单回写状态并一键完成整批核销。
+
+> 同日稍早（2026-12-14）：修复出口退税「一键导入原始文件」上传南京银行网银直接导出的 `.xlsx` 时报「无法识别文件类型」的问题：
 - **根因**：银行网银后端直接导出的 `.xlsx` 常将 `<dimension ref="A1"/>` 写死为单格（未经 Excel/WPS 重新保存），`tax-declaration.py` 在 `openpyxl` `read_only=True` 模式下未调 `sheet.reset_dimensions()`，导致整张表只读出 `A1` 一格从而扫不到表头。
 - **修复**：`tax-declaration.py` 的 `XlsxBook.locate()` 在遍历每个 sheet 前调用 `sheet.reset_dimensions()`；同时在 `tax-declaration.py` 与 `bank-statement-workbook.ts` 统一增强表头清洗（去空白/全角空格/BOM/换行及括号单位后缀，如 `贷方发生额(元)`）并将表头扫描范围放宽到 30 行。本轮零 DB 结构变更。
 

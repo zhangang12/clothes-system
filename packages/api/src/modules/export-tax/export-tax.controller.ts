@@ -1,9 +1,9 @@
 import {
   BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseFloatPipe, ParseIntPipe,
-  Patch, Post, Query, Request, UploadedFile, UseGuards, UseInterceptors,
+  Patch, Post, Query, Request, UploadedFile, UploadedFiles, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { UserRole } from '@i9/types';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -17,12 +17,15 @@ import { ExportTaxReconcileService } from './export-tax-reconcile.service';
 import { BindInvoiceContractDto } from './dto/bind-invoice-contract.dto';
 import { ConfirmRefundMatchDto } from './dto/confirm-refund-match.dto';
 import { SyncMatchSettlementDto } from './dto/sync-match-settlement.dto';
-import { parseTaxGrid, readExcelRows, readTaxWorkbook, type ExcelWorkbook } from './tax-workbook';
+import {
+  parseTaxGrid, readExcelRows, readFilingWorkbook, readTaxWorkbook, type AnyTaxKind, type ExcelWorkbook,
+} from './tax-workbook';
 import { parseInvoiceGrid } from './tax-invoice-workbook';
 import { parseBankGrid } from './bank-statement-workbook';
 
 // 统一上传拦截器：单文件 20MB（跨季度全量发票导出常超 10MB；§4.2）
 const taxFile = FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
+const filingFiles = FilesInterceptor('files', 2, { limits: { fileSize: 20 * 1024 * 1024, files: 2 } });
 
 @ApiTags('出口退税')
 @ApiBearerAuth()
@@ -64,7 +67,12 @@ export class ExportTaxController {
   }
 
   // ── 统一三源智能导入（§4.8）──────────────────────────────────────────────
-  private async unifiedPreview(book: ExcelWorkbook) {
+  private async unifiedPreview(book: ExcelWorkbook<AnyTaxKind>) {
+    if (book.kind === 'refund_purchase' || book.kind === 'refund_export') {
+      throw new BadRequestException(
+        '该文件为出口退税明细申报表，请点击页面右上角「退税申报表配水单」同时上传《进货明细申报表》和《出口明细申报表》自动匹配银行流水。',
+      );
+    }
     if (book.kind === 'declaration') {
       const preview = await this.service.preview(parseTaxGrid(book.rows, book.filename));
       return { kind: 'declaration' as const, filename: book.filename, token: preview.token, preview };
@@ -75,6 +83,23 @@ export class ExportTaxController {
     }
     const preview = await this.banks.preview(parseBankGrid(book.rows, book.filename));
     return { kind: 'bank' as const, filename: book.filename, token: preview.token, preview };
+  }
+
+  @Post('refund-filing/preview')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  @ApiOperation({ summary: '退税申报表配对预览（上传进货+出口明细申报表，自动汇总出口合同号并匹配银行退库水单）' })
+  @UseInterceptors(filingFiles)
+  async previewRefundFiling(@UploadedFiles() files: Express.Multer.File[]) {
+    if (!files || files.length !== 2) {
+      throw new BadRequestException('请同时上传两张申报表：《进货明细申报表》和《出口明细申报表》。');
+    }
+    const books = await Promise.all(files.map(f => readFilingWorkbook(f, this.files)));
+    const purchase = books.find(b => b.kind === 'refund_purchase');
+    const exportDoc = books.find(b => b.kind === 'refund_export');
+    if (!purchase || !exportDoc) {
+      throw new BadRequestException('两份文件类型重复，请分别上传一份《进货明细申报表》和一份《出口明细申报表》。');
+    }
+    return this.reconcile.previewRefundFiling(purchase, exportDoc);
   }
 
   @Post('upload/preview')

@@ -25,13 +25,15 @@ HEADER_SCAN = 30
 ZIP_MEMBER_LIMIT = 3000
 ZIP_BYTES_LIMIT = 60 * 1024 * 1024
 DECLARATION_SHEET = "报关单数据管理"
-MODES = ("declaration", "invoice", "bank", "auto")
+MODES = ("declaration", "invoice", "bank", "refund_purchase", "refund_export", "auto")
 
 DECLARATION_HEADER = "出口货物报关单号"
 INVOICE_HEADER = "数电发票号码"
 INVOICE_MIN_HEADERS = ("发票号码", "销方名称", "税额")
 BANK_TIME_HEADERS = ("交易时间", "交易日期", "记账日期", "入账日期")
 BANK_CREDIT_HEADERS = ("贷方发生额", "收入金额", "转入金额", "贷方金额", "收入")
+REFUND_PURCHASE_HEADERS = ("关联号", "进货凭证号", "可退税额")
+REFUND_EXPORT_HEADERS = ("关联号", "出口发票号", "出口货物报关单号")
 
 _WS_RE = re.compile(r"[\s\u3000\xa0\ufeff]+")
 _UNIT_SUFFIX_RE = re.compile(r"[\(（][^\)）]*[\)）]$")
@@ -55,6 +57,11 @@ def kind_of(cells):
         n = norm_header(c)
         if n:
             texts.add(n)
+    # 出口退税申报表须在普通报关单之前判定：出口明细申报表也含「出口货物报关单号」列
+    if all(h in texts for h in REFUND_PURCHASE_HEADERS):
+        return "refund_purchase"
+    if all(h in texts for h in REFUND_EXPORT_HEADERS):
+        return "refund_export"
     if DECLARATION_HEADER in texts:
         return "declaration"
     if INVOICE_HEADER in texts:
@@ -175,7 +182,9 @@ MESSAGES = {
     "declaration": "未找到“报关单数据管理”工作表，请选择税务系统下载的出口报关单文件。",
     "invoice": "未找到全量发票导出表的表头（需包含“数电发票号码”或“发票号码/销方名称/税额”），请选择电子税务局下载的全量发票查询导出结果。",
     "bank": "未找到银行对账单表头（需包含交易时间与贷方发生额），请选择银行导出的对账流水原文件。",
-    "auto": "无法识别文件类型，请上传电子税务局报关单、全量发票导出表或银行对账单原文件。",
+    "refund_purchase": "未找到《外贸企业出口退税进货明细申报表》表头（需包含关联号、进货凭证号、可退税额）。",
+    "refund_export": "未找到《外贸企业出口退税出口明细申报表》表头（需包含关联号、出口发票号、出口货物报关单号）。",
+    "auto": "无法识别文件类型，请上传电子税务局报关单、全量发票导出表、退税明细申报表或银行对账单原文件。",
 }
 
 

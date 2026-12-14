@@ -41,6 +41,50 @@ function upload(file: File, fields?: Record<string, string | undefined>) {
  * 出口退税三源（报关单 / 全量进项发票 / 银行电子退库流水）API。
  * 上传类接口超时：预览 60s（跨季度全量发票可超 10MB）；确认入库 120s。
  */
+export interface RefundFilingBankCandidate {
+  id: number;
+  txDate: string;
+  bankSerialNo: string;
+  creditAmount: number;
+  allocatedAmount: number;
+  remaining: number;
+  matchStatus: string;
+  counterpartyName: string | null;
+  remark: string | null;
+  exactMatch: boolean;
+}
+
+export interface RefundFilingContractRow {
+  contractNo: string;
+  matchedAmount: number;
+  lineCount: number;
+  linkNos: string[];
+  declarationNos: string[];
+  invoiceNos: string[];
+  alreadyMatched: boolean;
+  hasSettlement: boolean;
+  settlementCount: number;
+  defaultAllocations: Array<{ settlementId: number; amount: number; complete?: boolean }>;
+}
+
+export interface RefundFilingPreviewResponse {
+  meta: {
+    taxNo: string | null;
+    taxpayerName: string | null;
+    period: string | null;
+    batch: string | null;
+    declaredTotal: number | null;
+  };
+  purchaseFilename: string;
+  exportFilename: string;
+  totalAmount: number;
+  lineCount: number;
+  contractCount: number;
+  recommendedBank: RefundFilingBankCandidate | null;
+  bankCandidates: RefundFilingBankCandidate[];
+  contracts: RefundFilingContractRow[];
+}
+
 export const exportTaxApi = {
   // ── 现有报关单明细（Tab 2，向后兼容） ──────────────────────────────────
   list: (params: { page: number; size: number; keyword?: string; state?: string }) =>
@@ -56,6 +100,11 @@ export const exportTaxApi = {
   uploadConfirm: (file: File, kind: TaxImportKind, token: string) =>
     http.post<unknown, { data: { kind: TaxImportKind; result: Record<string, number> } }>(
       '/export-tax/upload/confirm', upload(file, { kind, token }), { timeout: 120000 }),
+  previewRefundFiling: (files: File[]) => {
+    const data = new FormData();
+    for (const f of files) data.append('files', f);
+    return http.post<unknown, { data: RefundFilingPreviewResponse }>('/export-tax/refund-filing/preview', data, { timeout: 60000 });
+  },
 
   // ── Tab 3 退税进项发票 ────────────────────────────────────────────────
   listInvoices: (params: {
