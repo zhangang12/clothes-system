@@ -132,4 +132,15 @@ describe('银行对账流水解析（§4.4）', () => {
   it('找不到银行表头时给出可读错误', () => {
     expect(() => parseBankGrid([['随便', '一张表']], FILENAME)).toThrow(/未找到银行对账单表头/);
   });
+
+  it('表头含全角空格/换行/单位括号后缀（如「贷方发生额(元)」）仍能正常定位解析', () => {
+    const messyHeaders = ['交易\u3000时间', '摘\n要', '借方发生额（元）', '贷方发生额(元)', '流水号', '对方户名', '对方银行', '备注信息'];
+    const grid = parseBankGrid([
+      messyHeaders,
+      ['2026-12-11 16:10:04', '普通汇兑', '', '333,512.02', '0121H5412423', '待报解预算收入', '中华人民共和国国家金库南京市中心支库', '电子退库[纳税人名称=南京达泰服装有限公司]'],
+    ], 'nanjing.xlsx');
+    expect(grid.rows).toHaveLength(1);
+    expect(grid.rows[0].creditAmount).toBe(333512.02);
+    expect(isRefundRow(grid.rows[0])).toBe(true);
+  });
 });

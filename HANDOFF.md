@@ -8,7 +8,11 @@
 
 ## 一句话现状（最后更新 2026-12-14）
 
-本次（2026-12-14）调整出口发票「按客户应收」统计口径，使其与出口发票列表的「抬头客户」保持完全一致：
+本次（2026-12-14 追加）修复出口退税「一键导入原始文件」上传南京银行网银直接导出的 `.xlsx` 时报「无法识别文件类型」的问题：
+- **根因**：银行网银后端直接导出的 `.xlsx` 常将 `<dimension ref="A1"/>` 写死为单格（未经 Excel/WPS 重新保存），`tax-declaration.py` 在 `openpyxl` `read_only=True` 模式下未调 `sheet.reset_dimensions()`，导致整张表只读出 `A1` 一格从而扫不到表头。
+- **修复**：`tax-declaration.py` 的 `XlsxBook.locate()` 在遍历每个 sheet 前调用 `sheet.reset_dimensions()`；同时在 `tax-declaration.py` 与 `bank-statement-workbook.ts` 统一增强表头清洗（去空白/全角空格/BOM/换行及括号单位后缀，如 `贷方发生额(元)`）并将表头扫描范围放宽到 30 行。本轮零 DB 结构变更。
+
+> 同日早些（2026-12-14）：调整出口发票「按客户应收」统计口径，使其与出口发票列表的「抬头客户」保持完全一致：
 - **后端**：`ExportInvoiceService.receivables()` 改为以出口发票的抬头客户（`customer_name`，忽略首尾空格与大小写）作为归组与展示口径（不再被 `customer_id` 对应的中间商档案名覆盖；仅抬头为空时才兜底 `customer_id` 档案名或「未填客户」）；`GET /export-invoices` 新增 `customer_name` 精确筛选参数（支持 `__EMPTY__`），与下钻「看发票」严丝合缝；`resolveCustomer()` 在已填/识别出抬头客户且未选客户时先按抬头精确匹配客户档案，未命中保持 `customer_id=null`，不再把订单中间商硬塞进 `customer_id`。
 - **前端**：`ExportInvoiceView.vue` 的「抬头客户」列去掉误导性的「应收归属」错位标签，从「按客户应收」点「看发票」按 `customer_name` 精确筛选；「修改归属客户」弹窗默认勾选同步更新抬头客户。本轮零 DB 结构变更。
 

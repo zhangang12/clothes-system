@@ -13,6 +13,7 @@ never silently rounded into a different identifier.
 """
 import datetime
 import json
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -20,7 +21,7 @@ from pathlib import Path
 MAX_ROWS = 5012          # declaration: unchanged legacy limit
 MAX_ROWS_WIDE = 10020    # invoice / bank: full-quarter exports can exceed 5k rows
 MAX_COLS = 100
-HEADER_SCAN = 20
+HEADER_SCAN = 30
 ZIP_MEMBER_LIMIT = 3000
 ZIP_BYTES_LIMIT = 60 * 1024 * 1024
 DECLARATION_SHEET = "报关单数据管理"
@@ -32,13 +33,28 @@ INVOICE_MIN_HEADERS = ("发票号码", "销方名称", "税额")
 BANK_TIME_HEADERS = ("交易时间", "交易日期", "记账日期", "入账日期")
 BANK_CREDIT_HEADERS = ("贷方发生额", "收入金额", "转入金额", "贷方金额", "收入")
 
+_WS_RE = re.compile(r"[\s\u3000\xa0\ufeff]+")
+_UNIT_SUFFIX_RE = re.compile(r"[\(（][^\)）]*[\)）]$")
+
 
 def text(raw):
     return "" if raw is None else str(raw).strip()
 
 
+def norm_header(raw):
+    cleaned = _WS_RE.sub("", text(raw))
+    return _UNIT_SUFFIX_RE.sub("", cleaned)
+
+
 def kind_of(cells):
-    texts = {text(c) for c in cells}
+    texts = set()
+    for c in cells:
+        t = text(c)
+        if t:
+            texts.add(t)
+        n = norm_header(c)
+        if n:
+            texts.add(n)
     if DECLARATION_HEADER in texts:
         return "declaration"
     if INVOICE_HEADER in texts:
@@ -96,6 +112,9 @@ class XlsxBook:
     def locate(self, wanted):
         for name in self.book.sheetnames:
             sheet = self.book[name]
+            # 南京银行等网银直接导出的 .xlsx 常把 <dimension ref="A1"/> 写死为单格或未更新范围，
+            # openpyxl 在 read_only=True 模式下若不 reset_dimensions() 会只读 A1 导致无法识别表头。
+            sheet.reset_dimensions()
             rows = []
             kind = None
             for index, row in enumerate(sheet.iter_rows(values_only=True)):

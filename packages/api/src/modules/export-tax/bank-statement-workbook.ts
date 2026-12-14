@@ -9,7 +9,7 @@ import type { Cell } from './tax-workbook';
 // 公司主体防串单 → 流水号/稳定指纹兜底（重复导入幂等）。
 // =============================================================================
 
-export const BANK_HEADER_SCAN = 20;
+export const BANK_HEADER_SCAN = 30;
 const MAX_LENGTH = {
   serial: 100, summary: 100, counterpartyName: 200, counterpartyAccount: 100, counterpartyBank: 200, remark: 500,
 } as const;
@@ -28,6 +28,7 @@ const HEADER_ALIASES = {
 type Field = keyof typeof HEADER_ALIASES;
 
 const text = (v: unknown) => (v == null ? '' : String(v).trim());
+const normHeader = (v: unknown) => text(v).replace(/[\s\u3000\xa0\ufeff]+/g, '').replace(/[（(][^）)]*[）)]$/, '');
 const r2 = (n: number) => +Number(n).toFixed(2);
 
 export function parseMoney(v: unknown): number | null {
@@ -83,9 +84,12 @@ const FOOTER = /^(合计|小计|总计)/;
 function locateHeader(rows: Cell[][]): { headerAt: number; index: Partial<Record<Field, number>> } {
   for (let at = 0; at < Math.min(rows.length, BANK_HEADER_SCAN); at++) {
     const header = rows[at].map(v => text(v));
+    const normed = rows[at].map(v => normHeader(v));
     const index: Partial<Record<Field, number>> = {};
     for (const field of Object.keys(HEADER_ALIASES) as Field[]) {
-      const position = header.findIndex((name) => name && HEADER_ALIASES[field].includes(name as never));
+      const position = header.findIndex((name, i) =>
+        (name && HEADER_ALIASES[field].includes(name as never))
+        || (normed[i] && HEADER_ALIASES[field].includes(normed[i] as never)));
       if (position >= 0) index[field] = position;
     }
     if (index.txTime !== undefined && index.credit !== undefined) return { headerAt: at, index };
