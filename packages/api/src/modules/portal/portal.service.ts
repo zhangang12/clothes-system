@@ -219,7 +219,10 @@ export class PortalService {
     contract.stamp_paper_url = paperUrl ?? null;
     contract.snapshot_json = snapshot;
     contract.revised = 0; // 供应商已对更新后的合同重新盖章确认，清除「已更新」标记
-    await this.contractRepo.save(contract);
+    const result=await this.contractRepo.update({id,factory_id:factoryId,deleted:0,portal_status:ContractPortalStatus.PUSHED,pushed_at:contract.pushed_at},
+      {portal_status:contract.portal_status,stamped_at:contract.stamped_at,stamped_by_supplier:supplierAccount,
+       stamp_mode:contract.stamp_mode,stamp_paper_url:contract.stamp_paper_url,snapshot_json:snapshot,revised:0});
+    if(!result.affected)throw new BadRequestException('合同已撤回或变更，请重新核对');
 
     await this.logRepo.save(
       this.logRepo.create({

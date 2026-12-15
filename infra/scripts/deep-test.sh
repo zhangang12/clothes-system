@@ -478,7 +478,7 @@ test_payment() {
   api PATCH "/payments/requests/${pid:-0}/approve" '' "$TOKEN_BUSINESS"
   expect_deny "业务员不可审批付款申请"
   api PATCH "/payments/requests/${pid:-0}/approve" '' "$TOKEN_FINANCE"
-  expect_ok "财务批准付款申请(PENDING→APPROVED)"
+  expect_code 400 "提交后已待付款，财务无需重复批准"
   api PATCH "/payments/requests/${pid:-0}/approve" '' "$TOKEN_ADMIN"
   expect_code 400 "重复审批应400"
   api PATCH "/payments/requests/${pid:-0}/paid" '{"slip_url":"https://ex.com/s.pdf"}' "$TOKEN_FINANCE"
@@ -487,9 +487,9 @@ test_payment() {
   pid2=$(echo "$RESP" | jval data.id)
   api PATCH "/payments/requests/${pid2:-0}/submit" '' "$TOKEN_FINANCE"
   api PATCH "/payments/requests/${pid2:-0}/reject" '{"reason":"金额有误"}' "$TOKEN_ADMIN"
-  expect_ok "驳回付款申请(PENDING→REJECTED)"
+  expect_code 400 "待付款申请不能走旧审批驳回"
   api PATCH "/payments/requests/${pid2:-0}/paid" '{"slip_url":"https://ex.com/s2.pdf"}' "$TOKEN_FINANCE"
-  expect_code 400 "驳回后标记付款应400"
+  expect_ok "审批驳回被拒后仍可按原单付款"
   local own_pr
   api POST /payments/requests "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"amount\":99}" "$TOKEN_BUSINESS"
   expect_ok "业务员创建本人用款草稿"
@@ -497,8 +497,8 @@ test_payment() {
   api PATCH "/payments/requests/${own_pr:-0}/submit" '' "$TOKEN_BUSINESS"
   expect_ok "业务员提交本人草稿"
   api GET "/payments/requests/${own_pr:-0}" '' "$TOKEN_BUSINESS"
-  expect_eq data.approval_status PENDING "业务提交后整单待审批"
-  expect_eq data.lines.0.line_status PENDING "业务提交后明细行同步待审批"
+  expect_eq data.approval_status APPROVED "业务提交后整单待付款"
+  expect_eq data.lines.0.line_status APPROVED "业务提交后明细行同步待付款"
   api PATCH "/payments/requests/${own_pr:-0}/submit" '' "$TOKEN_BUSINESS"
   expect_code 400 "同笔申请不能再次提交"
   api PATCH "/payments/requests/${own_pr:-0}/approve" '' "$TOKEN_BUSINESS"
@@ -1386,7 +1386,7 @@ test_payment_ext() {
   pidB=$(echo "$RESP" | jval data.id)
   api PATCH "/payments/requests/${pidB:-0}/submit" '' "$TOKEN_ADMIN"
   api PATCH "/payments/requests/${pidB:-0}/reject" '{}' "$TOKEN_ADMIN"
-  expect_ok "驳回不强制reason(2xx)"
+  expect_code 400 "已待付款，空理由同样不能驳回"
 
   # ——— 软删除：删除权限 + 删除后再操作失效(404) ———
   api POST /payments/requests "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"amount\":200}" "$TOKEN_FINANCE"
@@ -1503,7 +1503,7 @@ test_settlement_ext() {
   api PATCH "/payments/requests/$aggPr/submit" '' "$TOKEN_FINANCE"
   expect_ok "提交全额付款申请"
   api PATCH "/payments/requests/$aggPr/approve" '' "$TOKEN_ADMIN"
-  expect_ok "全额付款申请批准"
+  expect_code 400 "全额付款申请已自动批准，不可重复审批"
   api PATCH "/payments/requests/$aggPr/paid" '{"slip_url":"/uploads/settlement-test.pdf"}' "$TOKEN_FINANCE"
   expect_ok "登记实付后对账单结清"
   api POST /settlements "{\"order_id\":$aggOid}" "$TOKEN_FINANCE"

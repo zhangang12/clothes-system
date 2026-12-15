@@ -1,0 +1,203 @@
+import { BadRequestException } from '@nestjs/common';
+import { PickType } from '@nestjs/swagger';
+import { IsArray, IsInt, IsObject, IsOptional, IsString, Length, ArrayUnique } from 'class-validator';
+import { createHash } from 'node:crypto';
+import { OrderMain } from './order-main.entity';
+import { OrderMaterial } from './order-material.entity';
+import { expandMaterialLines } from '../contract/material-lines';
+import { calcPurchase } from './purchase';
+import { colorPiecesOf, matrixColorsOf, perColorRowErrors } from '@i9/types';
+import { UpdateOrderDto } from './dto/update-order.dto';
+
+export const fields = [
+  'customer_po',
+  'unit_price',
+  'currency',
+  'delivery_date',
+  'remark',
+  'att_artwork',
+  'att_sizechart',
+  'att_board',
+  'att_packing',
+  'att_filling',
+  'att_po',
+] as const;
+export class ReviseOrderDto extends PickType(UpdateOrderDto, [...fields] as const) {
+  @IsString() @Length(64, 64) base: string;
+  @IsOptional() @IsObject() matrix?: Record<string, unknown>;
+  @IsOptional() @IsString() @Length(64, 64) token?: string;
+  @IsOptional() @IsArray() @ArrayUnique() @IsInt({ each: true }) sync?: number[];
+}
+
+export const digest = (x: unknown) =>
+  createHash('sha256')
+    .update(
+      JSON.stringify(x, (_, v) =>
+        v && typeof v === 'object' && !Array.isArray(v)
+          ? Object.fromEntries(
+              Object.keys(v)
+                .sort()
+                .map((k) => [k, v[k]]),
+            )
+          : v,
+      ),
+    )
+    .digest('hex');
+export function snapshot(o: OrderMain, matrix: any) {
+  return {
+    ...(Object.fromEntries(fields.map((k) => [k, o[k] ?? null])) as Pick<OrderMain, (typeof fields)[number]>),
+    qty_total: o.qty_total,
+    total_amount: o.total_amount,
+    matrix: matrix ?? null,
+  };
+}
+export const revisionKey = (o: OrderMain, matrix: any) =>
+  digest([o.id, o.company_id, o.status, o.settled_at, snapshot(o, matrix)]);
+
+function text(value: any) {
+  if (value == null) return '';
+  if (typeof value !== 'string' || value.length > 255) throw new BadRequestException('请检查尺码表中的文字和长度');
+  return value.trim();
+}
+export function normalizeMatrix(data: any) {
+  if (!Array.isArray(data?.pos) || !data.pos.length || !Array.isArray(data.rows))
+    throw new BadRequestException('请填写客户 PO 和尺码数量');
+  const pos = data.pos.map((p: any) => ({
+    po_no: text(p?.po_no),
+    destination: text(p?.destination),
+    consignee: text(p?.consignee),
+  }));
+  let total = 0;
+  const rows = data.rows.map((r: any, i: number) => {
+    const qtys = r?.qtys;
+    if (!Array.isArray(qtys) || qtys.length !== pos.length || qtys.some((n) => !Number.isSafeInteger(n) || n < 0))
+      throw new BadRequestException('第' + (i + 1) + '行的数量须为非负整数，每列对应一个 PO');
+    total += qtys.reduce((a, b) => a + b, 0);
+    return { style_no: text(r.style_no), color: text(r.color), size: text(r.size), article: text(r.article), qtys };
+  });
+  if (total < 1 || total > 2147483647) throw new BadRequestException('修改数量时，请至少保留一件有效的尺码数量');
+  return { matrix: { pos, rows }, total };
+}
+
+export function mix(rows: any[] = []) {
+  const sums = new Map<string, number>();
+  for (const r of rows) {
+    const k = JSON.stringify([r.style_no || r.style || '', r.color || '', r.size || '']);
+    const qty = (r.qtys ?? [r.qty]).reduce((s: number, n: any) => s + (Number(n) || 0), 0);
+    if (qty) sums.set(k, (sums.get(k) ?? 0) + qty);
+  }
+  return Object.fromEntries(sums);
+}
+
+export function recalcMaterials(rows: OrderMaterial[], qty: number, matrix: any[]) {
+  const errors = perColorRowErrors(
+    rows.map((m) => ({ color: m.color ?? '', mode: m.split_mode ?? 'NONE' })),
+    matrixColorsOf(matrix),
+  );
+  if (errors.length) throw new BadRequestException('材料第' + errors[0].rowNo + '行，' + errors[0].reason);
+  return rows.map((m) => {
+    const pieces = m.split_mode === 'PER_COLOR' ? colorPiecesOf(matrix, m.color ?? '') : qty;
+    const calc = calcPurchase(
+      pieces,
+      +m.net_usage,
+      +m.loss_rate,
+      m.unit,
+      m.round_up == null ? undefined : +m.round_up === 1,
+    );
+    const manual =
+      Number(m.final_purchase) > 0 && Math.abs(Number(m.final_purchase) - Number(m.total_purchase)) >= 0.0001;
+    const final = manual ? Number(m.final_purchase) : calc.total;
+    return {
+      id: m.id,
+      qty: pieces,
+      total_purchase: calc.total,
+      final_purchase: final,
+      budget: +m.unit_price ? +(final * Number(m.unit_price)).toFixed(4) : null,
+    };
+  });
+}
+
+// 只按可追溯的材料行匹配，拆分方式变化、手工拆单和补料保留原合同。
+export function impact(
+  c: any,
+  lines: any[],
+  materials: OrderMaterial[],
+  rows: any[],
+  oldQty: number,
+  newQty: number,
+) {
+  const changes: {
+    id: number;
+    name: string;
+    before: number;
+    after: number | null;
+    unit: string;
+    amount: number;
+  }[] = [];
+  let safe =
+    !!lines.length && Number(c.protected) === 0 && !c.parent_id && ['DRAFT', 'PUSHED'].includes(c.portal_status);
+  const suggestions: string[] = [];
+  const record = (line: any, after: number | null) => {
+    if (after === +line.qty) return;
+    if (after == null || after <= 0) safe = false;
+    changes.push({
+      id: +line.id,
+      name: [line.item_name, line.color, line.size].filter(Boolean).join(' '),
+      before: +line.qty,
+      after,
+      unit: line.unit || '',
+      amount: +((after ?? +line.qty) * Number(line.unit_price)).toFixed(4),
+    });
+  };
+  if (c.type === 'PROCESS') {
+    if (oldQty === newQty) return;
+    if (lines.length === 1 && (!+lines[0].qty || +lines[0].qty === oldQty || +lines[0].qty === newQty))
+      record(lines[0], newQty);
+    else {
+      safe = false;
+      suggestions.push('加工数量请按本单 ' + newQty + ' 件核对');
+    }
+  } else {
+    const bySource = new Map(materials.map((m) => [String(m.id), m]));
+    for (const key of new Set(lines.map((l) => String(l.order_material_id)))) {
+      const m = bySource.get(key);
+      const group = lines.filter((l) => String(l.order_material_id) === key);
+      if (!m) {
+        safe = false;
+        suggestions.push('含其他订单或缺少用料来源，请逐行核对');
+        continue;
+      }
+      const next = expandMaterialLines(m, rows, null, null);
+      const dim = (l: any) => JSON.stringify([l.color || '', l.size || '']);
+      const match = group.map((l) => next.filter((n) => dim(n) === dim(l)));
+      if (
+        group.length !== next.length ||
+        new Set(group.map(dim)).size !== group.length ||
+        match.some((a) => a.length !== 1) ||
+        group.some((l) => l.item_name !== m.item_name || (l.unit || '') !== (m.unit || ''))
+      ) {
+        safe = false;
+        suggestions.push(
+          m.item_name +
+            ' 新需求 ' +
+            next.map((n) => [n.color, n.size, n.qty, n.unit].filter((x) => x != null).join(' ')).join('、'),
+        );
+        group.forEach((l) => record(l, null));
+      } else group.forEach((l, i) => record(l, +match[i][0].qty));
+    }
+  }
+  if (!changes.length && !suggestions.length) return;
+  const total = +lines
+    .reduce((s, l) => s + (changes.find((x) => x.id === +l.id)?.amount ?? Number(l.amount)), 0)
+    .toFixed(4);
+  return {
+    id: +c.id,
+    no: c.contract_no,
+    currency: c.currency,
+    status: c.portal_status,
+    changes,
+    suggestions: [...new Set(suggestions)],
+    safe,
+    total,
+  };
+}

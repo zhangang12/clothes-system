@@ -1,6 +1,9 @@
 import { http } from './index';
 
 export const orderApi = {
+  revise: (id:number, body:Record<string,unknown>)=>http.post<unknown,{data:any}>(`/orders/${id}/revisions`,body),
+  history: (id:number)=>http.get<unknown,{data:any[]}>(`/orders/${id}/revisions`),
+  review: (id:number,rid:number,action:'approve'|'cancel')=>http.patch(`/orders/${id}/revisions/${rid}/${action}`),
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, { data: any }>('/orders', { params }),
   get: (id: number) =>

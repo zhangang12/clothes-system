@@ -1,3 +1,4 @@
+import { OrderRevisionService } from './order-revision.service';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { OrderController } from './order.controller';
@@ -15,7 +16,7 @@ import { QuotationItem } from '../quote/quotation-item.entity';
 @Module({
   imports: [CustomerModule, TypeOrmModule.forFeature([OrderMain, OrderSizeMatrix, OrderMaterial, OrderShipment, Quotation, QuotationItem, SampleMaterial])],
   controllers: [OrderController],
-  providers: [OrderService],
+  providers: [OrderService,OrderRevisionService],
   exports: [OrderService],
 })
 export class OrderModule {}

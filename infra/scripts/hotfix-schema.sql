@@ -1295,6 +1295,20 @@ CREATE TABLE IF NOT EXISTS `invoice_receipt_fee` (
   KEY `idx_fee_invoice` (`invoice_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票逐笔收汇扣费核实';
 
+CREATE TABLE IF NOT EXISTS `order_revision` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `order_id` BIGINT NOT NULL,
+  `company_id` BIGINT DEFAULT NULL,
+  `actor_id` BIGINT NOT NULL,
+  `state` VARCHAR(16) NOT NULL,
+  `details` JSON NOT NULL,
+  `reviewer_id` BIGINT DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `reviewed_at` DATETIME DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_order_revision` (`order_id`,`state`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单变更历史与待审批方案';
+
 CREATE TABLE IF NOT EXISTS `change_log` (
   `id`           BIGINT       NOT NULL AUTO_INCREMENT,
   `biz_type`     VARCHAR(20)  NOT NULL COMMENT 'QUOTE/ORDER/CONTRACT/SETTLEMENT',
@@ -3128,6 +3142,24 @@ CALL _i9_sync_col('invoice_receipt_fee','updated_by',"BIGINT","BIGINT NOT NULL")
 CALL _i9_add_col('invoice_receipt_fee','reviewed_at',"DATETIME DEFAULT NULL");
 CALL _i9_sync_col('invoice_receipt_fee','reviewed_at',"DATETIME","DATETIME DEFAULT NULL");
 
+-- order_revision
+CALL _i9_add_col('order_revision','order_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('order_revision','order_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('order_revision','company_id',"BIGINT DEFAULT NULL");
+CALL _i9_sync_col('order_revision','company_id',"BIGINT","BIGINT DEFAULT NULL");
+CALL _i9_add_col('order_revision','actor_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('order_revision','actor_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('order_revision','state',"VARCHAR(16) NOT NULL");
+CALL _i9_sync_col('order_revision','state',"VARCHAR(16)","VARCHAR(16) NOT NULL");
+CALL _i9_add_col('order_revision','details',"JSON NOT NULL");
+CALL _i9_sync_col('order_revision','details',"JSON","JSON NOT NULL");
+CALL _i9_add_col('order_revision','reviewer_id',"BIGINT DEFAULT NULL");
+CALL _i9_sync_col('order_revision','reviewer_id',"BIGINT","BIGINT DEFAULT NULL");
+CALL _i9_add_col('order_revision','created_at',"DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('order_revision','created_at',"DATETIME","DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('order_revision','reviewed_at',"DATETIME DEFAULT NULL");
+CALL _i9_sync_col('order_revision','reviewed_at',"DATETIME","DATETIME DEFAULT NULL");
+
 -- change_log
 CALL _i9_add_col('change_log','biz_type',"VARCHAR(20)  NOT NULL COMMENT 'QUOTE/ORDER/CONTRACT/SETTLEMENT'");
 CALL _i9_sync_col('change_log','biz_type',"VARCHAR(20)","VARCHAR(20)  NOT NULL COMMENT 'QUOTE/ORDER/CONTRACT/SETTLEMENT'");
@@ -3601,6 +3633,9 @@ CALL _i9_add_index('invoice_receipt','idx_invoice','`invoice_id`');
 -- invoice_receipt_fee
 CALL _i9_add_unique('invoice_receipt_fee','uk_receipt_fee_kind','`receipt_id`,`fee_type`');
 CALL _i9_add_index('invoice_receipt_fee','idx_fee_invoice','`invoice_id`');
+
+-- order_revision
+CALL _i9_add_index('order_revision','idx_order_revision','`order_id`,`state`');
 
 -- change_log
 CALL _i9_add_index('change_log','idx_biz','`biz_type`,`biz_id`');

@@ -121,6 +121,15 @@ describe('OrderListView · 2026-09-20 审查', () => {
     expect(mockPush).toHaveBeenLastCalledWith({ name: 'OrderView', params: { id: 8 } });
   });
 
+  it('原单编辑适用于未结清的在办订单，待审、完成和结清时不可改',async()=>{
+    const w:any=await mountView(UserRole.BUSINESS);
+    const editable=(row:any)=>w.vm.orderActions(row).some((a:any)=>a.label==='编辑'&&!a.hidden);
+    for(const status of ['CONFIRMED','CONTRACTED','PRODUCING'])expect(editable({status})).toBe(true);
+    expect(editable({status:'DONE'})).toBe(false);
+    expect(editable({status:'CONTRACTED',settled_at:'2026-12-15'})).toBe(false);
+    expect(editable({status:'PRODUCING',approval_status:'PENDING'})).toBe(false);
+  });
+
   it('B026 无编辑权限时操作列不出现「编辑」按钮（留「查看」）', async () => {
     const w = await mountView(UserRole.SHIPPING);
     await vi.waitFor(() => expect(w.text()).toContain('O-20260805-001'));

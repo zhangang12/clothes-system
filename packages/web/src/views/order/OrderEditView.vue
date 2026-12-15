@@ -13,6 +13,8 @@
       </div>
       <div class="ops">
         <CompanyTransferButton v-if="editId && transferSource" kind="order_main" :source="transferSource" :has-unsaved-changes="draft.isDirty" />
+        <el-button v-if="revising" type="primary" :icon="Check" :loading="saving" @click="previewRevision">保存变更</el-button>
+        <el-button v-if="showHistory" :type="pendingRevision?'primary':'default'" @click="revisionDialog?.history()">{{pendingRevision?'待审批变更':'变更记录'}}</el-button>
         <el-button v-if="!readonly" type="primary" :icon="Check" :loading="saving" @click="save">保存</el-button>
         <!-- #172（10-23 老板拍板 A）：已生成合同/生产中，只能改还没下合同的材料行 -->
         <el-button v-if="matOpen" type="primary" :icon="Check" :loading="saving" @click="saveMaterials">保存用料</el-button>
@@ -21,7 +23,7 @@
         <el-button v-if="!readonly" :icon="Download" :loading="importing" @click="importDialog = true">从报价导入</el-button>
         <!-- 状态流转按钮带 loading（B110 同类）：网络慢时用户会再点一次，后端多数流转没有锁 -->
         <el-button v-if="!readonly && editId && form.status !== 'DONE'" type="success" :icon="Promotion" :loading="advancing" @click="advance">推进状态</el-button>
-        <el-button v-if="editId && form.status === 'CONFIRMED'" type="warning" :icon="RefreshLeft" :loading="reverting" @click="revert">撤回下单</el-button>
+        <el-button v-if="editId && !revising && !pendingRevision && form.status === 'CONFIRMED'" type="warning" :icon="RefreshLeft" :loading="reverting" @click="revert">撤回下单</el-button>
         <el-dropdown v-if="editId" trigger="click" @command="onPrintOrder">
           <el-button :icon="Printer">打印<el-icon><ArrowDown /></el-icon></el-button>
           <template #dropdown>
@@ -58,6 +60,7 @@
       </div>
     </div>
 
+    <OrderRevisionDialog v-if="showHistory && editId" ref="revisionDialog" :order-id="editId" :can-review="reviewer" @saved="afterRevision" />
     <CompanyAssignmentHistory v-if="editId && form.orderNo" kind="order_main" :doc-id="editId" />
 
     <!-- 单据间快速跳转:上游报价 + 下游合同/结算/发票;只读查看时同样要显示(查看时更需跳转) -->
@@ -74,17 +77,18 @@
       title="单耗为预估——关联样衣未填实测耗用，用料核算基于预估值，请在实测后复核"
     />
 
-    <RuleHint><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;只有草稿状态可保存整单;<b>已生成合同后,还没下合同的材料行仍可改</b>(点「保存用料」),绿色「已订」的行锁定;客户PO号可点「修改」单独改。</RuleHint>
+    <el-alert v-if="revising" type="info" :closable="false" title="可修改客户 PO、单价、币种、交期、尺码数量、附件和备注。点击「保存变更」核对用料和合同差异。"/>
+    <RuleHint v-else><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;只有草稿状态可保存整单;<b>已生成合同后,还没下合同的材料行仍可改</b>(点「保存用料」),绿色「已订」的行锁定;客户PO号可点「修改」单独改。</RuleHint>
     <div class="form-stack">
-    <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="104px" :disabled="readonly" class="form-body">
+    <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="104px" :disabled="headerLocked" class="form-body">
       <!-- 基础信息 -->
-      <section-block title="▣ 基础信息" badge="15 字段">
+      <section-block title="▣ 基础信息" :badge="revising ? '订单变更' : '16 字段'">
         <el-row :gutter="16">
           <el-col :span="8"><el-form-item label="订单编号"><el-input v-model="form.orderNo" readonly placeholder="保存后自动 O-YYYYMMDD-序号" /></el-form-item></el-col>
           <el-col :span="8">
             <el-form-item label="关联报价单">
               <el-select
-                v-model="form.quoteId" filterable remote reserve-keyword :remote-method="searchQuotes"
+                v-model="form.quoteId" :disabled="readonly" filterable remote reserve-keyword :remote-method="searchQuotes"
                 :loading="quoteSearching" clearable placeholder="搜索本公司报价单号 / 款号" style="width:100%"
                 @change="onQuoteChange"
               >
@@ -95,7 +99,7 @@
           <el-col :span="8">
             <el-form-item label="客户 PO 号" prop="customerPo" required>
               <el-input v-model="form.customerPo" :maxlength="255" placeholder="多个 PO 用逗号分隔">
-                <template v-if="!readonly" #append>
+                <template v-if="!headerLocked" #append>
                   <el-tooltip placement="top" :content="matrixPoNos.length ? `从下方矩阵带入：${matrixPoNos.join('、')}` : '下方「尺码数量搭配」里填/导入 PO 号后可一键带入'">
                     <el-button :disabled="!matrixPoNos.length" @click="fillPoFromMatrix()">从 PO 列带入</el-button>
                   </el-tooltip>
@@ -108,33 +112,34 @@
               </el-input>
             </el-form-item>
           </el-col>
-          <el-col :span="8"><el-form-item label="客户款号" prop="styleNo" required><el-input v-model="form.styleNo" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="客户款号" prop="styleNo" :required="!revising"><el-input v-model="form.styleNo" :disabled="readonly" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="单品单价"><el-input v-model="form.unitPrice" type="number" /></el-form-item></el-col>
           <el-col :span="8">
             <el-form-item label="币种">
-              <DictSelect v-model="form.currency" type="currency" :disabled="readonly" />
+              <DictSelect v-model="form.currency" type="currency" :disabled="headerLocked" />
             </el-form-item>
           </el-col>
           <el-col :span="8"><el-form-item label="约定交期" prop="deliveryDate" required><el-date-picker v-model="form.deliveryDate" type="date" value-format="YYYY-MM-DD" style="width:100%" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="佣金(%)"><el-input v-model="form.commissionRate" type="number" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="佣金(%)"><el-input v-model="form.commissionRate" :disabled="readonly" type="number" /></el-form-item></el-col>
           <el-col :span="8">
             <el-form-item label="生产工厂">
-              <el-select v-model="form.factoryId" filterable clearable placeholder="从委外加工商选(可后填)" style="width:100%">
+              <el-select v-model="form.factoryId" :disabled="readonly" filterable clearable placeholder="从委外加工商选(可后填)" style="width:100%">
                 <el-option v-for="f in factories" :key="f.id" :label="f.name" :value="f.id" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="8"><el-form-item label="中间商"><el-input v-model="form.middlemanName" readonly placeholder="报价带入" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="最终买家"><el-input v-model="form.buyerName" readonly placeholder="报价带入" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="外销员"><el-input v-model="form.salesperson" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="大货总数量"><el-input :model-value="qtyTotal" readonly class="total-input" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="外销员"><el-input v-model="form.salesperson" :disabled="readonly" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="大货总数量"><el-input :model-value="displayTotal" readonly class="total-input" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="制单日期"><el-input v-model="form.makeDate" readonly /></el-form-item></el-col>
         </el-row>
+        <el-form-item label="订单备注"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item>
       </section-block>
 
       <!-- 尺码数量搭配（按 PO 号 · 可 Excel 导入，设计稿 03 v1.0 修订④） -->
       <section-block title="▣ 尺码数量搭配（按 PO 号 · 可 Excel 导入）" badge="行=款·色·尺码，列=各PO；总计回填大货总数">
-        <div v-if="!readonly" class="subtable-ops">
+        <div v-if="!headerLocked" class="subtable-ops">
           <el-button size="small" :icon="Plus" @click="addMatrixRow">加款·色·尺码行</el-button>
           <el-button size="small" :icon="Minus" :disabled="!selSizes.length" @click="delMatrixRows">删除行</el-button>
           <!-- #175 EVA：同款同色同洗标、只是尺码不同，复制整行再改尺码和数量 -->
@@ -164,14 +169,14 @@
         </div>
         <div class="table-scroll">
           <el-table :data="form.matrix.rows" size="small" border show-summary v-keynav :summary-method="matrixSummary" @selection-change="(v: any[]) => selSizes = v">
-            <el-table-column v-if="!readonly || poAllocEditing" type="selection" width="38" />
-            <el-table-column label="款号" min-width="120"><template #default="{ row }"><el-input v-model="row.style_no" size="small" :disabled="readonly" /></template></el-table-column>
-            <el-table-column label="颜色" width="110"><template #default="{ row }"><DictSelect v-model="row.color" type="color" size="small" placeholder="选或填" :disabled="readonly" /></template></el-table-column>
+            <el-table-column v-if="!headerLocked || poAllocEditing" type="selection" width="38" />
+            <el-table-column label="款号" min-width="120"><template #default="{ row }"><el-input v-model="row.style_no" size="small" :disabled="headerLocked" /></template></el-table-column>
+            <el-table-column label="颜色" width="110"><template #default="{ row }"><DictSelect v-model="row.color" type="color" size="small" placeholder="选或填" :disabled="headerLocked" /></template></el-table-column>
             <!-- 洗标号/Article：工厂据此区分标类（用户反馈①）。跟着颜色走，同色通常同一洗标号 -->
             <el-table-column label="洗标号/Article" width="130">
               <template #default="{ row }"><el-input v-model="row.article" size="small" placeholder="洗标号" :disabled="mxLocked" /></template>
             </el-table-column>
-            <el-table-column label="尺码" width="100"><template #default="{ row }"><DictSelect v-model="row.size" type="size" size="small" placeholder="选或填" :disabled="readonly" /></template></el-table-column>
+            <el-table-column label="尺码" width="100"><template #default="{ row }"><DictSelect v-model="row.size" type="size" size="small" placeholder="选或填" :disabled="headerLocked" /></template></el-table-column>
             <el-table-column v-for="(_p, pi) in form.matrix.pos" :key="pi" :min-width="130" align="center">
               <!-- 表头必须经 form.matrix.pos[pi] 取值，别用 v-for 的 p（2026-11-03 Nina 截图：查看页 PO 列头全是空的）。
                    el-table 的表头只在自己读到的响应式数据变化时重画；查看页一开始 readonly=true，下面「删列」那句
@@ -209,13 +214,13 @@
       <!-- 附件档案 6 类（#76 加「客人 PO 原件」） -->
       <section-block title="▣ 附件档案" badge="6 类 · 多文件">
         <el-row :gutter="16">
-          <el-col :span="8"><el-form-item label="彩稿"><file-upload v-model="form.att1" multiple :disabled="readonly" accept="image/*,application/pdf" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="大货尺寸表"><file-upload v-model="form.att2" multiple :disabled="readonly" accept="image/*,application/pdf,.xlsx,.xls" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="大货纸板"><file-upload v-model="form.att3" multiple :disabled="readonly" accept="image/*,application/pdf" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="包装资料"><file-upload v-model="form.att4" multiple :disabled="readonly" accept="image/*,application/pdf" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="填充量"><file-upload v-model="form.att5" multiple :disabled="readonly" accept="image/*,application/pdf,.xlsx,.xls" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="彩稿"><file-upload v-model="form.att1" multiple :disabled="headerLocked" accept="image/*,application/pdf" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="大货尺寸表"><file-upload v-model="form.att2" multiple :disabled="headerLocked" accept="image/*,application/pdf,.xlsx,.xls" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="大货纸板"><file-upload v-model="form.att3" multiple :disabled="headerLocked" accept="image/*,application/pdf" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="包装资料"><file-upload v-model="form.att4" multiple :disabled="headerLocked" accept="image/*,application/pdf" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="填充量"><file-upload v-model="form.att5" multiple :disabled="headerLocked" accept="image/*,application/pdf,.xlsx,.xls" /></el-form-item></el-col>
           <!-- PO 里有价格，按敏感附件存（看要签名）；「导入客人 PO」会自动把原件挂到这里 -->
-          <el-col :span="8"><el-form-item label="客人 PO 原件"><file-upload v-model="form.att6" multiple sensitive :disabled="readonly" accept=".xlsx,.xls,application/pdf,image/*" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="客人 PO 原件"><file-upload v-model="form.att6" multiple sensitive :disabled="headerLocked" accept=".xlsx,.xls,application/pdf,image/*" /></el-form-item></el-col>
         </el-row>
       </section-block>
 
@@ -436,6 +441,7 @@
 </template>
 
 <script setup lang="ts">
+import OrderRevisionDialog from './OrderRevisionDialog.vue';
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
@@ -501,7 +507,7 @@ async function onPrintOrder(mode: string) {
 }
 
 // 生成合同入口（设计稿 合同 A1 主流程:订单侧拆单）。已下单/已生成合同/生产中都可以继续下（#128 分批）
-const canGenContract = computed(() => !!editId.value && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(form.status));
+const canGenContract = computed(() => !revising.value && !pendingRevision.value && !!editId.value && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(form.status));
 async function onGenContract(cmd: string) {
   if (cmd === 'process') {
     router.push({ path: '/contracts/new', query: { type: 'PROCESS', order_id: editId.value } });
@@ -546,7 +552,14 @@ const transferSource = shallowRef<TransferSource>();
 const editId = computed(() => (route.params.id ? Number(route.params.id) : null));
 // #172（10-23 老板拍板 A）：已生成合同/生产中的订单，还没下合同的材料行仍可改（抬头/矩阵照旧锁）。
 // 角色与后端 PUT /orders/:id/materials 同一批（管理员/业务）；非草稿订单从列表进的是查看页，这里同样放开
-const matOpen = computed(() => !!editId.value && !loadFailed.value && ['CONTRACTED', 'PRODUCING'].includes(form.status)
+const revisionDialog=ref<InstanceType<typeof OrderRevisionDialog>>();
+const pendingRevision=ref(false);
+const reviewer=computed(()=>authStore.hasRole(UserRole.ADMIN)||authStore.hasRole(UserRole.SUPERVISOR));
+const editor=computed(()=>authStore.hasRole(UserRole.ADMIN)||authStore.hasRole(UserRole.BUSINESS));
+const showHistory=computed(()=>!!editId.value && !!form.status && form.status!=='DRAFT' && (editor.value||reviewer.value));
+const revising=computed(()=>route.name==='OrderEdit'&&!loadFailed.value&&editor.value&&!settledAt.value&&!pendingRevision.value&&['CONFIRMED','CONTRACTED','PRODUCING'].includes(form.status));
+const headerLocked=computed(()=>readonly.value&&!revising.value);
+const matOpen = computed(() => !revising.value && !pendingRevision.value && !!editId.value && !loadFailed.value && ['CONTRACTED', 'PRODUCING'].includes(form.status)
   && (authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS)));
 const matReadonly = computed(() => readonly.value && !matOpen.value);
 // #176（10-28 老板拍板 A）：同一批订单（已生成合同/生产中、管理员/业务）客户 PO 可单独改，其余抬头仍锁
@@ -557,7 +570,7 @@ const poEditable = computed(() => matOpen.value);
  * 控件上写了 :disabled="false" 就压过外层表单的禁用——只写「已订才锁」，只读查看时其余格子反倒能改
  */
 const rowLocked = (row: any) => matReadonly.value || (matOpen.value && !!row?.contracted);
-const modeLabel = computed(() => (readonly.value ? '查看' : editId.value ? '编辑' : '新建'));
+const modeLabel = computed(() => (headerLocked.value ? '查看' : editId.value ? '编辑' : '新建'));
 
 // 报价下拉：远程搜索（口径与理由见 utils/remoteOptions.ts）。
 // 直接用它的 options 当 quotes，不另存一份——另存的那份绕过 useRemoteOptions 的请求序号守卫（B147）
@@ -613,7 +626,7 @@ const emptyPo = () => ({ po_no: '', destination: '', consignee: '' });
 const emptyMatrixRow = (poCount: number) => ({ style_no: '', color: '', article: '', size: '', qtys: Array(poCount).fill('') });
 const emptyMat = () => ({ id: undefined as number | undefined, itemName: '', part: '', width: '', color: '', composition: '', puller: '', zipperTeeth: '', codeBand: '', supplier: '', unit: '', unitPrice: '', netUsage: '', lossRate: 3, splitMode: 'NONE', finalPurchase: '', roundUp: null, remark: '', sizeSpecs: {} as Record<string, string>, contracted: false, contracts: [] as Array<{ id: number; contract_no: string }> });
 const form = reactive<any>({
-  orderNo: '', quoteId: undefined, customerPo: '', styleNo: '', unitPrice: '', currency: 'USD',
+  remark:'', orderNo: '', quoteId: undefined, customerPo: '', styleNo: '', unitPrice: '', currency: 'USD',
   deliveryDate: '', commissionRate: 0, factoryId: undefined, middlemanName: '', buyerName: '',
   // 本地日期（B097）：toISOString 是 UTC 日期，早 8 点前建的单制单日期会是昨天
   salesperson: '', makeDate: todayStr(), splitMode: 'NONE', status: '',
@@ -814,7 +827,7 @@ function copyMatrixRows() {
 // 这里先算出来给业务看，对不上不让保存）；不动材料、合同、金额
 const poAllocEditing = ref(false);
 const poAllocBase = ref(new Map<string, number>());
-const mxLocked = computed(() => readonly.value && !poAllocEditing.value);
+const mxLocked = computed(() => headerLocked.value && !poAllocEditing.value);
 const mxKey = (r: any) => [r.style_no, r.color, r.size].map((v) => String(v ?? '').trim()).join(' / ');
 function mxTotals(rows: any[]): Map<string, number> {
   const m = new Map<string, number>();
@@ -1033,6 +1046,9 @@ async function load() {
   const res: any = await orderApi.get(editId.value);
   const d = res.data ?? res;
   transferSource.value = d;
+  pendingRevision.value=d.approval_status==='PENDING'&&d.status!=='DRAFT';
+  revisionBase=d.revision_key;
+  originalQty=Number(d.qty_total||0);
   orderCustomerId.value = d.customer_id != null && String(d.customer_id) !== '' ? Number(d.customer_id) : undefined;
   settledAt.value = d.settled_at ? fmtDateTime(d.settled_at) : ''; // UTC ISO → 本地时间
   flags.sourceQuoteChanged = !!d.source_quote_changed;
@@ -1062,7 +1078,7 @@ async function load() {
     };
   }
   Object.assign(form, {
-    orderNo: d.order_no, quoteId: d.quote_id ?? undefined, customerPo: d.customer_po ?? '', styleNo: d.style_no ?? '',
+    remark:d.remark??'', orderNo: d.order_no, quoteId: d.quote_id ?? undefined, customerPo: d.customer_po ?? '', styleNo: d.style_no ?? '',
     unitPrice: d.unit_price ?? '', currency: d.currency ?? 'USD', deliveryDate: d.delivery_date ?? '',
     commissionRate: d.commission_rate ?? 0, factoryId: d.factory_id ?? undefined, middlemanName: d.middleman_name ?? '',
     buyerName: d.buyer_name ?? '', salesperson: d.salesperson ?? '', makeDate: d.make_date ?? '', splitMode: d.split_mode ?? 'NONE', status: d.status,
@@ -1081,6 +1097,36 @@ async function load() {
       contracted: !!m.contracted, contracts: m.contracts ?? [],
     })) : [emptyMat()],
   });
+  originalValues=revisionFields();
+  originalMatrix=JSON.stringify(form.matrix);
+}
+
+let revisionBase='',originalMatrix='',originalQty=0;
+const displayTotal=computed(()=>revising.value&&JSON.stringify(form.matrix)===originalMatrix?originalQty:qtyTotal.value);
+let originalValues:Record<string,any>={};
+function revisionFields(){
+ return {customer_po:form.customerPo.trim(),unit_price:num(form.unitPrice)??null,currency:form.currency,delivery_date:form.deliveryDate||null,
+ remark:form.remark,att_artwork:form.att1,att_sizechart:form.att2,att_board:form.att3,att_packing:form.att4,att_filling:form.att5,att_po:form.att6};
+}
+async function previewRevision(){
+ if(!editId.value||!revising.value||saving.value)return;
+ const body:Record<string,any>={base:revisionBase};
+ for(const [key,val] of Object.entries(revisionFields()))if(val!==originalValues[key])body[key]=val;
+ if(JSON.stringify(form.matrix)!==originalMatrix){
+   if(form.matrix.rows.some((r:any)=>r.qtys.some((n:any)=>!Number.isSafeInteger(Number(n))||Number(n)<0)))return errToast('尺码数量须为非负整数');
+   body.matrix=buildDto().matrix_data;
+ }
+ if(Object.keys(body).length===1)return errToast('订单没有变化');
+ saving.value=true;
+ try{
+   const {data}=await orderApi.revise(editId.value,body);
+   revisionDialog.value?.open(body,data);
+ }catch(e:any){errToast(e.response?.data?.msg||'无法核对变更，请刷新后重试');}
+ finally{saving.value=false;}
+}
+function afterRevision(){
+ draft.clear();
+ router.push({name:'Orders'});
 }
 
 // 用料核算数值列的提交前自检：非数字会变 NaN → JSON 序列化成 null → 静默丢值，
@@ -1112,7 +1158,7 @@ function buildDto() {
     // 别把 `?? 0` 加回来：0 不是任何客户的 ID，等于把「没填客户」伪装成合法值送进
     // NOT NULL 列，后端只能回一句看不懂的 400。缺失时就让它是 undefined，由 save() 前置拦下并给中文提示。
     quote_id: form.quoteId, customer_id: q?.customer_id ?? quoteCustomerId.value ?? form.customerId,
-    customer_po: form.customerPo, style_no: form.styleNo,
+    remark: form.remark, customer_po: form.customerPo, style_no: form.styleNo,
     // 清空要发 null 才清得掉（B024）：后端 `dto[k] !== undefined` 才写，发 undefined = 不改。
     // 两列都是 nullable（order_main.unit_price / factory_id），DTO 上 @IsOptional 对 null 同样放行
     unit_price: num(form.unitPrice) ?? null, currency: form.currency, delivery_date: dateOrNull(form.deliveryDate),
@@ -1456,7 +1502,9 @@ onMounted(async () => {
     return;   // 没装进来就别问草稿了，恢复上去等于往空表单里灌旧数据
   }
   void loadDocLinks();
-  await draft.restorePrompt();
+  if(revising.value || pendingRevision.value)draft.markClean();
+  else await draft.restorePrompt();
+  if(pendingRevision.value && reviewer.value)void revisionDialog.value?.history();
 });
 </script>
 

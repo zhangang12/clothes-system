@@ -1,6 +1,6 @@
 <template>
   <div class="list-page">
-    <RuleHint>订单由报价「转销售合同」自动生成;<b>只有草稿状态可编辑</b>,已下单可「撤回」回草稿修改(已生成合同起不可撤回,但还没下合同的材料行仍可在订单里改,客户PO号也可单独改);下单后状态由下游(生成合同/发货/对账)<b>自动推进,不可手改</b>;可用行内「生成合同」按供应商拆单生成材料/加工合同——<b>材料合同可分批下</b>：列表入口只为还没下单的材料生成，要挑行先下请进订单页勾选。</RuleHint>
+    <RuleHint>下单后可点「编辑」修改客户 PO、单价、交期、附件及尺码数量。保存前核对用料和合同差异。已盖章、已发货或已付款的合同保留原记录。修改未订材料请进入「查看」并点「保存用料」。</RuleHint>
     <div class="toolbar-card">
       <div class="toolbar">
         <div class="tools-left">
@@ -320,19 +320,19 @@ async function exportCsv() {
 onMounted(load);
 
 function orderActions(row: any): RowAction[] {
-  const canGenerate = canEdit.value && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(row.status);
+  const canGenerate = canEdit.value && row.approval_status!=='PENDING' && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(row.status);
   const referenced = !!row.delete_blocked_by?.length;
   return [
-    { label: '编辑', hidden: row.status !== 'DRAFT' || !canEdit.value, run: () => goEdit(row) },
+    { label: '编辑', hidden: !canEdit.value || !!row.settled_at || row.approval_status==='PENDING' && row.status!=='DRAFT' || !['DRAFT','CONFIRMED','CONTRACTED','PRODUCING'].includes(row.status), run: () => goEdit(row) },
     { label: '查看', run: () => goView(row) },
-    { label: '审批', hidden: row.approval_status !== 'PENDING' || !canReview.value, disabled: !!acting.value, run: () => doApprove(row) },
+    { label: row.status==='DRAFT'?'审批':'审批变更', hidden: row.approval_status !== 'PENDING' || !canReview.value, disabled: !!acting.value, run: () => row.status==='DRAFT'?doApprove(row):goView(row) },
     { label: '生成材料合同', hidden: !canGenerate, hint: '未下单的材料按供应商拆单', run: () => onGenContract('material', row) },
     { label: '生成加工合同', hidden: !canGenerate, hint: '带入订单明细', run: () => onGenContract('process', row) },
     { label: '复制', hidden: !canEdit.value, disabled: copying.value !== null, run: () => doCopy(row) },
     { label: '打印对客确认单', hint: '不含成本', run: () => onPrint('customer', row) },
     { label: '打印生产通知单', hint: '不含客户和价格', run: () => onPrint('factory', row) },
     { label: '打印内部单据', hint: '含全部字段', run: () => onPrint('internal', row) },
-    { label: '撤回', hidden: row.status !== 'CONFIRMED' || !canEdit.value, disabled: acting.value !== null, run: () => doRevert(row) },
+    { label: '撤回', hidden: row.status !== 'CONFIRMED' || row.approval_status==='PENDING' || !canEdit.value, disabled: acting.value !== null, run: () => doRevert(row) },
     { label: '删除草稿', danger: true, hidden: !canDeleteDraft(row), disabled: !!acting.value || referenced, hint: referenced ? '已被合同引用：' + row.delete_blocked_by.join('、') : undefined, run: () => removeDraft(row) },
   ];
 }

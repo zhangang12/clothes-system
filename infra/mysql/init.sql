@@ -1203,6 +1203,20 @@ CREATE TABLE IF NOT EXISTS `invoice_receipt_fee` (
   KEY `idx_fee_invoice` (`invoice_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口发票逐笔收汇扣费核实';
 
+CREATE TABLE IF NOT EXISTS `order_revision` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `order_id` BIGINT NOT NULL,
+  `company_id` BIGINT DEFAULT NULL,
+  `actor_id` BIGINT NOT NULL,
+  `state` VARCHAR(16) NOT NULL,
+  `details` JSON NOT NULL,
+  `reviewer_id` BIGINT DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `reviewed_at` DATETIME DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_order_revision` (`order_id`,`state`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单变更历史与待审批方案';
+
 CREATE TABLE IF NOT EXISTS `change_log` (
   `id`           BIGINT       NOT NULL AUTO_INCREMENT,
   `biz_type`     VARCHAR(20)  NOT NULL COMMENT 'QUOTE/ORDER/CONTRACT/SETTLEMENT',

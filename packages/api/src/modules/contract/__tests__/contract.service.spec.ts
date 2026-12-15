@@ -89,7 +89,7 @@ const mockDataSource = {
   transaction: jest.fn().mockImplementation((cb) => cb({
     create: jest.fn().mockImplementation((_, v) => v),
     save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })),
-    findOne: jest.fn().mockResolvedValue(null),
+    findOne: jest.fn((entity:any)=>entity===Contract ? mockRepo.findOne() : null),
     find: jest.fn().mockResolvedValue([]),
     delete: jest.fn().mockResolvedValue({ affected: 1 }),
     update: jest.fn().mockResolvedValue({ affected: 1 }),
@@ -284,9 +284,18 @@ describe('ContractService', () => {
     const contract = makeContract({ portal_status: ContractPortalStatus.DRAFT });
     mockRepo.findOne.mockResolvedValue(contract);
     mockRepo.save.mockResolvedValue({ ...contract, portal_status: ContractPortalStatus.PUSHED });
+    mockMaterialRepo.find.mockResolvedValueOnce([{qty:1}]);
     await service.push(1, 'admin');
-    expect(mockRepo.save).toHaveBeenCalledWith(expect.objectContaining({ portal_status: ContractPortalStatus.PUSHED }));
+    expect(mockRepo.update).toHaveBeenCalledWith(expect.objectContaining({portal_status:'DRAFT'}), expect.objectContaining({ portal_status: ContractPortalStatus.PUSHED }));
     expect(mockLogRepo.save).toHaveBeenCalledWith(expect.objectContaining({ action: 'PUSH' }));
+  });
+
+  it('含零采购量的材料合同不得推送或开通账号', async () => {
+    mockRepo.findOne.mockResolvedValue(makeContract({portal_status: ContractPortalStatus.DRAFT}));
+    mockMaterialRepo.find.mockResolvedValueOnce([{qty:'12.0000'},{qty:'0.0000'}]);
+    await expect(service.push(1,'admin')).rejects.toThrow('采购数量');
+    expect(mockRepo.update).not.toHaveBeenCalled();
+    expect(mockSupplierRepo.save).not.toHaveBeenCalled();
   });
 
   // UT-CON-04: push throws if not DRAFT
@@ -305,6 +314,7 @@ describe('ContractService', () => {
     mockFactoryRepo.findOne.mockResolvedValueOnce({ id: 1, factory_no: 'S007', deleted: 0 });
     mockSupplierRepo.create.mockImplementation((v: any) => v);
     mockSupplierRepo.save.mockImplementation((v: any) => Promise.resolve({ ...v, id: 9 }));
+    mockMaterialRepo.find.mockResolvedValueOnce([{qty:10}]);
     const result: any = await service.push(1, 'admin');
     expect(result.auto_opened_account).toBe('s007');
     expect(mockSupplierRepo.save).toHaveBeenCalledWith(expect.objectContaining({ factory_id: contract.factory_id, status: 1 }));
@@ -336,7 +346,7 @@ describe('ContractService', () => {
       { item_name: '面料A', spec: '100%棉', unit: 'M', unit_price: 50, qty: 100, amount: 5000 },
     ]);
     await service.stamp(1, 'supplier_account');
-    const saved = mockRepo.save.mock.calls[0][0];
+    const saved = mockRepo.update.mock.calls[0][1];
     expect(saved.portal_status).toBe(ContractPortalStatus.STAMPED);
     expect(saved.snapshot_json).toBeDefined();
     expect(saved.snapshot_json.materials).toHaveLength(1);
@@ -887,7 +897,7 @@ describe('ContractService', () => {
         return Promise.resolve(Array.isArray(v) ? v : { ...v, id: 3 });
       }),
       delete: jest.fn().mockResolvedValue({}),
-      findOne: jest.fn().mockResolvedValue(null),
+      findOne: jest.fn((entity:any)=>entity===Contract ? mockRepo.findOne() : null),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
       query: jest.fn().mockResolvedValue([]),
     };
@@ -909,7 +919,7 @@ describe('ContractService', () => {
         return Promise.resolve(Array.isArray(v) ? v : { ...v, id: 3 });
       }),
       delete: jest.fn().mockResolvedValue({}),
-      findOne: jest.fn().mockResolvedValue(null),
+      findOne: jest.fn((entity:any)=>entity===Contract ? mockRepo.findOne() : null),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
       query: jest.fn().mockResolvedValue([]),
     });
@@ -1775,6 +1785,7 @@ describe('ContractService', () => {
           return Promise.resolve({ ...v, id: v.id ?? 1 });
         }),
         findOne: jest.fn().mockImplementation((entity: any) => {
+          if (entity === Contract) return mockRepo.findOne();
           if (entity === Factory) return Promise.resolve(opts.factory ?? null);
           if (entity === OrderMain) return Promise.resolve(opts.order ?? null);
           return Promise.resolve(null);

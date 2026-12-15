@@ -1,3 +1,5 @@
+import { ReviseOrderDto } from './order-revision';
+import { OrderRevisionService } from './order-revision.service';
 import {
   Controller, Get, Post, Put, Delete, Patch, Body, Param, Query,
   ParseIntPipe, UseGuards, Request,
@@ -18,7 +20,29 @@ import { UpdateOrderDto, UpdateMatrixDto, UpdateOrderMaterialsDto, UpdateCustome
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('orders')
 export class OrderController {
-  constructor(private readonly service: OrderService) {}
+  constructor(private readonly service: OrderService, private readonly revisions:OrderRevisionService) {}
+
+  @Post(':id/revisions')
+  @Roles(UserRole.ADMIN,UserRole.BUSINESS)
+  revise(@Param('id',ParseIntPipe) id:number,@Body() dto:ReviseOrderDto,@Request() req:any){
+    return this.revisions.revise(id,dto,req.user);
+  }
+
+  @Get(':id/revisions')
+  @Roles(UserRole.ADMIN,UserRole.BUSINESS,UserRole.SUPERVISOR)
+  history(@Param('id',ParseIntPipe) id:number){return this.revisions.history(id);}
+
+  @Patch(':id/revisions/:rid/approve')
+  @Roles(UserRole.ADMIN,UserRole.SUPERVISOR)
+  accept(@Param('id',ParseIntPipe) id:number,@Param('rid',ParseIntPipe) rid:number,@Request() req:any){
+    return this.revisions.review(id,rid,req.user,true);
+  }
+
+  @Patch(':id/revisions/:rid/cancel')
+  @Roles(UserRole.ADMIN,UserRole.BUSINESS,UserRole.SUPERVISOR)
+  cancel(@Param('id',ParseIntPipe) id:number,@Param('rid',ParseIntPipe) rid:number,@Request() req:any){
+    return this.revisions.review(id,rid,req.user,false);
+  }
 
   @Post()
   @Roles(UserRole.ADMIN, UserRole.BUSINESS)
