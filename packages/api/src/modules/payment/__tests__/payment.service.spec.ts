@@ -395,14 +395,29 @@ describe('PaymentService', () => {
     await expect(service.createPaymentRequest(dto as any, 1)).rejects.toThrow(BadRequestException);
   });
 
-  // UT-PAY-05: submitPaymentRequest transitions DRAFT → PENDING
-  it('UT-PAY-05 submitPaymentRequest transitions DRAFT→PENDING', async () => {
-    const pr = makePR({ approval_status: PaymentApprovalStatus.DRAFT });
+  // UT-PAY-05: 2026-12-15 取消批准环节：submitPaymentRequest 直接进入 APPROVED（待付款），合同类自动冲抵预付
+  it('UT-PAY-05 submitPaymentRequest transitions DRAFT→APPROVED (and auto-offsets prepayment for CONTRACT)', async () => {
+    const pr = makePR({ approval_status: PaymentApprovalStatus.DRAFT, type: ReconcileType.CONTRACT, amount: 5000, prepay_offset: 0 });
     mockManager.findOne.mockResolvedValue(pr);
+    mockManager.find.mockResolvedValue([{ id: 9, factory_id: 5, amount: 2000, used_amount: 0, balance: 2000 }]);
     mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
 
     const result = await service.submitPaymentRequest(1, { id: 1, role: UserRole.FINANCE });
-    expect(result.approval_status).toBe(PaymentApprovalStatus.PENDING);
+    expect(result.approval_status).toBe(PaymentApprovalStatus.APPROVED);
+    expect(result.prepay_offset).toBe(2000);
+    expect(result.actual_pay).toBe(3000);
+  });
+
+  it('UT-PAY-05b 无合同付款提交直接进入 APPROVED，不自动扣减预付款', async () => {
+    const pr = makePR({ approval_status: PaymentApprovalStatus.DRAFT, type: ReconcileType.NO_CONTRACT, amount: 5000, prepay_offset: 0 });
+    mockManager.findOne.mockResolvedValue(pr);
+    mockManager.find.mockResolvedValue([{ id: 9, factory_id: 5, amount: 2000, used_amount: 0, balance: 2000 }]);
+    mockManager.save.mockImplementation((_e: any, v: any) => Promise.resolve(v));
+
+    const result = await service.submitPaymentRequest(1, { id: 1, role: UserRole.FINANCE });
+    expect(result.approval_status).toBe(PaymentApprovalStatus.APPROVED);
+    expect(result.prepay_offset).toBe(0);
+    expect(result.actual_pay).toBe(5000);
   });
 
   // UT-PAY-06: submitPaymentRequest throws if not DRAFT
@@ -416,12 +431,13 @@ describe('PaymentService', () => {
   it('B065 submitPaymentRequest 在事务内以悲观锁读取申请，不再用事务外仓储先查后存', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.DRAFT });
     mockManager.findOne.mockResolvedValue(pr);
+    mockManager.find.mockResolvedValue([]);
     await service.submitPaymentRequest(1, { id: 1, role: UserRole.FINANCE });
     expect(mockDataSource.transaction).toHaveBeenCalled();
     expect(mockManager.findOne).toHaveBeenCalledWith(PaymentRequest, expect.objectContaining({
       where: { id: 1, deleted: 0 }, lock: { mode: 'pessimistic_write' },
     }));
-    expect(mockManager.save).toHaveBeenCalledWith(PaymentRequest, expect.objectContaining({ approval_status: PaymentApprovalStatus.PENDING }));
+    expect(mockManager.save).toHaveBeenCalledWith(PaymentRequest, expect.objectContaining({ approval_status: PaymentApprovalStatus.APPROVED }));
     expect(mockPrRepo.findOne).not.toHaveBeenCalled();
     expect(mockPrRepo.save).not.toHaveBeenCalled();
   });

@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <RuleHint>付款<b>支持分批</b>,多次付款自动累计已付/未付,余额=0 整单转已付清;<b>付款须上传银行水单(必填)</b>,业务/船务给已批准的申请「传水单」即按未付余额记为已付清;无合同付款须填收款银行/账号/相关款号;预付款可在建付款申请或批准时冲抵，已批准未付清的可在「付款」里用预付冲抵。</RuleHint>
+    <RuleHint>付款<b>支持分批</b>，多次付款自动累计已付/未付，余额=0 整单转已付清；<b>门户开票自动生成的合同付款及后台提交的申请免审批，直接进入「待付款」</b>，合同类自动冲抵该厂可用预付款（抵完自动结清），无合同类不自动扣预付；业务/船务给待付款申请「传水单」即按未付余额记为已付清，财务亦可在「付款」里分批付款或补做预付冲抵。</RuleHint>
     <div class="page-toolbar">
       <span class="toolbar-tip">按工厂导出当前主体的付款申请、实付记录、预付款和对账单</span>
       <el-button v-if="canCreatePR" type="primary" :icon="Plus" @click="openCreatePR">新建付款申请</el-button>
@@ -154,10 +154,9 @@
             <el-form-item label="状态">
               <el-select v-model="prQuery.approval_status" clearable placeholder="全部" style="width:110px" @change="searchPR">
                 <el-option label="草稿" value="DRAFT" />
-                <el-option label="待审批" value="PENDING" />
-                <el-option label="已批准" value="APPROVED" />
-                <el-option label="已驳回" value="REJECTED" />
+                <el-option label="待付款" value="APPROVED" />
                 <el-option label="已付款" value="PAID" />
+                <el-option label="已驳回" value="REJECTED" />
                 <el-option label="已作废" value="VOIDED" />
               </el-select>
             </el-form-item>
@@ -933,7 +932,7 @@
         <el-form-item label="发票附件"><file-upload v-model="appendForm.invoice_url" :limit="3" multiple accept="image/*,.pdf" list-type="text" /></el-form-item>
         <el-form-item label="备注"><el-input v-model="appendForm.remark" maxlength="255" /></el-form-item>
       </el-form>
-      <el-alert type="info" show-icon :closable="false" title="追加的行要单独审批，批准前不计入应付；已批准的部分照常付款" />
+      <el-alert type="info" show-icon :closable="false" title="追加的费用行提交后立即生效并计入应付总额" />
       <template #footer>
         <el-button @click="appendVisible = false">取消</el-button>
         <el-button type="primary" :loading="appendSaving" @click="doAppendLine">追加</el-button>
@@ -1032,7 +1031,7 @@ const router = useRouter();
 const activeTab = ref(authStore.role === UserRole.FINANCE ? 'request' : 'prepayment');
 
 function prStatusLabel(s: string) {
-  return { DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回', PAID: '已付款', VOIDED: '已作废' }[s] ?? s;
+  return { DRAFT: '草稿', PENDING: '待审批', APPROVED: '待付款', REJECTED: '已驳回', PAID: '已付款', VOIDED: '已作废' }[s] ?? s;
 }
 function prTagType(s: string): any {
   return { DRAFT: 'info', PENDING: 'warning', APPROVED: 'primary', REJECTED: 'danger', PAID: 'success' }[s] ?? 'info';
@@ -1040,7 +1039,7 @@ function prTagType(s: string): any {
 
 // ===== #157 明细行（qiao：一张付款申请里每月加一行费用）=====
 function lineStatusLabel(s: string) {
-  return { DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已驳回' }[s] ?? s;
+  return { DRAFT: '草稿', PENDING: '待审批', APPROVED: '已生效', REJECTED: '已驳回' }[s] ?? s;
 }
 function lineTagType(s: string): any {
   return { DRAFT: 'info', PENDING: 'warning', APPROVED: 'success', REJECTED: 'danger' }[s] ?? 'info';
@@ -1538,9 +1537,17 @@ async function doSubmit(row: any) {
   if (busyKey.value) return;
   busyKey.value = `submit:${row.id}`;
   try {
-    await paymentRequestApi.submit(row.id);
-    ElMessage.success('已提交审批');
+    const res: any = await paymentRequestApi.submit(row.id);
+    const updated = res?.data ?? res;
+    if (updated?.approval_status === 'PAID') {
+      ElMessage.success('已提交并由预付款全额抵扣结清');
+    } else if (+(updated?.prepay_offset ?? 0) > 0) {
+      ElMessage.success(`已提交进入待付款（已自动冲抵预付 ¥${Number(updated.prepay_offset).toFixed(2)}）`);
+    } else {
+      ElMessage.success('已提交，进入待付款');
+    }
     loadPR();
+    loadPrepay();
   } finally { busyKey.value = null; }
 }
 

@@ -13,6 +13,7 @@ import { Reconciliation, ReconciliationStatus } from '../reconciliation/reconcil
 import { ReconciliationShipment } from '../reconciliation/reconciliation-shipment.entity';
 import { PaymentRequest } from '../payment/payment-request.entity';
 import { PaymentRequestLine, PrLineStatus, PrLineType, singleLineOf } from '../payment/payment-request-line.entity';
+import { autoDeductPrepayInTx, markReconcilesPaidFromPortalInTx } from '../payment/prepay-auto-offset';
 import { Factory } from '../factory/factory.entity';
 import { CompanyProfile } from '../company/company-profile.entity';
 import { attachmentUrls, ContractPortalStatus, ContractType, ReconcileType, PaymentApprovalStatus } from '@i9/types';
@@ -712,24 +713,41 @@ export class PortalService {
           );
         }
         const pr_no = await this.numbering.next(NUM_PREFIX.PAYMENT);
+        // 2026-12-15 老板拍板：取消付款申请批准环节，门户开票自动建单直接进入「待付款(APPROVED)」，
+        // 并自动冲抵该工厂可用预付款；抵完为 0 的直接转「已付清(PAID)」并联动对账单结清。
+        const totalAmt = r4(+rec.total_amount);
+        const autoOffset = await autoDeductPrepayInTx(manager, Number(contract.factory_id), contract.company_id, totalAmt);
+        const actualPay = r4(totalAmt - autoOffset);
+        const nothingToPay = actualPay <= 0.005;
+        const now = new Date();
         const autoPr = await manager.save(PaymentRequest, manager.create(PaymentRequest, {
           company_id: contract.company_id,
           pr_no,
           type: ReconcileType.CONTRACT,
           reconcile_id: rec.id,
           factory_id: contract.factory_id,
-          amount: rec.total_amount,
-          prepay_offset: 0,
-          actual_pay: rec.total_amount,
+          amount: totalAmt,
+          prepay_offset: autoOffset,
+          actual_pay: actualPay,
+          paid_total: 0,
           account_period_days: contract.account_period_days ?? null,
           due_date: contract.due_date ?? null, // 到期日=最后发货日+账期(发货时已算)
-          approval_status: PaymentApprovalStatus.PENDING,
+          approval_status: nothingToPay ? PaymentApprovalStatus.PAID : PaymentApprovalStatus.APPROVED,
+          approved_by: rec.created_by ?? null,
+          approved_at: now,
+          ...(nothingToPay ? { paid_by: rec.created_by ?? null } : {}),
           description: split ? `门户开票自动生成（${parts.length} 张发票）` : `门户开票自动生成(发票 ${numbers[0]})`,
           created_by: rec.created_by ?? null,
-          pending_line_count: 1,
+          pending_line_count: 0,
         }));
-        // 2026-10 #157 起每张付款申请都有明细行：门户自动建的是一张对账单一行，直接待审批
-        await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, singleLineOf(autoPr as any, PrLineStatus.PENDING)));
+        await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, {
+          ...singleLineOf(autoPr as any, PrLineStatus.APPROVED),
+          approved_by: rec.created_by ?? null,
+          approved_at: now,
+        }));
+        if (nothingToPay) {
+          await markReconcilesPaidFromPortalInTx(manager, [Number(rec.id)], contract.company_id);
+        }
       }
 
       // 开票后闭环（门户C3/E2）：供应商已宣布发货完成→「已完成」；否则回「发货中」允许继续发后续批次再对账
@@ -947,31 +965,48 @@ export class PortalService {
         // 账期取最早到期的那张合同
         const first = [...fresh].sort((a, b) => String(a.contract.due_date ?? '9999').localeCompare(String(b.contract.due_date ?? '9999')))[0];
         const single = fresh.length === 1;
+        const pr_no_merged = prNo;
+        const autoOffset = await autoDeductPrepayInTx(manager, Number(factoryId), first.contract.company_id, sum);
+        const actualPay = r4(sum - autoOffset);
+        const nothingToPay = actualPay <= 0.005;
+        const now = new Date();
         const pr = await manager.save(PaymentRequest, manager.create(PaymentRequest, {
           company_id: first.contract.company_id,
-          pr_no: prNo,
+          pr_no: pr_no_merged,
           type: ReconcileType.CONTRACT,
           reconcile_id: single ? fresh[0].rec.id : null,
           factory_id: factoryId,
           amount: sum,
-          prepay_offset: 0,
-          actual_pay: sum,
+          prepay_offset: autoOffset,
+          actual_pay: actualPay,
+          paid_total: 0,
           account_period_days: first.contract.account_period_days ?? null,
           due_date: first.contract.due_date ?? null,
-          approval_status: PaymentApprovalStatus.PENDING,
+          approval_status: nothingToPay ? PaymentApprovalStatus.PAID : PaymentApprovalStatus.APPROVED,
+          approved_by: fresh[0].rec.created_by ?? null,
+          approved_at: now,
+          ...(nothingToPay ? { paid_by: fresh[0].rec.created_by ?? null } : {}),
           description: `门户合并开票自动生成(发票 ${no}，${picked.length} 张合同，组 ${groupNo})`,
           related_style_no: [...new Set(fresh.map((p) => p.rec.style_no).filter(Boolean))].join('、').slice(0, 200) || null,
           created_by: fresh[0].rec.created_by ?? null,
-          pending_line_count: fresh.length,
+          pending_line_count: 0,
         } as any));
         if (single) {
-          await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, singleLineOf(pr as any, PrLineStatus.PENDING)));
+          await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, {
+            ...singleLineOf(pr as any, PrLineStatus.APPROVED),
+            approved_by: fresh[0].rec.created_by ?? null,
+            approved_at: now,
+          }));
         } else {
           await manager.save(PaymentRequestLine, fresh.map((p, i) => manager.create(PaymentRequestLine, {
             pr_id: (pr as any).id, line_no: i + 1, line_type: PrLineType.RECONCILE, reconcile_id: p.rec.id,
-            style_no: p.rec.style_no ?? null, amount: +p.rec.total_amount, line_status: PrLineStatus.PENDING,
+            style_no: p.rec.style_no ?? null, amount: +p.rec.total_amount, line_status: PrLineStatus.APPROVED,
+            approved_by: p.rec.created_by ?? fresh[0].rec.created_by, approved_at: now,
             created_by: p.rec.created_by ?? fresh[0].rec.created_by,
           })));
+        }
+        if (nothingToPay) {
+          await markReconcilesPaidFromPortalInTx(manager, fresh.map((p) => Number(p.rec.id)), first.contract.company_id);
         }
       }
 

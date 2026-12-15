@@ -166,16 +166,12 @@ describe('#157 建单与改草稿：按行填费用', () => {
   });
 });
 
-describe('#157 提交与首次审批：行随单头整单走', () => {
-  it('提交：草稿行转待审批，记待审批行数；批准：行转已批准、待审批行数归零', async () => {
+describe('#157 提交与免审批生效：行随单头整单走', () => {
+  it('提交：草稿行直接转已生效（APPROVED），待审批行数为 0', async () => {
     const { db, manager } = fakeDb({ id: 1, type: NC, factory_id: 5, amount: 300, actual_pay: 300, approval_status: S.DRAFT, created_by: 42 },
       [{ amount: 100, line_status: 'DRAFT', pr_id: 1 }, { amount: 200, line_status: 'DRAFT', pr_id: 1 }]);
     const svc = await build(manager);
     await svc.submitPaymentRequest(1, FIN);
-    expect(db.pr.approval_status).toBe(S.PENDING);
-    expect(db.pr.pending_line_count).toBe(2);
-    expect(active(db).every((l: any) => l.line_status === 'PENDING')).toBe(true);
-    await svc.approvePaymentRequest(1, FIN.id);
     expect(db.pr.approval_status).toBe(S.APPROVED);
     expect(db.pr.pending_line_count).toBe(0);
     expect(active(db).every((l: any) => l.line_status === 'APPROVED' && l.approved_by === FIN.id)).toBe(true);
@@ -197,43 +193,46 @@ describe('#157 批准后追加一行', () => {
     [{ amount: 131718.97, line_status: 'APPROVED', pr_id: 1, expense_name: '国际快递费 1–6 月' }],
   );
 
-  it('追加：行待审批、标「追加」、行号接着排；单头金额加上、待审批行数 +1，状态不动（已批准的照常可付）', async () => {
+  it('追加：行直接生效（APPROVED）、行号接着排；单头金额与应付同步加上，原来已付清的回到待付款（APPROVED）', async () => {
     const { db, manager } = paidPr();
     const svc = await build(manager);
     await svc.appendLine(1, { expense_name: '国际快递费', period: '2026-07', amount: 17043.45 } as any, BIZ);
     await svc.appendLine(1, { expense_name: '国际快递费', period: '2026-08', amount: 25702.88 } as any, FIN);
     const added = active(db).filter((l: any) => l.added_after_approval);
-    expect(added.map((l: any) => [l.line_no, l.line_status, l.created_by])).toEqual([[2, 'PENDING', 42], [3, 'PENDING', 3]]);
+    expect(added.map((l: any) => [l.line_no, l.line_status, l.created_by])).toEqual([[2, 'APPROVED', 42], [3, 'APPROVED', 3]]);
     expect(+db.pr.amount).toBeCloseTo(174465.30, 4);
-    expect(db.pr.pending_line_count).toBe(2);
-    expect(db.pr.approval_status).toBe(S.PAID);
-    expect(+db.pr.actual_pay).toBeCloseTo(131718.97, 4); // 没批准前不进应付
-  });
-
-  it('审批追加的行：只批这些行，应付加上它们；原来已付清的有了余额 → 回到「已批准」等付款；不再冲抵预付', async () => {
-    const { db, manager } = paidPr();
-    const svc = await build(manager);
-    await svc.appendLine(1, { expense_name: '国际快递费', period: '2026-07', amount: 17043.45 } as any, BIZ);
-    await svc.appendLine(1, { expense_name: '国际快递费', period: '2026-08', amount: 25702.88 } as any, BIZ);
-    const out: any = await svc.approvePaymentRequest(1, FIN.id);
-    expect(out.approved_line_count).toBe(2);
     expect(+db.pr.actual_pay).toBeCloseTo(174465.30, 4);
-    expect(db.pr.approval_status).toBe(S.APPROVED);
     expect(db.pr.pending_line_count).toBe(0);
-    expect(active(db).every((l: any) => l.line_status === 'APPROVED')).toBe(true);
+    expect(db.pr.approval_status).toBe(S.APPROVED);
     expect(manager.find).not.toHaveBeenCalledWith(Prepayment, expect.anything());
   });
 
-  it('驳回追加的行：只驳这些行、单头金额扣回，已付款的单头不变', async () => {
-    const { db, manager } = paidPr();
+  it('历史待审追加行仍兼容审批/驳回/撤回', async () => {
+    const { db, manager } = fakeDb(
+      { id: 1, type: NC, factory_id: 5, amount: 148762.42, actual_pay: 131718.97, paid_total: 131718.97, approval_status: S.PAID, pending_line_count: 1, created_by: 42 },
+      [
+        { amount: 131718.97, line_status: 'APPROVED', pr_id: 1, expense_name: '1-6月' },
+        { amount: 17043.45, line_status: 'PENDING', added_after_approval: 1, pr_id: 1, expense_name: '7月', created_by: 42 },
+      ],
+    );
     const svc = await build(manager);
-    await svc.appendLine(1, { expense_name: '国际快递费', period: '2026-07', amount: 17043.45 } as any, BIZ);
-    const out: any = await svc.rejectPaymentRequest(1, FIN.id, '7 月发票未到');
-    expect(out.rejected_line_count).toBe(1);
-    expect(db.pr.approval_status).toBe(S.PAID);
-    expect(+db.pr.amount).toBeCloseTo(131718.97, 4);
+    const out: any = await svc.approvePaymentRequest(1, FIN.id);
+    expect(out.approved_line_count).toBe(1);
+    expect(+db.pr.actual_pay).toBeCloseTo(148762.42, 4);
+    expect(db.pr.approval_status).toBe(S.APPROVED);
     expect(db.pr.pending_line_count).toBe(0);
-    expect(active(db).find((l: any) => l.added_after_approval)).toMatchObject({ line_status: 'REJECTED', reject_reason: '7 月发票未到' });
+
+    const db2 = fakeDb(
+      { id: 1, type: NC, factory_id: 5, amount: 148762.42, actual_pay: 131718.97, paid_total: 131718.97, approval_status: S.PAID, pending_line_count: 1, created_by: 42 },
+      [
+        { amount: 131718.97, line_status: 'APPROVED', pr_id: 1, expense_name: '1-6月' },
+        { amount: 17043.45, line_status: 'PENDING', added_after_approval: 1, pr_id: 1, expense_name: '7月', created_by: 42 },
+      ],
+    );
+    const outRej: any = await (await build(db2.manager)).rejectPaymentRequest(1, FIN.id, '7 月发票未到');
+    expect(outRej.rejected_line_count).toBe(1);
+    expect(db2.db.pr.approval_status).toBe(S.PAID);
+    expect(+db2.db.pr.amount).toBeCloseTo(131718.97, 4);
   });
 
   it('不能追加的情况：合同付款 / 还没批准 / 已结束 / 别人建的单（业务）', async () => {
@@ -249,11 +248,16 @@ describe('#157 批准后追加一行', () => {
   });
 
   it('撤回：只能撤批准后追加、还没审批的行；金额与待审批数还原；别的业务撤不了', async () => {
-    const { db, manager } = paidPr();
+    const { db, manager } = fakeDb(
+      { id: 1, type: NC, factory_id: 5, amount: 132717.97, actual_pay: 131718.97, paid_total: 131718.97, approval_status: S.PAID, pending_line_count: 1, created_by: 42 },
+      [
+        { amount: 131718.97, line_status: 'APPROVED', pr_id: 1, expense_name: '1-6月' },
+        { amount: 999, line_status: 'PENDING', added_after_approval: 1, pr_id: 1, expense_name: '加错了', created_by: 42 },
+      ],
+    );
     const svc = await build(manager);
-    const added = await svc.appendLine(1, { expense_name: '加错了', amount: 999 } as any, BIZ);
-    await expect(svc.withdrawLine(1, +added.id, OTHER_BIZ)).rejects.toThrow(ForbiddenException);
-    await svc.withdrawLine(1, +added.id, BIZ);
+    await expect(svc.withdrawLine(1, 2, OTHER_BIZ)).rejects.toThrow(ForbiddenException);
+    await svc.withdrawLine(1, 2, BIZ);
     expect(+db.pr.amount).toBeCloseTo(131718.97, 4);
     expect(db.pr.pending_line_count).toBe(0);
     await expect(svc.withdrawLine(1, 1, FIN)).rejects.toThrow('只有批准后追加、还没审批的行可以撤回');

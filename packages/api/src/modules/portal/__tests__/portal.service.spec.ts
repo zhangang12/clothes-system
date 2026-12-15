@@ -486,14 +486,14 @@ describe('PortalService', () => {
       expect(prRepo.save).toHaveBeenCalledTimes(1); // 无既有申请 → 照常自动生成一张
     });
 
-    // 2026-10 #157 起每张付款申请都有明细行：门户开票自动建的申请是「一张对账单一行」，直接待审批
-    it('#157 门户开票自动建的付款申请同时建一条对账单明细行（待审批），单头记 1 行待审批', async () => {
+    // 2026-12-15 免审批直达待付款：门户开票自动建的付款申请直接 APPROVED、pending_line_count=0、明细行 APPROVED
+    it('#157 门户开票自动建的付款申请同时建一条已生效对账单明细行，单头直达待付款（APPROVED）', async () => {
       invoiceSetup();
       await service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-001', invoice_amount: 5000 });
-      expect(prRepo.create).toHaveBeenCalledWith(expect.objectContaining({ pending_line_count: 1, approval_status: PaymentApprovalStatus.PENDING }));
+      expect(prRepo.create).toHaveBeenCalledWith(expect.objectContaining({ pending_line_count: 0, approval_status: PaymentApprovalStatus.APPROVED }));
       const lineSave = mockManager.save.mock.calls.find((c: any[]) => c[0] === PaymentRequestLine);
       expect(lineSave).toBeTruthy();
-      expect(lineSave[1]).toMatchObject({ line_type: 'RECONCILE', reconcile_id: 7, amount: 5000, line_status: 'PENDING' });
+      expect(lineSave[1]).toMatchObject({ line_type: 'RECONCILE', reconcile_id: 7, amount: 5000, line_status: 'APPROVED' });
     });
 
     it('B015 同一对账单已有在途/已批付款申请 → 不再重复生成（幂等）', async () => {
@@ -511,11 +511,11 @@ describe('PortalService', () => {
       expect(prRepo.save).not.toHaveBeenCalled(); // 旧实现：findOne 取到 REJECTED 那条就再建一张 → 累计翻倍
     });
 
-    it('B015 只被驳回过（没有在途/已批）→ 仍可自动生成，金额=对账应付', async () => {
+    it('B015 只被驳回过（没有在途/已批）→ 仍可自动生成，金额=对账应付，直达待付款', async () => {
       invoiceSetup({}, [{ id: 1, amount: 5000, approval_status: PaymentApprovalStatus.REJECTED, deleted: 0 }]);
       await service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-001', invoice_amount: 5000 });
       expect(prRepo.create).toHaveBeenCalledWith(expect.objectContaining({
-        reconcile_id: 7, factory_id: 10, amount: 5000, approval_status: PaymentApprovalStatus.PENDING,
+        reconcile_id: 7, factory_id: 10, amount: 5000, approval_status: PaymentApprovalStatus.APPROVED,
       }));
     });
 
@@ -565,12 +565,12 @@ describe('PortalService', () => {
       expect(recSaves().map((r: any) => [r.id, r.invoice_no, r.invoice_amount, r.invoice_diff, r.has_invoice, r.invoice_group]))
         .toEqual([[7, 'INV-9', 3000, 0, 1, out.invoice_group], [9, 'INV-9', 2000, 0, 1, out.invoice_group]]);
       expect(prRepo.create).toHaveBeenCalledWith(expect.objectContaining({
-        reconcile_id: null, amount: 5000, actual_pay: 5000, approval_status: PaymentApprovalStatus.PENDING,
-        pending_line_count: 2, due_date: '2026-11-01', related_style_no: 'S1、S2',
+        reconcile_id: null, amount: 5000, actual_pay: 5000, approval_status: PaymentApprovalStatus.APPROVED,
+        pending_line_count: 0, due_date: '2026-11-01', related_style_no: 'S1、S2',
       }));
       expect(prRepo.create.mock.calls.at(-1)[0].description).toContain('INV-9');
       const lines = mockManager.save.mock.calls.find((c: any[]) => c[0] === PaymentRequestLine)[1];
-      expect(lines.map((l: any) => [l.line_type, l.reconcile_id, l.amount, l.line_status])).toEqual([['RECONCILE', 7, 3000, 'PENDING'], ['RECONCILE', 9, 2000, 'PENDING']]);
+      expect(lines.map((l: any) => [l.line_type, l.reconcile_id, l.amount, l.line_status])).toEqual([['RECONCILE', 7, 3000, 'APPROVED'], ['RECONCILE', 9, 2000, 'APPROVED']]);
       const saved = contractRepo.save.mock.calls.map((c: any[]) => [c[0].id, c[0].portal_status]);
       expect(saved).toEqual([[1, ContractPortalStatus.SHIPPING], [2, ContractPortalStatus.COMPLETED]]);
       expect(logRepo.create.mock.calls.filter((c: any[]) => String(c[0].remark).includes('合并开票'))).toHaveLength(2);
@@ -602,7 +602,7 @@ describe('PortalService', () => {
     it('其中一张对账单已有在途付款申请 → 只给另一张建申请（只剩一张时按单张口径挂单头）', async () => {
       existing = { 7: 1 };
       const out: any = await service.mergeInvoice('supplier_A', 10, dto() as any);
-      expect(prRepo.create).toHaveBeenCalledWith(expect.objectContaining({ reconcile_id: 9, amount: 2000, pending_line_count: 1 }));
+      expect(prRepo.create).toHaveBeenCalledWith(expect.objectContaining({ reconcile_id: 9, amount: 2000, pending_line_count: 0, approval_status: PaymentApprovalStatus.APPROVED }));
       expect(out.payable_count).toBe(1);
       expect(recSaves()).toHaveLength(2); // 发票照样两张都记
     });

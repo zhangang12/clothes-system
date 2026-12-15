@@ -12,6 +12,7 @@ import { PaymentRequest } from './payment-request.entity';
 import { lockPaymentFactory, preparePrepaymentContracts, confirmPrepaymentContractAllocations } from './prepayment-contract-allocations';
 import { PaymentRecord } from './payment-record.entity';
 import { PaymentRequestLine, PrLineStatus, PrLineType, singleLineOf } from './payment-request-line.entity';
+import { autoDeductPrepayInTx } from './prepay-auto-offset';
 import { PrepaymentContract } from './prepayment-contract.entity';
 import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
 import { Reconciliation, ReconciliationStatus } from '../reconciliation/reconciliation.entity';
@@ -879,14 +880,20 @@ export class PaymentService {
       await this._assertInvoiceFree(manager, +pr.id, line.invoice_no as string);
       const [{ mx }] = await manager.query(
         'SELECT COALESCE(MAX(line_no), 0) mx FROM payment_request_line WHERE pr_id = ?', [pr.id]);
+      const now = new Date();
       const saved = await manager.save(PaymentRequestLine, manager.create(PaymentRequestLine, {
         pr_id: pr.id, line_no: Number(mx) + 1, line_type: PrLineType.EXPENSE,
         expense_name: line.expense_name, period: line.period ?? null, style_no: line.style_no ?? null, amount: line.amount,
         invoice_no: line.invoice_no ?? null, invoice_url: line.invoice_url ?? null, remark: line.remark ?? null,
-        line_status: PrLineStatus.PENDING, added_after_approval: 1, created_by: user.id,
+        line_status: PrLineStatus.APPROVED, added_after_approval: 1,
+        approved_by: user.id, approved_at: now, created_by: user.id,
       }));
+      const prevPayable = pr.actual_pay != null ? +pr.actual_pay : r4(+pr.amount - +(pr.prepay_offset ?? 0));
       pr.amount = r4(+pr.amount + line.amount);
-      pr.pending_line_count = Number(pr.pending_line_count ?? 0) + 1;
+      pr.actual_pay = r4(prevPayable + line.amount);
+      if (pr.approval_status === PaymentApprovalStatus.PAID && r4(pr.actual_pay - +(pr.paid_total ?? 0)) > 0.005) {
+        pr.approval_status = PaymentApprovalStatus.APPROVED;
+      }
       await manager.save(PaymentRequest, pr);
       return saved;
     });
@@ -1256,15 +1263,38 @@ export class PaymentService {
       if (user.role === UserRole.BUSINESS && Number(pr.created_by) !== Number(user.id)) {
         throw new ForbiddenException('业务员只能提交本人创建的付款申请');
       }
-      pr.approval_status = PaymentApprovalStatus.PENDING;
+      const now = new Date();
+      // 2026-12-15 老板拍板 A：去掉审批环节，提交即直接进入「待付款(APPROVED)」；
+      // 合同类若未手工填冲抵预付，自动扣减该工厂可用预付款；无合同类不自动扣（人工手填的照常扣）；
+      // 预付抵完（payable <= 0.005）直接转「已付清(PAID)」并联动对账单结清。
+      let offset = r4(Number(pr.prepay_offset ?? 0));
+      if (offset > 0) {
+        await this._assertPrepayOffset(pr.factory_id, +pr.amount, offset, manager);
+        await this._deductPrepay(manager, pr.factory_id, offset);
+      } else if (pr.type === ReconcileType.CONTRACT) {
+        offset = await autoDeductPrepayInTx(manager, pr.factory_id, pr.company_id ?? null, +pr.amount);
+        pr.prepay_offset = offset;
+      }
+      const actualPay = r4(+pr.amount - offset);
+      pr.actual_pay = actualPay;
+      const nothingToPay = actualPay <= 0.005;
+
+      pr.approval_status = nothingToPay ? PaymentApprovalStatus.PAID : PaymentApprovalStatus.APPROVED;
       pr.submitted_by = user.id;
-      pr.submitted_at = new Date();
-      // #157：明细行随单头一起进审批
+      pr.submitted_at = now;
+      pr.approved_by = user.id;
+      pr.approved_at = now;
+      pr.pending_line_count = 0;
+      if (nothingToPay) {
+        pr.paid_by = user.id;
+        pr.paid_total = 0;
+      }
+      await manager.save(PaymentRequest, pr);
       await manager.update(PaymentRequestLine,
-        { pr_id: id, deleted: 0, line_status: PrLineStatus.DRAFT }, { line_status: PrLineStatus.PENDING });
-      pr.pending_line_count = await manager.count(PaymentRequestLine,
-        { where: { pr_id: id, deleted: 0, line_status: PrLineStatus.PENDING } });
-      return manager.save(PaymentRequest, pr);
+        { pr_id: id, deleted: 0, line_status: PrLineStatus.DRAFT },
+        { line_status: PrLineStatus.APPROVED, approved_by: user.id, approved_at: now });
+      if (nothingToPay) await this._syncPaidReconciles(manager, pr);
+      return pr;
     });
   }
 

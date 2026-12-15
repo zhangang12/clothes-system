@@ -475,11 +475,11 @@ describe('PaymentListView', () => {
     expect(wrapper.text()).toContain('待审批');
   });
 
-  it('shows "已批准" tag for APPROVED payment request', async () => {
+  it('shows "待付款" tag for APPROVED payment request', async () => {
     mockPRList.mockResolvedValue({ data: [makePR({ approval_status: 'APPROVED' })], total: 1 });
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
-    expect(wrapper.text()).toContain('已批准');
+    expect(wrapper.text()).toContain('待付款');
   });
 
   it('shows "已驳回" tag for REJECTED payment request', async () => {
