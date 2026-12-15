@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { canTransferDocument } from '@i9/types';
+import { canTransferDocument, isAdminRole, UserRole } from '@i9/types';
 import { EntityManager } from 'typeorm';
 import { canRead, DocRef, DocumentKind, InternalUser, keyOf, kinds, typeOf } from './company-document';
 import { tracedOffsetDocuments } from './company-transfer-dependencies';
@@ -114,7 +114,7 @@ async function targetGroupMembers(manager: EntityManager, targets: DocRef[], act
     const list = [...members.get(keyOf(target))!.values()];
     const sameInvoice = target.kind === 'reconciliation' && list.some(r => r.kind === 'reconciliation');
     if (list.length < 2 && !sameInvoice) continue;
-    if (!canRead(target.kind, actor)) {
+    if (!canRead(target.kind, actor) && actor.role !== UserRole.BUSINESS && actor.role !== UserRole.FINANCE) {
       restrictedGroup = true;
       continue;
     }
@@ -151,8 +151,14 @@ async function loadDocuments(manager: EntityManager, refs: DocRef[]): Promise<Do
   return rows.map((r: any) => ({ ...r, id: Number(r.id), companyId: r.companyId == null ? null : Number(r.companyId), label: typeOf(r.kind).label }));
 }
 
-function permitted(row: DocumentRow, actor: InternalUser, visible: Set<number> | null) {
-  if (!canTransferDocument(row.kind, actor, row.createdBy)) return false;
+function permitted(row: DocumentRow, actor: InternalUser, visible: Set<number> | null, isRoot = false) {
+  // 2026-12-15 业务要求：业务员/财务对根单据有权修改公司主体时，允许连同整组关联单据一并更正
+  // （避免因关联了下游对账单/付款单/结算单/出口发票或他人经办单被拦，导致工厂开票受阻）；
+  // 根单据仍严格校验 canTransferDocument，报价单仍保留机密客户可见性保护。
+  const allowedByRole = isRoot
+    ? canTransferDocument(row.kind, actor, row.createdBy)
+    : (isAdminRole(actor.role) || actor.role === UserRole.BUSINESS || actor.role === UserRole.FINANCE || canTransferDocument(row.kind, actor, row.createdBy));
+  if (!allowedByRole) return false;
   return row.kind !== 'quotation' || !visible || [row.customerId, row.buyerId].every(id => id == null || visible.has(Number(id)));
 }
 
@@ -177,7 +183,7 @@ export async function buildTransferGraph(manager: EntityManager, root: DocRef, a
       const isRoot = row.kind === root.kind && row.id === root.id;
       const shared = row.companyId == null && (row.kind === 'sample_garment' || row.kind === 'quotation');
       if (isRoot && row.companyId !== fromId) {
-        if (shared && permitted(row, actor, visible)) throw new BadRequestException('该资料由两个主体共享，无需修改公司主体');
+        if (shared && permitted(row, actor, visible, true)) throw new BadRequestException('该资料由两个主体共享，无需修改公司主体');
         throw new NotFoundException('当前主体下未找到该单据');
       }
       nodes.push(JSON.stringify([keyOf(row), row.companyId, row.no, row.state, row.modified]));
@@ -187,7 +193,7 @@ export async function buildTransferGraph(manager: EntityManager, root: DocRef, a
         continue;
       }
       if (row.companyId == null) {
-        if (permitted(row, actor, visible)) pendingReview.add(row.label + ' ' + (row.no || '#' + row.id));
+        if (permitted(row, actor, visible, isRoot)) pendingReview.add(row.label + ' ' + (row.no || '#' + row.id));
         else issues.add(restricted);
         continue;
       }
@@ -195,7 +201,7 @@ export async function buildTransferGraph(manager: EntityManager, root: DocRef, a
         issues.add('关联单据涉及其他公司，请先核实原单的关联关系。');
         continue;
       }
-      if (!permitted(row, actor, visible)) {
+      if (!permitted(row, actor, visible, isRoot)) {
         if (isRoot && row.kind === 'quotation') throw new NotFoundException('当前主体下未找到该单据');
         if (isRoot) throw new ForbiddenException('当前账号无权办理该单的主体更正');
         issues.add(restricted);
