@@ -39,6 +39,7 @@ export interface ContractBalance {
 }
 /** 需求 2（2026-12-09）：预付款余额拆解（只读）。工厂合计与指定合同估算分开给，避免「¥124,520 跟单张合同对不上」。 */
 export interface PrepayBalanceBreakdownItem {
+  applicant?: string;
   id: number;
   /** YYYY-MM-DD（后端已按本地日期格式化） */
   pay_date: string;
@@ -123,6 +124,12 @@ export const prepaymentApi = {
     http.patch<unknown, any>(`/payments/prepayments/${id}/invoice`, dto),
 };
 
+export interface OffsetSelection {
+  plan?: string;
+  expected_unpaid: number;
+  sources: Array<{ prepayment_id: number; amount: number }>;
+}
+
 export const paymentRequestApi = {
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, any>('/payments/requests', { params }),
@@ -131,14 +138,15 @@ export const paymentRequestApi = {
   // 改草稿（仅 DRAFT；业务限本人创建的）
   update: (id: number, dto: Record<string, unknown>) =>
     http.patch(`/payments/requests/${id}`, dto),
-  submit: (id: number) =>
-    http.patch<unknown, any>(`/payments/requests/${id}/submit`),
-  // #160：dto.prepay_offset = 财务批准时定的冲抵（不传沿用建单时填的）
-  approve: (id: number, dto?: { prepay_offset?: number }) =>
+  offsetOptions: (id:number) => http.get<unknown,any>(`/payments/requests/${id}/offset-options`),
+  submit: (id: number, dto?: OffsetSelection) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/submit`, dto),
+  approve: (id: number, dto?: OffsetSelection & { prepay_offset: number }) =>
     http.patch<unknown, any>(`/payments/requests/${id}/approve`, dto),
-  // #160：已批准未付清的申请用该厂预付余额冲抵（不记付款流水，抵完即已付）
-  offsetPrepay: (id: number, amount: number) =>
-    http.patch<unknown, any>(`/payments/requests/${id}/prepay-offset`, { amount }),
+  offsetPrepay: (id: number, amount: number, selection: OffsetSelection) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/prepay-offset`, { amount, ...selection }),
+  reverseOffset: (id: number, offsetId: number, reason: string) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/offsets/${offsetId}/reverse`, { reason }),
   reject: (id: number, reason: string) =>
     http.patch<unknown, any>(`/payments/requests/${id}/reject`, { reason }),
   // 分批付款（设计稿 06 v1.1：多次付款累计已付/未付，余额=0 转已付清）

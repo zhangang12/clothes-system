@@ -28,7 +28,7 @@ import { AttachPrInvoiceDto } from './dto/attach-pr-invoice.dto';
 import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
 import { PrepaymentSlipDto } from './dto/prepayment-slip.dto';
 import { MarkPaidDto } from './dto/mark-paid.dto';
-import { ApprovePaymentRequestDto, PrepayOffsetDto } from './dto/prepay-offset.dto';
+import { ApprovePaymentRequestDto, PrepayOffsetDto, SelectOffsetsDto, ReverseOffsetDto } from './dto/prepay-offset.dto';
 import { QueryPaymentRequestDto } from './dto/query-payment-request.dto';
 import { QueryFactoryStatementDto } from './dto/query-factory-statement.dto';
 
@@ -252,16 +252,16 @@ export class PaymentController {
   @Patch('requests/:id/submit')
   @MenuAccess('payments')
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
-  @ApiOperation({ summary: '提交付款申请（DRAFT→PENDING）' })
-  submitPaymentRequest(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
-    return this.service.submitPaymentRequest(id, req.user);
+  @ApiOperation({ summary: '提交付款申请（默认不冲抵）' })
+  submitPaymentRequest(@Param('id', ParseIntPipe) id: number, @Request() req: any, @Body() dto: SelectOffsetsDto) {
+    return this.service.submitPaymentRequest(id, req.user, dto);
   }
 
   @Patch('requests/:id/approve')
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
   @ApiOperation({ summary: '审批通过（PENDING→APPROVED）+ 冲抵预付款；已批准的单上有追加行时只审这些行' })
   approvePaymentRequest(@Param('id', ParseIntPipe) id: number, @Body() dto: ApprovePaymentRequestDto, @Request() req: any) {
-    return this.service.approvePaymentRequest(id, req.user.id, dto?.prepay_offset);
+    return this.service.approvePaymentRequest(id, req.user.id, dto?.prepay_offset, dto);
   }
 
   // #160：已批准、未付清的申请用该厂预付余额冲抵（不记付款流水；抵完即已付）
@@ -269,7 +269,23 @@ export class PaymentController {
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
   @ApiOperation({ summary: '已批准未付清的付款申请用预付冲抵（#160）' })
   offsetWithPrepay(@Param('id', ParseIntPipe) id: number, @Body() dto: PrepayOffsetDto, @Request() req: any) {
-    return this.service.offsetWithPrepay(id, dto.amount, req.user.id);
+    return this.service.offsetWithPrepay(id, dto.amount, req.user.id, dto);
+  }
+
+  @Get('requests/:id/offset-options')
+  @MenuAccess('payments')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  offsetOptions(@Param('id', ParseIntPipe) id: number) {
+    return this.service.offsetOptions(id);
+  }
+
+  @Patch('requests/:id/offsets/:offsetId/reverse')
+  @MenuAccess('payments')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '撤销指定的预付冲抵，原路返还余额' })
+  reverseOffset(@Param('id', ParseIntPipe) id: number, @Param('offsetId', ParseIntPipe) offsetId: number,
+    @Body() dto: ReverseOffsetDto, @Request() req: any) {
+    return this.service.reverseOffset(id, offsetId, dto.reason, req.user);
   }
 
   @Patch('requests/:id/reject')

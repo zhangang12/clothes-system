@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <RuleHint>付款<b>支持分批</b>，多次付款自动累计已付/未付，余额=0 整单转已付清；<b>门户开票自动生成的合同付款及后台提交的申请免审批，直接进入「待付款」</b>，合同类自动冲抵该厂可用预付款（抵完自动结清），无合同类不自动扣预付；业务/船务给待付款申请「传水单」即按未付余额记为已付清，财务亦可在「付款」里分批付款或补做预付冲抵。</RuleHint>
+    <RuleHint>付款<b>支持分批</b>，多次付款自动累计已付/未付，余额=0 整单转已付清；<b>门户开票自动生成的合同付款及后台提交的申请免审批，直接进入「待付款」</b>，仅同一合同自动冲抵。其他预付款在提交时手工选择。误抵可在「详情 → 预付冲抵记录」撤销；业务/船务给待付款申请「传水单」即按未付余额记为已付清，财务亦可在「付款」里分批付款或补做预付冲抵。</RuleHint>
     <div class="page-toolbar">
       <span class="toolbar-tip">按工厂导出当前主体的付款申请、实付记录、预付款和对账单</span>
       <el-button v-if="canCreatePR" type="primary" :icon="Plus" @click="openCreatePR">新建付款申请</el-button>
@@ -510,7 +510,7 @@
           <template #title>
             {{ prBalanceBannerText }}
             <el-button v-if="prBalanceBreakdown?.items?.length" link type="primary" size="small" style="margin-left:8px" @click="prBalanceDetailVisible = true">查看明细</el-button>
-            <el-button link type="primary" size="small" style="margin-left:8px" @click="applyPrepayOffset">一键冲抵</el-button>
+            <div>提交时自动匹配同合同预付款，其他预付款需手工选择。</div>
           </template>
         </el-alert>
         <!-- 发票（#92 King：「非合同付款可以我们自己上传发票吗？」）。
@@ -585,7 +585,7 @@
         </el-form-item>
         <!-- 10-15 yao 给没有预付余额的工厂填了冲抵 680，连提 5 次都被后端以「超过可用余额 0.00」拒掉：
              没余额就不给这一栏；老草稿里已填过冲抵的照常显示，方便改回 0 -->
-        <el-form-item v-if="prPrepayBalance > 0 || +prForm.prepay_offset > 0" label="冲抵预付款">
+        <el-form-item v-if="+prForm.prepay_offset > 0" label="原拟冲抵金额">
           <el-input-number v-model="prForm.prepay_offset" :min="0" :precision="2" style="width:100%" />
           <div v-if="+prForm.prepay_offset > prPrepayBalance + 0.005" class="small-tip warn-tip">
             超过该工厂可用预付余额 ¥{{ prPrepayBalance.toFixed(2) }}，请改小
@@ -616,7 +616,7 @@
     <el-dialog v-model="prBalanceDetailVisible" title="未冲抵预付款明细（只读）" width="min(900px, 96vw)" append-to-body>
       <div class="small-tip" style="margin: 0 0 8px">
         工厂全部未冲抵预付款 {{ prBalanceBreakdown?.open_count ?? 0 }} 笔，合计 ¥{{ (prBalanceBreakdown?.factory_balance ?? 0).toFixed(2) }}；
-        按付款日期从早到晚排列（冲抵时同样从最早一笔开始扣）。此处仅查看，不改金额。
+        此处仅查看，提交时按合同核对冲抵来源。
       </div>
       <el-table :data="prBalanceBreakdown?.items ?? []" size="small" border>
         <el-table-column prop="pay_date" label="付款日期" width="108" />
@@ -635,48 +635,43 @@
     </el-dialog>
 
     <!-- 驳回弹窗 -->
-    <!-- #160（2026-10-07 老板拍板 A）：首次批准时定冲抵预付多少。工厂有预付余额（或建单时填了冲抵）才弹，没有就照旧点一下即批 -->
-    <el-dialog v-model="approveVisible" :title="`批准付款申请 ${approveTarget?.pr_no ?? ''}`" width="480px" append-to-body>
-      <el-descriptions :column="1" border size="small" style="margin-bottom:12px">
-        <el-descriptions-item label="工厂">{{ approveTarget?.factory_name || ('工厂#' + approveTarget?.factory_id) }}</el-descriptions-item>
-        <el-descriptions-item label="申请金额">{{ money(approveTarget?.amount) }}</el-descriptions-item>
-        <el-descriptions-item label="可用预付余额">{{ approveBalance.toFixed(2) }}</el-descriptions-item>
-      </el-descriptions>
-      <el-form label-width="96px">
-        <el-form-item label="冲抵预付">
-          <el-input-number v-model="approveOffset" :min="0" :max="approveMaxOffset" :precision="2" :controls="false" style="width:200px" />
-          <el-button link type="primary" style="margin-left:8px" @click="approveOffset = approveMaxOffset">一键冲抵</el-button>
-        </el-form-item>
-        <el-form-item label="批准后应付"><b>{{ approvePayable.toFixed(2) }}</b></el-form-item>
-      </el-form>
-      <el-alert v-if="approvePresetNote" type="info" show-icon :closable="false" style="margin-bottom:8px" :title="approvePresetNote" />
-      <el-alert v-if="approvePayable <= 0.005" type="info" show-icon :closable="false"
-        title="实付为 0：批准后直接转为「已付款」，关联对账单一起转已付" />
+    <el-dialog v-model="offsetVisible" :title="offsetTitle + ' · ' + offsetTarget?.pr_no" width="min(900px, 96vw)"
+      append-to-body :close-on-click-modal="false" :close-on-press-escape="!busyKey" :show-close="!busyKey">
+      <div class="offset-intro"><strong>{{ offsetTarget?.factory_name }}</strong>
+        <span v-if="offsetTarget?.contract_no">合同 {{ offsetTarget.contract_no }}</span>
+        <span>{{ offsetMode === 'pay' ? '未付' : '申请' }}金额 ¥{{ money(offsetDue) }}</span>
+      </div>
+      <p class="small-tip" v-if="offsetMode !== 'pay'">同合同已自动填入，可清空或修改。使用其他预付款时，请核对登记人和合同后手工填入。
+        <template v-if="+offsetTarget?.prepay_offset > 0">原拟冲抵 ¥{{ money(offsetTarget.prepay_offset) }}，请核实本次金额。</template>
+      </p>
+      <el-table :data="offsetRows" max-height="330" size="small" border empty-text="暂无可冲抵的预付款">
+        <el-table-column label="预付款" width="86"><template #default="{ row }">#{{ row.id }}</template></el-table-column>
+        <el-table-column prop="pay_date" label="付款日期" width="110" />
+        <el-table-column prop="applicant" label="登记人" width="92" />
+        <el-table-column label="关联合同 / 备注" min-width="175">
+          <template #default="{ row }">{{ row.contract_nos?.join('、') || '未关联合同' }}<el-tag v-if="row.suggested" type="success" size="small">同合同</el-tag><div v-if="row.remark" class="small-tip">{{ row.remark }}</div></template>
+        </el-table-column>
+        <el-table-column label="可用余额" width="120" align="right"><template #default="{ row }">{{ money(row.balance) }}</template></el-table-column>
+        <el-table-column label="本次冲抵（元）" width="191">
+          <template #default="{ row }">
+            <div class="offset-fill">
+              <el-input-number v-model="row.take" size="small" :min="0" :precision="4" :controls="false" placeholder="不冲抵" :disabled="!!busyKey" />
+              <el-button link type="primary" :disabled="!!busyKey" @click="fillSource(row)">{{ row.take ? '清空' : '填入' }}</el-button>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div class="offset-summary"><span>本次冲抵 <b>¥{{ money(offsetSum) }}</b></span><span>仍需付款 <b>¥{{ money(Math.max(0,offsetDue-offsetSum)) }}</b></span></div>
+      <el-alert v-if="offsetProblem" type="error" :closable="false" :title="offsetProblem" />
+      <el-alert v-else-if="offsetSum && offsetDue===offsetSum" type="warning" :closable="false" title="本次将全额冲抵，申请转为已付清，不再安排银行付款。" />
       <template #footer>
-        <el-button @click="approveVisible = false">取消</el-button>
-        <el-button type="primary" :loading="!!busyKey" @click="confirmApprove">确认批准</el-button>
+        <el-button :disabled="!!busyKey" @click="offsetVisible=false">取消</el-button>
+        <el-button type="primary" :loading="!!busyKey" :disabled="!!offsetProblem || (offsetMode==='pay' && !offsetSum)" @click="confirmSources">
+          {{ offsetMode === 'pay' ? '确认冲抵' : (offsetSum ? '确认冲抵并' : '不冲抵，直接') + offsetTitle }}
+        </el-button>
       </template>
     </el-dialog>
 
-    <!-- #160：已批准、未付清的申请用预付冲抵（不记付款流水，从这家工厂最早的一笔预付开始扣） -->
-    <el-dialog v-model="offsetVisible" :title="`用预付冲抵 ${payTarget?.pr_no ?? ''}`" width="440px" append-to-body>
-      <el-descriptions :column="1" border size="small" style="margin-bottom:12px">
-        <el-descriptions-item label="未付余额">{{ payTarget ? prBalance(payTarget).toFixed(2) : '—' }}</el-descriptions-item>
-        <el-descriptions-item label="可用预付余额">{{ payPrepayBalance.toFixed(2) }}</el-descriptions-item>
-      </el-descriptions>
-      <el-form label-width="96px">
-        <el-form-item label="冲抵金额" required>
-          <el-input-number v-model="offsetAmount" :min="0.01" :max="offsetMax" :precision="2" :controls="false" style="width:200px" />
-        </el-form-item>
-      </el-form>
-      <el-alert v-if="payTarget && +(offsetAmount ?? 0) >= prBalance(payTarget) - 0.005" type="info" show-icon :closable="false"
-        title="冲抵后付清：整单转「已付款」，关联对账单一起转已付" />
-      <div class="small-tip">冲抵不记付款流水，从这家工厂最早的一笔预付开始扣。</div>
-      <template #footer>
-        <el-button @click="offsetVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="doOffset">确认冲抵</el-button>
-      </template>
-    </el-dialog>
 
     <el-dialog v-model="rejectVisible" :title="rejectTitle" width="400px">
       <el-input v-model="rejectReason" type="textarea" :rows="3" placeholder="请填写驳回原因" />
@@ -816,6 +811,21 @@
           <el-descriptions-item v-if="prDetail.closed_at" label="已结束" :span="2">{{ prDetail.closed_by_name || '—' }} · {{ fmtDateTime(prDetail.closed_at) }}（不能再追加）</el-descriptions-item>
         </el-descriptions>
         <template v-if="prDetail">
+        <template v-if="prDetail.offsets?.length || prDetail.offset_corrections?.length || (+prDetail.prepay_offset > 0 && ['APPROVED','PAID'].includes(prDetail.approval_status))">
+          <div class="detail-sub">预付冲抵记录</div>
+          <div class="small-tip" v-for="log in prDetail.offset_corrections" :key="log.created_at">{{ fmtDateTime(log.created_at) }} · {{ log.old_value }} → {{ log.new_value }}</div>
+          <el-table v-if="prDetail.offsets?.length" :data="prDetail.offsets" border size="small">
+            <el-table-column label="预付款" min-width="165"><template #default="{ row }">#{{ row.prepayment_id }} · {{ row.mode==='CONTRACT' ? '同合同' : row.mode==='LEGACY' ? '历史核对' : '手工选择' }}<div>{{ row.contract_no }}</div></template></el-table-column>
+            <el-table-column label="冲抵金额" width="120" align="right"><template #default="{ row }">¥{{ money(row.amount) }}</template></el-table-column>
+            <el-table-column label="冲抵人 / 时间" width="180"><template #default="{ row }">{{ row.mode==='LEGACY' ? '原冲抵人未记录' : row.operator }}<div v-if="row.mode!=='LEGACY'">{{ fmtDateTime(row.created_at) }}</div></template></el-table-column>
+            <el-table-column label="状态及操作" min-width="200"><template #default="{ row }">
+              <template v-if="row.reversed_at">已撤销 · {{ row.reviewer }} · {{ fmtDateTime(row.reversed_at) }}<div>{{ row.reason }}</div></template>
+              <template v-else>已冲抵　<el-button v-if="canManageDraft(prDetail) && !prDetail.closed_at && !+prDetail.pending_line_count" link type="danger" :disabled="!!busyKey" @click="reverseOffset(row)">撤销冲抵</el-button></template>
+            </template></el-table-column>
+          </el-table>
+          <div v-if="unknownOffset > 0" class="small-tip warn-tip">历史冲抵 ¥{{ money(unknownOffset) }} 缺少逐笔来源，请财务核对原始凭证。</div>
+        </template>
+
         <CompanyAssignmentHistory kind="payment_request" :doc-id="prDetail.id" />
           <div class="detail-sub">供应商发票 · {{ prDetail.supplier_file_count || 0 }} 份原件</div>
           <SupplierPaymentInvoices :payment="prDetail" />
@@ -1533,75 +1543,108 @@ async function exportPRRow(row: any) {
 
 // 状态流转按钮的进行中标志（B110）：双击会发两次请求
 const busyKey = ref<string | null>(null);
-async function doSubmit(row: any) {
-  if (busyKey.value) return;
-  busyKey.value = `submit:${row.id}`;
-  try {
-    const res: any = await paymentRequestApi.submit(row.id);
-    const updated = res?.data ?? res;
-    if (updated?.approval_status === 'PAID') {
-      ElMessage.success('已提交并由预付款全额抵扣结清');
-    } else if (+(updated?.prepay_offset ?? 0) > 0) {
-      ElMessage.success(`已提交进入待付款（已自动冲抵预付 ¥${Number(updated.prepay_offset).toFixed(2)}）`);
-    } else {
-      ElMessage.success('已提交，进入待付款');
-    }
-    loadPR();
-    loadPrepay();
-  } finally { busyKey.value = null; }
+type OffsetMode = 'submit' | 'approve' | 'pay';
+const offsetTarget = ref<any>(null);
+const offsetMode = ref<OffsetMode>('submit');
+const offsetVisible = ref(false);
+const offsetRows = ref<Array<PrepayBalanceBreakdown['items'][number] & {take?:number; suggested:number}>>([]);
+const offsetPlan = ref<string>();
+const offsetTitle = computed(()=>({submit:'提交申请',approve:'批准申请',pay:'用预付冲抵'}[offsetMode.value]));
+const offsetDue = computed(()=>!offsetTarget.value ? 0 : offsetMode.value === 'pay'
+  ? +(payableOf(offsetTarget.value) - Number(offsetTarget.value.paid_total || 0)).toFixed(4) : Number(offsetTarget.value.amount));
+const offsetSum = computed(()=>offsetRows.value.reduce((n,r)=>n + Math.round((r.take||0)*10000),0)/10000);
+const offsetProblem = computed(()=>{
+  if (offsetRows.value.some(r=>Number(r.take)>Number(r.balance))) return '单笔冲抵金额不能超过该笔预付款的余额。';
+  if (offsetSum.value>offsetDue.value) return '冲抵合计不能超过本次待付金额。';
+  return '';
+});
+function fillSource(r:typeof offsetRows.value[number]) {
+  r.take = r.take ? undefined : Math.max(0,Math.min(+r.balance,+(offsetDue.value-offsetSum.value).toFixed(4)));
 }
-
-// #160（2026-10-07 老板拍板 A）：首次批准（待审批）前先看这家工厂的预付余额，
-// 有余额或建单时填了冲抵就弹窗让财务定冲抵多少；都没有就照旧点一下即批。追加行的审批不冲抵，直接批。
-// 同日老板追加「默认冲满」：冲抵默认填可冲上限（余额与申请金额取小），财务不想冲或少冲再改；
-// 原来默认沿用建单值（几乎总是 0），生产 40 笔预付只冲过一次 10 元，就是因为没人去填
-const approveVisible = ref(false);
-const approveTarget = ref<any>(null);
-const approveBalance = ref(0);
-const approveOffset = ref<number | undefined>(0);
-// 建单时填过冲抵、又和默认的上限不同：说一声，免得建单人的本意被悄悄改掉
-const approvePresetNote = ref('');
-const approveMaxOffset = computed(() =>
-  +Math.max(0, Math.min(approveBalance.value, +(approveTarget.value?.amount ?? 0) || 0)).toFixed(2));
-const approvePayable = computed(() =>
-  +((+(approveTarget.value?.amount ?? 0) || 0) - (+(approveOffset.value ?? 0) || 0)).toFixed(2));
-
-async function doApprove(row: any) {
+async function selectSources(row:any, mode:OffsetMode) {
   if (busyKey.value) return;
-  if (row.approval_status === 'PENDING') {
-    busyKey.value = `approve:${row.id}`;
-    let bal = 0;
-    try {
-      const res: any = await prepaymentApi.getBalance(row.factory_id);
-      bal = +(res?.data ?? res ?? 0) || 0;
-    } catch { busyKey.value = null; return; } // 拦截器已提示；余额都拿不到就先别批
-    busyKey.value = null;
-    const preset = +(row.prepay_offset ?? 0) || 0;
-    if (bal > 0.005 || preset > 0.005) {
-      approveTarget.value = row;
-      approveBalance.value = bal;
-      const max = approveMaxOffset.value;
-      approveOffset.value = max;
-      approvePresetNote.value = preset > 0.005 && Math.abs(preset - max) > 0.005
-        ? (preset > max
-          ? `建单时填的冲抵 ${preset.toFixed(2)} 超过现在可冲的金额，已按可冲上限 ${max.toFixed(2)} 填`
-          : `建单时填的冲抵是 ${preset.toFixed(2)}，这里默认按可冲上限 ${max.toFixed(2)} 填；只按建单时的冲请改回 ${preset.toFixed(2)}`)
-        : '';
-      approveVisible.value = true;
+  busyKey.value = mode+':'+row.id;
+  try {
+    const {data} = await paymentRequestApi.offsetOptions(row.id);
+    offsetTarget.value=row;
+    offsetMode.value=mode;
+    offsetPlan.value=data.plan;
+    offsetRows.value=data.items.map((p:any)=>({...p,take:+p.suggested||undefined}));
+    if (offsetRows.value.length || Number(row.prepay_offset)>0 || mode==='pay') {
+      offsetVisible.value=true;
       return;
     }
-  }
-  await runApprove(row);
+  } catch(e:any) {
+    errToast(e?.response?.data?.msg ?? '未能核实预付款来源，请刷新后重试');
+    return;
+  } finally { busyKey.value=null; }
+  await confirmSources();
 }
-async function confirmApprove() {
-  const off = +(+(approveOffset.value ?? 0) || 0).toFixed(2);
-  if (off > approveMaxOffset.value + 0.005) {
-    ElMessage.warning(`冲抵不能超过 ${approveMaxOffset.value.toFixed(2)}（可用预付余额与申请金额取小）`);
+async function doSubmit(row:any) { return selectSources(row,'submit'); }
+async function doApprove(row:any) {
+  if(row.approval_status==='PENDING') return selectSources(row,'approve');
+  return runApprove(row);
+}
+async function openOffset() { return selectSources(payTarget.value,'pay'); }
+async function confirmSources(){
+  if(busyKey.value || !offsetTarget.value || offsetProblem.value) return;
+  const mode=offsetMode.value;
+  const row=offsetTarget.value;
+  const amount=offsetSum.value;
+  const selection={
+    sources:offsetRows.value.filter(r=>Number(r.take)>0).map(r=>({prepayment_id:+r.id,amount:Number(r.take)})),
+    expected_unpaid:offsetDue.value,
+    plan:offsetPlan.value,
+  };
+  if(mode==='pay' && !amount) return;
+  if(mode==='approve'){
+    if(!await runApprove(row,offsetRows.value.length || +row.prepay_offset>0 ? {...selection,prepay_offset:amount}:undefined)) return;
+    offsetVisible.value=false;
+    loadPrepay();
     return;
   }
-  if (await runApprove(approveTarget.value, { prepay_offset: off })) approveVisible.value = false;
+  busyKey.value=mode+':'+row.id;
+  try {
+    const res = mode==='pay' ? await paymentRequestApi.offsetPrepay(row.id,amount,selection)
+      : await paymentRequestApi.submit(row.id,selection);
+    const d=res?.data ?? res;
+    const pr=d?.request ?? d;
+    const paid=pr?.approval_status==='PAID';
+    ElMessage.success(paid ? '已冲抵结清，无需再付款' : amount ? '已冲抵 ¥'+money(amount)+'，仍需付款 ¥'+money(offsetDue.value-amount) : '已提交，进入待付款');
+    offsetVisible.value=false;
+    if(mode==='pay') markPaidVisible.value=false;
+    loadPR();
+    loadPrepay();
+  } catch(e:any){errToast(e?.response?.data?.msg ?? '付款申请操作失败，请刷新后重新核对');}
+  finally{busyKey.value=null;}
 }
-async function runApprove(row: any, dto?: { prepay_offset: number }): Promise<boolean> {
+const unknownOffset=computed(()=>{
+  const pr=prDetail.value;
+  if(!pr || !['APPROVED','PAID'].includes(pr.approval_status)) return 0;
+  return +(+pr.prepay_offset-(pr.offsets??[]).reduce((n:number,e:any)=>n+(e.reversed_at?0:+e.amount),0)).toFixed(4);
+});
+async function reverseOffset(entry:any){
+  const pr=prDetail.value;
+  if(!pr || busyKey.value || !canManageDraft(pr)) return;
+  let text;
+  try {
+    text=await ElMessageBox.prompt(
+      '撤销后，预付款 #'+entry.prepayment_id+' 将恢复 ¥'+money(entry.amount)+'，本单待付金额变为 ¥'+money(prBalance(pr)+Number(entry.amount))+'。已登记的实际付款保持不变。',
+      '撤销冲抵 · '+pr.pr_no,
+      {inputPlaceholder:'请填写撤销原因',inputValidator:v=>!!v?.trim() && v.trim().length<=300 || '请填写撤销原因，最多 300 字',
+       confirmButtonText:'确认撤销',cancelButtonText:'取消',type:'warning'});
+  } catch { return; }
+  if(busyKey.value || prDetail.value?.id!==pr.id) return;
+  busyKey.value='reverse:'+entry.id;
+  try{
+    const res=await paymentRequestApi.reverseOffset(pr.id,entry.id,text.value.trim());
+    ElMessage.success('已撤销冲抵，待付金额 ¥'+money(res.data.unpaid));
+    await Promise.all([loadPR(),loadPrepay(),reloadPRDetail()]);
+  }catch(e:any){errToast(e?.response?.data?.msg ?? '撤销失败，请重新核对');}
+  finally{busyKey.value=null;}
+}
+
+async function runApprove(row: any, dto?: import('@/api/payment').OffsetSelection & { prepay_offset: number }): Promise<boolean> {
   if (busyKey.value) return false;
   busyKey.value = `approve:${row.id}`;
   try {
@@ -1728,34 +1771,6 @@ async function loadPayPrepayBalance(row: any) {
     const res: any = await prepaymentApi.getBalance(row.factory_id);
     if (mine === payBalanceSeq) payPrepayBalance.value = +(res?.data ?? res ?? 0) || 0;
   } catch { if (mine === payBalanceSeq) payPrepayBalance.value = 0; }
-}
-const offsetVisible = ref(false);
-const offsetAmount = ref<number | undefined>(undefined);
-const offsetMax = computed(() =>
-  payTarget.value ? +Math.max(0, Math.min(payPrepayBalance.value, prBalance(payTarget.value))).toFixed(2) : 0);
-function openOffset() {
-  offsetAmount.value = offsetMax.value || undefined;
-  offsetVisible.value = true;
-}
-async function doOffset() {
-  const amt = +(+(offsetAmount.value ?? 0) || 0).toFixed(2);
-  if (!(amt > 0)) { ElMessage.warning('请填写冲抵金额'); return; }
-  if (amt > offsetMax.value + 0.005) {
-    ElMessage.warning(`冲抵不能超过 ${offsetMax.value.toFixed(2)}（未付余额与可用预付余额取小）`);
-    return;
-  }
-  saving.value = true;
-  try {
-    const res: any = await paymentRequestApi.offsetPrepay(payTarget.value.id, amt);
-    const d = res?.data ?? res;
-    ElMessage.success(d?.request?.approval_status === 'PAID'
-      ? `已用预付冲抵 ${amt.toFixed(2)}，整单转「已付款」`
-      : `已用预付冲抵 ${amt.toFixed(2)}，剩余未付 ${(+(d?.balance ?? 0)).toFixed(2)}`);
-    offsetVisible.value = false;
-    markPaidVisible.value = false;
-    loadPR();
-  } catch (e: any) { errToast(e?.response?.data?.msg ?? '冲抵失败'); }
-  finally { saving.value = false; }
 }
 async function openMarkPaid(row: any) {
   payTarget.value = row;
@@ -2245,12 +2260,6 @@ const prBalanceBannerText = computed(() => {
   }
   return `${factory}（跨合同合计，共 ${b.open_count} 笔）`;
 });
-// 一键把可用预付款余额（不超过申请金额）填入冲抵栏
-function applyPrepayOffset() {
-  const bal = prPrepayBalance.value;
-  const amt = (prForm.type === 'NO_CONTRACT' ? prLinesTotal.value : (prForm.recLines.length ? prRecTotal.value : prForm.amount)) ?? bal;
-  prForm.prepay_offset = +Math.min(bal, amt).toFixed(2);
-}
 async function doCreatePR() {
   // #157：非合同付款金额 = 各行合计；逐行检查，报出是第几行
   if (prForm.type === 'NO_CONTRACT') {
@@ -2392,6 +2401,13 @@ function lineActions(row: any): RowAction[] {
 </script>
 
 <style scoped>
+.offset-intro,.offset-summary,.offset-fill{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.offset-intro,.offset-summary{padding:12px;background:#f5f7fa;border-radius:6px;margin:10px 0;color:#1e3a5f}
+.offset-summary{justify-content:flex-end;gap:28px}
+.offset-summary b{font-size:16px;font-variant-numeric:tabular-nums}
+.offset-fill{flex-wrap:nowrap;gap:6px}
+.offset-fill .el-input-number{flex:1;min-width:0}
+
 /* #214 水单 OCR 预填高亮：浅绿描边提示「这些是识别出来的，请核对」 */
 .ocr-filled :deep(.el-input__wrapper),
 .ocr-filled :deep(.el-textarea__inner) {

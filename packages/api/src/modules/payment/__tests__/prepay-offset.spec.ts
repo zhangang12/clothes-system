@@ -21,8 +21,8 @@ const S = PaymentApprovalStatus;
 /** 内存「库」：一张付款申请、该厂若干笔预付、对账单若干、明细行 */
 function fakeDb(pr: any, prepays: any[], opts: { recs?: any[]; lines?: any[] } = {}) {
   const db: any = {
-    pr: { prepay_offset: 0, paid_total: 0, pending_line_count: 0, deleted: 0, factory_id: 5, ...pr },
-    prepays: prepays.map((p) => ({ used_amount: 0, factory_id: 5, ...p })),
+    pr: { prepay_offset: 0, paid_total: 0, pending_line_count: 0, deleted: 0, company_id:1, factory_id: 5, ...pr },
+    prepays: prepays.map((p) => ({ used_amount: 0, company_id:1, factory_id: 5, ...p })),
     recs: new Map((opts.recs ?? []).map((r) => [r.id, { ...r }])),
     lines: (opts.lines ?? []).map((l) => ({ deleted: 0, ...l })),
     saved: [] as any[],
@@ -87,7 +87,7 @@ describe('#160 批准时定冲抵', () => {
       { recs: [conf(9)] },
     );
     const svc = await build(manager);
-    const res = await svc.approvePaymentRequest(1, 7, 8000);
+    const res = await svc.approvePaymentRequest(1, 7, 8000, {sources:[{prepayment_id:2,amount:5000},{prepayment_id:3,amount:3000}]});
     expect(res.approval_status).toBe(S.APPROVED);
     expect(+db.pr.prepay_offset).toBe(8000);
     expect(+db.pr.actual_pay).toBe(13000);
@@ -102,7 +102,7 @@ describe('#160 批准时定冲抵', () => {
       [{ id: 2, amount: 19000, balance: 19000 }], { recs: [conf(9)] },
     );
     const svc = await build(manager);
-    const res = await svc.approvePaymentRequest(1, 7, 19000);
+    const res = await svc.approvePaymentRequest(1, 7, 19000, {sources:[{prepayment_id:2,amount:19000}]});
     expect(res.approval_status).toBe(S.PAID);
     expect(+db.pr.actual_pay).toBe(0);
     expect(db.pr.paid_by).toBe(7);
@@ -123,16 +123,16 @@ describe('#160 批准时定冲抵', () => {
     expect(db.prepays[0].balance).toBe(900);
   });
 
-  it('不传冲抵 = 沿用建单时填的（老页面照旧）', async () => {
+  it('仅有旧拟冲抵金额不能扣减，必须确认来源', async () => {
     const { db, manager } = fakeDb(
       { id: 1, approval_status: S.PENDING, amount: 1000, prepay_offset: 600, actual_pay: 400 },
       [{ id: 2, amount: 900, balance: 900 }],
     );
     const svc = await build(manager);
-    await svc.approvePaymentRequest(1, 7);
+    await expect(svc.approvePaymentRequest(1, 7)).rejects.toThrow(/来源/);
     expect(+db.pr.prepay_offset).toBe(600);
     expect(+db.pr.actual_pay).toBe(400);
-    expect(db.prepays[0].balance).toBe(300);
+    expect(db.prepays[0].balance).toBe(900);
   });
 
   it('超过余额 / 超过申请金额都拦下，单据与预付不动', async () => {
@@ -169,7 +169,7 @@ describe('#160 已批准未付清：用预付冲抵', () => {
       [{ id: 2, amount: 19000, balance: 19000 }], { recs: [conf(9)] },
     );
     const svc = await build(manager);
-    const res: any = await svc.offsetWithPrepay(1, 19000, 7);
+    const res: any = await svc.offsetWithPrepay(1, 19000, 7, {sources:[{prepayment_id:2,amount:19000}]});
     expect(res.offset).toBe(19000);
     expect(res.balance).toBe(1900);
     expect(db.pr.approval_status).toBe(S.APPROVED);
@@ -190,7 +190,7 @@ describe('#160 已批准未付清：用预付冲抵', () => {
       ] },
     );
     const svc = await build(manager);
-    const res: any = await svc.offsetWithPrepay(1, 2000, 7);
+    const res: any = await svc.offsetWithPrepay(1, 2000, 7, {sources:[{prepayment_id:2,amount:2000}]});
     expect(res.balance).toBe(0);
     expect(db.pr.approval_status).toBe(S.PAID);
     expect(db.pr.paid_by).toBe(7);
@@ -228,6 +228,6 @@ describe('#160 已批准未付清：用预付冲抵', () => {
       [{ id: 2, amount: 100, balance: 100 }], { recs: [{ id: 9, status: ReconciliationStatus.PAID }] },
     );
     const svc = await build(manager);
-    await expect(svc.offsetWithPrepay(1, 100, 7)).rejects.toThrow(/非已确认状态/);
+    await expect(svc.offsetWithPrepay(1, 100, 7, {sources:[{prepayment_id:2,amount:100}]})).rejects.toThrow(/非已确认状态/);
   });
 });

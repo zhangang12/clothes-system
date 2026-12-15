@@ -933,6 +933,25 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   KEY `idx_approval_status` (`approval_status`,`deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='付款申请';
 
+CREATE TABLE IF NOT EXISTS `payment_offset` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `pr_id` BIGINT NOT NULL,
+  `prepayment_id` BIGINT NOT NULL,
+  `contract_id` BIGINT DEFAULT NULL,
+  `mode` VARCHAR(12) NOT NULL DEFAULT 'MANUAL',
+  `company_id` BIGINT NOT NULL,
+  `factory_id` BIGINT NOT NULL,
+  `amount` DECIMAL(15,4) NOT NULL,
+  `created_by` BIGINT NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `reversed_by` BIGINT DEFAULT NULL,
+  `reversed_at` DATETIME DEFAULT NULL,
+  `reason` VARCHAR(300) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_offset_pr` (`pr_id`,`reversed_at`),
+  KEY `idx_offset_source` (`prepayment_id`,`reversed_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='每笔预付款冲抵来源及撤销记录';
+
 CREATE TABLE IF NOT EXISTS `payment_record` (
   `id`         BIGINT        NOT NULL AUTO_INCREMENT,
   `pr_id`      BIGINT        NOT NULL COMMENT '所属付款申请',

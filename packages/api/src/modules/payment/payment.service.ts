@@ -12,7 +12,9 @@ import { PaymentRequest } from './payment-request.entity';
 import { lockPaymentFactory, preparePrepaymentContracts, confirmPrepaymentContractAllocations } from './prepayment-contract-allocations';
 import { PaymentRecord } from './payment-record.entity';
 import { PaymentRequestLine, PrLineStatus, PrLineType, singleLineOf } from './payment-request-line.entity';
-import { autoDeductPrepayInTx } from './prepay-auto-offset';
+import { contractPlan, combine, checkPlan } from './contract-offset';
+import { applySources, selectedTotal, reverseSource, uniqueLegacy, units } from './payment-offset';
+import { SelectOffsetsDto } from './dto/prepay-offset.dto';
 import { PrepaymentContract } from './prepayment-contract.entity';
 import { PrLineDto, AttachLineInvoiceDto } from './dto/pr-line.dto';
 import { Reconciliation, ReconciliationStatus } from '../reconciliation/reconciliation.entity';
@@ -51,6 +53,7 @@ const isRealYmd = (s: unknown): boolean => {
 };
 
 export interface PrepayBalanceBreakdownItem {
+  applicant?: string;
   id: number;
   pay_date: string;
   amount: number;
@@ -454,10 +457,10 @@ export class PaymentService {
    */
   async getPrepayBalanceBreakdown(factoryId: number, contractId?: number): Promise<PrepayBalanceBreakdown> {
     const rows: Array<{
-      id: number; pay_date: unknown; amount: unknown; used_amount: unknown;
+      id: number; applicant?: string; pay_date: unknown; amount: unknown; used_amount: unknown;
       balance: unknown; contract_id: number | null; remark: string | null;
     }> = await this.dataSource.query(
-      "SELECT p.id,DATE_FORMAT(p.pay_date,'%Y-%m-%d') AS pay_date,p.amount,p.used_amount,p.balance,p.contract_id,p.remark FROM prepayment p "
+      "SELECT p.id,u.real_name AS applicant,DATE_FORMAT(p.pay_date,'%Y-%m-%d') AS pay_date,p.amount,p.used_amount,p.balance,p.contract_id,p.remark FROM prepayment p LEFT JOIN sys_user u ON u.id=p.created_by "
       + 'WHERE p.factory_id=? AND p.balance>0' + companySql('p') + ' ORDER BY p.pay_date ASC,p.id ASC',
       [factoryId],
     );
@@ -512,6 +515,7 @@ export class PaymentService {
       items.push({
         id: Number(row.id),
         pay_date: toYmd(row.pay_date),
+        ...(row.applicant ? { applicant: row.applicant } : {}),
         amount: r4(Number(row.amount) || 0),
         used_amount: r4(Number(row.used_amount) || 0),
         balance: r4(balance),
@@ -1249,7 +1253,7 @@ export class PaymentService {
 
   // B065 同类：状态流转「先查后存」改为事务内锁行再判断——与 approve/markPaid 同一范式，
   // 否则「提交」与「改草稿」并发时，改单读到的还是草稿、写回去就把已进审批的金额换掉了
-  async submitPaymentRequest(id: number, user: { id: number; role: UserRole }): Promise<PaymentRequest> {
+  async submitPaymentRequest(id: number, user: { id: number; role: UserRole }, input?: SelectOffsetsDto): Promise<PaymentRequest> {
     return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
         where: { ...companyWhere(), id, deleted: 0 },
@@ -1264,17 +1268,14 @@ export class PaymentService {
         throw new ForbiddenException('业务员只能提交本人创建的付款申请');
       }
       const now = new Date();
-      // 2026-12-15 老板拍板 A：去掉审批环节，提交即直接进入「待付款(APPROVED)」；
-      // 合同类若未手工填冲抵预付，自动扣减该工厂可用预付款；无合同类不自动扣（人工手填的照常扣）；
-      // 预付抵完（payable <= 0.005）直接转「已付清(PAID)」并联动对账单结清。
-      let offset = r4(Number(pr.prepay_offset ?? 0));
-      if (offset > 0) {
-        await this._assertPrepayOffset(pr.factory_id, +pr.amount, offset, manager);
-        await this._deductPrepay(manager, pr.factory_id, offset);
-      } else if (pr.type === ReconcileType.CONTRACT) {
-        offset = await autoDeductPrepayInTx(manager, pr.factory_id, pr.company_id ?? null, +pr.amount);
-        pr.prepay_offset = offset;
-      }
+      // 草稿上旧的拟冲抵金额不能作为扣款授权。提交时须逐笔指定来源，或明确选择不冲抵。
+      if (+pr.prepay_offset > 0 && !input?.sources) throw new BadRequestException('草稿有拟冲抵金额，请重新选择来源或确认不冲抵');
+      const parts = await contractPlan(manager,pr,true);
+      checkPlan(input?.plan,parts);
+      const selection = {...input,sources: input?.sources ?? combine(parts)};
+      const offset = selectedTotal(selection);
+      await applySources(manager,pr,user.id,offset,selection,+pr.amount,parts);
+      pr.prepay_offset = offset;
       const actualPay = r4(+pr.amount - offset);
       pr.actual_pay = actualPay;
       const nothingToPay = actualPay <= 0.005;
@@ -1302,7 +1303,7 @@ export class PaymentService {
    * @param prepayOffset #160（2026-10-07 老板拍板 A）：财务批准时定冲抵预付多少，覆盖建单时填的；
    *   不传 = 沿用建单时的。门户自动建的申请建单时都是 0，只能在这一步冲。
    */
-  async approvePaymentRequest(id: number, userId: number, prepayOffset?: number): Promise<PaymentRequest> {
+  async approvePaymentRequest(id: number, userId: number, prepayOffset?: number, input?: SelectOffsetsDto): Promise<PaymentRequest> {
     return this.dataSource.transaction('READ COMMITTED', async (manager) => {
       const pr = await manager.findOne(PaymentRequest, {
         where: { ...companyWhere(), id, deleted: 0 },
@@ -1313,7 +1314,7 @@ export class PaymentService {
       // #157：已批准/已付款的单上有批准后追加的行 → 只审这些行，已批准的部分不动
       if ([PaymentApprovalStatus.APPROVED, PaymentApprovalStatus.PAID].includes(pr.approval_status)
         && Number(pr.pending_line_count ?? 0) > 0) {
-        if (prepayOffset !== undefined) {
+        if (prepayOffset !== undefined || input?.sources?.length) {
           throw new BadRequestException('这张申请已批准过，追加的行批准时不改冲抵；要用预付抵扣，请在「付款」里点「用预付冲抵」');
         }
         return this._approveAppendedLines(manager, pr, userId);
@@ -1329,6 +1330,9 @@ export class PaymentService {
         pr.actual_pay = r4(+pr.amount - offset);
       }
 
+      const plan = input?.plan != null ? await contractPlan(manager,pr,true) : [];
+      checkPlan(input?.plan,plan);
+      await applySources(manager,pr,userId,Number(pr.prepay_offset ?? 0),input,+pr.amount,plan);
       // 10-01 老板拍板：全额冲抵预付款、实付为 0 的申请，批准即「已付」。
       // 付款登记要求本次金额 > 0（addPaymentRecord），实付 0 的单原本会永远停在「已批准」，关联对账单也变不成「已付」，
       // 结算单就一直不把这笔货款算进成本。#160 qiao 问「预付款怎么转货款」正是要走这条路。没有钱出去，不补付款流水。
@@ -1347,9 +1351,6 @@ export class PaymentService {
         { pr_id: id, deleted: 0, line_status: PrLineStatus.PENDING },
         { line_status: PrLineStatus.APPROVED, approved_by: userId, approved_at: new Date() });
 
-      if (+pr.prepay_offset > 0) {
-        await this._deductPrepay(manager, pr.factory_id, +pr.prepay_offset);
-      }
       // 与付清时同一条联动：对账单 CONFIRMED→PAID（状态漂移则整笔回滚，批准也不生效）、已确认结算单标待重算
       if (nothingToPay) await this._syncPaidReconciles(manager, pr);
 
@@ -1363,7 +1364,7 @@ export class PaymentService {
    * 冲抵累加到 prepay_offset、应付（actual_pay）同额减少；不记付款流水（没有钱出去）。
    * 抵完已付 ≥ 应付即转「已付款」，与付款登记付清时同一条联动：对账单转已付、结算标重算。
    */
-  async offsetWithPrepay(id: number, amount: number, userId: number) {
+  async offsetWithPrepay(id: number, amount: number, userId: number, input?: SelectOffsetsDto) {
     const amt = r4(Number(amount));
     if (!(amt > 0)) throw new BadRequestException('冲抵金额须大于 0');
     const w = (v: number) => Math.round(v * 10000); // 与 _assertPrepayOffset 同口径，按万分位整数比
@@ -1385,10 +1386,10 @@ export class PaymentService {
       if (w(amt) > w(available)) {
         throw new BadRequestException(`冲抵 ${amt.toFixed(2)} 超过该厂可用预付余额 ${available.toFixed(2)}`);
       }
-      await this._deductPrepay(manager, pr.factory_id, amt);
+      await applySources(manager,pr,userId,amt,input,unpaid);
       pr.prepay_offset = r4(+(pr.prepay_offset ?? 0) + amt);
       pr.actual_pay = r4(payable - amt);
-      if (pr.actual_pay - paidTotal <= 0.01) {
+      if (r4(pr.actual_pay - paidTotal) <= 0.005) {
         pr.approval_status = PaymentApprovalStatus.PAID;
         pr.paid_by = userId;
         await this._syncPaidReconciles(manager, pr);
@@ -1748,6 +1749,17 @@ export class PaymentService {
       pr.reconcile_no = rec?.reconcile_no ?? null;
       pr.contract_no = rec?.contract_no ?? null;
     }
+    pr.offsets = await this.dataSource.query(
+      `SELECT e.id,e.prepayment_id,e.mode,e.amount,e.created_at,e.reversed_at,e.reason,c.contract_no,
+        a.real_name AS operator,b.real_name AS reviewer
+       FROM payment_offset e LEFT JOIN contract c ON c.id=e.contract_id AND c.company_id=? LEFT JOIN sys_user a ON a.id=e.created_by LEFT JOIN sys_user b ON b.id=e.reversed_by
+       WHERE e.pr_id=? ORDER BY e.id DESC`,[pr.company_id,id]);
+    if (units(pr.prepay_offset)>pr.offsets.reduce((n:number,e:any)=>n+(e.reversed_at?0:units(e.amount)),0)) {
+      const legacy=await uniqueLegacy(this.dataSource.manager,pr);
+      if(legacy) pr.offsets.push(legacy);
+    }
+    pr.offset_corrections = await this.dataSource.query(
+      "SELECT created_at,old_value,new_value FROM change_log WHERE biz_type='PAYMENT_REQUEST' AND biz_id=? AND field='REVERSE_PREPAY'",[id]);
     pr.records = await this.recordRepo.find({ where: { pr_id: id }, order: { id: 'ASC' } });
     // #157 明细行 + 追加人/审批人姓名
     const lines: any[] = await this.lineRepo.find({ where: { pr_id: id, deleted: 0 }, order: { line_no: 'ASC', id: 'ASC' } });
@@ -1785,15 +1797,15 @@ export class PaymentService {
    * 付清联动：单头挂一张对账单的照旧；#135 合并付款（单头 reconcile_id 为空）把各明细行的对账单逐张转已付。
    * 按 id 升序处理，任何一张状态不对就整笔报错回滚（与单张同一口径）。
    */
-  private async _syncPaidReconciles(manager: any, pr: PaymentRequest): Promise<void> {
-    if (pr.reconcile_id) { await this._syncReconcilePaid(manager, +pr.reconcile_id, +pr.id, +pr.amount); return; }
+  private async _syncPaidReconciles(manager: any, pr: PaymentRequest, reverse = false): Promise<void> {
+    if (pr.reconcile_id) { await this._syncReconcilePaid(manager, +pr.reconcile_id, +pr.id, +pr.amount, reverse); return; }
     const lines: PaymentRequestLine[] = await manager.find(PaymentRequestLine,
       { where: { pr_id: pr.id, deleted: 0, line_status: PrLineStatus.APPROVED } });
     const byRec = new Map<number, number>();
     for (const l of lines) {
       if (l.reconcile_id) byRec.set(Number(l.reconcile_id), r4((byRec.get(Number(l.reconcile_id)) ?? 0) + +l.amount));
     }
-    for (const rid of [...byRec.keys()].sort((a, b) => a - b)) await this._syncReconcilePaid(manager, rid, +pr.id, byRec.get(rid)!);
+    for (const rid of [...byRec.keys()].sort((a, b) => a - b)) await this._syncReconcilePaid(manager, rid, +pr.id, byRec.get(rid)!, reverse);
   }
 
   // 付清联动(H8):对账单须由 CONFIRMED 翻 PAID 且恰好命中一行;
@@ -1801,12 +1813,15 @@ export class PaymentService {
   // 【分次付款】（2026-11-04 老板拍板修）：同一张对账单可以拆成几张付款申请（闸门③按累计申请 ≤ 应付放行），
   // 原来任何一张付清就整张翻 PAID——剩下的再也申请不了，已建好的第二张付清时联动 0 行、整笔回滚，永远付不掉；
   // 结算还把整张当已付。现在「本单这次付的 + 其它已付清申请」累计够应付才翻；不够时只核对仍是已确认（漂移照旧回滚）
-  private async _syncReconcilePaid(manager: any, reconcileId: number, prId: number, mine: number): Promise<void> {
+  private async _syncReconcilePaid(manager: any, reconcileId: number, prId: number, mine: number, reverse = false): Promise<void> {
     const recon = await manager.findOne(Reconciliation, {
       where: { ...companyWhere(), id: reconcileId }, lock: { mode: 'pessimistic_write' },
     });
-    if (!recon || recon.status !== ReconciliationStatus.CONFIRMED) {
-      throw new BadRequestException(`对账单 #${reconcileId} 非已确认状态，无法联动已付款`);
+    if (reverse && recon?.status === ReconciliationStatus.CONFIRMED) return;
+    const before = reverse ? ReconciliationStatus.PAID : ReconciliationStatus.CONFIRMED;
+    const after = reverse ? ReconciliationStatus.CONFIRMED : ReconciliationStatus.PAID;
+    if (!recon || recon.status !== before || recon.deleted) {
+      throw new BadRequestException(reverse ? '关联对账单状态已变化，请财务核对' : `对账单 #${reconcileId} 非已确认状态，无法联动已付款`);
     }
     const [row] = await manager.query(
       `SELECT (SELECT COALESCE(SUM(p.amount), 0) FROM payment_request p
@@ -1816,10 +1831,11 @@ export class PaymentService {
                   AND p.deleted = 0 AND p.approval_status = 'PAID' AND p.reconcile_id IS NULL AND p.id <> ?${companySql('p')}) AS s`,
       [reconcileId, prId, reconcileId, prId],
     );
-    if (r4(Number(row?.s ?? 0) + mine) < +recon.total_amount - 0.01) return;
+    const others = Number(row?.s ?? 0);
+    if (reverse ? others >= +recon.total_amount : r4(others + mine) < +recon.total_amount - 0.01) return;
     const upd = await manager.update(Reconciliation,
-      { ...companyWhere(), id: reconcileId, status: ReconciliationStatus.CONFIRMED },
-      { status: ReconciliationStatus.PAID });
+      { ...companyWhere(), id: reconcileId, status: before },
+      { status: after });
     if (!upd?.affected) {
       throw new BadRequestException(`对账单 #${reconcileId} 非已确认状态，无法联动已付款`);
     }
@@ -1845,27 +1861,30 @@ export class PaymentService {
     }
   }
 
-  private async _deductPrepay(manager: any, factoryId: number, amount: number): Promise<void> {
-    const rows = await manager.find(Prepayment, {
-      where: { ...companyWhere(), factory_id: factoryId },
-      order: { id: 'ASC' },
-      lock: { mode: 'pessimistic_write' },
+  async offsetOptions(id: number) {
+    const pr = await this.prRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
+    if (!pr) throw new NotFoundException('付款申请不存在');
+    const parts = [PaymentApprovalStatus.DRAFT,PaymentApprovalStatus.PENDING].includes(pr.approval_status)
+      ? await contractPlan(this.dataSource.manager,pr,false) : [];
+    const list = await this.getPrepayBalanceBreakdown(+pr.factory_id);
+    const matches = combine(parts);
+    return { plan: JSON.stringify(parts), items:list.items.map(p => ({
+      ...p, suggested: matches.find(e=>e.prepayment_id===p.id)?.amount ?? 0,
+    })) };
+  }
+
+  async reverseOffset(id: number, offsetId: number, reason: string, actor: { id: number; role: UserRole }) {
+
+    return this.dataSource.transaction('READ COMMITTED', async manager => {
+      const pr = await this._lockPr(manager,id);
+      if (actor.role !== UserRole.FINANCE && !isAdminRole(actor.role)
+        && !(actor.role === UserRole.BUSINESS && Number(pr.created_by) === Number(actor.id)))
+        throw new ForbiddenException('业务员只能撤销本人付款申请的冲抵');
+      await this.assertSourceCompany(manager,'payment_request',id);
+      const wasPaid = pr.approval_status === PaymentApprovalStatus.PAID;
+      const result = await reverseSource(manager, pr, offsetId, actor.id, reason);
+      if (wasPaid) await this._syncPaidReconciles(manager,pr,true);
+      return result;
     });
-    let remaining = amount;
-    for (const row of rows) {
-      if (remaining <= 0) break;
-      const available = +row.balance;
-      if (available <= 0) continue;
-      const deduct = Math.min(remaining, available);
-      row.used_amount = +(+row.used_amount + deduct).toFixed(4);
-      row.balance = +(available - deduct).toFixed(4);
-      await manager.save(Prepayment, row);
-      remaining = +(remaining - deduct).toFixed(4);
-    }
-    if (remaining > 0) {
-      throw new BadRequestException(
-        `预付款余额不足：仍差 ${remaining.toFixed(4)} 元未能冲抵`,
-      );
-    }
   }
 }

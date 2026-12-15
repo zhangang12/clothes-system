@@ -395,8 +395,8 @@ describe('PaymentService', () => {
     await expect(service.createPaymentRequest(dto as any, 1)).rejects.toThrow(BadRequestException);
   });
 
-  // UT-PAY-05: 2026-12-15 取消批准环节：submitPaymentRequest 直接进入 APPROVED（待付款），合同类自动冲抵预付
-  it('UT-PAY-05 submitPaymentRequest transitions DRAFT→APPROVED (and auto-offsets prepayment for CONTRACT)', async () => {
+  // UT-PAY-05: 2026-12-15 取消批准环节：submitPaymentRequest 直接进入 APPROVED（待付款），未关联合同不自动冲抵
+  it('UT-PAY-05 submitPaymentRequest transitions DRAFT→APPROVED (no offset without matching contract)', async () => {
     const pr = makePR({ approval_status: PaymentApprovalStatus.DRAFT, type: ReconcileType.CONTRACT, amount: 5000, prepay_offset: 0 });
     mockManager.findOne.mockResolvedValue(pr);
     mockManager.find.mockResolvedValue([{ id: 9, factory_id: 5, amount: 2000, used_amount: 0, balance: 2000 }]);
@@ -404,8 +404,8 @@ describe('PaymentService', () => {
 
     const result = await service.submitPaymentRequest(1, { id: 1, role: UserRole.FINANCE });
     expect(result.approval_status).toBe(PaymentApprovalStatus.APPROVED);
-    expect(result.prepay_offset).toBe(2000);
-    expect(result.actual_pay).toBe(3000);
+    expect(result.prepay_offset).toBe(0);
+    expect(result.actual_pay).toBe(5000);
   });
 
   it('UT-PAY-05b 无合同付款提交直接进入 APPROVED，不自动扣减预付款', async () => {
@@ -459,9 +459,10 @@ describe('PaymentService', () => {
 
   // UT-PAY-08: approvePaymentRequest deducts prepay_offset from prepayment balance
   it('UT-PAY-08 approvePaymentRequest deducts prepay_offset from prepayment balance', async () => {
-    const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, prepay_offset: 300 });
-    const prepay = makePrepayment({ balance: 500, used_amount: 0 });
+    const pr = makePR({ company_id:1, approval_status: PaymentApprovalStatus.PENDING, prepay_offset: 300 });
+    const prepay = makePrepayment({ company_id:1, amount:500, balance: 500, used_amount: 0 });
     const manager = {
+      query: jest.fn().mockResolvedValue([]),
       findOne: jest.fn().mockResolvedValue(pr),
       find: jest.fn().mockResolvedValue([prepay]),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(v)),
@@ -469,7 +470,7 @@ describe('PaymentService', () => {
     };
     mockDataSource.transaction.mockImplementationOnce(runTransactionWith(manager));
 
-    await service.approvePaymentRequest(1, 1);
+    await service.approvePaymentRequest(1, 1, undefined, {sources:[{prepayment_id:1,amount:300}]});
     // Should save prepayment with balance = 500-300 = 200
     const prepaymentSaveCalls = manager.save.mock.calls.filter(
       (call: any[]) => call[0] === Prepayment,
@@ -488,10 +489,10 @@ describe('PaymentService', () => {
     });
 
     it('全额冲抵：直接已付，已付 0、记付款人，预付余额照扣，关联对账单一起转已付', async () => {
-      const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 1645.41, prepay_offset: 1645.41, actual_pay: 0, reconcile_id: 77 });
-      const m = mgr(pr, [makePrepayment({ balance: 2000, used_amount: 0 })]);
+      const pr = makePR({ company_id:1, approval_status: PaymentApprovalStatus.PENDING, amount: 1645.41, prepay_offset: 1645.41, actual_pay: 0, reconcile_id: 77 });
+      const m = mgr(pr, [makePrepayment({ company_id:1, amount:2000, balance: 2000, used_amount: 0 })]);
       mockDataSource.transaction.mockImplementationOnce(runTransactionWith(m));
-      const out = await service.approvePaymentRequest(1, 9);
+      const out = await service.approvePaymentRequest(1, 9, undefined, {sources:[{prepayment_id:1,amount:pr.prepay_offset}]});
       expect(out.approval_status).toBe(PaymentApprovalStatus.PAID);
       expect(out).toMatchObject({ approved_by: 9, paid_by: 9, paid_total: 0 });
       expect(m.save.mock.calls.find((c: any[]) => c[0] === Prepayment)![1]).toMatchObject({ balance: 354.59, used_amount: 1645.41 });
@@ -501,26 +502,26 @@ describe('PaymentService', () => {
     });
 
     it('对账单状态已漂移（不是已确认）→ 整笔报错回滚，不会出现「申请已付、对账单没付」', async () => {
-      const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 500, prepay_offset: 500, actual_pay: 0, reconcile_id: 78 });
-      const m = mgr(pr, [makePrepayment({ balance: 500, used_amount: 0 })]);
+      const pr = makePR({ company_id:1, approval_status: PaymentApprovalStatus.PENDING, amount: 500, prepay_offset: 500, actual_pay: 0, reconcile_id: 78 });
+      const m = mgr(pr, [makePrepayment({ company_id:1, amount:500, balance: 500, used_amount: 0 })]);
       m.update.mockResolvedValue({ affected: 0 });
       mockDataSource.transaction.mockImplementationOnce(runTransactionWith(m));
-      await expect(service.approvePaymentRequest(1, 9)).rejects.toThrow(BadRequestException);
+      await expect(service.approvePaymentRequest(1, 9, undefined, {sources:[{prepayment_id:1,amount:pr.prepay_offset}]})).rejects.toThrow(BadRequestException);
     });
 
     it('老数据 actual_pay 为空：按 申请金额 − 冲抵 判断', async () => {
-      const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 300, prepay_offset: 300, actual_pay: null, reconcile_id: undefined });
-      const m = mgr(pr, [makePrepayment({ balance: 300, used_amount: 0 })]);
+      const pr = makePR({ company_id:1, approval_status: PaymentApprovalStatus.PENDING, amount: 300, prepay_offset: 300, actual_pay: null, reconcile_id: undefined });
+      const m = mgr(pr, [makePrepayment({ company_id:1, amount:300, balance: 300, used_amount: 0 })]);
       mockDataSource.transaction.mockImplementationOnce(runTransactionWith(m));
-      expect((await service.approvePaymentRequest(1, 9)).approval_status).toBe(PaymentApprovalStatus.PAID);
+      expect((await service.approvePaymentRequest(1, 9, undefined, {sources:[{prepayment_id:1,amount:pr.prepay_offset}]})).approval_status).toBe(PaymentApprovalStatus.PAID);
       expect(m.update).not.toHaveBeenCalledWith(Reconciliation, expect.anything(), expect.anything()); // 无对账单（非合同）不碰对账单
     });
 
     it('部分冲抵（还有钱要付）：照旧只到已批准，不碰对账单、不记付款人', async () => {
-      const pr = makePR({ approval_status: PaymentApprovalStatus.PENDING, amount: 8450, prepay_offset: 10, actual_pay: 8440, reconcile_id: 79 });
-      const m = mgr(pr, [makePrepayment({ balance: 10, used_amount: 0 })]);
+      const pr = makePR({ company_id:1, approval_status: PaymentApprovalStatus.PENDING, amount: 8450, prepay_offset: 10, actual_pay: 8440, reconcile_id: 79 });
+      const m = mgr(pr, [makePrepayment({ company_id:1, amount:10, balance: 10, used_amount: 0 })]);
       mockDataSource.transaction.mockImplementationOnce(runTransactionWith(m));
-      const out: any = await service.approvePaymentRequest(1, 9);
+      const out: any = await service.approvePaymentRequest(1, 9, undefined, {sources:[{prepayment_id:1,amount:pr.prepay_offset}]});
       expect(out.approval_status).toBe(PaymentApprovalStatus.APPROVED);
       expect(out.paid_by).toBeUndefined();
       expect(m.update).not.toHaveBeenCalledWith(Reconciliation, expect.anything(), expect.anything());

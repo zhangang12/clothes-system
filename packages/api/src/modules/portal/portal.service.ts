@@ -1,3 +1,6 @@
+import { combine, contractPlan } from '../payment/contract-offset';
+import { applySources, selectedTotal } from '../payment/payment-offset';
+import { markReconcilesPaidFromPortalInTx } from '../payment/portal-paid-reconciles';
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In, EntityManager } from 'typeorm';
@@ -13,7 +16,6 @@ import { Reconciliation, ReconciliationStatus } from '../reconciliation/reconcil
 import { ReconciliationShipment } from '../reconciliation/reconciliation-shipment.entity';
 import { PaymentRequest } from '../payment/payment-request.entity';
 import { PaymentRequestLine, PrLineStatus, PrLineType, singleLineOf } from '../payment/payment-request-line.entity';
-import { autoDeductPrepayInTx, markReconcilesPaidFromPortalInTx } from '../payment/prepay-auto-offset';
 import { Factory } from '../factory/factory.entity';
 import { CompanyProfile } from '../company/company-profile.entity';
 import { attachmentUrls, ContractPortalStatus, ContractType, ReconcileType, PaymentApprovalStatus } from '@i9/types';
@@ -717,10 +719,11 @@ export class PortalService {
         }
         const pr_no = await this.numbering.next(NUM_PREFIX.PAYMENT);
         // 2026-12-15 老板拍板：取消付款申请批准环节，门户开票自动建单直接进入「待付款(APPROVED)」，
-        // 并自动冲抵该工厂可用预付款；抵完为 0 的直接转「已付清(PAID)」并联动对账单结清。
         const totalAmt = r4(+rec.total_amount);
-        const autoOffset = await autoDeductPrepayInTx(manager, Number(contract.factory_id), contract.company_id, totalAmt);
-        const actualPay = r4(totalAmt - autoOffset);
+        const parts = await contractPlan(manager,{type:ReconcileType.CONTRACT,company_id:contract.company_id,factory_id:contract.factory_id,amount:totalAmt} as PaymentRequest,true,[{contract_id:+contract.id,amount:totalAmt}]);
+        const selection = {sources:combine(parts)};
+        const autoOffset = selectedTotal(selection);
+        const actualPay = r4(totalAmt-autoOffset);
         const nothingToPay = actualPay <= 0.005;
         const now = new Date();
         const autoPr = await manager.save(PaymentRequest, manager.create(PaymentRequest, {
@@ -748,6 +751,7 @@ export class PortalService {
           approved_by: rec.created_by ?? null,
           approved_at: now,
         }));
+        await applySources(manager,autoPr as unknown as PaymentRequest,Number(autoPr.created_by),autoOffset,selection,totalAmt,parts);
         if (nothingToPay) {
           await markReconcilesPaidFromPortalInTx(manager, [Number(rec.id)], contract.company_id);
         }
@@ -969,8 +973,10 @@ export class PortalService {
         const first = [...fresh].sort((a, b) => String(a.contract.due_date ?? '9999').localeCompare(String(b.contract.due_date ?? '9999')))[0];
         const single = fresh.length === 1;
         const pr_no_merged = prNo;
-        const autoOffset = await autoDeductPrepayInTx(manager, Number(factoryId), first.contract.company_id, sum);
-        const actualPay = r4(sum - autoOffset);
+        const parts = await contractPlan(manager,{type:ReconcileType.CONTRACT,company_id:first.contract.company_id,factory_id:factoryId,amount:sum} as PaymentRequest,true,fresh.map(({contract,rec})=>({contract_id:+contract.id,amount:+rec.total_amount})));
+        const selection = {sources:combine(parts)};
+        const autoOffset = selectedTotal(selection);
+        const actualPay = r4(sum-autoOffset);
         const nothingToPay = actualPay <= 0.005;
         const now = new Date();
         const pr = await manager.save(PaymentRequest, manager.create(PaymentRequest, {
@@ -1008,6 +1014,7 @@ export class PortalService {
             created_by: p.rec.created_by ?? fresh[0].rec.created_by,
           })));
         }
+        await applySources(manager,pr as unknown as PaymentRequest,Number(pr.created_by),autoOffset,selection,sum,parts);
         if (nothingToPay) {
           await markReconcilesPaidFromPortalInTx(manager, fresh.map((p) => Number(p.rec.id)), first.contract.company_id);
         }

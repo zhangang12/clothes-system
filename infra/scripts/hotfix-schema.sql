@@ -1031,6 +1031,25 @@ CREATE TABLE IF NOT EXISTS `payment_request` (
   KEY `idx_approval_status` (`approval_status`,`deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='付款申请';
 
+CREATE TABLE IF NOT EXISTS `payment_offset` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `pr_id` BIGINT NOT NULL,
+  `prepayment_id` BIGINT NOT NULL,
+  `contract_id` BIGINT DEFAULT NULL,
+  `mode` VARCHAR(12) NOT NULL DEFAULT 'MANUAL',
+  `company_id` BIGINT NOT NULL,
+  `factory_id` BIGINT NOT NULL,
+  `amount` DECIMAL(15,4) NOT NULL,
+  `created_by` BIGINT NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `reversed_by` BIGINT DEFAULT NULL,
+  `reversed_at` DATETIME DEFAULT NULL,
+  `reason` VARCHAR(300) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_offset_pr` (`pr_id`,`reversed_at`),
+  KEY `idx_offset_source` (`prepayment_id`,`reversed_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='每笔预付款冲抵来源及撤销记录';
+
 CREATE TABLE IF NOT EXISTS `payment_record` (
   `id`         BIGINT        NOT NULL AUTO_INCREMENT,
   `pr_id`      BIGINT        NOT NULL COMMENT '所属付款申请',
@@ -2760,6 +2779,32 @@ CALL _i9_sync_col('payment_request','deleted',"TINYINT","TINYINT        NOT NULL
 CALL _i9_add_col('payment_request','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 CALL _i9_sync_col('payment_request','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 
+-- payment_offset
+CALL _i9_add_col('payment_offset','pr_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('payment_offset','pr_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('payment_offset','prepayment_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('payment_offset','prepayment_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('payment_offset','contract_id',"BIGINT DEFAULT NULL");
+CALL _i9_sync_col('payment_offset','contract_id',"BIGINT","BIGINT DEFAULT NULL");
+CALL _i9_add_col('payment_offset','mode',"VARCHAR(12) NOT NULL DEFAULT 'MANUAL'");
+CALL _i9_sync_col('payment_offset','mode',"VARCHAR(12)","VARCHAR(12) NOT NULL DEFAULT 'MANUAL'");
+CALL _i9_add_col('payment_offset','company_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('payment_offset','company_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('payment_offset','factory_id',"BIGINT NOT NULL");
+CALL _i9_sync_col('payment_offset','factory_id',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('payment_offset','amount',"DECIMAL(15,4) NOT NULL");
+CALL _i9_sync_col('payment_offset','amount',"DECIMAL(15,4)","DECIMAL(15,4) NOT NULL");
+CALL _i9_add_col('payment_offset','created_by',"BIGINT NOT NULL");
+CALL _i9_sync_col('payment_offset','created_by',"BIGINT","BIGINT NOT NULL");
+CALL _i9_add_col('payment_offset','created_at',"DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('payment_offset','created_at',"DATETIME","DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('payment_offset','reversed_by',"BIGINT DEFAULT NULL");
+CALL _i9_sync_col('payment_offset','reversed_by',"BIGINT","BIGINT DEFAULT NULL");
+CALL _i9_add_col('payment_offset','reversed_at',"DATETIME DEFAULT NULL");
+CALL _i9_sync_col('payment_offset','reversed_at',"DATETIME","DATETIME DEFAULT NULL");
+CALL _i9_add_col('payment_offset','reason',"VARCHAR(300) DEFAULT NULL");
+CALL _i9_sync_col('payment_offset','reason',"VARCHAR(300)","VARCHAR(300) DEFAULT NULL");
+
 -- payment_record
 CALL _i9_add_col('payment_record','pr_id',"BIGINT        NOT NULL COMMENT '所属付款申请'");
 CALL _i9_sync_col('payment_record','pr_id',"BIGINT","BIGINT        NOT NULL COMMENT '所属付款申请'");
@@ -3586,6 +3631,10 @@ CALL _i9_add_index('payment_request','idx_reconcile','`reconcile_id`');
 CALL _i9_add_index('payment_request','idx_pr_contract','`contract_id`');
 CALL _i9_add_index('payment_request','idx_factory','`factory_id`');
 CALL _i9_add_index('payment_request','idx_approval_status','`approval_status`,`deleted`');
+
+-- payment_offset
+CALL _i9_add_index('payment_offset','idx_offset_pr','`pr_id`,`reversed_at`');
+CALL _i9_add_index('payment_offset','idx_offset_source','`prepayment_id`,`reversed_at`');
 
 -- payment_record
 CALL _i9_add_index('payment_record','idx_pr','`pr_id`');
