@@ -46,6 +46,54 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 describe('修改公司主体', () => {
+  it('滔远出口票须明确选择修改范围，仅转发票时展示保留订单并以本次预览确认', async () => {
+    const invoice = { kind: 'export_invoice' as const, id: 7, label: '出口发票', no: 'S26DTX0107' };
+    const group = { ...original, canKeepOrderCompany: true, documents: [invoice, ...original.documents] };
+    const split = { ...group, version: 'invoice-only', retainedOrders: ['O-220', 'O-221'], documents: [invoice] };
+    const preview = vi.spyOn(companyScopeApi, 'previewTransfer')
+      .mockResolvedValueOnce({ data: group }).mockResolvedValueOnce({ data: split });
+    const apply = vi.spyOn(companyScopeApi, 'transfer').mockResolvedValue({ data: { count: 1 } });
+    const { wrapper } = await fixture('export_invoice');
+    await wrapper.get('button').trigger('click');
+    await flushPromises();
+    const confirm = () => wrapper.findAll('button').find(b => b.text().startsWith('确认'))!;
+    expect(confirm().attributes('disabled')).toBeDefined();
+    await wrapper.get('input[type="radio"][value="invoice"]').setValue(true);
+    await flushPromises();
+    expect(preview).toHaveBeenLastCalledWith('export_invoice', 7, 2, true);
+    expect(wrapper.text()).toContain('O-220、O-221');
+    expect(wrapper.findAll('tbody tr').map(row => row.text())).toEqual(['出口发票S26DTX0107本单']);
+    expect(confirm().text()).toBe('确认仅转出口发票');
+    await confirm().trigger('click');
+    await flushPromises();
+    expect(apply).toHaveBeenCalledWith('export_invoice', 7, 2, 'invoice-only', undefined, true);
+    wrapper.unmount();
+  });
+
+  it('已有退税核销时提示先撤销，切回整组也必须按新的预览确认', async () => {
+    const group = { ...original, canKeepOrderCompany: true };
+    const split = { ...group, retainedOrders: ['O-220'], version: 'blocked', blockers: ['请先撤销原核销'] };
+    const preview = vi.spyOn(companyScopeApi, 'previewTransfer').mockResolvedValueOnce({ data: group })
+      .mockResolvedValueOnce({ data: split }).mockResolvedValueOnce({ data: { ...group, version: 'updated' } });
+    const apply = vi.spyOn(companyScopeApi, 'transfer').mockResolvedValue({ data: { count: 3 } });
+    const { wrapper } = await fixture('export_invoice');
+    await wrapper.get('button').trigger('click');
+    await flushPromises();
+    await wrapper.get('input[type="radio"][value="invoice"]').setValue(true);
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain('请先撤销原核销');
+    const confirm = () => wrapper.findAll('button').find(b => b.text().startsWith('确认'))!;
+    expect(confirm().attributes('disabled')).toBeDefined();
+    expect(apply).not.toHaveBeenCalled();
+    await wrapper.get('input[type="radio"][value="group"]').setValue(true);
+    await flushPromises();
+    expect(preview).toHaveBeenLastCalledWith('export_invoice', 7, 2);
+    expect(wrapper.text()).not.toContain('O-220');
+    await confirm().trigger('click');
+    expect(apply).toHaveBeenCalledWith('export_invoice', 7, 2, 'updated', undefined);
+    wrapper.unmount();
+  });
+
   it('历史共享样衣/报价、其他主体及未授权角色均无入口', async () => {
     const getPreview = vi.spyOn(companyScopeApi, 'previewTransfer');
     // 双主体分账前的历史共享样衣/报价：company_id=null 是正式状态，不是「待归类」，维持无声隐藏

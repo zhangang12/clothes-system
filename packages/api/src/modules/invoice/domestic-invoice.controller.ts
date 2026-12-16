@@ -14,6 +14,7 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { checkIncomeOwner } from './invoice-order-scope';
 import { SysConfigService } from '../../common/config/sys-config.service';
 import { refreshDomesticDrafts } from '../settlement/domestic-settlement';
 import { domesticShares } from './domestic-allocations';
@@ -245,10 +246,12 @@ export class DomesticInvoiceController {
   }
 
   private async writeLinks(m: EntityManager, bill: number, orders: number[], user: number) {
-    if (orders.length)
-      await m.query('INSERT INTO domestic_invoice_order(invoice_id,order_id,linked_by) VALUES ?', [
-        orders.map((o) => [bill, o, user]),
-      ]);
+    if (!orders.length) return;
+    await m.query('SELECT id FROM order_main WHERE company_id=? AND id IN (?) ORDER BY id FOR UPDATE', [companyId(), orders]);
+    await checkIncomeOwner(m, orders, false);
+    await m.query('INSERT INTO domestic_invoice_order(invoice_id,order_id,linked_by) VALUES ?', [
+      orders.map((o) => [bill, o, user]),
+    ]);
   }
   private async lock(m: EntityManager, id: number) {
     const [b] = await m.query('SELECT * FROM domestic_invoice WHERE id=? AND company_id=? FOR UPDATE', [

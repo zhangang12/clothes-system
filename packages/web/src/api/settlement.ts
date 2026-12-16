@@ -29,6 +29,8 @@ export const settlementApi = {
   costPreview: (orderId: number) =>
     http.get<unknown, any>('/settlements/cost-preview', { params: { order_id: orderId } }),
   // 跨公司合并结算：双主体资料预览 / 一键同步 / 导出打印数据
+  linkedOrders: (params: { cost_company_id: number; keyword?: string; order_id?: number }) =>
+    http.get<unknown, any>('/settlements/linked-orders', { params }),
   crossCompanyPreview: (params: { order_id: number; cost_company_id: number; style_no?: string; contract_ids?: string; internal_factory_ids?: string }) =>
     http.get<unknown, any>('/settlements/cross-company-preview', { params }),
   syncCrossCompany: (id: number, dto: Record<string, unknown> = {}) =>

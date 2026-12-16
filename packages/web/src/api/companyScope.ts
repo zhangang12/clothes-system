@@ -58,6 +58,8 @@ export type TransferDocument = Pick<PendingDoc, 'kind' | 'id' | 'label' | 'no'>;
 export interface TransferPreview {
   fromCompany: CompanyOption;
   toCompany: CompanyOption;
+  canKeepOrderCompany?: boolean;
+  retainedOrders?: string[];
   documents: TransferDocument[];
   blockers: string[];
   version: string;
@@ -68,10 +70,10 @@ export interface TransferSource {
   created_by?: number | string | null;
 }
 export const companyScopeApi = {
-  previewTransfer: (kind: PendingKind, id: number | string, companyId: number) =>
-    http.post<unknown, {data: TransferPreview}>(`/company-scope/${kind}/${id}/transfer-preview`, { companyId }),
-  transfer: (kind: PendingKind, id: number | string, companyId: number, version: string, note?: string) =>
-    http.post<unknown, {data: {count: number}}>(`/company-scope/${kind}/${id}/transfer`, { companyId, version, note }),
+  previewTransfer: (kind: PendingKind, id: number | string, companyId: number, keepOrderCompany?: boolean) =>
+    http.post<unknown, {data: TransferPreview}>(`/company-scope/${kind}/${id}/transfer-preview`, { companyId, keepOrderCompany }),
+  transfer: (kind: PendingKind, id: number | string, companyId: number, version: string, note?: string, keepOrderCompany?: boolean) =>
+    http.post<unknown, {data: {count: number}}>(`/company-scope/${kind}/${id}/transfer`, { companyId, version, note, keepOrderCompany }),
   history: (kind: PendingKind, id: number | string) =>
     http.get<unknown, {data: AssignmentEntry[]}>(`/company-assignments/${kind}/${id}`),
   options: () => http.get<unknown, {data: CompanyOption[]}>('/company-scope/options'),

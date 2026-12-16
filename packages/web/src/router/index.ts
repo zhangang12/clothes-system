@@ -56,11 +56,13 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '结算清单', menu: 'settlements' },
         beforeEnter: to => {
           if (to.query.create !== '1') return;
-          const { create, order_id, ...query } = to.query;
+          const { create, order_id, cost_company_id, ...query } = to.query;
           const id = Number(order_id);
+          const costId = Number(cost_company_id);
           // 先清理地址再打开表单。布局按完整地址重建页面，表单打开后再跳转会丢失预选。
           return { path: to.path, query, hash: to.hash, replace: true,
-            state: { invoiceSettlementOrder: Number.isSafeInteger(id) && id > 0 ? id : null } };
+            state: { invoiceSettlementOrder: Number.isSafeInteger(id) && id > 0 ? id : null,
+              invoiceSettlementCost: Number.isSafeInteger(costId) && costId > 0 ? costId : null } };
         },
       },
       { path: 'settlements/:id/view', name: 'SettlementView', component: () => import('../views/settlement/SettlementListView.vue'), meta: { title: '结算详情', menu: 'settlements' } },

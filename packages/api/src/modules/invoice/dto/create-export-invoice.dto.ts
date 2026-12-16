@@ -12,7 +12,7 @@ export const DATE_STR_RE = /^\d{4}-\d{2}-\d{2}$/;
 export class ExportInvoiceItemDto {
   @Transform(({ value }) => (value === '' || value == null ? undefined : Number(value)))
   @IsOptional()
-  @IsNumber()
+  @IsInt() @Min(1) @Max(Number.MAX_SAFE_INTEGER)
   order_id?: number;
 
   @IsOptional()
@@ -43,7 +43,16 @@ export class ExportInvoiceItemDto {
 }
 
 // 登记出口发票（B047：此前是 interface，运行时零校验——漏填出口合同号 NOT NULL 500、超 50 字 Data too long 500）
-export class CreateExportInvoiceDto {
+export class OrderCompanyDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(Number.MAX_SAFE_INTEGER)
+  order_company_id?: number;
+}
+
+export class InvoiceOrderQueryDto extends OrderCompanyDto {
+  @IsOptional() @IsString() @MaxLength(100) keyword?: string;
+}
+
+export class CreateExportInvoiceDto extends OrderCompanyDto {
   @IsOptional() @IsString() @MaxLength(512) source_url?: string;
   @IsString()
   @IsNotEmpty({ message: '请填写出口合同号' })

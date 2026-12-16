@@ -31,9 +31,9 @@ function stage(key: CheckStage['key'], title: string, items: CheckItem[], descri
   return { key, title, items, status, summary };
 }
 function collectionStages(inv: Invoice, actor: Actor): CheckStage[] {
-  const record = PAYMENT_SLIP_ROLES.includes(actor.role);
+  const record = !inv.order_restricted && PAYMENT_SLIP_ROLES.includes(actor.role);
   // 2026-12-09 单票核对闭环 §1.1：扣费确认/更正与财务同权（ADMIN 判定含同权的 SUPERVISOR）
-  const canReviewFee = isAdminRole(actor.role) || actor.role === UserRole.FINANCE;
+  const canReviewFee = !inv.order_restricted && (isAdminRole(actor.role) || actor.role === UserRole.FINANCE);
   const paid = inv.receipts.length > 0 && inv.settled;
   const pendingFees = inv.receipts.flatMap(r => r.fees.filter(f => f.status === 'PENDING'));
   const pendingCompanyFees = pendingFees.filter(f => f.payer !== 'CUSTOMER').reduce((n, f) => n + +f.amount, 0);
@@ -78,6 +78,11 @@ export async function invoiceChecklist(db: DataSource, inv: Invoice, actor: Acto
   const menu = resolveMenuKeys(actor.role, actor.menu_keys);
   const financial = isAdminRole(actor.role) || actor.role === UserRole.FINANCE;
   const ids = [...new Set(inv.items.filter(i => i.order_no).map(i => +i.order_id))];
+  // order_company_id 仅由已验证双主体权限的发票详情返回，使用原订单 ID 限定可查范围。
+  const costId = inv.items.find(i => i.order_company_id)?.order_company_id;
+  const foreignIds = inv.items.filter(i => costId && i.order_company_id === costId).map(i => +i.order_id);
+  const foreignSql = (id: string, company: string) => costId ? ' OR (' + id + ' IN (?) AND ' + company + '=?)' : '';
+  const foreignParams = costId ? [foreignIds, costId] : [];
   const sources = new Map<string, Source[]>();
   function addFiles(kind: string, urls: string | null, source: string) {
     const current = sources.get(kind) || [];
@@ -87,32 +92,36 @@ export async function invoiceChecklist(db: DataSource, inv: Invoice, actor: Acto
   addFiles('商业发票', inv.source_url, '出口发票');
   const orders: CheckItem[] = [];
   const canOrders = menu.includes('orders'), canSettle = menu.includes('settlements');
-  if (!canOrders) orders.push(restricted('orders-access','关联订单','需订单菜单权限查看。'));
+  if (inv.order_restricted) orders.push(restricted('cross-access','关联订单','请由有双主体结算权限的财务人员核对关联订单。'));
+  else if (!canOrders) orders.push(restricted('orders-access','关联订单','需订单菜单权限查看。'));
   else {
     if (!ids.length || inv.items.some(i => !i.order_no)) orders.push({ key: 'order-links', title: '款项行对应订单', scope: inv.invoice_no, status: 'todo',
       state_label: '待关联订单', detail: '请核对本票款项明细中的订单。', owner: '业务', action: { type: 'open_items', label: '核对款项行' } });
     const rows = ids.length ? await db.query(`SELECT o.id,o.order_no,o.status,o.att_po,o.att_packing,
       (SELECT COUNT(*) FROM order_shipment sh WHERE sh.order_id=o.id) shipments,
-      NOT EXISTS (SELECT 1 FROM export_invoice_item ei JOIN export_invoice e ON e.id=ei.invoice_id AND e.deleted=0 AND e.company_id <=> o.company_id
-        WHERE ei.order_id=o.id AND e.id<>?) exclusive_invoice FROM order_main o WHERE o.id IN (?) AND o.company_id <=> ? AND o.deleted=0`, [inv.id, ids, inv.company_id]) : [];
+      NOT EXISTS (SELECT 1 FROM export_invoice_item ei JOIN export_invoice e ON e.id=ei.invoice_id AND e.deleted=0
+        WHERE ei.order_id=o.id AND e.id<>?) exclusive_invoice FROM order_main o WHERE o.id IN (?) AND (o.company_id <=> ?${foreignSql('o.id','o.company_id')}) AND o.deleted=0`, [inv.id, ids, inv.company_id, ...foreignParams]) : [];
     for (const o of rows) {
-      const action = { type: 'route' as const, label: '查看订单', route: '/orders/' + o.id + '/view' };
+      const cross = foreignIds.includes(+o.id);
+      if (cross) o.order_no = '滔远 · ' + o.order_no;
+      const action = cross ? undefined : { type: 'route' as const, label: '查看订单', route: '/orders/' + o.id + '/view' };
       if (o.status === 'DRAFT') orders.push({ key: 'draft-' + o.id, title: '订单状态', scope: o.order_no, status: 'warn', state_label: '订单草稿',
         detail: '订单尚未正式下单。', owner: '业务', action });
       orders.push({ key: 'shipment-' + o.id, title: '订单出货', scope: o.order_no, status: +o.shipments ? 'done' : 'todo',
         state_label: +o.shipments ? '已有出货记录' : '待补出货', detail: '该订单共 ' + o.shipments + ' 批出货。', owner: '业务 / 船务', action });
       orders.push({ key: 'po-' + o.id, title: '客户 PO', scope: o.order_no, status: o.att_po ? 'done' : 'todo', state_label: o.att_po ? '已有原件' : '待补客户 PO',
-        detail: '', owner: '业务', action, files: attachmentUrls(o.att_po) });
-      if (Number(o.exclusive_invoice)) addFiles('装箱单', o.att_packing, o.order_no);
+        detail: '', owner: '业务', action, files: cross ? [] : attachmentUrls(o.att_po) });
+      if (!cross && Number(o.exclusive_invoice)) addFiles('装箱单', o.att_packing, o.order_no);
     }
   }
   if (!menu.includes('contracts')) orders.push(restricted('contract-access','采购或加工合同','需合同菜单权限核对签章。'));
   else if (ids.length) {
     // §2.3 合同签章：查询带 portal_status，按真实状态给出明确的 state_label + detail（不再留空 detail），
     // 未完成统一给「去补盖章件」并带 #contract-stamp 锚点，点击直达合同页「落款·盖章」补传纸质件。
-    const contracts = await db.query(`SELECT id,contract_no,portal_status,stamp_mode,stamp_paper_url,stamped_at,stamped_by_supplier,revised,JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$.stamped_at')) AS snapshot_stamp
-      FROM contract WHERE order_id IN (?) AND company_id <=> ? AND deleted=0 AND status<>'CANCELLED' ORDER BY id`, [ids, inv.company_id]);
+    const contracts = await db.query(`SELECT id,company_id,contract_no,portal_status,stamp_mode,stamp_paper_url,stamped_at,stamped_by_supplier,revised,JSON_UNQUOTE(JSON_EXTRACT(snapshot_json,'$.stamped_at')) AS snapshot_stamp
+      FROM contract WHERE order_id IN (?) AND (company_id <=> ?${foreignSql('order_id','company_id')}) AND deleted=0 AND status<>'CANCELLED' ORDER BY id`, [ids, inv.company_id, ...foreignParams]);
     for (const c of contracts) {
+      const cross = costId && +c.company_id === costId;
       const paper = c.stamp_mode === 'PAPER' || (!c.stamp_mode && c.stamp_paper_url);
       const electronic = !!c.stamped_at && !!c.stamped_by_supplier && (c.stamp_mode === 'ESEAL' || (!c.stamp_mode && !paper && Number.isFinite(Date.parse(c.snapshot_stamp))));
       const done = !Number(c.revised) && (electronic || (paper && !!c.stamp_paper_url));
@@ -126,10 +135,10 @@ export async function invoiceChecklist(db: DataSource, inv: Invoice, actor: Acto
         : c.portal_status === 'DRAFT' ? '草稿合同尚未推送，可推送走电子章或在合同页补传纸质盖章件。'
         : paper && !c.stamp_paper_url ? '请在合同页「落款·盖章」上传双方纸质盖章件。'
         : '供应商可在门户电子签章，或由业务/管理员在合同页补传纸质盖章件。';
-      orders.push({ key: 'contract-' + c.id, title: '合同签章', scope: c.contract_no, status: done ? 'done' : 'warn',
-        state_label, detail, owner: '业务',
-        action: { type: 'route', label: done ? '查看合同' : '去补盖章件', route: '/contracts/' + c.id + '/edit#contract-stamp' },
-        files: paper ? attachmentUrls(c.stamp_paper_url) : [] });
+      orders.push({ key: 'contract-' + c.id, title: '合同签章', scope: cross ? '滔远 · ' + c.contract_no : c.contract_no, status: done ? 'done' : 'warn',
+        state_label, detail: cross ? '请切换至滔远核对原合同。' + detail : detail, owner: '业务',
+        action: cross ? undefined : { type: 'route', label: done ? '查看合同' : '去补盖章件', route: '/contracts/' + c.id + '/edit#contract-stamp' },
+        files: paper && !cross ? attachmentUrls(c.stamp_paper_url) : [] });
     }
   }
   if (ids.length && menu.includes('ai-tools')) {

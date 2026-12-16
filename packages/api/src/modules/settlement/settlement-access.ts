@@ -50,6 +50,17 @@ async function loadGrants(db: DataSource | EntityManager, user: { id: number; ro
   return settlementGrants(user.role, companies.map(row => Number(row.id)), grant?.cfg_value);
 }
 
+// 跨公司引用原订单只允许达泰出口、滔远接单，不跟随一般合并结算的可选主体扩展。
+export async function datexOrderPair(
+  db: DataSource | EntityManager,
+  user: { id: number; role: UserRole; menu_keys?: string[] | null },
+): Promise<{ exportId: number; costId: number } | null> {
+  const ids = await loadGrants(db, user);
+  if (ids.size < 2) return null;
+  const [exportId, costId] = financePair(await db.query('SELECT id,name FROM company_profile WHERE deleted=0'));
+  return ids.has(exportId) && ids.has(costId) ? { exportId, costId } : null;
+}
+
 // 退税核销与撤销由退税控制器发起，不能依赖结算控制器的拦截器。
 export async function checkRefundAccess(manager: EntityManager, userId: number, exportId: number, costId: number) {
   const [user] = await manager.query('SELECT id,role,menu_keys FROM sys_user WHERE id=? AND status=1', [userId]);

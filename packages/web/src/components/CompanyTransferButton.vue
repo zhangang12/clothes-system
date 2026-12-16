@@ -16,7 +16,7 @@
       <div class="company-field">
         <label for="transfer-company">改为</label>
         <el-select id="transfer-company" v-model="targetId" aria-label="改为" placeholder="选择公司主体"
-          :disabled="saving" @change="loadPreview">
+          :disabled="saving" @change="changeTarget">
           <el-option v-for="company in targets" :key="company.id" :label="company.name" :value="company.id" />
         </el-select>
       </div>
@@ -25,7 +25,19 @@
         {{ error }}
         <el-button v-if="!loading && !saving" link type="primary" @click="loadPreview">重新核对</el-button>
       </div>
-      <template v-if="preview">
+      <div v-if="preview?.canKeepOrderCompany" class="company-field">
+        <span>修改范围</span>
+        <el-radio-group v-model="mode" aria-label="修改范围" :disabled="saving" @change="loadPreview">
+          <el-radio value="invoice">仅转出口发票，订单留在滔远</el-radio>
+          <el-radio value="group">整组转至达泰</el-radio>
+        </el-radio-group>
+      </div>
+      <template v-if="preview && scopeChosen">
+        <div v-if="preview.retainedOrders" class="keep-orders">
+          <strong>收汇、结汇、扣费及原件随发票归入达泰。</strong>
+          <p>采购合同、对账及付款保留在滔远，后续在达泰办理跨公司合并结算。</p>
+          <p v-if="preview.retainedOrders.length">滔远原订单　{{ preview.retainedOrders.join('、') }}</p>
+        </div>
         <div class="document-heading">
           <strong>{{ preview.blockers.length ? '已核对的单据' : '本次修改的单据' }}（{{ preview.documents.length }} 张）</strong>
           <p v-if="!preview.blockers.length">请核对单号。确认后，以下原单将一并归入「{{ preview.toCompany.name }}」，单号保留。</p>
@@ -50,7 +62,7 @@
     <template #footer>
       <el-button :disabled="saving" @click="visible = false">取消</el-button>
       <el-button type="primary" :loading="saving" :disabled="!canConfirm" @click="submit">
-        {{ preview && preview.documents.length > 1 ? '确认修改 ' + preview.documents.length + ' 张单据' : '确认修改' }}
+        {{ confirmLabel }}
       </el-button>
     </template>
   </el-dialog>
@@ -101,10 +113,18 @@ const visible = ref(false);
 const loading = ref(false);
 const saving = ref(false);
 const targetId = ref<number>();
+const mode = ref<'invoice' | 'group'>();
 const note = ref('');
 const error = ref('');
 const preview = ref<TransferPreview>();
+const scopeChosen = computed(() => !preview.value?.canKeepOrderCompany || !!mode.value);
+const confirmLabel = computed(() => {
+  if (mode.value === 'invoice') return '确认仅转出口发票';
+  const count = scopeChosen.value ? preview.value?.documents.length : undefined;
+  return count && count > 1 ? '确认修改 ' + count + ' 张单据' : '确认修改';
+});
 const canConfirm = computed(() => available.value && !loading.value && !saving.value && !!preview.value?.version &&
+  scopeChosen.value && (mode.value === 'invoice') === !!preview.value.retainedOrders &&
   !!preview.value.documents.length && !preview.value.blockers.length &&
   preview.value.fromCompany.id === currentCompany.value?.id && preview.value.toCompany.id === targetId.value &&
   targets.value.some(company => company.id === targetId.value));
@@ -121,6 +141,10 @@ function open() {
   preview.value = undefined;
   targetId.value = targets.value.length === 1 ? targets.value[0].id : undefined;
   visible.value = true;
+  changeTarget();
+}
+function changeTarget() {
+  mode.value = undefined;
   if (targetId.value) void loadPreview();
 }
 defineExpose({ available, unclassified, open });
@@ -140,7 +164,9 @@ async function loadPreview() {
   if (!visible.value || !target || !props.source) return;
   loading.value = true;
   try {
-    const { data } = await companyScopeApi.previewTransfer(props.kind, props.source.id, target);
+    const { data } = mode.value === 'invoice'
+      ? await companyScopeApi.previewTransfer(props.kind, props.source.id, target, true)
+      : await companyScopeApi.previewTransfer(props.kind, props.source.id, target);
     if (ticket === sequence) preview.value = data;
   } catch (cause) {
     if (ticket === sequence) error.value = errorMessage(cause, '读取关联单据失败，请重新核对。');
@@ -154,7 +180,10 @@ async function submit() {
   saving.value = true;
   error.value = '';
   try {
-    const { data } = await companyScopeApi.transfer(props.kind, props.source.id, reviewed.toCompany.id, reviewed.version, note.value.trim() || undefined);
+    const args = [props.kind, props.source.id, reviewed.toCompany.id, reviewed.version, note.value.trim() || undefined] as const;
+    const { data } = reviewed.retainedOrders
+      ? await companyScopeApi.transfer(...args, true)
+      : await companyScopeApi.transfer(...args);
     visible.value = false;
     ElMessage.success(`已将 ${data.count} 张单据归入「${reviewed.toCompany.name}」，可切换至该公司查看。`);
     if (currentCompany.value?.id === reviewed.fromCompany.id) {
@@ -193,6 +222,8 @@ function closeTransferredTabs(reviewed: TransferPreview) {
 .transfer-form { display: grid; gap: 12px; }
 .company-field { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 8px; }
 .company-field > span, .company-field > label { color: var(--el-text-color-secondary); }
+.keep-orders { padding: 10px 12px; border-radius: 4px; background: var(--el-color-primary-light-9); overflow-wrap: anywhere; }
+.keep-orders p { margin: 4px 0 0; }
 .document-heading { margin-top: 6px; }
 .document-heading p { margin: 4px 0 0; color: var(--el-text-color-regular); }
 .documents { max-height: min(34vh, 320px); overflow: auto; border: 1px solid var(--el-border-color); border-radius: 4px; }

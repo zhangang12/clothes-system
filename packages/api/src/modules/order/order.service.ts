@@ -214,8 +214,12 @@ export class OrderService {
           WHERE c.deleted = 0${companySql('c')} AND om.order_id IN (?)
          UNION SELECT i.order_id, e.invoice_no FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
           WHERE e.deleted=0${companySql('e')} AND i.order_id IN (?)
-         UNION SELECT order_id, settlement_no FROM settlement WHERE deleted=0${companySql()} AND order_id IN (?)`,
-        [ids, ids, ids, ids]);
+         UNION SELECT order_id, settlement_no FROM settlement WHERE deleted=0${companySql()} AND order_id IN (?)
+         UNION SELECT o.id, '跨公司关联单据' FROM order_main o WHERE o.deleted=0${companySql('o')} AND o.id IN (?)
+           AND (EXISTS(SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+                        WHERE i.order_id=o.id AND e.deleted=0 AND e.company_id<>o.company_id)
+             OR EXISTS(SELECT 1 FROM settlement s WHERE s.order_id=o.id AND s.deleted=0 AND s.company_id<>o.company_id))`,
+        [ids, ids, ids, ids, ids]);
       const blocked = new Map<number, string[]>();
       for (const ref of refs) {
         const id = Number(ref.order_id);

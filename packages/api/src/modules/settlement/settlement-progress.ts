@@ -18,7 +18,9 @@ export async function orderProgress(db: QueryRunnerLike, ids: number[], invoiceI
       COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id=e.id),0) AS received,
       COALESCE((SELECT SUM(r.conversion_amount) FROM invoice_receipt r WHERE r.invoice_id=e.id),0) AS converted
     FROM export_invoice_item i JOIN export_invoice e ON i.invoice_id=e.id AND e.deleted=0${companySql('e')}
-    JOIN order_main o ON o.id=i.order_id AND o.deleted=0 AND o.company_id <=> e.company_id
+    JOIN order_main o ON o.id=i.order_id AND o.deleted=0 AND (o.company_id <=> e.company_id
+      OR EXISTS(SELECT 1 FROM settlement s WHERE s.order_id=o.id AND s.company_id=e.company_id
+        AND s.deleted=0 AND s.settlement_scope='CROSS_COMPANY' AND s.cost_company_id=o.company_id))
     WHERE i.order_id IN (?)${invoiceIds ? ' AND e.id IN (?)' : ''}`, invoiceIds ? [ids,invoiceIds] : [ids]);
   // 核定外汇时仅校验指定出口票。列表和详情同时核对国内购方付款，不把人民币当结汇。
   const localRows:any[] = invoiceIds ? [] : await db.query(`SELECT l.order_id,b.id,b.amount,

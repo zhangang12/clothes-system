@@ -264,6 +264,36 @@ describe('一票多单结算分摊（尾差归最后一项）', () => {
     expect(items.map(r=>r.defaultAmount)).toEqual([15214.75,5210.2]);
   });
 
+  it('达泰发票对应两张滔远原单，只有双主体授权及两张跨公司结算单齐备时才提供分摊', async () => {
+    const actor = { id: 9, role: UserRole.FINANCE };
+    const orders = [{ id: 220, order_no: 'O-A' }, { id: 221, order_no: 'O-B' }];
+    const rows = orders.map(o => ({ id: o.id + 10, order_id: o.id, settlement_scope: 'CROSS_COMPANY', cost_company_id: 2 }));
+    let grant = '[1]';
+    const linked = jest.fn(() => orders);
+    const { db } = fakeDb({ extra: sql => {
+      if (sql.includes('FROM export_invoice WHERE invoice_no')) return [{ id: 77 }];
+      if (sql.includes('SUM(amount) AS order_amount')) return [
+        { order_id: 220, order_amount: 19800 }, { order_id: 221, order_amount: 6780.4 },
+      ];
+      if (sql.includes('FROM settlement WHERE company_id')) return rows;
+      if (sql.includes('FROM company_profile')) return [
+        { id: 1, name: '南京达泰服装有限公司' }, { id: 2, name: '江苏滔远体育户外用品有限公司' },
+      ];
+      if (sql.includes('FROM sys_config')) return [{ cfg_value: grant }];
+      if (sql.includes('FROM order_main o')) return linked();
+    } });
+    const service = reconcileService(db);
+    const load = (user?: typeof actor) => withCompany(1, () => service.settlementCandidates('S26DTX0107', 20424.95, user));
+    expect((await load()).items).toEqual([]);
+    expect((await load(actor)).items).toEqual([]);
+    grant = '[1,2]';
+    rows[1].cost_company_id = 3;
+    expect((await load(actor)).items).toEqual([]);
+    expect(linked).not.toHaveBeenCalled();
+    rows[1].cost_company_id = 2;
+    expect((await load(actor)).items.map(i => [i.orderId, i.defaultAmount])).toEqual([[220, 15214.75], [221, 5210.2]]);
+  });
+
   it('不可覆写状态（RECEIVED / NOT_APPLICABLE）标记 writable=false', () => {
     const items = allocateSettlementCandidates([
       { ...candidate(1, 100), refundStatus: 'RECEIVED' }, { ...candidate(2, 100), refundStatus: 'NOT_APPLICABLE' },

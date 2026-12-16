@@ -407,7 +407,7 @@ describe('跨公司合并结算：内部主体识别与双主体快照', () => {
     };
     const deletes: any[] = [];
     const manager: any = {
-      findOne: jest.fn(async (entity: any) => entity === Settlement ? settlement : null),
+      findOne: jest.fn(async (entity: any) => entity === Settlement ? settlement : (entity === OrderMain ? ORDER : null)),
       find: jest.fn(async () => []),
       delete: jest.fn(async (entity: any, criteria: any) => { deletes.push({ entity, criteria }); return {}; }),
       save: jest.fn(async (entity: any, data: any) => entity === Settlement ? { ...data, id: 5 } : data),

@@ -17,7 +17,7 @@ import { AddReceiptDto } from './dto/add-receipt.dto';
 import { UpdateSettlementDto } from './dto/update-settlement.dto';
 import { AllocateReceiptsDto, RefundEntryDto } from './dto/finance-review.dto';
 import { QuerySettlementDto } from './dto/query-settlement.dto';
-import { CrossCompanyPreviewQueryDto, SyncCrossCompanyDto } from './dto/cross-company.dto';
+import { CrossCompanyPreviewQueryDto, LinkedOrderQueryDto, SyncCrossCompanyDto } from './dto/cross-company.dto';
 
 // 成本预览（cost-preview）的脱敏（B080）：它不是结算单形状（rows/paid_tax 而非 costs/goods_amount_tax），
 // maskSettlement 套不上；口径与之完全一致——非财务/管理不见各供应商对账金额与合计，行名/供应商/单号照给。
@@ -101,6 +101,13 @@ export class SettlementController {
   @ApiOperation({ summary: '列表徽标统计:待收汇/亏损预警/待重算(P2#26)' })
   stats() {
     return this.service.stats();
+  }
+
+  @Get('linked-orders')
+  @MenuAccess('settlements')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.SUPERVISOR)
+  linkedOrders(@Query() query: LinkedOrderQueryDto) {
+    return this.service.linkedOrders(query);
   }
 
   @Get('cross-company-preview')

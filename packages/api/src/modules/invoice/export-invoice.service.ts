@@ -1,3 +1,4 @@
+import { InvoiceActor, checkIncomeOwner, invoiceCostCompany, linkedCostCompany, selectedCostCompany } from './invoice-order-scope';
 import { unlink } from 'node:fs/promises';
 import { orderReceiptShare } from './receipt-share';
 import { storedCompanyFile, companyFile } from '../../common/services/company-file-access';
@@ -66,8 +67,18 @@ function orderPoNumbers(order: InvoiceOrderOption): string[] {
   return [...new Set([order.customer_po, ...String(order.customer_po || '').split(/[,，、;；\n]+/), ...(Array.isArray(batches) ? batches : [])]
     .map(po => String(po ?? '').trim()).filter(Boolean))];
 }
+function costPoError(order: InvoiceOrderOption, po: string | null) {
+  const norm = (s: string) => String(s ?? '').trim().toUpperCase();
+  if (!po || /[,，、;；\n]/.test(po) || !orderPoNumbers(order).map(norm).includes(norm(po))) {
+    return '请填写滔远订单中的一个 PO 号，多批 PO 请分行填写';
+  }
+  const pos = typeof order.po_pairs === 'string' ? JSON.parse(order.po_pairs) : order.po_pairs;
+  if (Array.isArray(pos) && pos.some(p => norm(p?.po_no) === norm(po) && p.payment_route && p.payment_route !== 'DIRECT')) {
+    return '该 PO 并非达泰直接收汇，请核实收款方式';
+  }
+  return null;
+}
 
-type InvoiceActor = { id: number; role: UserRole };
 type SettlementUse = { invoice_id: string | number; settlement_no: string };
 type InvoiceQuery = Pick<EntityManager, 'query'>;
 
@@ -113,7 +124,7 @@ export class ExportInvoiceService {
   ) {}
 
   async check(id: number, actor: InvoiceActor & {menu_keys?: string[]}) {
-    return invoiceChecklist(this.dataSource,await this.findOne(id),actor);
+    return invoiceChecklist(this.dataSource,await this.findOne(id, actor),actor);
   }
 
   async archiveCheckDocument(id: number, kind: string, file: Express.Multer.File, actor: InvoiceActor, receiptId?: string) {
@@ -159,13 +170,18 @@ export class ExportInvoiceService {
     }
   }
 
-  async orderOptions(keyword = '') {
+  async costOrderSource(actor: InvoiceActor) {
+    return { id: await invoiceCostCompany(this.dataSource, actor) };
+  }
+
+  async orderOptions(keyword = '', sourceId?: number, actor?: InvoiceActor) {
+    const costId = await selectedCostCompany(this.dataSource, actor, sourceId);
     const search = String(keyword).trim().slice(0, 100), term = '%' + search + '%';
     const batchFilter = search ? ` OR EXISTS (SELECT 1 FROM ${matrixPoTable} WHERE batch.po_no LIKE ? OR batch.bds_no LIKE ?)` : '';
     const rows: InvoiceOrderOption[] = await this.dataSource.query(
-      `${orderOptionSelect} WHERE o.deleted=0${companySql('o')}
+      `${orderOptionSelect} WHERE o.deleted=0${costId ? ' AND o.company_id=?' : companySql('o')}
        AND (o.order_no LIKE ? OR o.style_no LIKE ? OR o.customer_po LIKE ? OR o.bds_order_no LIKE ?${batchFilter}) ORDER BY o.id DESC LIMIT 50`,
-      search ? [term, term, term, term, term, term] : [term, term, term, term],
+      [...(costId ? [costId] : []), ...Array(search ? 6 : 4).fill(term)],
     );
     return rows.map(order => {
       const pos = orderPoNumbers(order);
@@ -177,17 +193,18 @@ export class ExportInvoiceService {
     });
   }
 
-  async matchImportOrders(items: {order_no: string; po_no?: string; bds_order_no?: string; style_no: string; amount: number | null}[]) {
+  async matchImportOrders(items: {order_no: string; po_no?: string; bds_order_no?: string; style_no: string; amount: number | null}[], sourceId?: number, actor?: InvoiceActor) {
+    const costId = await selectedCostCompany(this.dataSource, actor, sourceId);
     const norm = (value: string) => String(value || '').trim().toUpperCase();
     const terms = [...new Set(items.flatMap(row => [norm(row.order_no), norm(row.po_no), norm(row.style_no), norm(row.bds_order_no)]).filter(Boolean))];
     const orders: InvoiceOrderOption[] = terms.length ? await this.dataSource.query(
-      `${orderOptionSelect} WHERE o.deleted=0${companySql('o')}
+      `${orderOptionSelect} WHERE o.deleted=0${costId ? ' AND o.company_id=?' : companySql('o')}
        AND (o.order_no IN (?) OR o.customer_po IN (?) OR TRIM(o.style_no) IN (?) OR o.bds_order_no IN (?)
          OR EXISTS (SELECT 1 FROM JSON_TABLE(
            CONCAT('[', REPLACE(JSON_QUOTE(REPLACE(REPLACE(REPLACE(COALESCE(o.customer_po,''),'，',','),'、',','),';',',')),',','","'), ']'),
            '$[*]' COLUMNS(po VARCHAR(255) PATH '$')) AS parts WHERE TRIM(parts.po) IN (?))
          OR EXISTS (SELECT 1 FROM ${matrixPoTable} WHERE batch.po_no IN (?) OR batch.bds_no IN (?)))`,
-      [terms, terms, terms, terms, terms, terms, terms],
+      [...(costId ? [costId] : []), ...Array(7).fill(terms)],
     ) : [];
     const matches = new Map<string, InvoiceOrderOption[]>();
     const poById = new Map(orders.map(order => [order.id, orderPoNumbers(order).map(norm)]));
@@ -203,28 +220,32 @@ export class ExportInvoiceService {
       const candidates = (matches.get(number || po || bds || style) || []).filter(order =>
         (!number || norm(order.order_no) === number || poById.get(order.id).includes(number)) &&
         (!po || poById.get(order.id).includes(po)) && (!bds || bdsForPo(order,po).map(norm).includes(bds)) && (!style || norm(order.style_no) === style));
-      const order = candidates.length === 1 ? candidates[0] : null;
+      const order = candidates.length === 1 && (!costId || (style && !costPoError(candidates[0], po))) ? candidates[0] : null;
       const codes=order?bdsForPo(order,po):[];
       return {...row, order_id: order ? Number(order.id) : null, order_label: order?.order_no, order_qty: order?.order_qty ?? null, style_no: row.style_no || order?.style_no?.trim() || '',
         ...(codes.length===1 && !row.bds_order_no ? { bds_order_no: codes[0] } : {})};
     });
   }
 
-  async create(dto: CreateExportInvoiceDto, createdBy: number) {
+  async create(dto: CreateExportInvoiceDto, createdBy: number, actor?: InvoiceActor) {
     const dup = await this.repo.findOne({ where: { invoice_no: dto.invoice_no, deleted: 0 } });
     if (dup) throw new ConflictException(`出口合同号 ${dto.invoice_no} 已存在`);
-    return this.dataSource.transaction(manager => this.saveInvoice(manager, dto, createdBy));
+    return this.dataSource.transaction(manager => this.saveInvoice(manager, dto, createdBy, actor));
   }
 
   async update(id: number, dto: UpdateExportInvoiceDto, user: InvoiceActor) {
     return this.dataSource.transaction(async manager => {
-      const { invoice, lines } = await this.lockMutable(manager, id, user, dto.edit_version);
-      return this.saveInvoice(manager, dto, invoice.created_by, invoice, lines);
+      const { invoice, lines, linkedCost } = await this.lockMutable(manager, id, user, dto.edit_version);
+      if (linkedCost && dto.order_company_id == null && dto.items.some(item =>
+        item.order_id && lines.some(line => +line.order_id === +item.order_id))) {
+        throw new BadRequestException('请保留订单所属公司为滔远，或重新选择达泰订单');
+      }
+      return this.saveInvoice(manager, dto, invoice.created_by, user, invoice, lines);
     });
   }
 
   private async saveInvoice(manager: EntityManager, dto: CreateExportInvoiceDto, createdBy: number,
-    previous?: ExportInvoice, previousLines: ExportInvoiceItem[] = []) {
+    actor?: InvoiceActor, previous?: ExportInvoice, previousLines: ExportInvoiceItem[] = []) {
     if (dto.source_url && !await this.files.isExportInvoiceSource(dto.source_url, manager)) {
       throw new BadRequestException('请选择当前公司的出口发票附件');
     }
@@ -256,8 +277,31 @@ export class ExportInvoiceService {
     const totalAmount = r4(lines.reduce((sum, line) => sum + line.amount, 0));
     if (totalAmount > 99999999999.9999) throw new BadRequestException('发票总额超出有效范围');
     const ids = [...new Set(dto.items.map(item => Number(item.order_id)).filter(Boolean))];
-    if (currentCompanyId() && ids.length) {
-      const orders: { id: number }[] = await manager.query(`SELECT id FROM order_main WHERE id IN (?) AND deleted=0${companySql()} FOR SHARE`, [ids]);
+    const costId = await selectedCostCompany(manager, actor, dto.order_company_id);
+    if (costId) {
+      if (lines.some(line => !line.order_id)) throw new BadRequestException('每一款都需关联滔远订单');
+      const orders: InvoiceOrderOption[] = await manager.query(
+        `${orderOptionSelect} WHERE o.deleted=0 AND o.company_id=? AND o.id IN (?) ORDER BY o.id FOR UPDATE OF o FOR SHARE OF mx`, [costId, ids]);
+      const byId = new Map(orders.map(order => [Number(order.id), order]));
+      const norm = (s: string) => String(s ?? '').trim().toUpperCase();
+      for (const [index, line] of lines.entries()) {
+        const order = byId.get(Number(line.order_id));
+        const prefix = '第 ' + (index + 1) + ' 行';
+        if (!order) throw new BadRequestException(prefix + '请选择有效的滔远订单');
+        if (!norm(line.style_no) || norm(order.style_no) !== norm(line.style_no)) {
+          throw new BadRequestException(prefix + '款号与滔远订单不一致');
+        }
+        const poError = costPoError(order, line.po_no);
+        if (poError) throw new BadRequestException(prefix + poError);
+        const bds = bdsForPo(order, line.po_no).map(norm);
+        if ((bds.length || line.bds_order_no) && !bds.includes(norm(line.bds_order_no))) {
+          throw new BadRequestException(prefix + 'BDS 订单号与所选 PO 不一致');
+        }
+      }
+      await checkIncomeOwner(manager, ids, true);
+    } else if (currentCompanyId() && ids.length) {
+      const orders: { id: number }[] = await manager.query(`SELECT id FROM order_main WHERE id IN (?) AND deleted=0${companySql()} ORDER BY id FOR UPDATE`, [ids]);
+      await checkIncomeOwner(manager, orders.map(order => +order.id), false);
       if (orders.length !== ids.length) {
         const available = new Set(orders.map(order => +order.id));
         // 归类前的旧关联仅可原样保留或移除（包含重复行），不可为失效订单增加金额或新挂一行。
@@ -272,9 +316,9 @@ export class ExportInvoiceService {
       }
     }
     const oldIds = new Set(previousLines.map(line => Number(line.order_id)).filter(Boolean));
-    if (previous) await this.protectDomesticLinks(manager, previous, [...oldIds].filter(id=>!ids.includes(id)));
+    if (previous) await this.protectOrderLinks(manager, previous, [...oldIds].filter(id=>!ids.includes(id)));
     const sameOrders = ids.length === oldIds.size && ids.every(orderId => oldIds.has(orderId));
-    const { customerId, customerName } = await this.resolveCustomer(dto, manager, previous, sameOrders);
+    const { customerId, customerName } = await this.resolveCustomer(dto, manager, previous, sameOrders, costId);
     const invoice = manager.create(ExportInvoice, {
       ...previous, ...companyWhere(), invoice_no: dto.invoice_no,
       source_url: dto.source_url === undefined ? previous?.source_url ?? null : dto.source_url || null,
@@ -303,7 +347,7 @@ export class ExportInvoiceService {
    * #76 E 发票的客户：选了就用（校验存在；抬头没填时用英文全称/名称补上）；没选就看款项行的订单——
    * 都属于同一家客户才带出，跨了几家就留空（按抬头文字归组），不替人猜。
    */
-  private async resolveCustomer(dto: CreateExportInvoiceDto, db: InvoiceQuery, previous?: ExportInvoice, sameOrders = false): Promise<{ customerId: number | null; customerName: string | null }> {
+  private async resolveCustomer(dto: CreateExportInvoiceDto, db: InvoiceQuery, previous?: ExportInvoice, sameOrders = false, costId?: number): Promise<{ customerId: number | null; customerName: string | null }> {
     const typed = String(dto.customer_name ?? '').trim();
     if (previous && !previous.customer_id && !dto.customer_id && sameOrders) {
       return { customerId: null, customerName: typed || null };
@@ -327,7 +371,7 @@ export class ExportInvoiceService {
       const orderIds = [...new Set(dto.items.map((it) => Number(it.order_id)).filter((x) => x > 0))];
       if (orderIds.length) {
         const rows: any[] = (await db.query(
-          `SELECT DISTINCT customer_id FROM order_main WHERE deleted = 0${companySql()} AND id IN (${orderIds.map(() => '?').join(',')})`, orderIds)) ?? [];
+          `SELECT DISTINCT customer_id FROM order_main WHERE deleted = 0${costId ? ' AND company_id=?' : companySql()} AND id IN (${orderIds.map(() => '?').join(',')})`, costId ? [costId, ...orderIds] : orderIds)) ?? [];
         if (rows.length === 1 && rows[0].customer_id != null) customerId = Number(rows[0].customer_id);
       }
     }
@@ -372,10 +416,10 @@ export class ExportInvoiceService {
         ['EXPORT_INVOICE', id, 'customer_id', previousCustomerId == null ? null : String(previousCustomerId), String(customerId), actor?.id ?? null],
       );
     });
-    return this.findOne(id);
+    return this.findOne(id, actor);
   }
 
-  async findAll(page = 1, size = 20, keyword?: string, orderId?: number, customerId?: number, customerName?: string) {
+  async findAll(page = 1, size = 20, keyword?: string, orderId?: number, customerId?: number, customerName?: string, actor?: InvoiceActor) {
     size = Math.min(Math.max(+size || 20, 1), 100); page = Math.max(+page || 1, 1);
     const base = { ...companyWhere(), deleted: 0 } as any;
     if (customerId !== undefined) base.customer_id = customerId; // #76 E：按客户 ID 筛选
@@ -399,6 +443,12 @@ export class ExportInvoiceService {
     // 订单→出口发票反查（关联单据 chip）：order_id 挂在款项行(export_invoice_item)上而非发票主表
     // （一票多款），故先取命中该订单的发票 id 再过滤；无命中直接空页，避免 In([]) 全表扫。
     if (orderId !== undefined) {
+      if (currentCompanyId() && actor) {
+        const costId = await invoiceCostCompany(this.dataSource, actor);
+        const visible = await this.dataSource.query('SELECT id FROM order_main WHERE id=? AND deleted=0 AND company_id IN (?)',
+          [orderId, costId ? [currentCompanyId(), costId] : [currentCompanyId()]]);
+        if (!visible.length) return { items: [], total: 0, page, size };
+      }
       const lines = await this.itemRepo.find({ where: { order_id: orderId }, select: ['invoice_id'] });
       let invIds = [...new Set(lines.map((l) => +l.invoice_id))];
       if (scopedInvIds !== undefined) {
@@ -418,7 +468,7 @@ export class ExportInvoiceService {
       const [items, total] = await this.repo.findAndCount({
         where: base, skip: (page - 1) * size, take: size, order: { id: 'DESC' },
       });
-      return this.decoratePage(items, total, page, size);
+      return this.decoratePage(items, total, page, size, actor);
     }
     const like = `%${kw}%`;
     const lineHits = await this.itemRepo.find({
@@ -435,11 +485,11 @@ export class ExportInvoiceService {
     const [items, total] = await this.repo.findAndCount({
       where, skip: (page - 1) * size, take: size, order: { id: 'DESC' },
     });
-    return this.decoratePage(items, total, page, size);
+    return this.decoratePage(items, total, page, size, actor);
   }
 
   // 先按发票分页，再读取本页的款项和收汇，同一笔结汇只随所属发票返回一次。
-  private async decoratePage(items: ExportInvoice[], total: number, page: number, size: number) {
+  private async decoratePage(items: ExportInvoice[], total: number, page: number, size: number, actor?: InvoiceActor) {
     if (items.length) {
       const ids = items.map((i) => +i.id);
       const [lines, receipts, uses, allFees] = await Promise.all([
@@ -451,6 +501,7 @@ export class ExportInvoiceService {
         }),
         this.settlementUses(this.dataSource, ids), readReceiptFees(this.dataSource, ids),
       ]);
+      const orderView = await this.orderView(lines, currentCompanyId(), actor, false);
       const reductions=await offsets(this.dataSource,ids);
       const customerIds = [...new Set((items as any[]).map(i => Number(i.customer_id)).filter(Boolean))];
       const customerRows: { id: number; name: string | null; legal_name: string | null }[] = customerIds.length
@@ -475,12 +526,48 @@ export class ExportInvoiceService {
         Object.assign(inv, paymentPlan(inv, rs, fees));
         inv.mutation_block_reason = reductions.has(+inv.id)?'已有内销抵减，请先核对收款':blockReason(rs.length, uses.find(use => +use.invoice_id === +inv.id));
         inv.edit_version = editVersion(inv, inv.items);
+        inv.items = inv.items.map(orderView);
+        if (inv.items.some(item => item.order_restricted)) {
+          inv.order_restricted = true;
+          inv.mutation_block_reason = '本票关联其他公司订单，请由有双主体结算权限的财务人员核对';
+        }
       }
     }
     return { items, total, page, size };
   }
 
-  async findOne(id: number) {
+  // 只补充当前发票已挂的订单资料。无双主体权限时仍可查本司票面，不返回对方订单的 ID、单号和数量。
+  private async orderView(items: ExportInvoiceItem[], company: number, actor?: InvoiceActor, detail = true) {
+    const ids = [...new Set(items.map(item => Number(item.order_id)).filter(Boolean))];
+    type Order = { id: number; order_no: string; order_qty: number };
+    const same: Order[] = detail && ids.length ? await this.dataSource.query(
+      `SELECT id,order_no,qty_total AS order_qty FROM order_main
+        WHERE id IN (?) AND deleted=0 AND company_id <=> ?${companySql()}`, [ids, company ?? null],
+    ) : [];
+    const orders = new Map(same.map(row => [+row.id, row]));
+    const outside = new Set<number>();
+    if (actor && ids.length && currentCompanyId() && Number(company) === currentCompanyId()) {
+      const other: { id: number }[] = await this.dataSource.query(
+        'SELECT id FROM order_main WHERE id IN (?) AND deleted=0 AND company_id<>?', [ids, company]);
+      for (const row of other) outside.add(+row.id);
+    }
+    const costId = outside.size ? await invoiceCostCompany(this.dataSource, actor) : null;
+    if (costId) {
+      const rows: Order[] = await this.dataSource.query(
+        'SELECT id,order_no,qty_total AS order_qty FROM order_main WHERE id IN (?) AND deleted=0 AND company_id=?', [[...outside], costId]);
+      for (const row of rows) orders.set(+row.id, row);
+    }
+    return (line: ExportInvoiceItem) => {
+      const cross = outside.has(+line.order_id);
+      const order = orders.get(+line.order_id);
+      const restricted = cross && !order;
+      return { ...line, ...(restricted ? { order_id: null, order_restricted: true } : {}),
+        ...(cross && order ? { order_company_id: costId, order_company_name: '滔远' } : {}),
+        order_no: order?.order_no, order_qty: order?.order_qty ?? null };
+    };
+  }
+
+  async findOne(id: number, actor?: InvoiceActor) {
     const inv = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!inv) throw new NotFoundException(`出口发票 #${id} 不存在`);
     const [items, receipts, uses, customers, fees] = await Promise.all([
@@ -490,21 +577,15 @@ export class ExportInvoiceService {
       inv.customer_id ? this.dataSource.query('SELECT name,legal_name FROM customer WHERE id=?', [inv.customer_id]) : [],
       readReceiptFees(this.dataSource, [id]),
     ]);
-    const orderIds = [...new Set(items.map(item => Number(item.order_id)).filter(Boolean))];
-    const orderRows: {id: number; order_no: string; order_qty: number}[] = orderIds.length ? await this.dataSource.query(
-      `SELECT id,order_no,qty_total AS order_qty FROM order_main
-        WHERE id IN (?) AND deleted=0 AND company_id <=> ?${companySql()}`, [orderIds, inv.company_id ?? null],
-    ) : [];
-    const orders = new Map(orderRows.map(row => [+row.id, row]));
+    const lineViews = items.map(await this.orderView(items, inv.company_id, actor));
+    const restricted = lineViews.some(line => line.order_restricted);
     const reduction=(await offsets(this.dataSource,[id])).get(id);
     const receipt_total = r4(receipts.reduce((s, rc) => s + +rc.amount, 0));
     return { ...inv, ...paymentPlan(inv, receipts, fees), customer_label: customers[0]?.name || customers[0]?.legal_name || null,
-      customer_legal_name: customers[0]?.legal_name ?? null, items: items.map(line => {
-        const order = orders.get(+line.order_id);
-        return { ...line, order_no: order?.order_no, order_qty: order?.order_qty ?? null };
-      }), receipts: receipts.map(r => ({ ...receiptWithConversion(r), fees: fees.filter(f => +f.receipt_id === +r.id) })),
+      customer_legal_name: customers[0]?.legal_name ?? null, items: lineViews, order_restricted: restricted,
+      receipts: receipts.map(r => ({ ...receiptWithConversion(r), fees: fees.filter(f => +f.receipt_id === +r.id) })),
       ...invoiceCollection(+inv.total_amount, receipt_total, confirmedTotal(fees),reduction),
-      mutation_block_reason: reduction?'已有内销收款抵减，请先核对内销记录':blockReason(receipts.length, uses[0]), edit_version: editVersion(inv, items) };
+      mutation_block_reason: restricted ? '本票关联其他公司订单，请由有双主体结算权限的财务人员核对' : reduction?'已有内销收款抵减，请先核对内销记录':blockReason(receipts.length, uses[0]), edit_version: editVersion(inv, items) };
   }
 
   private settlementUses(db: InvoiceQuery, ids: number[]): Promise<SettlementUse[]> {
@@ -527,6 +608,7 @@ export class ExportInvoiceService {
 
   private async lockMutable(manager: EntityManager, id: number, user: InvoiceActor, version?: string) {
     const invoice = await this.lockInvoice(manager, id);
+    const linkedCost = await linkedCostCompany(manager, id, user);
     if (user.role === UserRole.BUSINESS && Number(invoice.created_by) !== Number(user.id)) {
       throw new ForbiddenException('业务人员只能修改或删除本人登记的出口发票');
     }
@@ -543,7 +625,7 @@ export class ExportInvoiceService {
     if (version !== undefined && version !== editVersion(invoice, lines)) {
       throw new ConflictException('该发票已被修改，请重新打开后核对');
     }
-    return { invoice, lines };
+    return { invoice, lines, linkedCost };
   }
 
   // 发票变动只使已分摊本票的结算单待重算，来源不清的历史行由经办人核对。
@@ -570,12 +652,13 @@ export class ExportInvoiceService {
     return { conversion_amount: amount, conversion_rate: rate, conversion_date: date, available_cny: available };
   }
 
-  async updateConversion(id: number, receiptId: number, dto: ReceiptConversionDto) {
+  async updateConversion(id: number, receiptId: number, dto: ReceiptConversionDto, actor?: InvoiceActor) {
     if (dto.conversion_amount === undefined && dto.conversion_rate === undefined && dto.conversion_date === undefined && dto.available_cny === undefined) {
       throw new BadRequestException('请提交要登记或清空的结汇资料');
     }
     return this.dataSource.transaction(async manager => {
       await this.lockInvoice(manager, id);
+      await linkedCostCompany(manager, id, actor);
       const receipt = await manager.findOne(InvoiceReceipt, { where: { id: receiptId, invoice_id: id } });
       if (!receipt) throw new NotFoundException('收汇记录不存在');
       const changes = {
@@ -594,6 +677,7 @@ export class ExportInvoiceService {
     if (!currentCompanyId()) throw new BadRequestException('请选择发票所属公司');
     return this.dataSource.transaction(async manager => {
       const invoice = await this.lockInvoice(manager, id);
+      await linkedCostCompany(manager, id, actor);
     if((await offsets(manager,[id])).has(id)) throw new BadRequestException('本票已有内销抵减，请先核对内销收款');
       const fee = await reviewReceiptFee(manager, invoice, receiptId, kind, dto, actor);
       await this.markSettlementsRecalc(manager,id,true);
@@ -603,7 +687,7 @@ export class ExportInvoiceService {
   }
 
   // 逐笔收汇登记（多笔多汇率，Q12/Q13）
-  async addReceipt(id: number, dto: AddReceiptDto) {
+  async addReceipt(id: number, dto: AddReceiptDto, actor?: InvoiceActor) {
     if (!(+dto.amount > 0)) throw new BadRequestException('收汇金额须大于 0');
     if (!dto.receipt_date) throw new BadRequestException('请选择收汇日期'); // '' 写 DATE NOT NULL 列必 500，前置拦截（举一反三 B9）
     if (!isValidDateStr(dto.receipt_date)) throw new BadRequestException(`收汇日期 ${dto.receipt_date} 不是有效日期`); // B127
@@ -612,7 +696,8 @@ export class ExportInvoiceService {
       // 与付款侧超付闸门同口径；此前收汇 2 倍照收，结算同步后金额与毛利跟着虚高
       const inv = await this.lockInvoice(manager, id);
     if((await offsets(manager,[id])).has(id)) throw new BadRequestException('本票已有内销抵减，请先核对内销收款');
-      if(inv.company_id && currentCompanyId())await checkReceiptRoute(manager,id,+inv.company_id,false);
+      const costId = await linkedCostCompany(manager, id, actor);
+      if (inv.company_id && currentCompanyId()) await checkReceiptRoute(manager, id, costId ?? +inv.company_id, false);
       const existed = await manager.find(InvoiceReceipt, { where: { invoice_id: id } });
       const fees = await readReceiptFees(manager, [id]);
       const received = r4(existed.reduce((s, rc) => s + +rc.amount, 0));
@@ -651,9 +736,10 @@ export class ExportInvoiceService {
     });
   }
 
-  async removeReceipt(id: number, receiptId: number) {
+  async removeReceipt(id: number, receiptId: number, actor?: InvoiceActor) {
     await this.dataSource.transaction(async (manager) => {
       await this.lockInvoice(manager, id);
+      await linkedCostCompany(manager, id, actor);
       await manager.query(`SELECT o.id FROM order_main o JOIN export_invoice_item i ON i.order_id=o.id WHERE i.invoice_id=? ORDER BY o.id FOR UPDATE`,[id]);
       const row = await manager.findOne(InvoiceReceipt, { where: { id: receiptId, invoice_id: id } });
       if (!row) throw new NotFoundException(`收汇记录 #${receiptId} 不存在`);
@@ -669,8 +755,13 @@ export class ExportInvoiceService {
   }
 
   // 内销收款以仍在有效出口发票上的本公司订单为依据，最后一条来源不可静默移除。
-  private async protectDomesticLinks(manager: EntityManager, invoice: ExportInvoice, orderIds: number[]) {
+  private async protectOrderLinks(manager: EntityManager, invoice: ExportInvoice, orderIds: number[]) {
     if (!invoice.company_id || !orderIds.length) return;
+    const settlements = await manager.query(
+      `SELECT 1 FROM settlement s JOIN order_main o ON o.id=s.order_id
+       WHERE s.order_id IN (?) AND s.company_id=? AND s.deleted=0 AND o.company_id<>s.company_id
+       LIMIT 1 FOR SHARE`, [orderIds, invoice.company_id]);
+    if (settlements.length) throw new BadRequestException('已建立跨公司结算单，请先核对结算单，不能移除原订单关联');
     const linked = await manager.query(
       `SELECT b.id FROM domestic_invoice_order l JOIN domestic_invoice b ON b.id=l.invoice_id
         WHERE b.company_id=? AND l.order_id IN (?) AND NOT EXISTS (
@@ -683,7 +774,7 @@ export class ExportInvoiceService {
   async remove(id: number, user: InvoiceActor, version?: string) {
     await this.dataSource.transaction(async manager => {
       const { invoice, lines } = await this.lockMutable(manager, id, user, version);
-      await this.protectDomesticLinks(manager,invoice,lines.map(line=>Number(line.order_id)).filter(Boolean));
+      await this.protectOrderLinks(manager,invoice,lines.map(line=>Number(line.order_id)).filter(Boolean));
       invoice.deleted = 1;
       invoice.invoice_no = releasedInvoiceNo(invoice.invoice_no, +invoice.id, 50);
       await manager.save(ExportInvoice, invoice);

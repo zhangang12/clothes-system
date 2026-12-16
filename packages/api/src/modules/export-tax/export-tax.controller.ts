@@ -89,7 +89,7 @@ export class ExportTaxController {
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
   @ApiOperation({ summary: '退税申报表配对预览（上传进货+出口明细申报表，自动汇总出口合同号并匹配银行退库水单）' })
   @UseInterceptors(filingFiles)
-  async previewRefundFiling(@UploadedFiles() files: Express.Multer.File[]) {
+  async previewRefundFiling(@UploadedFiles() files: Express.Multer.File[], @Request() req?: any) {
     if (!files || files.length !== 2) {
       throw new BadRequestException('请同时上传两张申报表：《进货明细申报表》和《出口明细申报表》。');
     }
@@ -99,7 +99,7 @@ export class ExportTaxController {
     if (!purchase || !exportDoc) {
       throw new BadRequestException('两份文件类型重复，请分别上传一份《进货明细申报表》和一份《出口明细申报表》。');
     }
-    return this.reconcile.previewRefundFiling(purchase, exportDoc);
+    return this.reconcile.previewRefundFiling(purchase, exportDoc, req?.user);
   }
 
   @Post('upload/preview')
@@ -180,8 +180,8 @@ export class ExportTaxController {
 
   @Get('reconcile/detail')
   @ApiOperation({ summary: '单票三源完整明细（?contractNo=...；避免动态路由吞并静态路由）' })
-  reconcileDetail(@Query('contractNo') contractNo: string) {
-    return this.reconcile.detail(contractNo);
+  reconcileDetail(@Query('contractNo') contractNo: string, @Request() req?: any) {
+    return this.reconcile.detail(contractNo, req?.user);
   }
 
   @Get('reconcile/settlement-candidates')
@@ -190,8 +190,9 @@ export class ExportTaxController {
   settlementCandidates(
     @Query('contractNo') contractNo: string,
     @Query('amount', new DefaultValuePipe(0), ParseFloatPipe) amount: number,
+    @Request() req?: any,
   ) {
-    return this.reconcile.settlementCandidates(contractNo, amount);
+    return this.reconcile.settlementCandidates(contractNo, amount, req?.user);
   }
 
   @Post('reconcile/match')

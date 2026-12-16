@@ -9,8 +9,9 @@ export const exportInvoiceApi = {
     const data = new FormData(); data.append('kind',kind); if (receiptId) data.append('receipt_id',receiptId); data.append('file',file);
     return http.post(`/export-invoices/${id}/check/documents`,data,{timeout:600000});
   },
-  importFile: (file: File) => { const data=new FormData(); data.append('file',file); return http.post<unknown,any>('/export-invoices/import',data,{timeout:115000}); },
-  orderOptions: (keyword:string) => http.get<unknown,any>('/export-invoices/order-options',{params:{keyword}}),
+  costOrderSource: () => http.get<unknown, {data: {id: number | null}}>('/export-invoices/cost-order-source'),
+  importFile: (file: File, order_company_id?: number) => { const data=new FormData(); data.append('file',file); return http.post<unknown,any>('/export-invoices/import',data,{timeout:115000, params:{ order_company_id }}); },
+  orderOptions: (keyword:string, order_company_id?: number) => http.get<unknown,any>('/export-invoices/order-options',{params:{keyword, order_company_id}}),
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, any>('/export-invoices', { params }),
   get: (id: number) =>

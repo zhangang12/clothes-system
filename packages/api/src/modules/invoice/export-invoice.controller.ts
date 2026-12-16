@@ -12,7 +12,7 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole, PAYMENT_SLIP_ROLES, InvoiceFeeKind } from '@i9/types';
 import { ExportInvoiceService } from './export-invoice.service';
-import { CreateExportInvoiceDto, UpdateExportInvoiceDto } from './dto/create-export-invoice.dto';
+import { CreateExportInvoiceDto, UpdateExportInvoiceDto, InvoiceOrderQueryDto, OrderCompanyDto } from './dto/create-export-invoice.dto';
 import { ReceiptFeeDto } from './dto/receipt-fee.dto';
 import { AddReceiptDto, ReceiptConversionDto } from './dto/add-receipt.dto';
 import { UpdateInvoiceCustomerDto } from './dto/update-invoice-customer.dto';
@@ -28,22 +28,29 @@ export class ExportInvoiceController {
   @UseGuards(MenuGuard) @MenuAccess('export-invoices')
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @UseInterceptors(FileInterceptor('file',{limits:{fileSize:20 * 1024 * 1024}}))
-  async importSource(@UploadedFile() file: Express.Multer.File) {
+  async importSource(@UploadedFile() file: Express.Multer.File, @Query() query: OrderCompanyDto, @Request() req: any) {
     const source_url = this.files.storeExportInvoice(file);
     const result = await readExportInvoice(file.path);
-    const items = await this.service.matchImportOrders(result.items || []);
+    const items = await this.service.matchImportOrders(result.items || [], query.order_company_id, req.user);
     return { ...result, items, source_url };
   }
 
+  @Get('cost-order-source')
+  @UseGuards(MenuGuard) @MenuAccess('export-invoices')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  costOrderSource(@Request() req: any) { return this.service.costOrderSource(req.user); }
+
   @Get('order-options')
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
-  orderOptions(@Query('keyword') keyword?: string) { return this.service.orderOptions(keyword); }
+  orderOptions(@Query() query: InvoiceOrderQueryDto, @Request() req: any) {
+    return this.service.orderOptions(query.keyword, query.order_company_id, req.user);
+  }
 
   @Post()
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
   @ApiOperation({ summary: '登记出口发票（一票多款款项行，结算Q12）' })
   create(@Body() dto: CreateExportInvoiceDto, @Request() req: any) { // B047：真 DTO，出口合同号必填/限长在门口拦
-    return this.service.create(dto, req.user.id);
+    return this.service.create(dto, req.user.id, req.user);
   }
 
   @Put(':id')
@@ -56,6 +63,7 @@ export class ExportInvoiceController {
   @Get()
   @ApiOperation({ summary: '出口发票列表（含款项行/收汇合计；order_id 可按订单反查）' })
   findAll(
+    @Request() req: any,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
     @Query('size', new DefaultValuePipe(20), ParseIntPipe) size: number,
     @Query('keyword') keyword?: string,
@@ -69,7 +77,7 @@ export class ExportInvoiceController {
       keyword,
       orderId ? Number(orderId) : undefined,
       customerId ? Number(customerId) : undefined,
-      customerName,
+      customerName, req.user,
     );
   }
 
@@ -104,15 +112,15 @@ export class ExportInvoiceController {
 
   @Get(':id')
   @ApiOperation({ summary: '出口发票详情（款项行+逐笔收汇+差额）' })
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.service.findOne(id);
+  findOne(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    return this.service.findOne(id, req.user);
   }
 
   @Post(':id/receipts')
   @Roles(...PAYMENT_SLIP_ROLES) // #130：页面早就给业务留了「登记收汇」按钮，后端却只放财务——点了必 403，这里对齐
   @ApiOperation({ summary: '登记逐笔收汇（多笔多汇率+水单，结算Q12/Q13）' })
-  addReceipt(@Param('id', ParseIntPipe) id: number, @Body() dto: AddReceiptDto) { // B006/B127：不再 any 绕过校验
-    return this.service.addReceipt(id, dto);
+  addReceipt(@Param('id', ParseIntPipe) id: number, @Body() dto: AddReceiptDto, @Request() req: any) { // B006/B127：不再 any 绕过校验
+    return this.service.addReceipt(id, dto, req.user);
   }
 
   @Put(':id/receipts/:receiptId/fees/:kind')
@@ -127,15 +135,15 @@ export class ExportInvoiceController {
   @Patch(':id/receipts/:receiptId/conversion')
   @Roles(...PAYMENT_SLIP_ROLES)
   @ApiOperation({ summary: '补登或更正本笔收汇的结汇资料' })
-  updateConversion(@Param('id', ParseIntPipe) id: number, @Param('receiptId', ParseIntPipe) receiptId: number, @Body() dto: ReceiptConversionDto) {
-    return this.service.updateConversion(id, receiptId, dto);
+  updateConversion(@Param('id', ParseIntPipe) id: number, @Param('receiptId', ParseIntPipe) receiptId: number, @Body() dto: ReceiptConversionDto, @Request() req: any) {
+    return this.service.updateConversion(id, receiptId, dto, req.user);
   }
 
   @Delete(':id/receipts/:receiptId')
   @Roles(UserRole.ADMIN, UserRole.FINANCE)
   @ApiOperation({ summary: '删除收汇记录' })
-  removeReceipt(@Param('id', ParseIntPipe) id: number, @Param('receiptId', ParseIntPipe) receiptId: number) {
-    return this.service.removeReceipt(id, receiptId);
+  removeReceipt(@Param('id', ParseIntPipe) id: number, @Param('receiptId', ParseIntPipe) receiptId: number, @Request() req: any) {
+    return this.service.removeReceipt(id, receiptId, req.user);
   }
 
   // 需求5：已收汇发票纠偏「应收归属客户」，不受收汇锁阻断；仅改客户归属，不碰金额/收汇

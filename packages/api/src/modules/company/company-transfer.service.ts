@@ -5,7 +5,8 @@ import { currentCompanyId } from '../../common/company-scope';
 import { CustomerService } from '../customer/customer.service';
 import { auditType, canRead, DocRef, InternalUser, keyOf, kinds, parseKind } from './company-document';
 import { inspectTransferDependencies, applyTransferDependencies } from './company-transfer-dependencies';
-import { buildTransferGraph, TransferDocument } from './company-transfer-graph';
+import { datexOrderPair } from '../settlement/settlement-access';
+import { buildInvoiceOnlyGraph, buildTransferGraph, TransferDocument } from './company-transfer-graph';
 
 interface Company { id: number; name: string }
 
@@ -41,46 +42,55 @@ async function lockTransferRows(manager: EntityManager, documents: TransferDocum
 export class CompanyTransferService {
   constructor(private readonly db: DataSource, private readonly customers: CustomerService) {}
 
-  private async plan(manager: EntityManager, actor: InternalUser, ref: DocRef, fromId: number, toId: number, visible: number[] | null, forUpdate: boolean) {
+  private async plan(manager: EntityManager, actor: InternalUser, ref: DocRef, fromId: number, toId: number, visible: number[] | null, forUpdate: boolean, keepOrderCompany = false) {
     const profiles: Company[] = await manager.query(`SELECT id,name FROM company_profile WHERE id IN (?) AND deleted=0 ORDER BY id${forUpdate ? ' FOR UPDATE' : ''}`, [[fromId, toId]]);
     const from = profiles.find(p => Number(p.id) === fromId);
     const to = profiles.find(p => Number(p.id) === toId);
     if (!from || !to) throw new BadRequestException('原公司或目标公司已停用，请重新选择主体');
-    const graph = await buildTransferGraph(manager, ref, actor, visible, fromId, toId);
+    const pair = ref.kind === 'export_invoice' ? await datexOrderPair(manager, actor) : null;
+    const canKeepOrderCompany = pair?.costId === fromId && pair.exportId === toId;
+    if (keepOrderCompany && !canKeepOrderCompany) {
+      throw new ForbiddenException('仅有两家公司结算权限的财务、主管或管理员可将滔远出口发票转至达泰并保留原订单。');
+    }
+    const graph = keepOrderCompany
+      ? await buildInvoiceOnlyGraph(manager, ref, actor, fromId, toId)
+      : await buildTransferGraph(manager, ref, actor, visible, fromId, toId);
+    const retainedOrders = 'retainedOrders' in graph ? graph.retainedOrders : undefined;
     const { documents, blockers } = graph;
     let dependencySignature = '';
-    if (!blockers.length) {
-      if (forUpdate) await lockTransferRows(manager, documents, fromId);
-      const dependencies = await inspectTransferDependencies(manager, documents, fromId, toId);
-      blockers.push(...dependencies.blockers);
+    if (!blockers.length || keepOrderCompany) {
+      if (forUpdate && !blockers.length) await lockTransferRows(manager, documents, fromId);
+      const dependencies = await inspectTransferDependencies(manager, documents, fromId, toId, keepOrderCompany);
+      blockers.unshift(...dependencies.blockers);
       dependencySignature = dependencies.fingerprint || '';
     }
     // 确认凭据绑定经办人、原单、主体、可更正单据与直接关联；新增、解除或改接来源均须重新展示。
     const token = createHash('sha256').update(JSON.stringify([
-      actor.id, keyOf(ref), fromId, from.name, toId, to.name, graph.signature, dependencySignature, blockers,
+      actor.id, keyOf(ref), fromId, from.name, toId, to.name, keepOrderCompany, graph.signature, dependencySignature, blockers,
     ])).digest('hex');
-    return { fromCompanyId: fromId, fromCompanyName: from.name, toCompanyId: toId, toCompanyName: to.name, documents, blockers, token };
+    return { fromCompanyId: fromId, fromCompanyName: from.name, toCompanyId: toId, toCompanyName: to.name, documents, blockers, token, canKeepOrderCompany, retainedOrders };
   }
 
-  async preview(actor: InternalUser, ref: DocRef, targetCompanyId: number) {
+  async preview(actor: InternalUser, ref: DocRef, targetCompanyId: number, keepOrderCompany = false) {
     const fromId = scope(actor, ref, targetCompanyId);
     const visible = await this.customers.visibleCustomerIds(actor);
-    return this.db.transaction('REPEATABLE READ', manager => this.plan(manager, actor, ref, fromId, targetCompanyId, visible, false));
+    return this.db.transaction('REPEATABLE READ', manager => this.plan(manager, actor, ref, fromId, targetCompanyId, visible, false, keepOrderCompany));
   }
 
-  async apply(actor: InternalUser, ref: DocRef, targetCompanyId: number, token: string, reason?: string) {
+  async apply(actor: InternalUser, ref: DocRef, targetCompanyId: number, token: string, reason?: string, keepOrderCompany = false) {
     const fromId = scope(actor, ref, targetCompanyId);
     if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw new BadRequestException('请先预览本次受影响的单据');
     if (reason != null && (typeof reason !== 'string' || reason.trim().length > 250)) throw new BadRequestException('更正说明不能超过 250 字');
     const visible = await this.customers.visibleCustomerIds(actor);
     // 普通 SELECT 在 InnoDB SERIALIZABLE 显式事务中同时锁定匹配关系及键范围，避免确认时增加明细引用。
     return this.db.transaction('SERIALIZABLE', async manager => {
-      const plan = await this.plan(manager, actor, ref, fromId, targetCompanyId, visible, true);
+      const plan = await this.plan(manager, actor, ref, fromId, targetCompanyId, visible, true, keepOrderCompany);
       if (plan.blockers.length) throw new ConflictException(plan.blockers.join(' '));
       if (plan.token !== token) throw new ConflictException('单据或关联范围已变化，请重新预览并确认');
       await applyTransferDependencies(manager, plan.documents, fromId, targetCompanyId);
       const root = plan.documents.find(d => keyOf(d) === keyOf(ref))!;
-      const description = `${plan.toCompanyName} · ${root.label} ${root.no}${reason?.trim() ? ' · ' + reason.trim() : ''}`;
+      const scopeNote = keepOrderCompany ? ' · 仅转出口发票及所属记录，订单与成本保留在原公司' : '';
+      const description = `${plan.toCompanyName} · ${root.label} ${root.no}${scopeNote}${reason?.trim() ? ' · ' + reason.trim() : ''}`;
       const fullDescription = `${plan.fromCompanyName} → ${description}`;
       // 旧主体另存于 old_value。遇到长公司名时优先完整保留原单号及经办说明。
       const auditText = fullDescription.length <= 500 ? fullDescription : description;

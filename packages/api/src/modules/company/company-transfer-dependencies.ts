@@ -94,7 +94,7 @@ async function inspectOffsets(manager: EntityManager, docs: DocRef[], from: numb
   return { entries, blockers };
 }
 
-export async function inspectTransferDependencies(manager: EntityManager, docs: DocRef[], from: number, to: number) {
+export async function inspectTransferDependencies(manager: EntityManager, docs: DocRef[], from: number, to: number, keepOrderCompany = false) {
   const sources = await sampleSources(manager, docs, from, to);
   const paths = await invoiceFiles(manager, docs);
   const revisions = paths.length ? await manager.query(
@@ -106,12 +106,28 @@ export async function inspectTransferDependencies(manager: EntityManager, docs: 
   const orders = idsOf(docs, 'order_main');
   if (settlements.length || invoices.length) {
     const refund = await manager.query(
-      `SELECT m.id FROM export_tax_refund_match m
-         WHERE m.company_id=? AND (EXISTS (
-            SELECT 1 FROM export_invoice e WHERE e.id IN (?) AND e.company_id=m.company_id AND e.invoice_no=m.contract_no)
-         OR EXISTS (SELECT 1 FROM JSON_TABLE(m.sync_detail,'$[*]' COLUMNS(sid BIGINT PATH '$.settlement_id')) x
-            WHERE x.sid IN (?))) LIMIT 1`, [from,invoices.length ? invoices : [0],settlements.length ? settlements : [0]]);
-    if (refund.length) blockers.push('本组单据已有退税核销，银行流水不能随单据更改公司。请先由财务核实核销归属。');
+      `SELECT DISTINCT m.company_id FROM export_tax_refund_match m
+         WHERE m.company_id IN (?,?) AND (EXISTS (
+            SELECT 1 FROM export_invoice e WHERE e.id IN (?) AND e.invoice_no=m.contract_no)
+         OR EXISTS (SELECT 1 FROM JSON_TABLE(COALESCE(JSON_EXTRACT(m.sync_detail,'$.entries'),m.sync_detail),
+            '$[*]' COLUMNS(sid BIGINT PATH '$.settlement_id')) x WHERE x.sid IN (?)))`,
+      [from,to,invoices.length ? invoices : [0],settlements.length ? settlements : [0]]);
+    if (refund.length) blockers.push(keepOrderCompany
+      ? '已有退税核销，请财务先在' + refund.map(r => Number(r.company_id) === to ? '达泰' : '滔远').join('、') +
+        '「出口退税」核对并撤销原核销。更正后在达泰按各款开票货值重新分摊，勿重复登记。'
+      : '本组单据已有退税核销，银行流水不能随单据更改公司。请先由财务核实核销归属。');
+  }
+  // 目标主体在普通关联图中属于边界，不能因此把已跨公司办理的订单或发票改回同一家公司。
+  if (!keepOrderCompany && (orders.length || invoices.length || settlements.length)) {
+    const orderIds = orders.length ? orders : [0];
+    const cross = await manager.query(
+      `SELECT e.id FROM export_invoice e JOIN export_invoice_item i ON i.invoice_id=e.id
+         JOIN order_main o ON o.id=i.order_id
+         WHERE (e.id IN (?) OR o.id IN (?)) AND e.deleted=0 AND o.deleted=0 AND e.company_id<>o.company_id
+       UNION ALL SELECT id FROM settlement WHERE (id IN (?) OR order_id IN (?))
+         AND deleted=0 AND settlement_scope='CROSS_COMPANY' LIMIT 1`,
+      [invoices.length ? invoices : [0],orderIds,settlements.length ? settlements : [0],orderIds]);
+    if (cross.length) blockers.push('本组单据已有跨公司出口发票或合并结算，不能整组修改公司主体。');
   }
   if (orders.length) {
     const domestic = await manager.query('SELECT id FROM domestic_invoice_order WHERE order_id IN (?) LIMIT 1', [orders]);

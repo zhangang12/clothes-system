@@ -78,7 +78,9 @@
           <template #default="{ row }">{{ row.invoice.invoice_no }}</template>
         </el-table-column>
         <el-table-column prop="item.style_no" label="款号" min-width="122" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.item?.style_no || '—' }}</template>
+          <template #default="{ row }">{{ row.item?.style_no || '—' }}
+            <el-tag v-if="row.item?.order_company_name" type="warning" size="small">{{ row.item.order_company_name }}订单</el-tag>
+          </template>
         </el-table-column>
         <el-table-column prop="item.po_no" label="PO号" min-width="99" show-overflow-tooltip>
           <template #default="{ row }">{{ row.item?.po_no || '—' }}</template>
@@ -173,6 +175,15 @@
     <!-- 登记发票 -->
     <el-dialog v-model="createVisible" :title="editing ? '修改出口发票' : '登记出口发票'" width="min(1080px, 96vw)"
       :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" append-to-body @close="invalidateImport">
+      <div v-if="costOrderSource" class="invoice-source">
+        <b>订单所属公司</b>
+        <el-radio-group :model-value="orderSourceId || 0" size="small" :disabled="importing || saving" @change="changeOrderSource">
+          <el-radio-button :value="0">达泰</el-radio-button>
+          <el-radio-button :value="costOrderSource">滔远</el-radio-button>
+        </el-radio-group>
+        <span v-if="orderSourceId">发票、收汇和退税登记在达泰。订单、合同及成本保留在滔远。每个 PO 单独一行。</span>
+        <span v-else>如需关联滔远订单，请在上传附件或选单前切换。</span>
+      </div>
       <div class="invoice-import">
         <div><b>发票附件</b><small>支持 Excel、图片和 PDF，单个文件最大 20 MB。上传后可核对、修改识别结果。</small></div>
         <div><el-button size="small" @click="exportInvoiceTemplate">下载 Excel 模板</el-button>
@@ -187,7 +198,7 @@
       <el-alert v-if="formError" type="error" :title="formError" :closable="false" show-icon class="form-error" />
       <!-- 需求5：抬头客户与「按客户应收」归属客户错位、或上传识别未匹配到客户时醒目提示（不阻断保存，保存前再确认） -->
       <el-alert v-if="customerAlertText" type="warning" :title="customerAlertText" :closable="false" show-icon class="customer-warning" />
-      <el-form :model="form" label-width="90px" :disabled="importing || saving">
+      <el-form :model="form" label-width="132px" :disabled="importing || saving">
         <el-form-item label="出口合同号" required>
           <el-input v-model="form.invoice_no" placeholder="唯一" />
         </el-form-item>
@@ -303,7 +314,10 @@
         <TableColumnScroll :table="detailItemTable" />
         <el-table ref="detailItemTable" :data="detail.items" border size="small" empty-text="暂无款项">
           <el-table-column prop="style_no" label="款号" min-width="133" />
-          <el-table-column label="订单号" min-width="135"><template #default="{ row }">{{ row.order_no || (row.order_id ? '原订单失效，请核对' : '—') }}</template></el-table-column>
+          <el-table-column label="订单号" min-width="135"><template #default="{ row }">
+            <el-tag v-if="row.order_company_name" type="warning" size="small">{{ row.order_company_name }}</el-tag>
+            {{ row.order_restricted ? '需双主体权限' : row.order_no || (row.order_id ? '原订单失效，请核对' : '—') }}
+          </template></el-table-column>
           <el-table-column label="订单数量" width="94" align="right"><template #default="{ row }">{{ row.order_qty ?? '—' }}</template></el-table-column>
           <el-table-column label="PO号" min-width="102"><template #default="{ row }">{{ row.po_no || '—' }}</template></el-table-column>
           <el-table-column label="BDS订单号" min-width="121"><template #default="{ row }">{{ row.bds_order_no || '—' }}</template></el-table-column>
@@ -488,7 +502,7 @@ const receivableTable = ref();
 const authStore = useAuthStore();
 const preview = ref<any>(null);
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
-const canRecordReceipt = computed(() => authStore.hasRole(...PAYMENT_SLIP_ROLES));
+const canRecordReceipt = computed(() => authStore.hasRole(...PAYMENT_SLIP_ROLES) && !detail.value?.order_restricted);
 const canEdit = computed(() => isAdmin.value || authStore.hasRole(UserRole.FINANCE) || authStore.hasRole(UserRole.BUSINESS));
 // 按客户应收接口只给管理员/财务（后端 @Roles 同口径），别人不显示入口
 const canSeeReceivables = computed(() => isAdmin.value || authStore.hasRole(UserRole.FINANCE));
@@ -639,8 +653,33 @@ function onPickCustomer(id: any) {
 }
 
 // 关联订单下拉走后端搜索（B102）：进页面先摆最近一批，输入时按款号/订单号去后端搜
+const costOrderSource = ref<number | null>(null);
+const orderSourceId = ref<number>();
+async function loadOrderSource() {
+  if (!canSeeReceivables.value || !authStore.canMenu('settlements')) return;
+  try { costOrderSource.value = (await exportInvoiceApi.costOrderSource()).data.id; }
+  catch { costOrderSource.value = null; }
+}
+function setOrderSource(sourceId?: number) {
+  if (orderSourceId.value === sourceId) return;
+  orderSourceId.value = sourceId;
+  orders.value = [];
+  void loadOrders();
+}
+function changeOrderSource(value: string | number | boolean | undefined) {
+  const next = Number(value) || undefined;
+  if (importing.value || saving.value || (next && next !== costOrderSource.value) || next === orderSourceId.value) return;
+  invalidateImport();
+  setOrderSource(next);
+  formError.value = '';
+  for (const item of form.items) {
+    item.order_id = undefined;
+    item.order_label = '';
+    item.order_qty = undefined;
+  }
+}
 const { options: orders, loading: ordersLoading, search: searchOrders } = useRemoteOptions<any>({
-  fetch: async (kw) => (((await exportInvoiceApi.orderOptions(kw)) as any).data ?? []).map((o:any)=>({...o,id:Number(o.id)})),
+  fetch: async (kw) => (((await exportInvoiceApi.orderOptions(kw, orderSourceId.value)) as any).data ?? []).map((o:any)=>({...o,id:Number(o.id)})),
 });
 const loadOrders = () => searchOrders('');
 const loadCustomers = () => searchCustomers('');
@@ -663,7 +702,7 @@ function suggestAmount(it: InvoiceItemForm) {
   }
 }
 onMounted(async () => {
-  await Promise.all([load(), ...(canEdit.value ? [loadOrders(), loadCustomers()] : [])]);
+  await Promise.all([load(), ...(canEdit.value ? [loadOrderSource(), loadOrders(), loadCustomers()] : [])]);
   // 别的单据跳过来(/export-invoices/:id/view):自动打开该单详情
   const rid = Number(route.params.id);
   if (rid) {
@@ -870,6 +909,7 @@ function openCreate() {
   ++recordRequest;
   loadingEditId.value = null;
   resetForm();
+  setOrderSource();
   createVisible.value = true;
 }
 async function openEdit(row: any) {
@@ -888,6 +928,9 @@ async function openEdit(row: any) {
       return;
     }
     resetForm();
+    const costId = Number(invoice.items?.find((line: any) => line.order_company_id)?.order_company_id) || undefined;
+    if (costId) costOrderSource.value = costId;
+    setOrderSource(costId);
     editing.value = { id, version: invoice.edit_version, source: invoice.source_url || '' };
     const customerId = invoice.customer_id ? Number(invoice.customer_id) : undefined;
     splitPayment.value = invoice.deposit_rate != null;
@@ -918,7 +961,7 @@ async function importSource(event:Event) {
   if (version !== importVersion || !createVisible.value) return;
   importing.value=true;
   try {
-    const {data}=await exportInvoiceApi.importFile(file);
+    const {data}=await exportInvoiceApi.importFile(file, orderSourceId.value);
     if (version!==importVersion || !createVisible.value) return;
     if (data.currency && data.currency !== form.currency) {
       formError.value = '附件币种为 ' + data.currency + '，与本票 ' + form.currency + ' 不同。请核对附件或按票面手工填写。';
@@ -960,6 +1003,13 @@ async function doCreate() {
   }
   const items = form.items.filter((it) => Number(it.amount) > 0);
   if (!items.length) { ElMessage.warning('请至少填写一行款项(金额>0)'); return; }
+  if (orderSourceId.value) {
+    const missing = items.findIndex(item => !item.order_id || !item.style_no.trim() || !item.po_no.trim() || /[,，、;；\n]/.test(item.po_no));
+    if (missing >= 0) {
+      formError.value = '第 ' + (missing + 1) + ' 行请选择滔远订单并填写对应款号和一个 PO 号';
+      return;
+    }
+  }
   // 需求5：抬头客户与「按客户应收」归属客户错位/未匹配时保存前再确认一次（确认后仍可保存，避免静默存成错位单据）
   if (customerAlertText.value) {
     try {
@@ -974,7 +1024,7 @@ async function doCreate() {
     const current = editing.value;
     formError.value = '';
     const { source_url, ...header } = form;
-    const dto = { ...header, deposit_rate: splitPayment.value ? form.deposit_rate : null, etd: form.etd || null, items: items.map(({ order_id, style_no, po_no, bds_order_no, quantity, unit_price, freight, amount }) => ({ order_id, style_no, amount, po_no: po_no || null, bds_order_no: bds_order_no?.trim() || null, quantity: quantity ?? null, unit_price: unit_price ?? null, freight: freight ?? null })) };
+    const dto = { ...header, ...(orderSourceId.value ? { order_company_id: orderSourceId.value } : {}), deposit_rate: splitPayment.value ? form.deposit_rate : null, etd: form.etd || null, items: items.map(({ order_id, style_no, po_no, bds_order_no, quantity, unit_price, freight, amount }) => ({ order_id, style_no, amount, po_no: po_no || null, bds_order_no: bds_order_no?.trim() || null, quantity: quantity ?? null, unit_price: unit_price ?? null, freight: freight ?? null })) };
     if (current) {
       await exportInvoiceApi.update(current.id, { ...dto, edit_version: current.version, ...(source_url !== current.source && { source_url }) });
     } else {
@@ -1258,6 +1308,9 @@ function receiptRowActions(row: any): RowAction[] {
 </script>
 
 <style scoped>
+.invoice-source { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; }
+.invoice-source span { font-size: 13px; color: var(--el-text-color-secondary); }
+
 .page-container { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .search-card :deep(.el-card__body) { padding: 16px 16px 0; }
 .card-header { display: flex; justify-content: space-between; align-items: center; }

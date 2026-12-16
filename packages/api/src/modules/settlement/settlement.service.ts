@@ -6,7 +6,9 @@ import { FileService } from '../../common/services/file.service';
 import { createHash } from 'crypto';
 import { AllocateReceiptsDto, RefundEntryDto } from './dto/finance-review.dto';
 import { orderProgress, refundFigures } from './settlement-progress';
-import { companyWhere, currentCompanyId } from '../../common/company-scope';
+import { companyWhere, currentCompanyId, withCompany } from '../../common/company-scope';
+import { checkInvoiceOwnership, guardLinkedCosts, linkedOrder, linkedOrders } from './linked-order';
+import type { LinkedOrderQueryDto } from './dto/cross-company.dto';
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Like, In, LessThan, FindOptionsWhere, DataSource, EntityManager } from 'typeorm';
@@ -411,19 +413,44 @@ export class SettlementService {
     return Number(row?.total) > 0 ? r4(+row.total) : null;
   }
 
-  async create(dto: CreateSettlementDto, createdBy: number, role?: string): Promise<Settlement> {
-    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: dto.order_id, deleted: 0 } });
-    if (!order) throw new NotFoundException(`订单 #${dto.order_id} 不存在`);
+  linkedOrders(query: LinkedOrderQueryDto) {
+    return linkedOrders(this.dataSource.manager, query);
+  }
 
+  // 本司订单沿用原路径。跨公司合并仅可引用出口发票上明确关联的滔远原单。
+  private async sourceOrder(id: number, costId?: number | null, manager?: EntityManager) {
+    const options = { where: { ...companyWhere(), id, deleted: 0 } };
+    const order = manager ? await manager.findOne(OrderMain, options) : await this.orderRepo.findOne(options);
+    if (order || !costId) return order;
+    return linkedOrder(manager ?? this.dataSource.manager, id, costId);
+  }
+
+  private async isLinked(manager: EntityManager, s: Settlement) {
+    if (s.settlement_scope !== 'CROSS_COMPANY') return false;
+    const order = await this.sourceOrder(s.order_id, Number(s.cost_company_id), manager);
+    if (!order) throw new BadRequestException('无法核实出口发票与原订单的关联，请先核对发票。');
+    return Number(order.company_id) === Number(s.cost_company_id);
+  }
+
+  async create(dto: CreateSettlementDto, createdBy: number, role?: string): Promise<Settlement> {
     const scope: 'SINGLE' | 'CROSS_COMPANY' = dto.settlement_scope === 'CROSS_COMPANY' ? 'CROSS_COMPANY' : 'SINGLE';
-    let costCompanyId: number | null = null;
+    const costCompanyId = scope === 'CROSS_COMPANY'
+      ? (await this.assertCrossCompanyAccess(role, Number(dto.cost_company_id))).costCompanyId : null;
+    const order = await this.sourceOrder(dto.order_id, costCompanyId);
+    if (!order) throw new NotFoundException(`订单 #${dto.order_id} 不存在`);
+    const linked = !!costCompanyId && Number(order.company_id) === costCompanyId;
+    if (linked && (dto.shipment_ids?.length || dto.costs?.length || dto.goods_amount_tax != null ||
+      dto.material_estimates?.length || dto.cost_sheet || dto.invoice_amount_usd != null || dto.receipt_usd != null ||
+      dto.exchange_rate != null || (dto.currency && dto.currency !== order.currency))) {
+      throw new BadRequestException('滔远原订单按整单同步出货、成本和达泰收汇，请在来源单据中核对。');
+    }
     let crossSnapshot: Awaited<ReturnType<SettlementService['loadCrossSnapshot']>> | null = null;
-    if (scope === 'CROSS_COMPANY') {
-      const access = await this.assertCrossCompanyAccess(role, Number(dto.cost_company_id), order.company_id ?? undefined);
-      costCompanyId = access.costCompanyId;
+    if (costCompanyId) {
       crossSnapshot = await this.loadCrossSnapshot(order, costCompanyId, {
         styleNo: dto.cross_style_no, contractIds: dto.manual_contract_ids, internalFactoryIds: dto.internal_factory_ids,
       });
+      if (linked && crossSnapshot.revenue.invoices.some(inv => inv.currency !== order.currency))
+        throw new BadRequestException('出口发票与订单币种不一致，请核实后再合并结算。');
     }
 
     await checkRia(this.dataSource,dto.order_id,scope,costCompanyId);
@@ -459,8 +486,10 @@ export class SettlementService {
     const settlement = await this.dataSource.transaction(async (manager) => {
       if(currentCompanyId()) {
         const locked = await manager.query('SELECT id FROM order_main WHERE id=? AND company_id=? AND deleted=0 FOR UPDATE',
-          [dto.order_id,currentCompanyId()]);
+          [dto.order_id,linked ? costCompanyId : currentCompanyId()]);
         if (!locked.length) throw new BadRequestException('订单已变更，请刷新');
+        await checkInvoiceOwnership(manager, dto.order_id, linked);
+        if (linked) await guardLinkedCosts(manager, costCompanyId!, crossSnapshot!.cost_rows);
       }
       if (dto.sync_invoice) {
         if (!canAccessCrossCompany(role)) throw new ForbiddenException('仅财务、主管和管理员可同步出口收汇');
@@ -545,6 +574,7 @@ export class SettlementService {
         deleted: 0,
       }) as Settlement;
       const synced: SettlementReceipt[] = [];
+      if (linked) synced.push(...this.invoiceShares(manager, crossSnapshot!));
       if (dto.sync_invoice) {
         const total = await this.wholeOrderInvoice(manager,draft);
         if (total != null) {
@@ -670,14 +700,16 @@ export class SettlementService {
     let order_no: string | null = null;
     let order: OrderMain | null = null;
     if (settlement.order_id) {
-      order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: settlement.order_id, deleted: 0 } });
+      order = await this.sourceOrder(settlement.order_id, isCross ? Number(settlement.cost_company_id) : null);
       order_no = order?.order_no ?? null;
     }
-    const material_costs = withMaterialCosts && order_no
+    const linked = isCross && !!order && Number(order.company_id) === Number(settlement.cost_company_id);
+    const material_costs = withMaterialCosts && order_no && !linked
       ? await this.dataSource.transaction('REPEATABLE READ', manager => readMaterialCosts(manager, settlement.order_id))
       : undefined;
     const progress = await orderProgress(this.dataSource, settlement.order_id ? [+settlement.order_id] : []);
-    const refunds = await this.dataSource.query('SELECT id,mode,amount,received_date,bank_ref,proof_url,complete FROM settlement_refund_entry WHERE settlement_id=? ORDER BY received_date,id',[id]);
+    const refunds = await this.dataSource.query(`SELECT id,mode,amount,DATE_FORMAT(received_date,'%Y-%m-%d') received_date,
+      bank_ref,proof_url,complete FROM settlement_refund_entry WHERE settlement_id=? ORDER BY received_date,id`,[id]);
 
     let export_company: any = null;
     let cost_company: any = null;
@@ -703,7 +735,7 @@ export class SettlementService {
     }
     const detail: any = {
       ...settlement, ...refundFigures(settlement), ...progress.get(+settlement.order_id),
-      costs, receipts, refunds, order_no, material_costs,
+      costs, receipts, refunds, order_no, material_costs, order_company_id: order?.company_id, linked_order: linked,
     };
     if (settlement.cross_options?.domestic && (role===UserRole.ADMIN || role===UserRole.FINANCE)) {
       const sources:DomesticSource[]=[];
@@ -720,8 +752,9 @@ export class SettlementService {
       detail.export_company_short_name = export_company?.short_name ?? null;
       detail.cost_company_name = cost_company?.name ?? null;
       detail.cost_company_short_name = cost_company?.short_name ?? null;
-      detail.consolidated_net_profit = settlement.net_profit;
-      detail.net_profit_with_refund = settlement.net_profit;
+      // 核定前按收汇汇率测算，核定后展示按银行可用人民币计算的最终值，保留原测算字段。
+      detail.consolidated_net_profit = detail.final_profit ?? settlement.net_profit;
+      detail.net_profit_with_refund = detail.consolidated_net_profit;
       detail.source_companies = [export_company, cost_company].filter(Boolean);
     }
     return detail;
@@ -735,7 +768,7 @@ export class SettlementService {
     options: { styleNo?: string; internalFactoryIds?: number[]; contractIds?: number[] } = {},
   ) {
     const access = await this.assertCrossCompanyAccess(role, costCompanyId);
-    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: orderId, deleted: 0 } });
+    const order = await this.sourceOrder(orderId, access.costCompanyId);
     if (!order) throw new NotFoundException(`订单 #${orderId} 不存在`);
     return this.loadCrossSnapshot(order, access.costCompanyId, options);
   }
@@ -760,9 +793,7 @@ export class SettlementService {
       const scopeIds = (settlement.shipment_ids ?? '').split(',').map(Number).filter(Boolean);
       const scoped = scopeIds.length ? shipments.filter((item) => scopeIds.includes(+item.id)) : shipments;
       settlement.shipped_qty = scoped.reduce((sum, item) => sum + item.qty, 0);
-      const order = await manager.findOne(OrderMain, {
-        where: { ...companyWhere(), id: settlement.order_id, deleted: 0 },
-      });
+      const order = await this.sourceOrder(settlement.order_id, costCompanyId, manager);
       if (!order) throw new NotFoundException('当前公司未找到该结算单关联订单');
       const previous = settlement.cross_options;
       const selection = {
@@ -794,8 +825,8 @@ export class SettlementService {
     const detail: any = await this.findOne(id, true, role);
     return {
       ...detail,
-      consolidated_net_profit: detail.net_profit,
-      net_profit_with_refund: detail.net_profit,
+      consolidated_net_profit: detail.consolidated_net_profit ?? detail.net_profit,
+      net_profit_with_refund: detail.net_profit_with_refund ?? detail.net_profit,
       source_companies: detail.cross_company
         ? [detail.cross_company.export_company, detail.cross_company.cost_company]
         : [],
@@ -823,6 +854,12 @@ export class SettlementService {
       let nextCostCompanyId = dto.cost_company_id !== undefined
         ? Number(dto.cost_company_id)
         : previousCostCompanyId;
+      if (await this.isLinked(manager, settlement)) {
+        if (nextScope !== currentScope || nextCostCompanyId !== previousCostCompanyId)
+          throw new BadRequestException('本单关联滔远原订单，请保留跨公司合并和原成本主体。');
+        if (dto.receipt_usd !== undefined || dto.invoice_amount_usd !== undefined || dto.exchange_rate !== undefined)
+          throw new BadRequestException('请在达泰出口发票中维护收汇，再同步双主体数据。');
+      }
       if (nextScope === 'CROSS_COMPANY') {
         const access = await this.assertCrossCompanyAccess(
           role, Number(nextCostCompanyId), settlement.company_id, manager);
@@ -1025,6 +1062,8 @@ export class SettlementService {
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
       if (settlement.settlement_scope === 'CROSS_COMPANY') checkPair(Number(settlement.company_id), Number(settlement.cost_company_id));
+      if (await this.isLinked(manager, settlement))
+        throw new BadRequestException('请在达泰出口发票中登记收汇，再同步双主体数据。');
       if (settlement.status !== SettlementStatus.DRAFT) {
         throw new BadRequestException('只有草稿状态才可添加收汇');
       }
@@ -1067,6 +1106,8 @@ export class SettlementService {
       if (settlement.status !== SettlementStatus.DRAFT) {
         throw new BadRequestException('只有草稿状态才可删除收汇记录');
       }
+      if (await this.isLinked(manager, settlement))
+        throw new BadRequestException('请在达泰出口发票中核对收汇，再同步双主体数据。');
       const row = await manager.findOne(SettlementReceipt, { where: { id: receiptId, settlement_id: id } });
       if (!row) throw new NotFoundException(`收汇记录 #${receiptId} 不存在`);
       await manager.delete(SettlementReceipt, { id: receiptId });
@@ -1083,6 +1124,16 @@ export class SettlementService {
   }
 
   /** 跨公司合并结算：按双主体快照重建 AUTO 成本行/期间费用，并回写派生毛利（事务内，不写 changeLog.record） */
+  // 按款份额保留每笔收汇的原水单，供最终利润核定按实际可用人民币复核。
+  private invoiceShares(manager: EntityManager, snapshot: Awaited<ReturnType<typeof loadCrossCompanySnapshot>>) {
+    return snapshot.revenue.receipts.filter(r => r.allocated_amount > 0).map(r =>
+      manager.create(SettlementReceipt, {
+        amount: r.allocated_amount, exchange_rate: r.exchange_rate, receipt_date: r.receipt_date,
+        slip_url: r.slip_url, source: 'INVOICE', source_receipt_id: r.id,
+        invoice_no: r.invoice_no, remark: '跨公司合并 · 按订单份额同步发票收汇',
+      }));
+  }
+
   private async applyCrossSnapshotToSettlement(
     manager: EntityManager,
     settlement: Settlement,
@@ -1120,7 +1171,18 @@ export class SettlementService {
         ? r4(refundDefault)
         : r4((snapshot.totals.refundable_extax + manual.refundableExtax) * refundRate / 100);
     }
-    if (options.syncRevenue) {
+    if (Number(snapshot.order?.company_id) === Number(settlement.cost_company_id)) {
+      await guardLinkedCosts(manager, Number(settlement.cost_company_id), snapshot.cost_rows, settlement.id);
+      if (snapshot.revenue.invoices.some(inv => inv.currency !== settlement.currency))
+        throw new BadRequestException('出口发票与结算币种不一致，请先核实。');
+      const shares = this.invoiceShares(manager, snapshot);
+      await manager.delete(SettlementReceipt, { settlement_id: settlement.id, source: 'INVOICE' });
+      for (const row of shares) row.settlement_id = settlement.id;
+      if (shares.length) await manager.save(SettlementReceipt, shares);
+      settlement.invoice_amount_usd = snapshot.revenue.invoice_order_amount_usd;
+      settlement.receipt_usd = snapshot.revenue.receipt_order_amount_usd;
+      settlement.exchange_rate = snapshot.revenue.weighted_receipt_rate;
+    } else if (options.syncRevenue) {
       const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: settlement.id } });
       if (!receipts.length) {
         if (snapshot.revenue.invoice_order_amount_usd > 0) {
@@ -1171,7 +1233,7 @@ export class SettlementService {
         const scopeIds = (settlement.shipment_ids ?? '').split(',').map(Number).filter(Boolean);
         const scoped = scopeIds.length ? shipments.filter((x) => scopeIds.includes(+x.id)) : shipments;
         settlement.shipped_qty = scoped.reduce((sum, s) => sum + s.qty, 0);
-        const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id: settlement.order_id, deleted: 0 } });
+        const order = await this.sourceOrder(settlement.order_id, costCompanyId, manager);
         if (!order) throw new NotFoundException('当前公司未找到该结算单关联订单');
         const snapshot = await this.loadCrossSnapshot(order, costCompanyId, { ...settlement.cross_options, settlementId: settlement.id }, manager);
         const saved = await this.applyCrossSnapshotToSettlement(manager, settlement, snapshot, { preserveManualPeriodFees: true });
@@ -1403,6 +1465,7 @@ export class SettlementService {
   }
 
   private async allocationPreview(manager: EntityManager, s: Settlement) {
+    if (await this.isLinked(manager, s)) throw new BadRequestException('该单按滔远原订单分摊收汇，请使用「同步双主体数据」。');
     const available = (await this.exportInvoice.allocatedReceiptsForOrder(s.order_id,manager)).filter(row => row.currency === s.currency);
     const used = await manager.query(`SELECT a.settlement_id,a.invoice_no,a.source_receipt_id,a.amount,b.settlement_no
       FROM settlement_receipt a JOIN settlement b ON b.id=a.settlement_id
@@ -1527,6 +1590,41 @@ export class SettlementService {
     };
   }
 
+  private async verifyLinkedSources(manager: EntityManager, s: Settlement) {
+    if (s.settlement_scope !== 'CROSS_COMPANY') return false;
+    const costId = Number(s.cost_company_id);
+    const order = await this.sourceOrder(s.order_id, costId, manager);
+    if (!order) throw new BadRequestException('出口发票关联已变化，请先核对订单。');
+    if (Number(order.company_id) !== costId) return false;
+    const ships = await manager.find(OrderShipment, { where:{order_id:s.order_id} });
+    const qty = ships.reduce((sum,row) => sum + Number(row.qty), 0);
+    if (!qty || qty !== Number(s.shipped_qty))
+      throw new BadRequestException('请在滔远补齐成衣实际出货记录，再同步双主体数据。');
+    const fresh = await this.loadCrossSnapshot(order,costId,{...s.cross_options,settlementId:s.id},manager);
+    await guardLinkedCosts(manager, costId, fresh.cost_rows, s.id);
+    const missing = fresh.contracts.filter(c => !c.internal &&
+      !fresh.reconciliations.some(r => r.contract_id === c.id && r.include_in_cost));
+    if (missing.length) {
+      throw new BadRequestException('以下合同缺少已付对账，请核对后再确认：' + missing.map(c => c.contract_no).join('、'));
+    }
+    const rows = await manager.find(SettlementReceipt,{where:{settlement_id:s.id}});
+    const auto = await manager.find(SettlementCost,{where:{settlement_id:s.id,source:'AUTO'}});
+    const expected = this.invoiceShares(manager,fresh);
+    if (!expected.length || rows.length !== expected.length || expected.some(r => !rows.some(a =>
+        a.source === 'INVOICE' && +a.source_receipt_id === +r.source_receipt_id &&
+        +a.amount === +r.amount && Number(a.exchange_rate) === Number(r.exchange_rate))) ||
+        +s.invoice_amount_usd !== fresh.revenue.invoice_order_amount_usd ||
+        +s.receipt_usd !== fresh.revenue.receipt_order_amount_usd ||
+        fresh.revenue.invoices.some(i => i.currency !== s.currency) ||
+        !fresh.totals.paid_goods_tax || fresh.totals.unpaid_count ||
+        auto.length !== fresh.cost_rows.length || fresh.cost_rows.some(row => !auto.some(a =>
+          a.reconcile_no === row.reconcile_no && +a.amount === +row.amount && +a.included === +row.included &&
+          +a.has_invoice === +row.has_invoice && Number(a.tax_rate) === Number(row.tax_rate)))) {
+      throw new BadRequestException('请核对达泰收汇和滔远已付成本，重新同步双主体数据后确认。');
+    }
+    return true;
+  }
+
   async confirm(id: number): Promise<Settlement> {
     return this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
@@ -1552,8 +1650,11 @@ export class SettlementService {
         throw new BadRequestException('收汇金额与结算汇率齐备后才可确认（毛利/净利尚未生成，请先编辑补齐）');
       }
       await checkSettlementEvidence(manager,settlement);
+      const linked = await this.verifyLinkedSources(manager,settlement);
       const [stored] = await manager.query('SELECT material_estimates,cost_sheet_edits FROM settlement WHERE id=?',[id]);
-      const report = await loadSettlementCosts(manager, settlement.order_id, parseJson<Estimates>(stored.material_estimates,{}), true);
+      const report = linked
+        ? await withCompany(Number(settlement.cost_company_id), () => loadOrderCosts(manager, settlement.order_id))
+        : await loadSettlementCosts(manager, settlement.order_id, parseJson<Estimates>(stored.material_estimates,{}), true);
       const snapshot = { ...report, sheet_edits: parseJson(stored.cost_sheet_edits, {}), manual_freight: await this.manualFreight(manager,id), fee_rate: await this.config.getNumber('finance_fee_rate',7) };
       await manager.query('UPDATE settlement SET material_snapshot=? WHERE id=?',[JSON.stringify(snapshot),id]);
       settlement.status = SettlementStatus.CONFIRMED;

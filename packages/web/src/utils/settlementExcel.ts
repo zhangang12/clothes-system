@@ -53,6 +53,8 @@ export function exportSettlementExcel(detail: any): void {
         ['结算进度', lab(STATUS, detail.status)],
         ['订单货款', detail.collection_status], ['银行结汇', detail.conversion_status],
         ['订单ID', detail.order_id],
+        ['原订单号', detail.order_no || '—'],
+        ['订单主体', isCross ? (detail.linked_order ? costCompanyLabel : exportCompanyLabel) : '—'],
         ['出货批次', detail.shipment_ids || '全量累计'],
         ['款号', detail.style_no],
         ['品名', detail.style_name],

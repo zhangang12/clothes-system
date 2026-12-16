@@ -10,8 +10,8 @@
           <div class="metric-grid">
             <div><small>订单发票金额（{{ data.order?.currency || 'USD' }}）</small><b>{{ fmt(data.revenue?.invoice_order_amount_usd) }}</b></div>
             <div><small>订单收汇（{{ data.order?.currency || 'USD' }}）</small><b>{{ fmt(data.revenue?.receipt_order_amount_usd) }}</b></div>
-            <div><small>结汇可用人民币</small><b>{{ money(data.revenue?.available_cny_allocated) }}</b></div>
-            <div><small>已确认扣费</small><b>{{ money(data.revenue?.confirmed_fee_allocated) }}</b></div>
+            <div><small>结汇可用人民币</small><b>{{ missingAvailable ? '待补录' : money(data.revenue?.available_cny_allocated) }}</b></div>
+            <div><small>本司已确认扣费（{{ data.order?.currency || 'USD' }}）</small><b>{{ fmt(data.revenue?.confirmed_fee_allocated) }}</b></div>
             <div><small>退税实到</small><b>{{ money(data.refunds?.total) }}</b></div>
             <div><small>退税预估</small><b>{{ money(data.refunds?.estimated_total) }}</b></div>
           </div>
@@ -182,6 +182,7 @@ const emit = defineEmits<{
 const fmt = (v: unknown) => (v == null ? '—' : Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const money = (v: unknown) => (v == null ? '—' : '¥' + fmt(v));
 
+const missingAvailable = computed(() => props.data?.revenue?.receipts?.some((r: {available_cny?: number | null}) => r.available_cny == null));
 const exportLabel = computed(() => props.data?.export_company?.short_name || props.data?.export_company?.name || '出口主体');
 const costLabel = computed(() => props.data?.cost_company?.short_name || props.data?.cost_company?.name || '成本主体');
 const excludedInternalRows = computed<any[]>(() => props.data?.internal_transactions ?? []);

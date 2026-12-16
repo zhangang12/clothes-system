@@ -25,8 +25,19 @@ export class SyncCrossCompanyDto {
   internal_factory_ids?: number[];
 }
 
+export class LinkedOrderQueryDto {
+  @Type(() => Number) @IsInt() @IsPositive()
+  cost_company_id: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @IsPositive()
+  order_id?: number;
+
+  @IsOptional() @IsString() @MaxLength(100)
+  keyword?: string;
+}
+
 export class CrossCompanyPreviewQueryDto {
-  @ApiProperty({ description: '订单ID（当前出口主体订单）' })
+  @ApiProperty({ description: '本司订单，或本司出口发票已关联的滔远原订单' })
   @Type(() => Number)
   @IsInt()
   @IsPositive()

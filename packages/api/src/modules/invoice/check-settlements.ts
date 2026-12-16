@@ -28,10 +28,13 @@ function fullyAllocated(inv: Invoice, orderId: number, allocations: Allocation[]
 
 export async function collectSettlements(db: DataSource, inv: Invoice, orderIds: number[], financial: boolean, canCreate: boolean) {
   const checks: CheckItem[] = [], refunds: CheckItem[] = [];
+  const costId = inv.items.find(i => i.order_company_id)?.order_company_id;
+  const foreignIds = inv.items.filter(i => costId && i.order_company_id === costId).map(i => +i.order_id);
+  const costJoin = costId ? " OR (o.id IN (?) AND o.company_id=? AND s.cost_company_id=o.company_id AND s.settlement_scope='CROSS_COMPANY')" : '';
   const settlements: SettlementRow[] = orderIds.length ? await db.query(
     `SELECT s.id,s.order_id,s.settlement_no,s.status,s.refund_status,s.tax_refund,s.needs_recalc,s.profit_reviewed_at,s.final_profit
-     FROM settlement s JOIN order_main o ON o.id=s.order_id AND o.company_id <=> s.company_id AND o.deleted=0
-     WHERE s.order_id IN (?) AND s.company_id <=> ? AND s.deleted=0 ORDER BY s.id`, [orderIds, inv.company_id]) : [];
+     FROM settlement s JOIN order_main o ON o.id=s.order_id AND (o.company_id <=> s.company_id${costJoin}) AND o.deleted=0
+     WHERE s.order_id IN (?) AND s.company_id <=> ? AND s.deleted=0 ORDER BY s.id`, [...(costId ? [foreignIds, costId] : []), orderIds, inv.company_id]) : [];
   const ids = settlements.map(s => +s.id);
   const allocations: Allocation[] = ids.length ? await db.query(
     `SELECT a.settlement_id, a.source_receipt_id AS receipt_id, a.amount, e.id AS invoice_id
@@ -63,7 +66,7 @@ export async function collectSettlements(db: DataSource, inv: Invoice, orderIds:
         detail: '本订单在本票的实收份额与已分摊金额不一致。', owner: '财务', action: link(own[0].id, '核对分摊') });
       if (!own.length && !unknown.length) checks.push({ key: 'create-' + orderId, title: '本票结算单', scope, status: 'todo', state_label: '待建立',
         detail: '该订单尚无属于本票的结算单。', owner: '业务 / 财务',
-        action: canCreate ? { type: 'route', label: '建立结算单', route: '/settlements?order_id=' + orderId + '&create=1' } : undefined });
+        action: canCreate ? { type: 'route', label: '建立结算单', route: '/settlements?order_id=' + orderId + '&create=1' + (foreignIds.includes(orderId) ? '&cost_company_id=' + costId : '') } : undefined });
     }
     if (!own.length) refunds.push({ key: 'refund-source-' + orderId, title: '退税与利润', scope, status: 'todo',
       state_label: '待本票结算单', detail: '确定本票结算归属后核对。', owner: '财务' });

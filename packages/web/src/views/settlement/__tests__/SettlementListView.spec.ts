@@ -29,6 +29,7 @@ const mockAddReceipt = vi.fn();
 const mockUpdate = vi.fn();
 const mockCostPreview = vi.fn();
 const mockCrossPreview = vi.fn();
+const mockLinkedOrders = vi.fn();
 const mockSyncCross = vi.fn();
 const mockExportData = vi.fn();
 const mockChangeLogs = vi.fn();
@@ -56,6 +57,7 @@ vi.mock('@/api/settlement', () => ({
     update: (...a: any[]) => mockUpdate(...a),
     costPreview: (...a: any[]) => mockCostPreview(...a),
     crossCompanyPreview: (...a: any[]) => mockCrossPreview(...a),
+    linkedOrders: (...a: any[]) => mockLinkedOrders(...a),
     syncCrossCompany: (...a: any[]) => mockSyncCross(...a),
     exportData: (...a: any[]) => mockExportData(...a),
     changeLogs: (...a: any[]) => mockChangeLogs(...a),
@@ -113,6 +115,7 @@ describe('SettlementListView', () => {
     mockChangeLogs.mockResolvedValue({ data: [] });
     mockStats.mockResolvedValue({ data: { pending: 0, loss: 0, recalc: 0 } });
     mockOrderList.mockResolvedValue({ data: [] });
+    mockLinkedOrders.mockResolvedValue({ data: [] });
     mockOrderGet.mockResolvedValue({ data: { shipments: [], currency: 'USD' } });
   });
 
@@ -471,6 +474,7 @@ describe('SettlementListView', () => {
 });
 
 describe('SettlementListView 跨公司合并结算', () => {
+  beforeEach(() => { vi.clearAllMocks(); mockLinkedOrders.mockResolvedValue({data:[]}); });
   const crossSnapshot = () => ({
     settlement_scope: 'CROSS_COMPANY',
     export_company: { id: 1, name: '南京达泰服装有限公司', short_name: '达泰' },
@@ -616,6 +620,50 @@ describe('SettlementListView 跨公司合并结算', () => {
     expect((wrapper.vm as any).costCompanyOptions).toEqual([]);
     expect(wrapper.text()).toContain('新建结算单');
     wrapper.unmount();
+  });
+
+  const taoOrder = { id:220, order_no:'O-20261204-006', customer_po:'6800182950', style_no:'I27.105.00563',
+    invoice_nos:'S26DTX0107', currency:'USD', company_id:2 };
+  it('从达泰单票核对进入，按原订单 ID 查滔远并保存，不发起本司订单详情请求', async () => {
+    mockList.mockResolvedValue({ data: [], total: 0, allowed_cost_company_ids: [2] });
+    mockLinkedOrders.mockResolvedValue({data:[taoOrder]});
+    mockCrossPreview.mockResolvedValue({data:{...crossSnapshot(), order:taoOrder}});
+    window.history.replaceState({invoiceSettlementOrder:220, invoiceSettlementCost:2}, '');
+    const w = mountWithCompanies(UserRole.FINANCE);
+    const vm = w.vm as any;
+    await vi.waitFor(() => expect(vm.linkedSelection?.order_no).toBe(taoOrder.order_no));
+    expect(mockLinkedOrders).toHaveBeenCalledWith({cost_company_id:2,order_id:220});
+    expect(mockOrderGet).not.toHaveBeenCalledWith(220);
+    expect(vm.orderLabel(taoOrder)).toContain('[滔远原单]');
+    expect(vm.orderLabel(taoOrder)).toContain('S26DTX0107');
+    expect(w.text()).toContain('按达泰逐笔收汇自动计算');
+    await vm.doCreate();
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({order_id:220,cost_company_id:2,settlement_scope:'CROSS_COMPANY'}));
+    w.unmount();
+  });
+
+  it('可搜出口合同号，切回单主体清除滔远原单、预览及合同选择', async () => {
+    mockList.mockResolvedValue({ data: [], total: 0, allowed_cost_company_ids: [2] });
+    mockLinkedOrders.mockResolvedValue({data:[taoOrder]});
+    mockCrossPreview.mockResolvedValue({data:{...crossSnapshot(), order:taoOrder}});
+    const w = mountWithCompanies(UserRole.FINANCE);
+    const vm=w.vm as any;
+    await vi.waitFor(()=>expect(vm.costCompanyOptions).toHaveLength(1));
+    vm.openCreate();
+    vm.createForm.settlement_scope='CROSS_COMPANY';
+    await w.vm.$nextTick();
+    await vm.searchOrders('S26DTX0107');
+    expect(mockLinkedOrders).toHaveBeenCalledWith({cost_company_id:2,keyword:'S26DTX0107'});
+    vm.createForm.order_id=220;
+    await vi.waitFor(()=>expect(vm.crossPreview?.order?.id).toBe(220));
+    vm.createForm.manual_contract_ids=[35];
+    vm.createForm.settlement_scope='SINGLE';
+    await w.vm.$nextTick();
+    expect(vm.createForm.order_id).toBeUndefined();
+    expect(vm.createForm.manual_contract_ids).toEqual([]);
+    expect(vm.crossPreview).toBeNull();
+    expect(vm.orders.some((o:{id:number})=>o.id===220)).toBe(false);
+    w.unmount();
   });
 
   it('新建弹窗切换跨公司合并：展示成本主体下拉，选择后自动同步双主体数据，保存携带模式与成本主体', async () => {

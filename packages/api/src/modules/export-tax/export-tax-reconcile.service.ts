@@ -6,9 +6,10 @@ import type {
   ReconcileSuggestion, ReconcileSuggestionContract, ReconcileSummary, RefundFilingMatchMode,
   SettlementAllocationCandidate, SettlementCandidatesResponse, SettlementAllocationInput, TaxInvoiceLineItem,
 } from '@i9/types';
-import { currentCompanyId } from '../../common/company-scope';
+import { currentCompanyId, withCompany } from '../../common/company-scope';
 import { ChangeLogService } from '../../common/changelog/change-log.service';
 import { SettlementService } from '../settlement/settlement.service';
+import { checkRefundAccess, datexOrderPair, financePair } from '../settlement/settlement-access';
 import { BankRefundStatement } from './bank-refund-statement.entity';
 import { TaxRefundMatch } from './tax-refund-match.entity';
 import {
@@ -18,6 +19,7 @@ import { randomUUID } from 'crypto';
 import { cents, filingKey, filingSignature, readGroup, remainingFilingAmount, remarkKey } from './refund-filing-state';
 import type { Cell } from './tax-workbook';
 
+type TaxActor = Parameters<typeof datexOrderPair>[1];
 const r2 = (n: number) => +Number(n).toFixed(2);
 const qty = (n: number) => Number(n.toFixed(3));
 
@@ -877,7 +879,7 @@ export class ExportTaxReconcileService {
     } as BankRefundStatementItem;
   }
 
-  async detail(contractNoRaw: string): Promise<ReconcileDetailResponse> {
+  async detail(contractNoRaw: string, actor?: TaxActor): Promise<ReconcileDetailResponse> {
     const contractNo = String(contractNoRaw ?? '').trim();
     if (!contractNo || contractNo.length > 100) throw new BadRequestException('请提供出口合同号。');
     const { source, rows } = await this.analyze();
@@ -919,7 +921,7 @@ export class ExportTaxReconcileService {
     }
     const reconcileRow = rows.find(row => row.contractNo === contractNo);
     const amount = reconcileRow ? (reconcileRow.matchedAmount > 0 ? reconcileRow.matchedAmount : reconcileRow.refundableTotal) : 0;
-    const candidates = amount > 0 ? await this.settlementCandidates(contractNo, amount) : null;
+    const candidates = amount > 0 ? await this.settlementCandidates(contractNo, amount, actor) : null;
     return {
       contractNo,
       declarations,
@@ -944,7 +946,7 @@ export class ExportTaxReconcileService {
   }
 
   /** 某合同号下可回写结算单 + 按货值占比的默认分摊（尾差归最后一项，Σ = amount）。 */
-  async settlementCandidates(contractNoRaw: string, amountRaw: number): Promise<SettlementCandidatesResponse> {
+  async settlementCandidates(contractNoRaw: string, amountRaw: number, actor?: TaxActor): Promise<SettlementCandidatesResponse> {
     const contractNo = String(contractNoRaw ?? '').trim();
     const amount = r2(Number(amountRaw));
     if (!contractNo || contractNo.length > 100) throw new BadRequestException('请提供出口合同号。');
@@ -964,13 +966,28 @@ export class ExportTaxReconcileService {
     if (!orderIds.length) return empty;
     const totalOrderAmount = r2(orderRows.reduce((n, row) => n + num(row.order_amount), 0));
     const settlements: Array<Record<string, any>> = await this.db.query(
-      `SELECT id,settlement_no,order_id,refund_status,tax_refund,
+      `SELECT id,settlement_no,order_id,refund_status,tax_refund,settlement_scope,cost_company_id,
         DATE_FORMAT(profit_reviewed_at,'%Y-%m-%d %H:%i:%s') AS profit_reviewed_at
        FROM settlement WHERE company_id <=> ? AND deleted=0 AND order_id IN (?) ORDER BY id`, [companyId, orderIds]);
     if (!settlements.length) return { ...empty, totalOrderAmount };
     const orders: Array<{ id: number | string; order_no: string; style_no: string | null }> = await this.db.query(
       'SELECT id,order_no,style_no FROM order_main WHERE id IN (?) AND deleted=0 AND company_id <=> ?', [orderIds,companyId]);
     const orderById = new Map(orders.map(order => [Number(order.id), order]));
+    const foreign = orderIds.filter(id => !orderById.has(id));
+    if (foreign.length) {
+      // 一票多款只在整票归属可核实时分摊，不将无法读取的滔远订单份额转入其他款。
+      const pair = actor && await datexOrderPair(this.db, actor);
+      if (!pair || pair.exportId !== companyId || settlements.some(s => foreign.includes(+s.order_id)
+        && (s.settlement_scope !== 'CROSS_COMPANY' || +s.cost_company_id !== pair.costId))) {
+        return { ...empty, totalOrderAmount };
+      }
+      const linked = await this.db.query(`SELECT o.id,o.order_no,o.style_no FROM order_main o
+        WHERE o.id IN (?) AND o.company_id=? AND o.deleted=0 AND EXISTS(
+          SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+          WHERE e.id=? AND e.company_id=? AND e.deleted=0 AND i.order_id=o.id)`,
+      [foreign, pair.costId, invoice.id, companyId]);
+      for (const order of linked) orderById.set(+order.id, order);
+    }
     const amountByOrder = new Map(orderRows.map(row => [Number(row.order_id), num(row.order_amount)]));
     const countByOrder = new Map<number, number>();
     for (const row of settlements) {
@@ -1051,12 +1068,30 @@ export class ExportTaxReconcileService {
       throw new BadRequestException('未找到出口合同号 ' + contractNo + ' 对应的出口发票订单，无法回写结算单，请先核对出口发票。');
     }
     const rows: Array<Record<string, any>> = await manager.query(
-      `SELECT id,settlement_no,order_id,refund_status FROM settlement
-       WHERE id IN (?) AND company_id <=> ? AND deleted=0`, [ids, companyId]);
+      `SELECT id,settlement_no,order_id,refund_status,settlement_scope,cost_company_id,
+         EXISTS(SELECT 1 FROM order_main o WHERE o.id=settlement.order_id AND o.deleted=0
+                  AND o.company_id=settlement.company_id) AS local_order
+       FROM settlement WHERE id IN (?) AND company_id <=> ? AND deleted=0 FOR UPDATE`, [ids, companyId]);
     if (rows.length !== ids.length) throw new BadRequestException('部分结算单不存在或不属于当前公司主体。');
     for (const row of rows) {
       if (!allowedOrders.has(Number(row.order_id))) {
         throw new BadRequestException('结算单 ' + row.settlement_no + ' 关联订单不属于出口合同号 ' + contractNo + ' 的出口发票，不能回写。');
+      }
+    }
+    const foreign = rows.filter(row => Number(row.local_order) === 0);
+    if (foreign.length) {
+      const [exportId, costId] = financePair(await manager.query('SELECT id,name FROM company_profile WHERE deleted=0'));
+      if (exportId !== companyId || foreign.some(s => s.settlement_scope !== 'CROSS_COMPANY' || +s.cost_company_id !== costId)) {
+        throw new BadRequestException('请核对出口发票、原订单和跨公司结算单的主体。');
+      }
+      // 真正写入前仍由 recordRefundEntryInTx 校验双主体授权。仅允许本票明确关联的滔远原订单。
+      const linked = await manager.query(`SELECT o.id FROM order_main o
+        WHERE o.company_id=? AND o.deleted=0 AND o.id IN (?) AND EXISTS(
+          SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+          WHERE i.order_id=o.id AND e.company_id=? AND e.deleted=0 AND e.invoice_no=?) FOR SHARE`,
+      [costId, foreign.map(row => +row.order_id), companyId, contractNo]);
+      if (foreign.some(row => !linked.some(order => +order.id === +row.order_id))) {
+        throw new BadRequestException('结算单的原订单与出口发票关联不一致，请刷新核对。');
       }
     }
     const byId = new Map(rows.map(row => [Number(row.id), row]));
@@ -1276,6 +1311,7 @@ export class ExportTaxReconcileService {
   async previewRefundFiling(
     purchaseInput: { rows: Cell[][]; filename: string },
     exportInput: { rows: Cell[][]; filename: string },
+    actor?: TaxActor,
   ) {
     const companyId = activeCompany();
     const [profile] = await this.db.query('SELECT name,tax_no FROM company_profile WHERE id=? AND deleted=0', [companyId]);
@@ -1343,7 +1379,7 @@ export class ExportTaxReconcileService {
     // 查每个合同号的出口发票 & 结算单候选（复用现有 settlementCandidates 按货值占比自动分摊）
     const contracts = await Promise.all(outstanding.map(async c => {
       const cand = c.matchedAmount > 0
-        ? await this.settlementCandidates(c.contractNo, c.declaredAmount)
+        ? await this.settlementCandidates(c.contractNo, c.declaredAmount, actor)
         : { hasSettlement: false, items: [] };
       // 先按申报原额计算每单应分摊额，再扣掉各单存续的分片，避免撤销后按剩余总额二次按比例分配。
       const booked = new Map<number, number>();
@@ -1430,6 +1466,39 @@ export class ExportTaxReconcileService {
     return result;
   }
 
+  /**
+   * 旧票的特殊回退。达泰水单曾整笔写入滔远原单的单主体草稿。
+   * 仅接受系统原核销留下的单条凭证，不能凭传入的结算单号或相同款号跨公司撤销。
+   */
+  private async legacyRefundOwner(manager: EntityManager, match: MatchSource, bank: Record<string, any>, userId: number) {
+    const [exportId, costId] = financePair(await manager.query('SELECT id,name FROM company_profile WHERE deleted=0'));
+    const entries = readGroup(match).entries;
+    const entry = entries[0];
+    const invalid = () => new BadRequestException('原核销、银行流水与结算单不一致，请核对原退税凭证。');
+    if (exportId !== activeCompany() || entries.length !== 1 || !entry?.order_id
+      || entry.request_key !== `tax-match-${match.id}-${entry.settlement_id}`
+      || cents(match.matched_amount) <= 0 || cents(entry.amount) !== cents(match.matched_amount)
+      || cents(bank.allocated_amount) < cents(match.matched_amount)) throw invalid();
+    await checkRefundAccess(manager, userId, exportId, costId);
+    const [original] = await manager.query(`SELECT s.id,s.status,s.profit_reviewed_at
+      FROM settlement s
+      JOIN order_main o ON o.id=s.order_id AND o.company_id=s.company_id AND o.deleted=0
+      JOIN settlement_refund_entry f ON f.settlement_id=s.id AND f.mode='ACTUAL'
+      JOIN export_invoice_item i ON i.order_id=o.id
+      JOIN export_invoice e ON e.id=i.invoice_id AND e.company_id=s.company_id AND e.deleted=0
+      WHERE s.id=? AND s.company_id=? AND s.deleted=0 AND s.settlement_scope='SINGLE' AND s.cost_company_id IS NULL
+        AND s.order_id=? AND s.settlement_no=? AND e.invoice_no=? AND s.tax_refund=f.amount
+        AND f.request_key=? AND f.bank_ref=? AND f.amount=?
+        AND NOT EXISTS(SELECT 1 FROM settlement_refund_entry other WHERE other.settlement_id=s.id AND other.id<>f.id)
+      FOR UPDATE`, [entry.settlement_id, costId, entry.order_id, entry.settlement_no, match.contract_no,
+      entry.request_key, (bank.bank_serial_no + ' [' + match.contract_no + ']').slice(0, 100), match.matched_amount]);
+    if (!original) throw invalid();
+    if (original.status !== 'DRAFT' || original.profit_reviewed_at) {
+      throw new BadRequestException('滔远原结算单已确认或已核定最终净利，请先红冲重开。');
+    }
+    return costId;
+  }
+
   /** 安全撤销核销：已核定最终净利的结算单拦截；回退 settlement_refund_entry 与流水余额。 */
   async remove(matchId: number, userId: number) {
     const companyId = activeCompany();
@@ -1447,6 +1516,9 @@ export class ExportTaxReconcileService {
          WHERE id=? AND company_id=? FOR UPDATE`, [match.bank_statement_id, companyId]);
       if (!bank) throw new NotFoundException('未找到该核销记录关联的银行退库流水。');
       const detail = readGroup(match).entries;
+      if (Number(match.settlement_synced) && !detail.length) {
+        throw new BadRequestException('未找到原退税回写明细，请核对结算单。');
+      }
       if (Number(match.settlement_synced) && detail.length) {
         const ids = detail.map(row => Number(row.settlement_id));
         const rows: Array<Record<string, any>> = await manager.query(
@@ -1455,10 +1527,11 @@ export class ExportTaxReconcileService {
         if (reviewed) {
           throw new BadRequestException('结算单 ' + reviewed.settlement_no + ' 已核定最终净利，请先红冲重开后再撤销核销。');
         }
+        const owner = rows.length === ids.length ? companyId : await this.legacyRefundOwner(manager, match, bank, userId);
         for (const row of detail) {
           const settlementId = Number(row.settlement_id);
           const requestKey = String(row.request_key ?? ('tax-match-' + match.id + '-' + settlementId)).slice(0, 64);
-          await this.settlements.reverseRefundEntryInTx(manager, settlementId, requestKey, userId);
+          await withCompany(owner, () => this.settlements.reverseRefundEntryInTx(manager, settlementId, requestKey, userId));
           reverted.push({ settlementId, requestKey });
         }
       }

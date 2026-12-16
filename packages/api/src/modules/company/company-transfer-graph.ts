@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { canTransferDocument, isAdminRole, UserRole } from '@i9/types';
 import { EntityManager } from 'typeorm';
+import { checkReceiptRoute } from '../invoice/domestic-offset';
 import { canRead, DocRef, DocumentKind, InternalUser, keyOf, kinds, typeOf } from './company-document';
 import { tracedOffsetDocuments } from './company-transfer-dependencies';
 
@@ -163,6 +164,64 @@ function permitted(row: DocumentRow, actor: InternalUser, visible: Set<number> |
 }
 
 const restricted = '部分关联单据超出当前账号的办理范围，请由对整组单据有权限的人员办理。';
+
+// 财务已选择保留滔远订单。发票明细、收汇、扣费和归档原件按 invoice_id 归属，
+// 本次只变更发票主表，绝不按款号扩展到采购、对账和付款。
+export async function buildInvoiceOnlyGraph(manager: EntityManager, root: DocRef, actor: InternalUser, fromId: number, toId: number) {
+  const [invoice] = await loadDocuments(manager, [root]);
+  if (invoice?.kind !== 'export_invoice' || invoice.companyId !== fromId) {
+    throw new NotFoundException('当前主体下未找到该出口发票');
+  }
+  if (!permitted(invoice, actor, null, true)) throw new ForbiddenException('当前账号无权办理该单的主体更正');
+  const documents: TransferDocument[] = [{ ...root, companyId: fromId, label: invoice.label, no: invoice.no }];
+  const blockers: string[] = [];
+  const lines = await manager.query(
+    `SELECT i.*,e.currency,e.total_amount,o.currency AS order_currency,o.order_no,o.updated_at,o.settled_at
+       FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+       LEFT JOIN order_main o ON o.id=i.order_id AND o.deleted=0 AND o.company_id=?
+       WHERE i.invoice_id=? ORDER BY i.id`, [fromId, root.id]);
+  const retainedOrders = [...new Set<string>(lines.map(row => row.order_no).filter(Boolean))];
+  if (!lines.length || lines.some(row => !row.order_no)) {
+    blockers.push('请先核对出口发票，所有款项行均须关联滔远的有效原订单。');
+  }
+  if (lines.some(row => row.settled_at)) blockers.push('关联订单已结清，不能单独更正出口发票主体。');
+  if (lines.some(row => row.order_no && row.order_currency !== row.currency)) blockers.push('订单与发票币种不一致，请先核对。');
+  const orders = lines.filter(row => row.order_no).map(row => row.order_id);
+  // 同一订单的出口收入必须同属一家公司，避免其中一票转出后另一票漏算。
+  const otherIncome = await manager.query(
+    `SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+       WHERE i.order_id IN (?) AND e.id<>? AND e.deleted=0 AND NOT (e.company_id <=> ?) LIMIT 1`,
+    [orders.length ? orders : [0], root.id, toId]);
+  if (otherIncome.length) blockers.push('原订单另有未归入达泰的出口发票，请先核对整单收入归属，不能单独转出本票。');
+  try {
+    await checkReceiptRoute(manager, root.id, fromId, false);
+  } catch (err) {
+    if (!(err instanceof BadRequestException)) throw err;
+    blockers.push(err.message);
+  }
+  const domestic = await manager.query(
+    `SELECT id FROM domestic_invoice_order WHERE order_id IN (?)
+       UNION ALL SELECT id FROM domestic_receipt WHERE export_invoice_id=? AND voided_at IS NULL LIMIT 1`,
+    [orders.length ? orders : [0], root.id]);
+  if (domestic.length) blockers.push('关联订单或出口发票已用于内销开票或抵减，请先核实内销归属。');
+  const settlements = await manager.query(
+    `SELECT s.settlement_no,s.company_id,s.status,s.profit_reviewed_at FROM settlement s
+       WHERE s.deleted=0 AND (s.order_id IN (?) OR EXISTS (
+         SELECT 1 FROM settlement_receipt sr LEFT JOIN invoice_receipt ir ON ir.id=sr.source_receipt_id
+          WHERE sr.settlement_id=s.id AND (sr.invoice_no=? OR ir.invoice_id=?))) ORDER BY s.id`,
+    [orders.length ? orders : [0], invoice.no, root.id]);
+  if (settlements.some(s => s.status !== 'DRAFT' || s.profit_reviewed_at || Number(s.company_id) !== fromId)) {
+    blockers.push('已有确认结算、核定净利或其他主体的结算记录，不能单独更正出口发票主体。');
+  } else if (settlements.length) {
+    blockers.push('请在滔远「结算清单」核对旧草稿 ' + settlements.map(s => s.settlement_no).join('、') +
+      '。确认无需保留后，由主管或管理员在「更多 → 删除」处理，再更正发票。');
+  }
+  // 收汇和扣费的调整不一定会更新发票时间，须单独纳入确认凭据。
+  const receipts = await manager.query('SELECT * FROM invoice_receipt WHERE invoice_id=? ORDER BY id', [root.id]);
+  const fees = await manager.query('SELECT * FROM invoice_receipt_fee WHERE invoice_id=? ORDER BY id', [root.id]);
+  const files = await manager.query('SELECT id,file_url FROM invoice_check_document WHERE invoice_id=? ORDER BY id', [root.id]);
+  return { documents, blockers, retainedOrders, signature: [invoice, lines, receipts, fees, files] };
+}
 
 export async function buildTransferGraph(manager: EntityManager, root: DocRef, actor: InternalUser, visibleIds: number[] | null, fromId: number, toId: number) {
   const visible = visibleIds === null ? null : new Set(visibleIds.map(Number));

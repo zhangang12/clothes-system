@@ -1,5 +1,5 @@
 import { Body, Controller, Param, ParseIntPipe, Post, Req, UseGuards } from '@nestjs/common';
-import { IsInt, IsNotEmpty, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 import { UserRole } from '@i9/types';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -9,6 +9,7 @@ import { CompanyTransferService } from './company-transfer.service';
 
 class TransferTarget {
   @IsInt() @Min(1) companyId: number;
+  @IsOptional() @IsBoolean() keepOrderCompany?: boolean;
 }
 
 class ConfirmTransfer extends TransferTarget {
@@ -25,18 +26,19 @@ export class CompanyTransferController {
   @Post('transfer-preview')
   async preview(@Req() req: { user: InternalUser }, @Param('kind') kind: string,
     @Param('id', ParseIntPipe) id: number, @Body() dto: TransferTarget) {
-    const result = await this.service.preview(req.user, { kind: parseKind(kind), id }, dto.companyId);
+    const result = await this.service.preview(req.user, { kind: parseKind(kind), id }, dto.companyId, dto.keepOrderCompany);
     return {
       fromCompany: { id: result.fromCompanyId, name: result.fromCompanyName },
       toCompany: { id: result.toCompanyId, name: result.toCompanyName },
       documents: result.documents, blockers: result.blockers, version: result.token,
+      canKeepOrderCompany: result.canKeepOrderCompany, retainedOrders: result.retainedOrders,
     };
   }
 
   @Post('transfer')
   async confirm(@Req() req: { user: InternalUser }, @Param('kind') kind: string,
     @Param('id', ParseIntPipe) id: number, @Body() dto: ConfirmTransfer) {
-    const result = await this.service.apply(req.user, { kind: parseKind(kind), id }, dto.companyId, dto.version, dto.note?.trim());
+    const result = await this.service.apply(req.user, { kind: parseKind(kind), id }, dto.companyId, dto.version, dto.note?.trim(), dto.keepOrderCompany);
     return { count: result.documents.length };
   }
 }

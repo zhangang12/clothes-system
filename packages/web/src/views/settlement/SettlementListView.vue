@@ -135,17 +135,18 @@
         <el-alert
           v-if="+(detailData.needs_recalc ?? 0)"
           type="warning" :closable="false" show-icon style="margin-bottom:10px"
-          title="待重算——确认后上游对账/付款发生变动，成本口径可能已过期；草稿态点「刷新付款汇总」重算，已确认态请先红冲重开"
+          :title="isCrossDetail ? '来源单据已变更，请在草稿中同步双主体数据。已确认的结算单需先红冲重开。' : '对账或付款已变更，请在草稿中刷新付款汇总。已确认的结算单需先红冲重开。'"
         />
         <el-alert
           v-if="detailData.status === 'DRAFT' && !+(detailData.profit_ready ?? 0)"
           type="warning" :closable="false" show-icon style="margin-bottom:10px"
-          :title="domesticHint || (['已收齐','已结清','部分收汇'].includes(detailData.collection_status) && !Number(detailData.receipt_usd)
+          :title="detailData.linked_order ? '请在达泰出口发票核对逐笔收汇及汇率，再同步双主体数据。' : domesticHint || (['已收齐','已结清','部分收汇'].includes(detailData.collection_status) && !Number(detailData.receipt_usd)
             ? '出口发票已有收汇，本单尚未分摊。请在下方「收汇记录」核对收汇分摊，无需重复登记水单。'
             : '本单还缺收汇金额或结算汇率，补齐后可核算毛利和净利。')"
         />
         <el-descriptions :column="3" border size="small">
           <el-descriptions-item label="结算单编号">{{ detailData.settlement_no }}</el-descriptions-item>
+          <el-descriptions-item v-if="detailData.linked_order" label="滔远原订单">{{ detailData.order_no }}</el-descriptions-item>
           <el-descriptions-item label="款号">{{ detailData.style_no || (detailData.order_id ? '订单#' + detailData.order_id : '--') }}</el-descriptions-item>
           <el-descriptions-item label="状态">
             <el-tag :type="detailData.status === 'CONFIRMED' ? 'success' : 'info'" size="small">
@@ -185,7 +186,7 @@
           <el-table-column label="抵减美元" align="right"><template #default="{row}">{{ row.offset_usd ? money(row.offset_usd) : '—' }}</template></el-table-column>
         </el-table>
         <RefundLedger v-if="!pureDomestic || detailData.refunds?.length" :key="detailData.id" :record="detailData" :editable="canEdit" @changed="afterFinanceChange" />
-        <OrderCostPreview :order-id="detailData.order_id" :settlement="detailData.id" :sheet-editable="canCreate && detailData.status === 'DRAFT'" :finance="canEdit" :editable="canEdit && detailData.status === 'DRAFT'" :form="detailData" />
+        <OrderCostPreview v-if="!detailData.linked_order" :order-id="detailData.order_id" :settlement="detailData.id" :sheet-editable="canCreate && detailData.status === 'DRAFT'" :finance="canEdit" :editable="canEdit && detailData.status === 'DRAFT'" :form="detailData" />
         <MaterialCosts v-if="detailData.material_costs" :report="detailData.material_costs" />
         <el-divider content-position="left">成本明细（对账付款汇总）</el-divider>
         <el-descriptions :column="3" border size="small">
@@ -232,7 +233,7 @@
               {{ (+detailData.net_profit_ex_refund).toFixed(2) }}
             </span>
           </el-descriptions-item>
-          <el-descriptions-item v-if="isCrossDetail" label="合并含退税净利">
+          <el-descriptions-item v-if="isCrossDetail" :label="detailData.final_profit == null ? '合并含退税净利（测算）' : '合并含退税净利（已核定）'">
             <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">{{ domestic ? '待核对收款' : '待补收汇/汇率' }}</span>
             <span v-else>{{ money(detailData.consolidated_net_profit ?? detailData.net_profit) }}</span>
           </el-descriptions-item>
@@ -303,7 +304,8 @@
 
         <div v-if="!pureDomestic || detailData.receipts?.length" class="dialog-section-bar">
           <h3>收汇记录（逐笔×各自汇率）</h3>
-          <div class="section-action-group">
+          <span v-if="detailData.linked_order" class="hint-inline">按开票货值分摊。收汇变更后，请同步双主体数据。</span>
+          <div v-else class="section-action-group">
             <ReceiptAllocation v-if="detailData.status === 'DRAFT' && canEdit" :key="detailData.id" :record="detailData" @changed="afterFinanceChange" />
             <el-button v-if="canAddReceipt && !domestic && detailData.status==='DRAFT'" size="small" type="primary" @click="openAddReceipt">+ 登记收汇</el-button>
           </div>
@@ -333,7 +335,7 @@
             </template>
           </el-table-column>
           <el-table-column prop="remark" label="备注" show-overflow-tooltip />
-          <el-table-column v-if="detailData.status === 'DRAFT' && canEdit" label="操作" class-name="doc-action-cell" width="70" align="center">
+          <el-table-column v-if="!detailData.linked_order && detailData.status === 'DRAFT' && canEdit" label="操作" class-name="doc-action-cell" width="70" align="center">
             <template #default="{ row }">
               <el-popconfirm title="删除该收汇记录？" @confirm="doRemoveReceipt(row.id)">
                 <template #reference><el-button link type="danger" size="small">删除</el-button></template>
@@ -369,7 +371,7 @@
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="结算模式">
-              <el-select v-model="editForm.settlement_scope" style="width:100%">
+              <el-select v-model="editForm.settlement_scope" :disabled="!!detailData?.linked_order" style="width:100%">
                 <el-option label="单主体" value="SINGLE" />
                 <el-option v-if="costCompanyOptions.length" label="跨公司合并" value="CROSS_COMPANY" />
               </el-select>
@@ -377,7 +379,7 @@
           </el-col>
           <el-col v-if="editForm.settlement_scope === 'CROSS_COMPANY'" :span="12">
             <el-form-item label="成本主体">
-              <el-select v-model="editForm.cost_company_id" placeholder="选择成本主体" style="width:100%">
+              <el-select v-model="editForm.cost_company_id" :disabled="!!detailData?.linked_order" placeholder="选择成本主体" style="width:100%">
                 <el-option v-for="c in costCompanyOptions" :key="Number(c.id)" :label="c.short_name || c.name" :value="Number(c.id)" />
               </el-select>
             </el-form-item>
@@ -392,19 +394,19 @@
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="结算汇率">
-              <el-input-number v-model="editForm.exchange_rate" :min="0" :precision="4" :disabled="hasRatedReceipts || pureDomestic" placeholder="收汇后填" style="width:100%" />
+              <el-input-number v-model="editForm.exchange_rate" :min="0" :precision="4" :disabled="detailData?.linked_order || hasRatedReceipts || pureDomestic" placeholder="收汇后填" style="width:100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item :label="`发票金额${detailSym}`">
-              <el-input-number v-model="editForm.invoice_amount_usd" :min="0" :precision="2" style="width:100%" />
+              <el-input-number v-model="editForm.invoice_amount_usd" :disabled="!!detailData?.linked_order" :min="0" :precision="2" style="width:100%" />
             </el-form-item>
           </el-col>
         </el-row>
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item :label="`实际收汇${detailSym}`">
-              <el-input-number v-model="editForm.receipt_usd" :min="0" :precision="2" :disabled="hasReceiptRows || (!!domestic && !detailData?.receipt_usd)" style="width:100%" />
+              <el-input-number v-model="editForm.receipt_usd" :min="0" :precision="2" :disabled="detailData?.linked_order || hasReceiptRows || (!!domestic && !detailData?.receipt_usd)" style="width:100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -434,7 +436,8 @@
 
     <!-- 新建结算单弹窗 -->
     <el-dialog v-model="createVisible" title="新建结算单" width="min(1320px, 96vw)" @closed="resetCreateForm">
-      <div class="agg-hint">🔎 搜款号带入：选择订单后，系统按该款号自动聚合「货款(含税·已确认合同对账)」与「期间费用(无合同对账)」作为成本，可在下方人工覆盖。</div>
+      <div class="agg-hint" v-if="linkedCostId">可按出口合同号查找已关联的滔远原订单。达泰提供收汇及退税，滔远提供订单、出货和成本。同款其他订单的合同需核对后勾选。</div>
+      <div v-else class="agg-hint">选择订单后，系统汇总已付货款和期间费用。已确认但未付款的对账单单独列示。</div>
       <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
         <el-row :gutter="16">
           <el-col :span="12">
@@ -462,15 +465,16 @@
               <!-- 远程搜索（B102）：原来只拉前 100 张当「全部」，订单超过 100 张后最老的从下拉里消失 -->
               <el-select
                 v-model="createForm.order_id" filterable remote reserve-keyword :remote-method="searchOrders" :loading="ordersLoading"
-                placeholder="搜索款号、PO 号、BDS 或订单号" style="width:100%"
+                :placeholder="linkedCostId ? '搜索出口合同号、款号、PO 或订单号' : '搜索款号、PO 号、BDS 或订单号'" style="width:100%"
               >
-                <el-option v-for="o in orders" :key="o.id" :label="[o.style_no?.trim() || '无款号', o.customer_po && 'PO ' + o.customer_po, o.bds_order_no && 'BDS ' + o.bds_order_no, o.order_no].filter(Boolean).join(' · ')" :value="Number(o.id)" />
+                <el-option v-for="o in orders" :key="o.id" :label="orderLabel(o)" :value="Number(o.id)" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="结算汇率" prop="exchange_rate">
-              <el-input-number v-model="createForm.exchange_rate" :min="0" :precision="4" placeholder="收汇后填" style="width:100%" />
+              <span v-if="linkedSelection">按达泰逐笔收汇自动计算</span>
+              <el-input-number v-else v-model="createForm.exchange_rate" :min="0" :precision="4" placeholder="收汇后填" style="width:100%" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -492,7 +496,8 @@
             <el-input v-model="createForm.cross_style_no" clearable size="small" placeholder="可选：按款号检索候选合同" style="width:210px" @keyup.enter="loadCrossPreview" />
             <el-button type="primary" plain size="small" :loading="crossLoading"
               :disabled="!createForm.order_id || !createForm.cost_company_id" @click="loadCrossPreview">同步双主体数据</el-button>
-            <span class="hint-inline">一键拉取出口主体收入/收汇/退税 + 成本主体面辅料/加工/外部费用；内部往来自动剔除不计成本。</span>
+            <span v-if="linkedSelection" class="hint-inline">达泰出口合同号 {{ linkedSelection.invoice_nos }}　滔远订单 {{ linkedSelection.order_no }}　按原订单整单结算</span>
+            <span v-else class="hint-inline">汇总出口收入、收汇、退税及两家公司成本，剔除内部往来。</span>
           </div>
           <CrossCompanyPanel
             :data="crossPreview"
@@ -505,13 +510,13 @@
           />
         </template>
         <OrderCostPreview v-if="createForm.settlement_scope !== 'CROSS_COMPANY' && createVisible && createForm.order_id" :key="createForm.order_id" v-model="createForm.material_estimates" v-model:sheet-edits="createForm.cost_sheet" :sheet-editable="canCreate" :order-id="createForm.order_id" :finance="canEdit" :editable="canEdit" :form="createForm" :auto-period="costPreview?.period" />
-        <el-form-item label="币种">
+        <el-form-item v-if="!linkedSelection" label="币种">
           <el-select v-model="createForm.currency" style="width:160px">
             <el-option v-for="c in CURRENCIES" :key="c.code" :label="`${c.code}（${c.symbol}）`" :value="c.code" />
           </el-select>
           <span class="hint-inline" style="margin-left:10px">默认取订单币种；下面的发票金额/收汇金额都按这个币种记</span>
         </el-form-item>
-        <el-row :gutter="16">
+        <el-row v-if="!linkedSelection" :gutter="16">
           <el-col :span="12">
             <el-form-item :label="`发票金额${createSym}`">
               <el-input-number v-model="createForm.invoice_amount_usd" :min="0" :precision="2" style="width:100%" />
@@ -532,15 +537,18 @@
         </el-row>
         <el-row :gutter="16">
           <el-col :span="12">
-            <el-form-item label="出口退税">
+            <el-form-item :label="linkedSelection ? '预计退税' : '出口退税'">
               <el-input-number v-model="createForm.tax_refund" :min="0" :precision="2" style="width:100%" />
             </el-form-item>
+          </el-col>
+          <el-col v-if="linkedSelection" :span="12">
+            <span class="hint-inline">实到退税由出口退税核销写入。请先为每款保存草稿，再按开票货值分摊。</span>
           </el-col>
         </el-row>
         <el-form-item label="备注">
           <el-input v-model="createForm.description" type="textarea" :rows="2" />
         </el-form-item>
-        <el-divider>成本明细（对账付款汇总·含税）</el-divider>
+        <el-divider v-if="!linkedSelection">成本明细（对账付款汇总·含税）</el-divider>
         <!-- #91：选完订单先把自动聚合的结果摆出来，不要让人对着空白猜 -->
         <div v-if="createForm.settlement_scope !== 'CROSS_COMPANY'" v-loading="previewLoading">
           <template v-if="costPreview && costPreview.rows?.length">
@@ -591,11 +599,11 @@
             </el-col>
           </el-row>
         </div>
-        <el-button style="width:100%;margin-top:8px" @click="addCostLine">+ 添加费用行</el-button>
+        <el-button v-if="!linkedSelection" style="width:100%;margin-top:8px" @click="addCostLine">+ 添加费用行</el-button>
       </el-form>
       <template #footer>
         <el-button @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="doCreate">保存</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!!linkedSelection && (!crossPreview || crossLoading)" @click="doCreate">保存</el-button>
       </template>
     </el-dialog>
 
@@ -800,24 +808,60 @@ function reset() {
 }
 
 // 关联订单下拉走后端搜索（B102）：进页面先摆最近一批，输入时按款号/订单号去后端搜
+const linkedCostId = computed(() => {
+  if (createForm.settlement_scope !== 'CROSS_COMPANY' || currentCompany.value?.name !== '南京达泰服装有限公司') return;
+  return costCompanyOptions.value.find(c =>
+    c.name === '江苏滔远体育户外用品有限公司' && Number(c.id) === createForm.cost_company_id)?.id;
+});
+const linkedSelection = ref<any>(null);
+function orderLabel(o: any) {
+  return [linkedCostId.value && (o.invoice_nos ? '[滔远原单]' : '[达泰]'),
+    o.style_no?.trim() || '无款号', o.customer_po && 'PO ' + o.customer_po,
+    o.bds_order_no && 'BDS ' + o.bds_order_no, o.order_no, o.invoice_nos].filter(Boolean).join(' · ');
+}
 const { options: orders, loading: ordersLoading, search: searchOrders } = useRemoteOptions<any>({
-  fetch: async (kw) => ((await orderApi.list(listParams(kw))) as any).data ?? [],
+  fetch: async (kw) => {
+    const cost = linkedCostId.value;
+    const local = orderApi.list(listParams(kw)).then((r:any) => r.data ?? []);
+    if (!cost) return local;
+    const [remote, own] = await Promise.all([
+      settlementApi.linkedOrders({cost_company_id: Number(cost),keyword:kw}),
+      local.catch(() => []),
+    ]);
+    const rows = [...(remote?.data ?? []), ...own];
+    const chosen = linkedSelection.value;
+    if (!kw && chosen && Number(chosen.company_id) === Number(cost) && !rows.some(r=>Number(r.id)===Number(chosen.id)))
+      rows.unshift(chosen);
+    return rows;
+  },
 });
 const loadOrders = () => searchOrders('');
 onMounted(async () => {
   const oid = Number(window.history.state?.invoiceSettlementOrder);
-  if (oid) window.history.replaceState({ ...window.history.state, invoiceSettlementOrder: null }, '');
+  const cost = Number(window.history.state?.invoiceSettlementCost);
+  if (oid || cost) window.history.replaceState({ ...window.history.state, invoiceSettlementOrder: null, invoiceSettlementCost:null }, '');
   await Promise.all([load(), loadOrders()]);
   if (Number.isSafeInteger(oid) && oid > 0 && canCreate.value) {
     try {
-      if (!orders.value.some(o => Number(o.id) === oid)) {
+      if (cost) {
+        createForm.settlement_scope = 'CROSS_COMPANY';
+        createForm.cost_company_id = cost;
+        if (Number(linkedCostId.value) !== cost) throw new Error('无对应双主体结算权限');
+        const res = await settlementApi.linkedOrders({cost_company_id:cost,order_id:oid});
+        const source = res.data?.find((o:{ id:number;company_id:number })=>Number(o.id)===oid && Number(o.company_id)===cost);
+        if (!source) throw new Error('未找到已开票的滔远原订单');
+        if (!orders.value.some(o=>Number(o.id)===oid)) orders.value.unshift(source);
+      } else if (!orders.value.some(o => Number(o.id) === oid)) {
         const {data} = await orderApi.get(oid);
         if (!data || Number(data.id) !== oid) throw new Error('未找到本公司的订单');
         orders.value.unshift(data);
       }
       openCreate();
       createForm.order_id = oid;
-    } catch (e: any) { errToast(e?.response?.data?.msg || '无法读取该订单，请核对订单归属和权限。'); }
+    } catch (e: any) {
+      resetCreateForm();
+      errToast(e?.response?.data?.msg || '无法读取该订单，请核对订单归属和权限。');
+    }
   }
   // 别的单据跳过来(/settlements/:id/view):自动打开该单详情
   const rid = Number(route.params.id);
@@ -998,6 +1042,11 @@ async function doUpdate() {
       return;
     }
     if (dto.settlement_scope !== 'CROSS_COMPANY') delete dto.cost_company_id;
+    if (detailData.value.linked_order) {
+      delete dto.exchange_rate;
+      delete dto.invoice_amount_usd;
+      delete dto.receipt_usd;
+    }
     if (hasReceiptRows.value) delete dto.receipt_usd; // 已有逐笔收汇由后端累计
     for (const k of FEE_FIELDS) if (dto[k] == null) dto[k] = 0;
     await settlementApi.update(detailData.value.id, dto);
@@ -1134,6 +1183,14 @@ for (const form of [createForm, editForm]) {
     }
   });
 }
+watch(linkedCostId, id => {
+  if (linkedSelection.value && Number(linkedSelection.value.company_id) !== Number(id)) {
+    linkedSelection.value = null;
+    createForm.order_id = undefined;
+  }
+  orders.value = orders.value.filter(o => !o.invoice_nos);
+  void loadOrders();
+});
 watch(() => [createForm.settlement_scope, createForm.cost_company_id], (next, previous) => {
   const scope = next[0];
   const costCompanyId = next[1];
@@ -1175,6 +1232,10 @@ async function reloadSingleCostPreview(oid: number) {
 }
 watch(() => createForm.order_id, async (oid) => {
   const mine = ++previewSeq;
+  crossPreviewSeq++;
+  crossPreview.value = null;
+  crossLoading.value = false;
+  linkedSelection.value = null;
   orderShipments.value = [];
   createForm.shipment_ids = [];
   createForm.material_estimates = [];
@@ -1184,6 +1245,15 @@ watch(() => createForm.order_id, async (oid) => {
   createForm.internal_factory_ids = [];
   costPreview.value = null;
   if (!oid) return;
+  const linked = orders.value.find(o => o.invoice_nos && Number(o.id) === Number(oid)
+    && Number(o.company_id) === Number(linkedCostId.value));
+  if (linked) {
+    linkedSelection.value = linked;
+    Object.assign(createForm, { cross_style_no: linked.style_no || '', currency: linked.currency,
+      receipt_usd: undefined, invoice_amount_usd: undefined, exchange_rate: undefined, costs: [] });
+    await loadCrossPreview();
+    return;
+  }
   try {
     const res: any = await orderApi.get(oid);
     if (mine !== previewSeq) return;
@@ -1260,6 +1330,12 @@ const canSyncInvoice = computed(() => canCrossCompany.value && createForm.settle
   && createForm.receipt_usd == null && createForm.exchange_rate == null);
 async function doCreate() {
   await createFormRef.value?.validate();
+  if (linkedSelection.value && (crossLoading.value || !crossPreview.value ||
+      Number(crossPreview.value.order?.id) !== createForm.order_id ||
+      Number(crossPreview.value.order?.company_id) !== Number(linkedCostId.value))) {
+    ElMessage.warning('请先同步双主体数据，核对原订单后再保存');
+    return;
+  }
   if (createForm.settlement_scope === 'CROSS_COMPANY' && !createForm.cost_company_id) {
     ElMessage.warning('请选择成本主体');
     return;

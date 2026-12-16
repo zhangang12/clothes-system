@@ -22,12 +22,14 @@ const mockImport = vi.fn();
 const mockReceipt = vi.fn();
 const mockConversion = vi.fn();
 const mockOrders = vi.fn();
+const mockOrderSource = vi.fn();
 const mockUpdateCustomer = vi.fn();
 vi.mock('@/api/exportInvoice', () => ({
   exportInvoiceApi: {
     check: vi.fn().mockResolvedValue({data:null}),
     importFile: (...args: any[]) => mockImport(...args),
     list: (...a: any[]) => mockList(...a), receivables: (...a: any[]) => mockRec(...a), create: (...a: any[]) => mockCreate(...a),
+    costOrderSource: () => mockOrderSource(),
     orderOptions: (...a: any[]) => mockOrders(...a), get: (...args: any[]) => mockGet(...args), update: (...args: any[]) => mockUpdate(...args),
     updateCustomer: (...args: any[]) => mockUpdateCustomer(...args),
     addReceipt: (...a: any[]) => mockReceipt(...a), updateConversion: (...a: any[]) => mockConversion(...a), removeReceipt: vi.fn(), remove: (...args: any[]) => mockRemove(...args),
@@ -60,6 +62,7 @@ beforeEach(() => {
     // 需求5：编辑页 customer_id=91 需要能在客户列表里回显（否则会按「抬头≠归属」误报错位）
     { id: '91', name: 'ACME SRL', legal_name: 'ACME SRL LIMITED' },
   ] });
+  mockOrderSource.mockResolvedValue({ data: { id: null } });
   mockOrders.mockResolvedValue({data:[]});
   mockReceipt.mockResolvedValue({});
   mockConversion.mockResolvedValue({});
@@ -667,3 +670,53 @@ describe('需求5 出口发票客户归类错位修复', () => {
   });
 });
 
+
+describe('达泰发票关联滔远订单', () => {
+  const order = { order_id: 55, order_label: 'O-55', style_no: 'I27.105.00563', amount: 19800, po_no: 'PO-1' };
+  it('切换订单公司时清除旧关联，保留已填发票金额，按选中主体导入及保存', async () => {
+    mockOrderSource.mockResolvedValue({ data: { id: 2 } });
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    w.vm.openCreate();
+    expect(w.vm.costOrderSource).toBe(2);
+    Object.assign(w.vm.form.items[0], { order_id: 3, order_qty: 100, amount: 21 });
+    w.vm.changeOrderSource(2);
+    expect(w.vm.form.items[0]).toMatchObject({ order_id: undefined, order_qty: undefined, amount: 21 });
+    expect(mockOrders).toHaveBeenLastCalledWith('', 2);
+    w.vm.form.invoice_no = 'S26DTX0107';
+    await w.vm.doCreate();
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(w.vm.formError).toContain('滔远订单');
+    w.vm.form.invoice_no = '';
+    w.vm.form.items[0].amount = undefined;
+    const file = new File(['input'], '0107.xlsx');
+    mockImport.mockResolvedValueOnce({ data: { invoice_no: 'S26DTX0107', items: [order] } });
+    await w.vm.importSource({ target: { files: [file], value: '' } });
+    expect(mockImport).toHaveBeenCalledWith(file, 2);
+    await w.vm.doCreate();
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ order_company_id: 2,
+      items: [expect.objectContaining({ order_id: 55, po_no: 'PO-1', amount: 19800 })] }));
+    w.vm.openCreate();
+    expect(w.vm.orderSourceId).toBeUndefined();
+    w.unmount();
+  });
+
+  it('编辑时恢复原单主体，无权限的业务员不提供切换入口', async () => {
+    const invoice = { id: 9, invoice_no: 'S26DTX0107', edit_version: 'v1',
+      items: [{ ...order, order_no: 'O-55', order_company_id: 2, order_company_name: '滔远' }] };
+    mockGet.mockResolvedValue({ data: invoice });
+    const w: any = mountAs(UserRole.FINANCE);
+    await flushPromises();
+    await w.vm.openEdit(invoice);
+    expect(w.vm.orderSourceId).toBe(2);
+    await w.vm.doCreate();
+    expect(mockUpdate).toHaveBeenCalledWith(9, expect.objectContaining({ order_company_id: 2 }));
+    w.unmount();
+    mockOrderSource.mockClear();
+    const biz: any = mountAs(UserRole.BUSINESS);
+    await flushPromises();
+    expect(mockOrderSource).not.toHaveBeenCalled();
+    expect(biz.vm.costOrderSource).toBeNull();
+    biz.unmount();
+  });
+});

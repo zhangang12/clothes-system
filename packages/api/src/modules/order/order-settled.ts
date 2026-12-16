@@ -1,7 +1,8 @@
 import { invoiceCollection } from '@i9/types';
 import {offsetSql} from '../invoice/domestic-offset';
 import { confirmedFeeSql } from '../invoice/receipt-fees';
-import { companySql } from '../../common/company-scope';
+import { companySql, currentCompanyId } from '../../common/company-scope';
+import { financePair } from '../settlement/settlement-access';
 
 /**
  * #76 订单「已结清」（qiao 第 7 步：「收款齐全，核算成本后此订单完结」；方案 F，老板 10-07 开工）。
@@ -20,12 +21,23 @@ export interface SettledState { orderId: number; settled: boolean }
 export async function recomputeOrderSettled(db: QueryRunnerLike, orderIds: Array<number | string | null | undefined>): Promise<SettledState[]> {
   const ids = [...new Set(orderIds.map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0))];
   if (!ids.length) return [];
+  // 仅由达泰出口发票上直接挂接的滔远原订单参与回写。不能用款号、客户等文本扩展范围。
+  const company = currentCompanyId();
+  const [exportId, costId] = company ? financePair(await db.query('SELECT id,name FROM company_profile WHERE deleted=0') ?? []) : [];
+  const paired = company === exportId && Number.isSafeInteger(costId) && costId > 0;
+  const linkedCompany = (alias: string) => paired
+    ? `(${alias}.company_id=e.company_id OR ${alias}.company_id=${costId})`
+    : `${alias}.company_id=e.company_id`;
+  const incorrectScope = paired
+    ? " OR (so.company_id<>e.company_id AND (st.settlement_scope<>'CROSS_COMPANY' OR NOT(st.cost_company_id <=> so.company_id)))"
+    : '';
   // 同一票所有款的结算都确认后才能完结。一款重开时，重新检查同票其它款。
-  const peers:any[] = await db.query(`SELECT DISTINCT sib.order_id FROM export_invoice_item src
+  const peers:any[] = await db.query(`SELECT DISTINCT sib.order_id,o.company_id FROM export_invoice_item src
      JOIN export_invoice e ON e.id=src.invoice_id AND e.deleted=0${companySql('e')}
      JOIN export_invoice_item sib ON sib.invoice_id=e.id
-     JOIN order_main o ON o.id=sib.order_id AND o.company_id=e.company_id AND o.deleted=0
+     JOIN order_main o ON o.id=sib.order_id AND ${linkedCompany('o')} AND o.deleted=0
      WHERE src.order_id IN (?)`,[ids]) ?? [];
+  const foreignIds = new Set(peers.filter(r => paired && +r.company_id === costId).map(r => +r.order_id));
   const domesticPeers:any[]=await db.query(`SELECT DISTINCT sib.order_id FROM domestic_invoice_order src
     JOIN domestic_invoice b ON b.id=src.invoice_id${companySql('b')}
     JOIN domestic_invoice_order sib ON sib.invoice_id=b.id
@@ -38,10 +50,17 @@ export async function recomputeOrderSettled(db: QueryRunnerLike, orderIds: Array
             COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received,
             ${confirmedFeeSql} AS confirmed_fee,${offsetSql} AS domestic_offset,
             EXISTS(SELECT 1 FROM export_invoice_item sib
-              LEFT JOIN order_main so ON so.id=sib.order_id AND so.deleted=0 AND so.company_id=e.company_id
+              LEFT JOIN order_main so ON so.id=sib.order_id AND so.deleted=0 AND ${linkedCompany('so')}
               WHERE sib.invoice_id=e.id AND (so.id IS NULL
+                OR EXISTS(SELECT 1 FROM export_invoice_item other_item
+                  JOIN export_invoice other_inv ON other_inv.id=other_item.invoice_id AND other_inv.deleted=0
+                  WHERE other_item.order_id=so.id AND NOT(other_inv.company_id <=> e.company_id))
+                OR EXISTS(SELECT 1 FROM settlement other_st WHERE other_st.order_id=so.id AND other_st.deleted=0
+                  AND NOT(other_st.company_id <=> e.company_id))
+                OR EXISTS(SELECT 1 FROM domestic_invoice_order old_item JOIN domestic_invoice old_inv ON old_inv.id=old_item.invoice_id
+                  WHERE old_item.order_id=so.id AND NOT(old_inv.company_id <=> e.company_id))
                 OR NOT EXISTS(SELECT 1 FROM settlement st WHERE st.company_id=e.company_id AND st.order_id=so.id AND st.deleted=0)
-                OR EXISTS(SELECT 1 FROM settlement st WHERE st.company_id=e.company_id AND st.order_id=so.id AND st.deleted=0 AND (st.status<>'CONFIRMED' OR st.needs_recalc=1))
+                OR EXISTS(SELECT 1 FROM settlement st WHERE st.company_id=e.company_id AND st.order_id=so.id AND st.deleted=0 AND (st.status<>'CONFIRMED' OR st.needs_recalc=1${incorrectScope}))
               )) AS pending_style
        FROM export_invoice_item i
        JOIN export_invoice e ON e.id = i.invoice_id AND e.deleted = 0${companySql('e')}
@@ -69,13 +88,22 @@ export async function recomputeOrderSettled(db: QueryRunnerLike, orderIds: Array
     const settleOk = !!st && Number(st.n) > 0 && Number(st.confirmed) === Number(st.n);
     return { orderId: id, settled: invoiceOk && settleOk };
   });
-  const on = out.filter((s) => s.settled).map((s) => s.orderId);
-  const off = out.filter((s) => !s.settled).map((s) => s.orderId);
+  const local = out.filter(s => !foreignIds.has(s.orderId));
+  const on = local.filter((s) => s.settled).map((s) => s.orderId);
+  const off = local.filter((s) => !s.settled).map((s) => s.orderId);
   if (on.length) {
     await db.query(`UPDATE order_main SET settled_at = NOW() WHERE settled_at IS NULL${companySql()} AND id IN (${on.map(() => '?').join(',')})`, on);
   }
   if (off.length) {
     await db.query(`UPDATE order_main SET settled_at = NULL WHERE settled_at IS NOT NULL${companySql()} AND id IN (${off.map(() => '?').join(',')})`, off);
+  }
+  for (const settled of [true, false]) {
+    const selected = out.filter(s => s.settled === settled && foreignIds.has(s.orderId)).map(s => s.orderId);
+    if (!selected.length) continue;
+    await db.query(`UPDATE order_main o SET settled_at = ${settled ? 'NOW()' : 'NULL'}
+      WHERE o.company_id=? AND o.deleted=0 AND o.id IN (?) AND o.settled_at IS ${settled ? '' : 'NOT '}NULL
+        AND EXISTS(SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+          WHERE i.order_id=o.id AND e.deleted=0 AND e.company_id=?)`, [costId, selected, exportId]);
   }
   return out;
 }

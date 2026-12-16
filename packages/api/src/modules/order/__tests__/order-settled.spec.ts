@@ -2,15 +2,20 @@
  * #76 F 订单「已结清」：出口发票（未删）张张收齐 + 结算单（未删）全部确认，两样都至少一张；满足打上、不满足清掉。
  */
 import { recomputeOrderSettled, ordersOfInvoice } from '../order-settled';
+import { withCompany } from '../../../common/company-scope';
 
-function fakeDb(inv: any[], st: any[]) {
+function fakeDb(inv: any[], st: any[], peers: {order_id: number; company_id: number}[] = []) {
   const updates: [string, any[]][] = [];
   const db = {
     query: jest.fn(async (sql: string, params: any[] = []) => {
-      if(sql.includes('FROM export_invoice_item src')||sql.includes('FROM domestic_invoice_order'))return [];
+      if (sql.startsWith('UPDATE order_main')) { updates.push([sql, params]); return { affectedRows: params.length }; }
+      if (sql.includes('FROM company_profile')) return [
+        { id: 1, name: '南京达泰服装有限公司' }, { id: 2, name: '江苏滔远体育户外用品有限公司' },
+      ];
+      if (sql.includes('FROM export_invoice_item src')) return peers;
+      if (sql.includes('FROM domestic_invoice_order src') || sql.includes('FROM domestic_invoice_order l ')) return [];
       if (sql.includes('FROM export_invoice_item i') && sql.includes('JOIN export_invoice e')) return inv.filter((r) => params.includes(Number(r.order_id)));
       if (sql.includes('FROM settlement')) return st.filter((r) => params.includes(Number(r.order_id)));
-      if (sql.startsWith('UPDATE order_main')) { updates.push([sql, params]); return { affectedRows: params.length }; }
       if (sql.includes('SELECT DISTINCT order_id FROM export_invoice_item')) return [{ order_id: '7' }, { order_id: '8' }];
       return [];
     }),
@@ -59,6 +64,20 @@ describe('#76 F 已结清口径', () => {
     const { db } = fakeDb([], []);
     expect(await recomputeOrderSettled(db, [null, undefined, 0])).toEqual([]);
     expect(db.query).not.toHaveBeenCalled();
+  });
+
+  it('只回写达泰发票直接关联的滔远订单，其他编号仍限当前主体', async () => {
+    const { db, updates } = fakeDb(
+      [7, 8].map(order_id => ({ order_id, invoice_id: 1, total_amount: 200, received: 200 })),
+      [7, 8].map(order_id => ({ order_id, n: 1, confirmed: 1 })),
+      [7, 8].map(order_id => ({ order_id, company_id: 2 })),
+    );
+    await withCompany(1, () => recomputeOrderSettled(db, [7, 9]));
+    expect(updates).toHaveLength(2);
+    expect(updates[0][0]).toContain('company_id = 1');
+    expect(updates[0][1]).toEqual([9]);
+    expect(updates[1][0]).toContain('i.order_id=o.id');
+    expect(updates[1][1]).toEqual([2, [7, 8], 1]);
   });
 
   it('发票涉及的订单：去空、转数字', async () => {

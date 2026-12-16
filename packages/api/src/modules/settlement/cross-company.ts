@@ -525,7 +525,7 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
             COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id=e.id),0) AS receipt_total,
             COALESCE((SELECT SUM(r.conversion_amount) FROM invoice_receipt r WHERE r.invoice_id=e.id),0) AS conversion_total,
             COALESCE((SELECT SUM(r.available_cny) FROM invoice_receipt r WHERE r.invoice_id=e.id),0) AS available_cny,
-            COALESCE((SELECT SUM(f.amount) FROM invoice_receipt_fee f WHERE f.invoice_id=e.id AND f.status='CONFIRMED'),0) AS confirmed_fee,
+            COALESCE((SELECT SUM(f.amount) FROM invoice_receipt_fee f WHERE f.invoice_id=e.id AND f.status='CONFIRMED' AND f.payer='COMPANY'),0) AS confirmed_fee,
             COALESCE(SUM(i.amount),0) AS order_amount
        FROM export_invoice e
        JOIN export_invoice_item i ON i.invoice_id=e.id
@@ -778,7 +778,7 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
       order_no: params.order.order_no ?? null,
       style_no: params.order.style_no ?? null,
       currency: params.order.currency ?? null,
-      company_id: exportCompanyId,
+      company_id: Number(params.order.company_id ?? exportCompanyId),
     },
     contracts,
     candidate_contracts,
