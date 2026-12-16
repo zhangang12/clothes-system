@@ -10,6 +10,7 @@ import { Reconciliation, ReconciliationStatus } from '../../reconciliation/recon
 import { PaymentRequestLine, PrLineStatus } from '../payment-request-line.entity';
 import { PrepaymentContract } from '../prepayment-contract.entity';
 import { NumberingService, REDIS_CLIENT } from '../../../common/services/numbering.service';
+import { withCompany } from '../../../common/company-scope';
 import { PaymentApprovalStatus, ReconcileType, UserRole } from '@i9/types';
 
 // TypeORM 支持 transaction(work) 和 transaction(isolation, work)。
@@ -64,6 +65,7 @@ const mockReconcileRepo = {
 const mockRedis = { eval: jest.fn().mockResolvedValue(1), incr: jest.fn().mockResolvedValue(1) };
 const mockManager = {
   insert: jest.fn().mockResolvedValue({ identifiers: [] }),
+  existsBy: jest.fn().mockResolvedValue(false),
   findOne: jest.fn().mockResolvedValue(null),
   find: jest.fn().mockResolvedValue([]),
   create: jest.fn().mockImplementation((_e, v) => v),
@@ -584,6 +586,52 @@ describe('PaymentService', () => {
 
     await service.markPaid(1, 'http://example.com/slip.jpg', 99);
     expect(manager.update).not.toHaveBeenCalled();
+  });
+
+  describe('作废已批准的重复申请', () => {
+    const finance = { id: 19, role: UserRole.FINANCE };
+    const approved = (changes = {}) => makePR({ approval_status: PaymentApprovalStatus.APPROVED, created_by: 37, ...changes });
+
+    it.each([UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE])('%s 可作废本公司未付款的重复申请并记录经办人', async role => {
+      mockManager.findOne.mockResolvedValueOnce(approved());
+      await withCompany(3, () => service.voidRequest(1, ' 重复申请 ', { id: 19, role }));
+      expect(mockManager.findOne).toHaveBeenCalledWith(PaymentRequest, {
+        where: { company_id: 3, id: 1, deleted: 0 }, lock: { mode: 'pessimistic_write' },
+      });
+      expect(mockManager.existsBy).toHaveBeenCalledWith(PaymentRecord, { pr_id: 1 });
+      expect(mockManager.save).toHaveBeenCalledWith(PaymentRequest, expect.objectContaining({
+        approval_status: PaymentApprovalStatus.VOIDED, voided_by: 19, void_reason: '重复申请', voided_at: expect.any(Date),
+      }));
+    });
+
+    it('即使是申请人，业务员也不能作废已批准的申请', async () => {
+      await expect(service.voidRequest(1, '重复申请', { id: 37, role: UserRole.BUSINESS })).rejects.toThrow(ForbiddenException);
+      expect(mockManager.save).not.toHaveBeenCalled();
+    });
+
+    it('财务不可作废来源跨公司的申请', async () => {
+      mockManager.findOne.mockResolvedValueOnce(approved());
+      mockManager.query.mockResolvedValueOnce([{ id: 1 }]);
+      await expect(withCompany(3, () => service.voidRequest(1, '重复申请', finance))).rejects.toThrow('所属公司尚未一致');
+      expect(mockManager.save).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { paid_total: '0.01' }, { prepay_offset: '1.00' }, { slip_url: 'receipt.pdf' },
+      { slip_uploaded_at: new Date() }, { paid_by: 17 }, { approval_status: PaymentApprovalStatus.PAID },
+      { approval_status: PaymentApprovalStatus.DRAFT }, { approval_status: PaymentApprovalStatus.VOIDED },
+    ])('财务不得作废有资金痕迹或非待付款申请 %o', async changes => {
+      mockManager.findOne.mockResolvedValueOnce(approved(changes));
+      await expect(service.voidRequest(1, '重复申请', finance)).rejects.toThrow(BadRequestException);
+      expect(mockManager.save).not.toHaveBeenCalled();
+    });
+
+    it('单头无金额但已有付款明细时拒绝作废', async () => {
+      mockManager.findOne.mockResolvedValueOnce(approved());
+      mockManager.existsBy.mockResolvedValueOnce(true);
+      await expect(service.voidRequest(1, '重复申请', finance)).rejects.toThrow('已有付款记录');
+      expect(mockManager.save).not.toHaveBeenCalled();
+    });
   });
 
   // UT-PAY-12: removePaymentRequest throws if not DRAFT

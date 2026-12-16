@@ -1913,7 +1913,7 @@ function hasFunds(row: any) {
   return !!(Number(row.paid_total) || Number(row.prepay_offset) || row.slip_url || row.paid_by || row.slip_uploaded_at || row.records?.length);
 }
 function canVoid(row: any) {
-  return authStore.hasRole(UserRole.ADMIN) && row.approval_status === 'APPROVED' && !hasFunds(row);
+  return canEdit.value && authStore.canMenu('payments') && row.approval_status === 'APPROVED' && !hasFunds(row);
 }
 async function voidDuplicate(row: any) {
   if (busyKey.value || !canVoid(row)) return;

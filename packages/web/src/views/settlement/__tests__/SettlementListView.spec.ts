@@ -214,24 +214,62 @@ describe('SettlementListView', () => {
     expect(wrapper.findAll('button').find((b) => b.text() === '确认')).toBeUndefined();
   });
 
-  // ─────────────────────────────────── 删除 button (ADMIN only)
-  it('shows "删除" button for DRAFT + ADMIN', async () => {
+  // ─────────────────────────────────── 删除草稿
+  it.each([UserRole.ADMIN, UserRole.SUPERVISOR])('%s 保留删除草稿入口', async role => {
     mockList.mockResolvedValue({ data: [makeSettlement({ status: 'DRAFT' })], total: 1 });
-    const wrapper = mountView(UserRole.ADMIN);
+    const wrapper = mountView(role);
     await vi.waitFor(() => expect(wrapper.text()).toContain('JS-2024-001'));
     expect(wrapper.findAll('button').find((b) => b.text() === '删除')).toBeTruthy();
   });
 
-  it('hides "删除" for DRAFT + FINANCE (non-admin)', async () => {
-    mockList.mockResolvedValue({ data: [makeSettlement({ status: 'DRAFT' })], total: 1 });
+  it('财务可在更多中删除草稿，核对单号并确认后才提交', async () => {
+    mockList.mockResolvedValue({ data: [makeSettlement({ id: 12, refund_status: 'ESTIMATED' })], total: 1 });
     const wrapper = mountView(UserRole.FINANCE);
     await vi.waitFor(() => expect(wrapper.text()).toContain('JS-2024-001'));
-    expect(wrapper.findAll('button').find((b) => b.text() === '删除')).toBeUndefined();
+    const confirm = vi.spyOn(ElMessageBox, 'confirm')
+      .mockRejectedValueOnce('cancel')
+      .mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);
+    try {
+      const button = wrapper.findAll('button').find(b => b.text() === '删除')!;
+      await button.trigger('click');
+      expect(confirm).toHaveBeenCalledWith('确认删除这张结算草稿？', '删除 · JS-2024-001', expect.any(Object));
+      expect(mockRemove).not.toHaveBeenCalled();
+      await wrapper.vm.$nextTick();
+      await button.trigger('click');
+      await vi.waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
+      expect(mockRemove).toHaveBeenCalledWith(12);
+      expect(mockRemove).toHaveBeenCalledTimes(1);
+    } finally {
+      confirm.mockRestore();
+      wrapper.unmount();
+    }
   });
 
-  it('hides "删除" for CONFIRMED row even as ADMIN', async () => {
+  it('业务或未获结算菜单授权的财务均不显示删除入口', async () => {
+    mockList.mockResolvedValue({ data: [makeSettlement({ status: 'DRAFT' })], total: 1 });
+    const wrapper = mountView(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('JS-2024-001'));
+    expect(wrapper.findAll('button').find(b => b.text() === '删除')).toBeUndefined();
+    useAuthStore().setAuth({ access_token: 'tok', role: UserRole.FINANCE, menu_keys: ['payments'], real_name: '财务' });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.findAll('button').find(b => b.text() === '删除')).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it.each(['PARTIAL', 'RECEIVED'])('退税状态为 %s 时财务不能删除草稿', async refund_status => {
+    mockList.mockResolvedValue({ data: [makeSettlement({ refund_status })], total: 1 });
+    const wrapper = mountView(UserRole.FINANCE);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('JS-2024-001'));
+    const button = wrapper.findAll('button').find(b => b.text().includes('已登记退税到账'))!;
+    expect(button.attributes('disabled')).toBeDefined();
+    await button.trigger('click');
+    expect(mockRemove).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each([UserRole.ADMIN, UserRole.FINANCE])('%s 不能删除已确认结算单', async role => {
     mockList.mockResolvedValue({ data: [makeSettlement({ status: 'CONFIRMED' })], total: 1 });
-    const wrapper = mountView(UserRole.ADMIN);
+    const wrapper = mountView(role);
     await vi.waitFor(() => expect(wrapper.text()).toContain('JS-2024-001'));
     expect(wrapper.findAll('button').find((b) => b.text() === '删除')).toBeUndefined();
   });

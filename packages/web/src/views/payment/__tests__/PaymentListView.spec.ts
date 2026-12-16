@@ -162,11 +162,11 @@ const makePR = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-function mountView(role: UserRole) {
+function mountView(role: UserRole, menuKeys?: string[]) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const auth = useAuthStore();
-  auth.setAuth({ access_token: 'tok', role, real_name: '测试用户' });
+  auth.setAuth({ access_token: 'tok', role, real_name: '测试用户', menu_keys: menuKeys });
 
   return mount(PaymentListView, {
     global: {
@@ -345,12 +345,15 @@ describe('PaymentListView', () => {
     expect(wrapper.findAll('button').find((b) => b.text() === '驳回')).toBeTruthy();
   });
 
-  it('#204 主管核对单号并填写作废原因，已有实付的行没有作废入口', async () => {
+  it.each([UserRole.SUPERVISOR, UserRole.ADMIN, UserRole.FINANCE])('#204 %s 可核对单号并填写作废原因，已有实付、冲抵或水单的行无入口', async role => {
     mockPRList.mockResolvedValue({ data: [
       makePR({ approval_status: 'APPROVED' }),
       makePR({ id: 2, approval_status: 'APPROVED', paid_total: 2 }),
-    ], total: 2 });
-    const wrapper = mountView(UserRole.SUPERVISOR);
+      makePR({ id: 3, approval_status: 'APPROVED', prepay_offset: 2 }),
+      makePR({ id: 4, approval_status: 'APPROVED', slip_url: 'receipt.pdf' }),
+      makePR({ id: 5, approval_status: 'VOIDED' }),
+    ], total: 5 });
+    const wrapper = mountView(role);
     await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
     const buttons = wrapper.findAll('button').filter(b => b.text() === '作废重复申请');
     expect(buttons).toHaveLength(1);
@@ -360,6 +363,24 @@ describe('PaymentListView', () => {
       await vi.waitFor(() => expect(mockPRVoid).toHaveBeenCalledWith(1, '保留正确原单'));
       expect(prompt.mock.calls[0][0]).toContain('PR-2024-001');
     } finally { prompt.mockRestore(); }
+  });
+
+  it('财务在详情中可作废，无付款管理菜单或业务员不可作废', async () => {
+    const row = makePR({ approval_status: 'APPROVED' });
+    mockPRList.mockResolvedValue({ data: [row], total: 1 });
+    mockPRGetDetail.mockResolvedValue({ data: { ...row, records: [] } });
+    for (const [role, menus, expected] of [
+      [UserRole.FINANCE, ['payments'], 2],
+      [UserRole.FINANCE, ['dashboard'], 0],
+      [UserRole.BUSINESS, ['payments'], 0],
+    ] as [UserRole, string[], number][]) {
+      const wrapper = mountView(role, menus);
+      await vi.waitFor(() => expect(wrapper.text()).toContain('PR-2024-001'));
+      await wrapper.findAll('button').find(b => b.text() === '详情')!.trigger('click');
+      await vi.waitFor(() => expect((wrapper.vm as any).prDetail?.id).toBe(1));
+      expect(wrapper.findAll('button').filter(b => b.text() === '作废重复申请')).toHaveLength(expected);
+      wrapper.unmount();
+    }
   });
 
   // #159（2026-09-29 老板拍板 A）：财务也能批准/驳回（后端 approve/reject 一直是 ADMIN/FINANCE）；业务仍然不行

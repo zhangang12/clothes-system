@@ -16,12 +16,12 @@ describe('Payments (e2e)', () => {
   let prepaymentId: number;
   const testUsers: number[] = [];
 
-  async function createRoleSession(role: UserRole) {
+  async function createRoleSession(role: UserRole, menuKeys?: string[]) {
     const username = 'e2e_pay_' + randomBytes(8).toString('hex');
     const password = 'Test7_' + randomBytes(12).toString('hex');
     const server = getApp().getHttpServer();
     const created = await request(server).post(`${BASE}/auth/admin/users`).set(adminAuth())
-      .send({ username, real_name: '付款权限测试', role, password }).expect(201);
+      .send({ username, real_name: '付款权限测试', role, password, menuKeys }).expect(201);
     testUsers.push(Number(created.body.data.id));
     const login = await request(server).post(`${BASE}/auth/login`).send({ username, password }).expect(201);
     expect(login.body.data.role).toBe(role);
@@ -379,6 +379,33 @@ describe('Payments (e2e)', () => {
     });
   });
 
+  describe('PATCH /payments/requests/:id/void', () => {
+    it('only permits an authorized finance user to void an unpaid duplicate once, with a reason', async () => {
+      const server = getApp().getHttpServer();
+      const business = await createRoleSession(UserRole.BUSINESS);
+      const restricted = await createRoleSession(UserRole.FINANCE, ['dashboard']);
+      const created = await request(server).post(`${BASE}/payments/requests`).set(business)
+        .send({ type: ReconcileType.NO_CONTRACT, factory_id: factoryId, amount: 66 }).expect(201);
+      const path = `${BASE}/payments/requests/${created.body.data.id}`;
+      await request(server).patch(`${path}/submit`).set(business).expect(200);
+      const reason = '重复申请';
+      await request(server).patch(`${path}/void`).set(business).send({ reason }).expect(403);
+      await request(server).patch(`${path}/void`).set(restricted).send({ reason }).expect(403);
+      for (const invalid of [{ reason: '   ' }, { reason: '重'.repeat(301) }, { reason, voided_by: 1 }]) {
+        await request(server).patch(`${path}/void`).set(financeAuth()).send(invalid).expect(400);
+      }
+      const result = await request(server).patch(`${path}/void`).set(financeAuth()).send({ reason: ' 重复申请 ' }).expect(200);
+      expect(result.body.data.approval_status).toBe(PaymentApprovalStatus.VOIDED);
+      const [saved] = await getApp().get(DataSource).query(
+        'SELECT p.void_reason,p.voided_at,u.username FROM payment_request p JOIN sys_user u ON p.voided_by=u.id WHERE p.id=?',
+        [created.body.data.id],
+      );
+      expect(saved).toMatchObject({ void_reason: reason, username: 'e2e_finance' });
+      expect(saved.voided_at).toBeTruthy();
+      await request(server).patch(`${path}/void`).set(financeAuth()).send({ reason }).expect(400);
+    });
+  });
+
   // ── Prepayment offset deduction on approve ────────────────────────────────
 
   describe('Prepayment offset deduction', () => {
@@ -413,6 +440,8 @@ describe('Payments (e2e)', () => {
       expect(submitted.body.data.approval_status).toBe(PaymentApprovalStatus.APPROVED);
       expect(Number(submitted.body.data.prepay_offset)).toBe(offset);
       expect(Number(submitted.body.data.actual_pay)).toBe(150);
+      await request(getApp().getHttpServer()).patch(`${BASE}/payments/requests/${prId}/void`)
+        .set(financeAuth()).send({ reason: '存在冲抵，不能作废' }).expect(400);
 
       // Balance should have dropped by exactly `offset`.
       const balAfter = await request(getApp().getHttpServer())

@@ -795,7 +795,9 @@ export class ReconciliationService {
   }
 
   returnConfirmed(id:number, reason:string, cancelRequests:boolean, user:{id:number;role:string}) {
-    if (!isAdminRole(user.role)) throw new ForbiddenException('仅主管或管理员可退回已确认对账单');
+    if (!isAdminRole(user.role) && user.role !== UserRole.FINANCE) {
+      throw new ForbiddenException('仅财务、主管或管理员可退回已确认对账单');
+    }
     return this.dataSource.transaction(db=>returnToContract(db,id,reason,cancelRequests,user.id));
   }
 

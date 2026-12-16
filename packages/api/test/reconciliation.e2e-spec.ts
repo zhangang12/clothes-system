@@ -52,9 +52,10 @@ describe('Reconciliations (e2e)', () => {
     // 使用本次测试的真实发货批次，避免固定编号误占其他合同的发货记录。
     contractId = Number((await db.query(
       `INSERT INTO contract (company_id,contract_no,type,factory_id,total_amount,created_by,portal_status,shipped_qty)
-         VALUES (1,?,'MATERIAL',?,2250,?,'SHIPPING',135)`, [tag, factoryId, supervisorId])).insertId);
+         VALUES (1,?,'MATERIAL',?,2260,?,'SHIPPING',136)`, [tag, factoryId, supervisorId])).insertId);
     for (const [item_name, qty, price] of [
       ['T-Shirt Blue', 100, 10], ['T-Shirt Red', 10, 10], ['Jacket', 20, 50], ['Pants', 5, 30],
+      ['Return test', 1, 10],
     ] as const) {
       const material = await db.query(
         'INSERT INTO contract_material (contract_id,item_name,qty,unit_price,amount) VALUES (?,?,?,?,?)',
@@ -82,6 +83,7 @@ describe('Reconciliations (e2e)', () => {
       await db.query('DELETE e FROM reconciliation_expense_item e JOIN reconciliation r ON r.id=e.reconcile_id WHERE r.factory_id=?', [factoryId]);
       await db.query('DELETE FROM reconciliation WHERE factory_id=?', [factoryId]);
       if (contractId) {
+        await db.query('DELETE FROM contract_portal_log WHERE contract_id=?', [contractId]);
         await db.query('DELETE i FROM contract_shipment_item i JOIN contract_shipment s ON s.id=i.shipment_id WHERE s.contract_id=?', [contractId]);
         await db.query('DELETE FROM contract_shipment WHERE contract_id=?', [contractId]);
         await db.query('DELETE FROM contract_material WHERE contract_id=?', [contractId]);
@@ -353,6 +355,32 @@ describe('Reconciliations (e2e)', () => {
     });
   });
 
+  it('财务可将本司未付的已确认合同对账单退回原合同，释放发货批次并留痕', async () => {
+    const server = getApp().getHttpServer();
+    const shipment = shipments[4];
+    const created = await request(server).post(`${BASE}/reconciliations`).set(adminAuth()).send({
+      type: ReconcileType.CONTRACT, contract_id: contractId, factory_id: factoryId, shipments: [shipment],
+    }).expect(201);
+    const id = created.body.data.id;
+    const path = `${BASE}/reconciliations/${id}`;
+    await submit(id);
+    await request(server).patch(path + '/confirm').set(supervisorAuth).expect(200);
+    await request(server).delete(path).set(financeAuth()).expect(400);
+    const rollback = (reason: string) => request(server).patch(path + '/return-contract')
+      .set(financeAuth()).send({ reason, cancel_requests: false });
+    await rollback('  ').expect(400);
+    const result = await rollback('实发数量填错').expect(200);
+    expect(result.body.data.contract_no).toBe(tag);
+    await request(server).get(path).set(financeAuth()).expect(404);
+    const [released] = await db.query(
+      'SELECT reconcile_id, approval_status FROM contract_shipment WHERE id=?', [shipment.shipment_id]);
+    expect(released).toMatchObject({ reconcile_id: null, approval_status: 'PENDING' });
+    const [log] = await db.query(
+      `SELECT l.remark, u.role FROM contract_portal_log l JOIN sys_user u ON l.operator = u.id
+       WHERE l.contract_id=? AND l.action='RETURN_RECONCILIATION'`, [contractId]);
+    expect(log).toMatchObject({ role: 'FINANCE', remark: expect.stringContaining('实发数量填错') });
+  });
+
   // ── DELETE /reconciliations/:id ────────────────────────────────────────────
 
   describe('DELETE /reconciliations/:id', () => {
@@ -398,20 +426,17 @@ describe('Reconciliations (e2e)', () => {
       expect(delRes.status).toBe(400);
     });
 
-    it('returns 403 when FINANCE role tries to delete', async () => {
+    it('财务可删除管理员创建的本司对账草稿', async () => {
       const createRes = await request(getApp().getHttpServer())
         .post(`${BASE}/reconciliations`)
         .set(adminAuth())
         .send({ type: ReconcileType.NO_CONTRACT, factory_id: factoryId });
       expect(createRes.status).toBe(201);
       const id = createRes.body.data.id;
-      createdReconcileIds.push(id);
-
-      const delRes = await request(getApp().getHttpServer())
-        .delete(`${BASE}/reconciliations/${id}`)
-        .set(financeAuth());
-
-      expect(delRes.status).toBe(403);
+      await request(getApp().getHttpServer())
+        .delete(`${BASE}/reconciliations/${id}`).set(financeAuth()).expect(200);
+      await request(getApp().getHttpServer())
+        .get(`${BASE}/reconciliations/${id}`).set(financeAuth()).expect(404);
     });
 
     it('returns 404 for a non-existent reconciliation id', async () => {

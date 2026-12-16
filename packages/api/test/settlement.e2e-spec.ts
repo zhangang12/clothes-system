@@ -485,9 +485,12 @@ describe('Settlements (e2e)', () => {
 
       expect(delRes.status).toBe(400);
       expect(delRes.body.code).toBe(1001);
+      await request(getApp().getHttpServer())
+        .delete(`${BASE}/settlements/${id}`)
+        .set(financeAuth()).expect(400);
     });
 
-    it('returns 403 when FINANCE role tries to delete', async () => {
+    it('allows FINANCE to delete a DRAFT without a refund entry and prevents a second deletion', async () => {
       const createRes = await request(getApp().getHttpServer())
         .post(`${BASE}/settlements`)
         .set(adminAuth())
@@ -500,7 +503,13 @@ describe('Settlements (e2e)', () => {
         .delete(`${BASE}/settlements/${id}`)
         .set(financeAuth());
 
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(200);
+      await request(getApp().getHttpServer())
+        .get(`${BASE}/settlements/${id}`)
+        .set(financeAuth()).expect(404);
+      await request(getApp().getHttpServer())
+        .delete(`${BASE}/settlements/${id}`)
+        .set(financeAuth()).expect(404);
     });
 
     it('returns 404 for a non-existent settlement id', async () => {

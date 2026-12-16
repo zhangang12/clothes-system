@@ -232,8 +232,9 @@ export class SettlementController {
   }
 
   @Delete(':id')
-  @Roles(UserRole.ADMIN)
-  @ApiOperation({ summary: '删除结算单（草稿状态，逻辑删除）' })
+  @MenuAccess('settlements')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE)
+  @ApiOperation({ summary: '财务、主管或管理员删除尚未登记退税到账的结算草稿' })
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.service.remove(id);
   }

@@ -92,6 +92,9 @@ describe('达泰出口、滔远原订单的结清和退税回退（MySQL）', ()
     const bank = () => db.query('SELECT allocated_amount,match_status FROM bank_refund_statement WHERE id=?', [bankId]);
     expect((await bank())[0].match_status).toBe('MATCHED');
     await db.query('UPDATE settlement_refund_entry SET amount=20424.95 WHERE id=?', [entry]);
+    const deleteDraft = (company: number) => request(getApp().getHttpServer())
+      .delete('/api/v1/settlements/' + settlement_id).set({ ...financeAuth(), 'x-company-profile-id': String(company) });
+    await deleteDraft(taoyuan).expect(400); // 已有退税到账，须保留草稿和凭证
     await remove().expect(200);
     const [returned] = await bank();
     expect([+returned.allocated_amount, returned.match_status]).toEqual([0, 'UNMATCHED']);
@@ -106,8 +109,9 @@ describe('达泰出口、滔远原订单的结清和退税回退（MySQL）', ()
       .send({ companyId: datex, keepOrderCompany: true, version });
     const blocked = (await transfer().expect(201)).body.data;
     expect(blocked.blockers.join()).toContain('旧草稿');
-    await http.delete('/api/v1/settlements/' + settlement_id).set({ ...financeAuth(), ...from }).expect(403);
-    await http.delete('/api/v1/settlements/' + settlement_id).set({ ...adminAuth(), ...from }).expect(200);
+    await deleteDraft(datex).expect(404);
+    await deleteDraft(taoyuan).expect(200);
+    await deleteDraft(taoyuan).expect(404);
     const preview = (await transfer().expect(201)).body.data;
     expect(preview.blockers).toEqual([]);
     await transfer(preview.version).expect(201);

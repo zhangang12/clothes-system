@@ -3,7 +3,9 @@ import { ExportInvoiceService } from '../../invoice/export-invoice.service';
 import { ChangeLogService } from '../../../common/changelog/change-log.service';
 import { ChangeLog } from '../../../common/changelog/change-log.entity';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { withCompany } from '../../../common/company-scope';
+import { withSettlementAccess } from '../settlement-access';
 import { ReconciliationStatus } from '../../reconciliation/reconciliation.entity';
 import { DataSource } from 'typeorm';
 import { SettlementService } from '../settlement.service';
@@ -381,6 +383,28 @@ describe('SettlementService', () => {
     const mgr = makeManager(s);
     mockDataSource.transaction.mockImplementationOnce(cb => cb(mgr));
     await expect(service.remove(1)).rejects.toThrow(BadRequestException);
+    expect(mgr.save).not.toHaveBeenCalled();
+  });
+
+  it.each(['PARTIAL', 'RECEIVED', 'ESTIMATED'])('退税状态 %s 有实到记录时禁止删除草稿', async refund_status => {
+    const mgr = makeManager(makeSettlement({ refund_status }));
+    if (refund_status === 'ESTIMATED') mgr.query.mockResolvedValueOnce([{ id: 24 }]);
+    mockDataSource.transaction.mockImplementationOnce(cb => cb(mgr));
+    await expect(service.remove(1)).rejects.toThrow('本单已登记退税到账');
+    expect(mgr.save).not.toHaveBeenCalled();
+  });
+
+  it('删除跨公司草稿时按当前公司锁单，并复核成本主体权限', async () => {
+    const mgr = makeManager(makeSettlement({ company_id: 1, cost_company_id: 3, settlement_scope: 'CROSS_COMPANY' }));
+    mockDataSource.transaction.mockImplementation(cb => cb(mgr));
+    const remove = (ids: number[]) => withCompany(1, () => withSettlementAccess(new Set(ids), () => service.remove(1)));
+    await expect(remove([1])).rejects.toThrow(ForbiddenException);
+    expect(mgr.findOne).toHaveBeenCalledWith(Settlement, {
+      where: { company_id: 1, id: 1, deleted: 0 }, lock: { mode: 'pessimistic_write' },
+    });
+    expect(mgr.save).not.toHaveBeenCalled();
+    await remove([1, 3]);
+    expect(mgr.save).toHaveBeenCalledWith(Settlement, expect.objectContaining({ deleted: 1 }));
   });
 
   // UT-SLT-08: remove logical-deletes DRAFT settlement

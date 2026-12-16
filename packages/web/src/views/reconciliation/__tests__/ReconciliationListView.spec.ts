@@ -24,6 +24,7 @@ const mockGet = vi.fn();
 const mockCreate = vi.fn();
 const mockConfirm = vi.fn();
 const mockRemove = vi.fn();
+const mockReturnContract = vi.fn().mockResolvedValue({ data: { contract_no: 'HT-1' } });
 const mockSubmit = vi.fn();
 const mockReview = vi.fn().mockResolvedValue({}); // #178 业务复核
 const mockSampleList = vi.fn();
@@ -43,6 +44,7 @@ vi.mock('@/api/reconciliation', () => ({
     create: (...a: any[]) => mockCreate(...a),
     confirm: (...a: any[]) => mockConfirm(...a),
     remove: (...a: any[]) => mockRemove(...a),
+    returnContract: (...a: any[]) => mockReturnContract(...a),
     submit: (...a: any[]) => mockSubmit(...a),
     review: (...a: any[]) => mockReview(...a),
     generateLabor: vi.fn().mockResolvedValue({}),
@@ -278,23 +280,39 @@ describe('ReconciliationListView', () => {
     expect(mockReview).toHaveBeenLastCalledWith(56, [{ reason: '次品退货', amount: -2292.5, style_no: undefined, attach_url: undefined }]);
   });
 
-  // ──────────────────────────────────────────── 删除 button (ADMIN only)
-  it('shows "删除" button for DRAFT + ADMIN', async () => {
-    mockList.mockResolvedValue({ data: [makeItem({ status: 'DRAFT' })], total: 1 });
-    const wrapper = mountView(UserRole.ADMIN);
+  it.each([UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE])('%s 可删除草稿、退回单一合同的已确认对账', async (role) => {
+    const rows = [
+      makeItem({ id: 1, status: 'DRAFT' }),
+      makeItem({ id: 2, status: 'CONFIRMED', contract_id: 10 }),
+      makeItem({ id: 3, status: 'CONFIRMED', contract_id: 10, invoice_group: 'G1' }),
+      makeItem({ id: 4, status: 'PAID', contract_id: 10 }),
+      makeItem({ id: 5, status: 'CONFIRMED', type: 'NO_CONTRACT' }),
+    ];
+    mockList.mockResolvedValue({ data: rows, total: rows.length });
+    const wrapper = mountView(role);
     await vi.waitFor(() => expect(wrapper.text()).toContain('RC-2024-001'));
-
-    const btn = wrapper.findAll('button').find((b) => b.text() === '删除');
-    expect(btn).toBeTruthy();
+    const buttons = wrapper.findAll('button');
+    expect(buttons.filter(b => b.text() === '删除')).toHaveLength(1);
+    const returnButtons = buttons.filter(b => b.text() === '退回合同');
+    expect(returnButtons).toHaveLength(1);
+    await returnButtons[0].trigger('click');
+    const state = (wrapper.vm as any).$.setupState;
+    expect(state.returnVisible).toBe(true);
+    await state.submitReturn();
+    expect(mockReturnContract).not.toHaveBeenCalled();
+    state.returnReason = '  数量错误  ';
+    await state.submitReturn();
+    expect(mockReturnContract).toHaveBeenCalledWith(2, '数量错误', false);
   });
 
-  it('hides "删除" button for DRAFT + FINANCE (non-admin)', async () => {
-    mockList.mockResolvedValue({ data: [makeItem({ status: 'DRAFT' })], total: 1 });
-    const wrapper = mountView(UserRole.FINANCE);
+  it.each([UserRole.BUSINESS, UserRole.FINANCE])('%s 缺岗位或对账菜单时不能删除或退回合同', async (role) => {
+    mockList.mockResolvedValue({ data: [makeItem(), makeItem({ id: 2, status: 'CONFIRMED', contract_id: 10 })], total: 2 });
+    const wrapper = mountView(role);
+    if (role === UserRole.FINANCE) {
+      useAuthStore().setAuth({ access_token: 'tok', role, real_name: '财务', menu_keys: ['payments'] });
+    }
     await vi.waitFor(() => expect(wrapper.text()).toContain('RC-2024-001'));
-
-    const btn = wrapper.findAll('button').find((b) => b.text() === '删除');
-    expect(btn).toBeUndefined();
+    expect(wrapper.findAll('button').filter(b => ['删除', '退回合同'].includes(b.text()))).toHaveLength(0);
   });
 
   it('hides "删除" button for CONFIRMED row even as ADMIN', async () => {

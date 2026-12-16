@@ -622,7 +622,7 @@ const shipmentDetailRows = computed(() => {
   }
   return out;
 });
-const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
+const canCorrect = computed(() => authStore.canMenu('reconciliations') && authStore.hasRole(UserRole.ADMIN, UserRole.FINANCE));
 
 // 合同号可点跳合同页（对账付款串流程 B7/C12）。原先跳的是 Contracts?open=<id> 让列表开弹框，
 // 但多页签以 fullPath 为键、标题取 meta.title，?open=3 与 ?open=7 会开出两个都叫「合同管理」
@@ -1117,9 +1117,9 @@ function reconciliationActions(row: any): RowAction[] {
     { label: '提交审批（无权限）', hidden: !draft || canEdit.value, disabled: true, hint: '提交由业务、财务或管理员办理' },
     { label: '退回业务', hidden: row.status !== 'REVIEWED' || !isSupervisor.value, loading: busyKey.value === `back:${row.id}`, disabled: !!busyKey.value, run: () => doReject(row, true) },
     { label: '整单退回', danger: true, hidden: !canRejectRow(row), loading: busyKey.value === `reject:${row.id}`, disabled: !!busyKey.value, run: () => doReject(row) },
-    { label: '退回合同', danger: true, hidden: !isAdmin.value || row.type !== 'CONTRACT' || !confirmed || !row.contract_id || !!row.invoice_group, run: () => openReturn(row) },
-    { label: '删除（需管理员）', danger: true, hidden: !draft || isAdmin.value, disabled: true, hint: '可先修改或请管理员删除' },
-    { label: '删除', danger: true, hidden: !draft || !isAdmin.value, confirm: '确认删除？', run: () => doRemove(row.id) },
+    { label: '退回合同', danger: true, hidden: !canCorrect.value || row.type !== 'CONTRACT' || !confirmed || !row.contract_id || !!row.invoice_group, run: () => openReturn(row) },
+    { label: '删除（无权限）', danger: true, hidden: !draft || canCorrect.value, disabled: true, hint: '请联系财务、主管或管理员删除草稿' },
+    { label: '删除', danger: true, hidden: !draft || !canCorrect.value, confirm: `确认删除对账草稿 ${row.reconcile_no}？`, run: () => doRemove(row.id) },
   ];
 }
 </script>

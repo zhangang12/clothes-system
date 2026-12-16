@@ -1,4 +1,9 @@
 import 'reflect-metadata';
+import { ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { ExecutionContextHost } from '@nestjs/core/helpers/execution-context-host';
+import { RolesGuard } from '../../../common/guards/roles.guard';
+import { MenuGuard } from '../../../common/guards/menu.guard';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { SettlementController, maskCostPreview } from '../settlement.controller';
@@ -17,6 +22,24 @@ const full = () => ({
   costs: [{ id: 9, cost_name: '对账 DZ-1', amount: 11300, unit_price: 11.3, supplier_name: '甲厂' }],
 });
 const req = (role: string) => ({ user: { id: 3, role } });
+
+describe('结算草稿删除权限', () => {
+  const canRemove = (role: UserRole, menu_keys?: string[]) => {
+    const ctx = new ExecutionContextHost([{ user: { role, menu_keys } }], SettlementController, SettlementController.prototype.remove);
+    const reflector = new Reflector();
+    return new RolesGuard(reflector).canActivate(ctx) && new MenuGuard(reflector).canActivate(ctx);
+  };
+
+  it.each([UserRole.FINANCE, UserRole.ADMIN, UserRole.SUPERVISOR])('%s 可删除', role => {
+    expect(canRemove(role)).toBe(true);
+  });
+
+  it('财务需有结算菜单，其他非管理岗位仅有菜单不能删除', () => {
+    expect(canRemove(UserRole.FINANCE, ['settlements'])).toBe(true);
+    expect(() => canRemove(UserRole.FINANCE, ['payments'])).toThrow(ForbiddenException);
+    expect(() => canRemove(UserRole.BUSINESS, ['settlements'])).toThrow(ForbiddenException);
+  });
+});
 
 describe('SettlementController 脱敏', () => {
   const service: any = {

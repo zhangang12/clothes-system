@@ -297,6 +297,30 @@ describe('ReconciliationService', () => {
     expect(manager.save).toHaveBeenCalledWith(Reconciliation, expect.objectContaining({ deleted: 1 }));
   });
 
+  describe('退回已确认对账单', () => {
+    it('业务员不得直接退回已确认对账单', () => {
+      expect(() => service.returnConfirmed(1, '数量错误', false, { id: 9, role: UserRole.BUSINESS }))
+        .toThrow(ForbiddenException);
+      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { paid_total: 10 }, { prepay_offset: 10 }, { slip_url: '/bank.pdf' }, { approval_status: 'APPROVED' },
+    ])('财务勾选撤销申请仍须拦截已有付款依据的对账单 %j', async evidence => {
+      const rec = makeReconciliation({ status: ReconciliationStatus.CONFIRMED, company_id: 1 });
+      const manager = makeManager(rec, [{ id: 2, contract_id: 10 }]);
+      manager.findOne.mockResolvedValueOnce(rec).mockResolvedValueOnce({ id: 10, portal_status: 'SHIPPING' });
+      manager.query.mockResolvedValueOnce([{ shipment_id: 2, contract_id: 10 }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: 4, company_id: 1, reconcile_id: 1, approval_status: 'PENDING', ...evidence }]);
+      mockDataSource.transaction.mockImplementationOnce(cb => cb(manager));
+      await expect(service.returnConfirmed(1, '数量错误', true, { id: 9, role: UserRole.FINANCE }))
+        .rejects.toThrow('已有审批通过、实付、预付冲抵或银行水单');
+      expect(manager.save).not.toHaveBeenCalled();
+      expect(manager.update).not.toHaveBeenCalled();
+    });
+  });
+
   // UT-REC-07: remove throws if not DRAFT
   it('UT-REC-07 remove throws BadRequestException if status is not DRAFT', async () => {
     const rec = makeReconciliation({ status: ReconciliationStatus.CONFIRMED });

@@ -1,5 +1,7 @@
 // DTO 装饰器与控制器元数据都靠 reflect-metadata，单测配置没全局引入，这里显式补一句
 import 'reflect-metadata';
+import { ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { ReconciliationController } from '../reconciliation.controller';
@@ -9,6 +11,7 @@ import { QueryReconciliationDto } from '../dto/query-reconciliation.dto';
 import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
 import { UserRole } from '@i9/types';
 import { MenuGuard, MENU_ACCESS_KEY } from '../../../common/guards/menu.guard';
+import { RolesGuard } from '../../../common/guards/roles.guard';
 
 // 与 main.ts 全局 ValidationPipe 同一口径
 const check = (cls: any, body: any) =>
@@ -51,6 +54,24 @@ describe('ReconciliationController 审查回归', () => {
     expect(Reflect.getMetadata(MENU_ACCESS_KEY, proto.findOne)).toEqual(['reconciliations']);
     const guards: any[] = Reflect.getMetadata('__guards__', ReconciliationController) ?? [];
     expect(guards).toContain(MenuGuard);
+  });
+
+  it.each(['remove', 'returnContract'] as const)('%s 仅限有对账菜单的财务、主管和管理员', (method) => {
+    const reflector = new Reflector();
+    const permits = (role: UserRole, menu_keys?: string[]) => {
+      const ctx = {
+        getHandler: () => ReconciliationController.prototype[method],
+        getClass: () => ReconciliationController,
+        switchToHttp: () => ({ getRequest: () => ({ user: { role, menu_keys } }) }),
+      } as unknown as ExecutionContext;
+      return new RolesGuard(reflector).canActivate(ctx) && new MenuGuard(reflector).canActivate(ctx);
+    };
+    for (const role of [UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE]) {
+      expect(permits(role)).toBe(true);
+    }
+    expect(permits(UserRole.FINANCE, ['reconciliations'])).toBe(true);
+    expect(() => permits(UserRole.FINANCE, ['payments'])).toThrow(ForbiddenException);
+    expect(() => permits(UserRole.BUSINESS, ['reconciliations'])).toThrow(ForbiddenException);
   });
 });
 

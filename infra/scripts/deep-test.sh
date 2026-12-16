@@ -1252,6 +1252,8 @@ test_reconciliation_ext() {
   # ── 非法转移：已确认(终态)删除应拒 ──
   api DELETE "/reconciliations/${ridok:-0}"
   expect_code 400 "已确认对账删除应400(仅DRAFT可删)"
+  api DELETE "/reconciliations/${ridok:-0}" '' "$TOKEN_FINANCE"
+  expect_code 400 "财务不可直接删除已确认的对账单"
 
   # ── CONTRACT 类型带合同+明细创建（枚举各合法值可建）──
   local ctBatch; ctBatch=$(fx_shipment_for_contract "$ctid" 10)
@@ -1297,15 +1299,19 @@ test_reconciliation_ext() {
   api GET "/reconciliations/${rid2:-0}" '' "$TOKEN_FINANCE"
   expect_code 404 "软删后查详情应404"
 
-  # ── 权限矩阵：PM建/ FINANCE删/ BUSINESS确认 → 拒绝 ──
+  # ── 权限矩阵：业务不能删除或审批，财务可删除对账草稿 ──
   api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0}}" "$TOKEN_PM"
   expect_deny "PM建对账应拒绝(仅FINANCE/ADMIN/BUSINESS)"
   api POST /reconciliations "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0}}" "$TOKEN_FINANCE"
   rid3=$(echo "$RESP" | jval data.id)
-  api DELETE "/reconciliations/${rid3:-0}" '' "$TOKEN_FINANCE"
-  expect_deny "FINANCE删除对账应拒绝(仅ADMIN)"
   api PATCH "/reconciliations/${rid3:-0}/confirm" '' "$TOKEN_BUSINESS"
   expect_deny "BUSINESS确认对账应拒绝"
+  api DELETE "/reconciliations/${rid3:-0}" '' "$TOKEN_BUSINESS"
+  expect_code 403 "业务不可删除对账草稿"
+  api DELETE "/reconciliations/${rid3:-0}" '' "$TOKEN_FINANCE"
+  expect_ok "财务可删除对账草稿"
+  api GET "/reconciliations/${rid3:-0}" '' "$TOKEN_FINANCE"
+  expect_code 404 "财务删除的对账草稿不再可见"
 
   # ── 列表筛选：status+分页 / factory_id命中 / 非法status ──
   api GET "/reconciliations?page=1&size=2&status=DRAFT" '' "$TOKEN_FINANCE"
@@ -1382,6 +1388,8 @@ test_payment_ext() {
   expect_ok "标记已付款2xx"
   api PATCH "/payments/requests/${pidA:-0}/approve" '' "$TOKEN_ADMIN"
   expect_code 400 "已付款再审批应400"
+  api PATCH "/payments/requests/${pidA:-0}/void" '{"reason":"重复申请"}' "$TOKEN_FINANCE"
+  expect_code 400 "财务不能作废已实付申请"
 
   # ——— 驳回：reason 非必填(@Body('reason') 无校验器) ———
   api POST /payments/requests "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"amount\":300}" "$TOKEN_FINANCE"
@@ -1389,6 +1397,11 @@ test_payment_ext() {
   api PATCH "/payments/requests/${pidB:-0}/submit" '' "$TOKEN_ADMIN"
   api PATCH "/payments/requests/${pidB:-0}/reject" '{}' "$TOKEN_ADMIN"
   expect_code 400 "已待付款，空理由同样不能驳回"
+  api PATCH "/payments/requests/${pidB:-0}/void" '{"reason":"重复申请"}' "$TOKEN_BUSINESS"
+  expect_code 403 "业务不能作废已批准的重复付款申请"
+  api PATCH "/payments/requests/${pidB:-0}/void" '{"reason":"重复申请"}' "$TOKEN_FINANCE"
+  expect_ok "财务可作废已批准但无实付、水单、冲抵的重复申请"
+  expect_eq data.approval_status VOIDED "作废申请保留作废状态"
 
   # ——— 软删除：删除权限 + 删除后再操作失效(404) ———
   api POST /payments/requests "{\"type\":\"NO_CONTRACT\",\"factory_id\":${fid:-0},\"amount\":200}" "$TOKEN_FINANCE"
@@ -1447,8 +1460,12 @@ test_settlement_ext() {
   # ── 权限矩阵:写接口换无权角色 ──
   api POST "/settlements/${sid:-0}/costs" '{"cost_name":"越权","amount":100}' "$TOKEN_BUSINESS"
   expect_deny "BUSINESS追加成本应被拒(仅ADMIN/FINANCE)"
+  api DELETE "/settlements/${sid:-0}" '' "$TOKEN_BUSINESS"
+  expect_code 403 "业务不可删除结算草稿"
   api DELETE "/settlements/${sid:-0}" '' "$TOKEN_FINANCE"
-  expect_deny "FINANCE删除结算应被拒(DELETE仅ADMIN)"
+  expect_ok "财务可删除未登记退税到账的结算草稿"
+  api GET "/settlements/${sid:-0}" '' "$TOKEN_FINANCE"
+  expect_code 404 "财务删除的结算草稿不再可见"
 
   # ── 次要状态机:确认后的受限/放行操作 ──
   oid=$(fx_order_ready_to_ship "$cid")
@@ -1458,6 +1475,8 @@ test_settlement_ext() {
   expect_ok "FINANCE确认草稿结算应2xx"
   api DELETE "/settlements/${sid2:-0}"
   expect_code 400 "已确认结算删除应400(DELETE仅DRAFT)"
+  api DELETE "/settlements/${sid2:-0}" '' "$TOKEN_FINANCE"
+  expect_code 400 "财务不可删除已确认的结算单"
   api POST "/settlements/${sid2:-0}/receipts" '{"amount":9000,"receipt_date":"2026-06-20"}' "$TOKEN_FINANCE"
   expect_code 400 "确认后登记回款应400(addReceipt仅DRAFT，已修复)"
 

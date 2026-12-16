@@ -1668,8 +1668,12 @@ export class SettlementService {
   async remove(id: number): Promise<void> {
     await this.dataSource.transaction(async manager => {
       const s = await this.lockSettlement(manager,id);
+      if (s.settlement_scope === 'CROSS_COMPANY') checkPair(Number(s.company_id), Number(s.cost_company_id));
       if (s.status !== SettlementStatus.DRAFT) throw new BadRequestException('只有草稿状态的结算单可以删除');
-      if (['PARTIAL','RECEIVED'].includes(s.refund_status)) throw new BadRequestException('本单已登记退税到账，请保留结算单及凭证');
+      if (['PARTIAL', 'RECEIVED'].includes(s.refund_status) ||
+          (await manager.query('SELECT id FROM settlement_refund_entry WHERE settlement_id=? LIMIT 1', [id])).length) {
+        throw new BadRequestException('本单已登记退税到账，请保留结算单及凭证');
+      }
       s.deleted = 1;
       await manager.save(Settlement,s);
       await recomputeOrderSettled(manager,[s.order_id]);

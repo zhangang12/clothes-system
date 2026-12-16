@@ -1656,7 +1656,9 @@ export class PaymentService {
   }
 
   async voidRequest(id: number, reason: string, operator: { id: number; role?: string }): Promise<PaymentRequest> {
-    if (!isAdminRole(operator.role)) throw new ForbiddenException('仅主管和管理员可作废付款申请');
+    if (operator.role !== UserRole.FINANCE && !isAdminRole(operator.role)) {
+      throw new ForbiddenException('仅财务、主管或管理员可作废重复付款申请');
+    }
     if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 300) {
       throw new BadRequestException('请填写作废原因，最多 300 字');
     }
@@ -1668,7 +1670,7 @@ export class PaymentService {
       await this.assertSourceCompany(manager, 'payment_request', id);
       if (+pr.prepay_offset || +pr.paid_total || pr.slip_url || pr.slip_uploaded_at || pr.paid_by ||
           await manager.existsBy(PaymentRecord, { pr_id: id })) {
-        throw new BadRequestException('已有付款记录、银行水单或预付冲抵，请由财务核对');
+        throw new BadRequestException('已有付款记录、银行水单或预付冲抵，不能作废');
       }
       pr.approval_status = PaymentApprovalStatus.VOIDED;
       pr.voided_by = operator.id;

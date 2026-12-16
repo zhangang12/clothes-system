@@ -1431,11 +1431,14 @@ function settlementDetailActions(row: any): RowAction[] {
   ];
 }
 function settlementActions(row: any): RowAction[] {
+  const hasRefund = ['PARTIAL', 'RECEIVED'].includes(row.refund_status);
   return [
     { label: '详情', run: () => viewDetail(row.id) },
     { label: '确认', hidden: row.status !== 'DRAFT' || !canEdit.value, loading: confirmingId.value === row.id, disabled: confirmingId.value != null, run: () => doConfirm(row) },
     { label: '导出Excel', run: () => exportRow(row) },
-    { label: '删除', danger: true, hidden: row.status !== 'DRAFT' || !isAdmin.value, confirm: '确认删除？', run: () => doRemove(row.id) },
+    { label: '删除', danger: true, hidden: row.status !== 'DRAFT' || !canEdit.value || !authStore.canMenu('settlements'),
+      disabled: hasRefund, hint: hasRefund ? '已登记退税到账，不能删除' : undefined,
+      confirm: '确认删除这张结算草稿？', run: () => doRemove(row.id) },
   ];
 }
 </script>

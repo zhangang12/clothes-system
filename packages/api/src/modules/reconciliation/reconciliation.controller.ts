@@ -93,8 +93,9 @@ export class ReconciliationController {
   }
 
   @Patch(':id/return-contract')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @MenuAccess('reconciliations')
+  @ApiOperation({ summary: '将符合条件的已确认对账单退回原合同，发货批次重新审批' })
   returnContract(@Param('id',ParseIntPipe) id:number,@Body() dto:ReturnContractDto,@Request() req:any) {
     return this.service.returnConfirmed(id,dto.reason,dto.cancel_requests,req.user);
   }
@@ -125,7 +126,8 @@ export class ReconciliationController {
   }
 
   @Delete(':id')
-  @Roles(UserRole.ADMIN)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
+  @MenuAccess('reconciliations')
   @ApiOperation({ summary: '删除对账单（草稿状态，逻辑删除）' })
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.service.remove(id);
