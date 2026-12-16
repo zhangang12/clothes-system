@@ -91,6 +91,7 @@
             <el-tag :type="row.status === 'CONFIRMED' ? 'success' : 'info'" size="small">
               {{ row.status === 'CONFIRMED' ? '结算已确认' : '结算草稿' }}
             </el-tag>
+            <el-tag v-if="row.settlement_scope === 'CROSS_COMPANY'" type="warning" size="small" style="margin-left:4px">跨公司合并</el-tag>
             <el-tag v-if="+(row.needs_recalc ?? 0)" type="warning" size="small" style="margin-left:4px">待重算</el-tag>
             <el-tag v-if="+(row.profit_ready ?? 0) && +(row.net_profit ?? 0) < 0" type="danger" size="small" style="margin-left:4px">亏损</el-tag>
           </template>
@@ -144,6 +145,14 @@
             <el-tag :type="detailData.status === 'CONFIRMED' ? 'success' : 'info'" size="small">
               {{ detailData.status === 'CONFIRMED' ? '结算已确认' : '结算草稿' }}
             </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="结算模式">
+            <el-tag v-if="isCrossDetail" type="warning" size="small">跨公司合并</el-tag>
+            <el-tag v-else type="info" size="small">单主体</el-tag>
+            <template v-if="isCrossDetail">
+              <span class="company-badge export">[{{ detailData.export_company_short_name || detailData.export_company_name || '出口主体' }}]</span>
+              <span class="company-badge cost">[{{ detailData.cost_company_short_name || detailData.cost_company_name || '成本主体' }}]</span>
+            </template>
           </el-descriptions-item>
           <el-descriptions-item label="订单货款">{{ detailData.collection_status }}</el-descriptions-item>
           <el-descriptions-item label="银行结汇">{{ detailData.conversion_status }}</el-descriptions-item>
@@ -203,16 +212,26 @@
               {{ (+detailData.net_profit_ex_refund).toFixed(2) }}
             </span>
           </el-descriptions-item>
+          <el-descriptions-item v-if="isCrossDetail" label="合并含退税净利">
+            <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">待补收汇/汇率</span>
+            <span v-else>{{ money(detailData.consolidated_net_profit ?? detailData.net_profit) }}</span>
+          </el-descriptions-item>
         </el-descriptions>
 
         <div class="dialog-section-bar">
           <h3>成本明细行（对账付款汇总·含税）</h3>
-          <div v-if="detailData.status === 'DRAFT' && canEdit" class="section-action-group">
-            <el-button size="small" :loading="refreshing" title="重取出货件数，并按本订单对账付款重建成本快照" @click="doRefreshCost">刷新付款汇总</el-button>
-            <el-button size="small" type="primary" @click="openAddCost">+ 添加成本行</el-button>
+          <div v-if="detailData.status === 'DRAFT' && (canEdit || canCrossCompany)" class="section-action-group">
+            <el-button v-if="isCrossDetail && canCrossCompany" size="small" :loading="syncingCross" title="一键拉取出口主体收入退税 + 成本主体面辅料/加工成本" @click="doSyncCross">同步双主体数据</el-button>
+            <el-button v-else-if="!isCrossDetail && canCrossCompany" size="small" :loading="refreshing" title="重取出货件数，并按本订单对账付款重建成本快照" @click="doRefreshCost">刷新付款汇总</el-button>
+            <el-button v-if="canEdit" size="small" type="primary" @click="openAddCost">+ 添加成本行</el-button>
           </div>
         </div>
         <el-table :data="detailData.costs ?? []" border size="small" :row-class-name="costRowClass">
+          <el-table-column v-if="isCrossDetail" label="主体" width="84" align="center">
+            <template #default="{ row }">
+              <span class="company-badge" :class="badgeClassFor(row.source_company_id)">[{{ sourceLabelFor(row) }}]</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="cost_name" label="费用名称" min-width="150" show-overflow-tooltip />
           <el-table-column prop="supplier_name" label="供应商" width="110" show-overflow-tooltip>
             <template #default="{ row }">{{ row.supplier_name || '—' }}</template>
@@ -249,6 +268,18 @@
             </template>
           </el-table-column>
         </el-table>
+
+        <template v-if="isCrossDetail && detailData.cross_company">
+          <el-divider content-position="left">跨公司合并资料（双主体来源 / 内部往来抵消）</el-divider>
+          <div v-if="detailData.status === 'DRAFT' && canCrossCompany" class="cross-sync-bar">
+            <el-input v-model="detailStyle" placeholder="按款号补选合同" style="width:210px" size="small" />
+            <el-button size="small" :loading="syncingCross" @click="doSyncCross">保存选择并同步</el-button>
+            <span class="hint-inline">修改勾选后同步生效。清空勾选可取消原先补选的合同。</span>
+          </div>
+          <CrossCompanyPanel :data="detailData.cross_company" :show-cost-rows="false"
+            :selectable="detailData.status === 'DRAFT' && canCrossCompany && !syncingCross"
+            v-model:selected-contract-ids="detailContracts" v-model:internal-ids="detailInternal" />
+        </template>
 
         <div class="dialog-section-bar">
           <h3>收汇记录（逐笔×各自汇率）</h3>
@@ -313,8 +344,28 @@
     </el-dialog>
 
     <!-- 编辑结算单弹窗（草稿限定：财务两步走——收汇后补汇率/发票/费用） -->
-    <el-dialog v-model="editVisible" title="编辑结算单" width="640px">
+    <el-dialog v-model="editVisible" title="编辑结算单" width="700px">
       <el-form :model="editForm" label-width="100px">
+        <el-row :gutter="16">
+          <el-col :span="12">
+            <el-form-item label="结算模式">
+              <el-select v-model="editForm.settlement_scope" style="width:100%">
+                <el-option label="单主体" value="SINGLE" />
+                <el-option v-if="costCompanyOptions.length" label="跨公司合并" value="CROSS_COMPANY" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col v-if="editForm.settlement_scope === 'CROSS_COMPANY'" :span="12">
+            <el-form-item label="成本主体">
+              <el-select v-model="editForm.cost_company_id" placeholder="选择成本主体" style="width:100%">
+                <el-option v-for="c in costCompanyOptions" :key="Number(c.id)" :label="c.short_name || c.name" :value="Number(c.id)" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <div v-if="editModeChanged" class="hint-inline" style="margin:-4px 0 10px 100px">
+          切换结算模式/成本主体后，保存将清空原跨公司成本快照并按新模式重算（跨公司需再点「同步双主体数据」重新拉取）。
+        </div>
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="结算汇率">
@@ -364,6 +415,23 @@
       <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
         <el-row :gutter="16">
           <el-col :span="12">
+            <el-form-item label="结算模式" prop="settlement_scope">
+              <el-select v-model="createForm.settlement_scope" style="width:100%">
+                <el-option label="单主体" value="SINGLE" />
+                <el-option v-if="costCompanyOptions.length" label="跨公司合并" value="CROSS_COMPANY" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col v-if="createForm.settlement_scope === 'CROSS_COMPANY'" :span="12">
+            <el-form-item label="成本主体" prop="cost_company_id">
+              <el-select v-model="createForm.cost_company_id" placeholder="选择成本主体" style="width:100%">
+                <el-option v-for="c in costCompanyOptions" :key="Number(c.id)" :label="c.short_name || c.name" :value="Number(c.id)" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-row :gutter="16">
+          <el-col :span="12">
             <el-form-item label="订单/款号" prop="order_id">
               <!-- 远程搜索（B102）：原来只拉前 100 张当「全部」，订单超过 100 张后最老的从下拉里消失 -->
               <el-select
@@ -390,7 +458,24 @@
           </div>
           <div class="hint-inline">分批结算（Q18）：勾选=只按所选批次出一次毛利（每批一张结算单）；不勾=全量累计</div>
         </el-form-item>
-        <OrderCostPreview v-if="createVisible && createForm.order_id" :key="createForm.order_id" v-model="createForm.material_estimates" v-model:sheet-edits="createForm.cost_sheet" :sheet-editable="canCreate" :order-id="createForm.order_id" :finance="canEdit" :editable="canEdit" :form="createForm" :auto-period="costPreview?.period" />
+        <template v-if="createForm.settlement_scope === 'CROSS_COMPANY'">
+          <div class="cross-sync-bar">
+            <el-input v-model="createForm.cross_style_no" clearable size="small" placeholder="可选：按款号检索候选合同" style="width:210px" @keyup.enter="loadCrossPreview" />
+            <el-button type="primary" plain size="small" :loading="crossLoading"
+              :disabled="!createForm.order_id || !createForm.cost_company_id" @click="loadCrossPreview">同步双主体数据</el-button>
+            <span class="hint-inline">一键拉取出口主体收入/收汇/退税 + 成本主体面辅料/加工/外部费用；内部往来自动剔除不计成本。</span>
+          </div>
+          <CrossCompanyPanel
+            :data="crossPreview"
+            :show-cost-rows="true"
+            :selectable="true"
+            :selected-contract-ids="createForm.manual_contract_ids"
+            :internal-ids="createForm.internal_factory_ids"
+            @update:internal-ids="ids => { createForm.internal_factory_ids = ids; loadCrossPreview() }"
+            @update:selected-contract-ids="onManualContractsChange"
+          />
+        </template>
+        <OrderCostPreview v-if="createForm.settlement_scope !== 'CROSS_COMPANY' && createVisible && createForm.order_id" :key="createForm.order_id" v-model="createForm.material_estimates" v-model:sheet-edits="createForm.cost_sheet" :sheet-editable="canCreate" :order-id="createForm.order_id" :finance="canEdit" :editable="canEdit" :form="createForm" :auto-period="costPreview?.period" />
         <el-form-item label="币种">
           <el-select v-model="createForm.currency" style="width:160px">
             <el-option v-for="c in CURRENCIES" :key="c.code" :label="`${c.code}（${c.symbol}）`" :value="c.code" />
@@ -428,7 +513,7 @@
         </el-form-item>
         <el-divider>成本明细（对账付款汇总·含税）</el-divider>
         <!-- #91：选完订单先把自动聚合的结果摆出来，不要让人对着空白猜 -->
-        <div v-loading="previewLoading">
+        <div v-if="createForm.settlement_scope !== 'CROSS_COMPANY'" v-loading="previewLoading">
           <template v-if="costPreview && costPreview.rows?.length">
             <el-table :data="costPreview.rows" border size="small" max-height="220">
               <el-table-column prop="cost_name" label="来源对账单" min-width="170" />
@@ -592,6 +677,8 @@ import ReceiptAllocation from './ReceiptAllocation.vue';
 import RefundLedger from './RefundLedger.vue';
 import MaterialCosts from './MaterialCosts.vue';
 import OrderCostPreview from './OrderCostPreview.vue';
+import CrossCompanyPanel from './CrossCompanyPanel.vue';
+import { companyOptions, currentCompany } from '@/utils/companyScope';
 import { errToast } from '@/api';
 import { useRoute } from 'vue-router';
 import { ref, reactive, computed, onMounted, watch } from 'vue';
@@ -614,9 +701,13 @@ const authStore = useAuthStore();
 const preview = ref<any>(null);
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.FINANCE));
+const canCrossCompany = computed(() => canEdit.value || authStore.hasRole(UserRole.SUPERVISOR));
 const canAddReceipt = computed(() => PAYMENT_SLIP_ROLES.some((r) => authStore.hasRole(r))); // #130，与后端 @Roles 同一份
-// 出货后业务可建结算单（结算串流程 rec）；确认/编辑仍限财务/管理
-const canCreate = computed(() => canEdit.value || authStore.hasRole(UserRole.BUSINESS));
+// 出货后业务/主管可建结算单（与后端 @Roles 对齐）；确认/费用增删/核定仍限财务/管理
+const canCreate = computed(() => canCrossCompany.value || authStore.hasRole(UserRole.BUSINESS));
+const allowedCostIds = ref<number[]>([]);
+const costCompanyOptions = computed(() => canCrossCompany.value ? companyOptions.value.filter(c =>
+  Number(c.id) !== Number(currentCompany.value?.id) && allowedCostIds.value.includes(Number(c.id))) : []);
 
 const loading = ref(false);
 const saving = ref(false);
@@ -655,6 +746,7 @@ async function load() {
       ...(onlyRecalc.value ? { needs_recalc: '1' } : {}),
     });
     loadStats();
+    allowedCostIds.value = res?.allowed_cost_company_ids ?? [];
     list.value = res?.data ?? [];
     total.value = res?.data?.total ?? res?.total ?? 0;
   } finally { loading.value = false; }
@@ -700,6 +792,24 @@ onMounted(async () => {
 // Detail
 const detailVisible = ref(false);
 const detailData = ref<any>(null);
+const isCrossDetail = computed(() => detailData.value?.settlement_scope === 'CROSS_COMPANY');
+const syncingCross = ref(false);
+const detailContracts = ref<number[]>([]);
+const detailInternal = ref<number[]>([]);
+const detailStyle = ref('');
+watch(detailData, detail => {
+  detailContracts.value = [...(detail?.cross_options?.contractIds ?? [])];
+  detailInternal.value = [...(detail?.cross_options?.internalFactoryIds ?? [])];
+  detailStyle.value = detail?.cross_options?.styleNo ?? detail?.style_no ?? '';
+});
+function badgeClassFor(companyId: any): string {
+  if (Number(companyId) === Number(detailData.value?.export_company_id)) return 'export';
+  if (Number(detailData.value?.cost_company_id) === Number(companyId) && detailData.value?.cost_company_id != null) return 'cost';
+  return 'other';
+}
+function sourceLabelFor(row: any): string {
+  return row?.source_company_short_name || row?.source_company_name || '—';
+}
 async function viewDetail(id: number) {
   const res = await settlementApi.get(id);
   detailData.value = res?.data ?? res;
@@ -711,6 +821,7 @@ const fieldLabel = (f: string) => ({
   exchange_rate: '结算汇率', invoice_amount_usd: '发票金额$', receipt_usd: '实际收汇$',
   freight_fee: '运杂费', express_fee: '快邮费', sample_fee: '打样费', other_fee: '其它费用',
   tax_refund: '出口退税', RECALC: '🔄 刷新付款汇总', REOPEN: '🔴 红冲重开(版本快照)',
+  CROSS_COMPANY_SYNC: '🔄 同步双主体数据', PULL_INVOICE: '同步发票收汇',
 } as Record<string, string>)[f] ?? f;
 async function loadChangeLogs() {
   try {
@@ -757,6 +868,24 @@ async function doRefreshCost() {
   } finally { refreshing.value = false; }
 }
 
+// 一键同步双主体数据（出口主体收入退税 + 成本主体面辅料/加工成本）
+async function doSyncCross() {
+  syncingCross.value = true;
+  try {
+    const stored = detailData.value.cross_options;
+    const changes: Record<string, unknown> = {};
+    if (detailStyle.value !== (stored?.styleNo ?? detailData.value.style_no ?? '')) changes.style_no = detailStyle.value.trim();
+    if (detailContracts.value.join() !== (stored?.contractIds ?? []).join()) changes.manual_contract_ids = detailContracts.value;
+    if (detailInternal.value.join() !== (stored?.internalFactoryIds ?? []).join()) changes.internal_factory_ids = detailInternal.value;
+    await settlementApi.syncCrossCompany(detailData.value.id, changes);
+    await reloadDetail();
+    ElMessage.success('已同步双主体数据：出口主体收入退税 + 成本主体面辅料/加工成本');
+    load();
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg || '同步双主体数据失败');
+  } finally { syncingCross.value = false; }
+}
+
 async function doRemoveCost(costId: number) {
   await settlementApi.removeCost(detailData.value.id, costId);
   await reloadDetail();
@@ -773,6 +902,8 @@ async function doRemoveReceipt(receiptId: number) {
 // 编辑结算单（草稿限定）
 const editVisible = ref(false);
 const editForm = reactive({
+  settlement_scope: 'SINGLE' as 'SINGLE' | 'CROSS_COMPANY',
+  cost_company_id: undefined as number | undefined,
   exchange_rate: undefined as number | undefined,
   invoice_amount_usd: undefined as number | undefined,
   receipt_usd: undefined as number | undefined,
@@ -783,9 +914,19 @@ const editForm = reactive({
   tax_refund: undefined as number | undefined,
   description: '',
 });
+const editModeChanged = computed(() => {
+  const d = detailData.value;
+  if (!d) return false;
+  const oldScope = d.settlement_scope === 'CROSS_COMPANY' ? 'CROSS_COMPANY' : 'SINGLE';
+  if (oldScope !== editForm.settlement_scope) return true;
+  return editForm.settlement_scope === 'CROSS_COMPANY'
+    && Number(d.cost_company_id ?? 0) !== Number(editForm.cost_company_id ?? 0);
+});
 function openEdit() {
   const d = detailData.value;
   Object.assign(editForm, {
+    settlement_scope: d.settlement_scope === 'CROSS_COMPANY' ? 'CROSS_COMPANY' : 'SINGLE',
+    cost_company_id: d.cost_company_id != null ? Number(d.cost_company_id) : undefined,
     exchange_rate: d.exchange_rate != null ? +d.exchange_rate : undefined,
     invoice_amount_usd: d.invoice_amount_usd != null ? +d.invoice_amount_usd : undefined,
     receipt_usd: d.receipt_usd != null ? +d.receipt_usd : undefined,
@@ -805,6 +946,11 @@ async function doUpdate() {
   saving.value = true;
   try {
     const dto: Record<string, unknown> = { ...editForm };
+    if (dto.settlement_scope === 'CROSS_COMPANY' && !dto.cost_company_id) {
+      ElMessage.warning('请选择成本主体');
+      return;
+    }
+    if (dto.settlement_scope !== 'CROSS_COMPANY') delete dto.cost_company_id;
     if (hasReceiptRows.value) delete dto.receipt_usd; // 已有逐笔收汇由后端累计
     for (const k of FEE_FIELDS) if (dto[k] == null) dto[k] = 0;
     await settlementApi.update(detailData.value.id, dto);
@@ -815,13 +961,13 @@ async function doUpdate() {
   } finally { saving.value = false; }
 }
 
-// 确认结算单要二次确认 + 防重（B161）：一点即确认，回退只能管理员红冲重开
+// 确认结算单要二次确认 + 防重（B161）
 const confirmingId = ref<number | null>(null);
 async function doConfirm(row: any) {
   if (confirmingId.value != null) return;
   try {
     await ElMessageBox.confirm(
-      `确认结算单 ${row.settlement_no ?? ''}？确认后毛利/净利即定稿，如需修改只能由管理员「红冲重开」。`,
+      `确认结算单 ${row.settlement_no ?? ''}？确认后如需修改，${row.settlement_scope === 'CROSS_COMPANY' ? '核定最终利润前财务可在详情中' : '请管理员'}「红冲重开」。`,
       '确认结算', { confirmButtonText: '确认结算', cancelButtonText: '再看看', type: 'warning' },
     );
   } catch { return; }
@@ -841,16 +987,23 @@ async function doRemove(id: number) {
   load();
 }
 
-// 导出 Excel(取详情含成本/收汇明细;.xls)
+// 导出 Excel(导出/打印数据接口含成本/收汇/双主体来源标签;.xls)
 async function exportRow(row: any) {
-  try { const res: any = await settlementApi.get(row.id); exportSettlementExcel(res.data ?? res); }
-  catch (e: any) { errToast(e?.response?.data?.msg ?? e?.message ?? '导出失败'); }
+  try {
+    const res: any = canCrossCompany.value ? await settlementApi.exportData(row.id) : await settlementApi.get(row.id);
+    exportSettlementExcel(res.data ?? res);
+  } catch (e: any) { errToast(e?.response?.data?.msg ?? e?.message ?? '导出失败'); }
 }
 
 // Create
 const createVisible = ref(false);
 const createFormRef = ref<FormInstance>();
 const createForm = reactive({
+  settlement_scope: 'SINGLE' as 'SINGLE' | 'CROSS_COMPANY',
+  cost_company_id: undefined as number | undefined,
+  cross_style_no: '',
+  manual_contract_ids: [] as number[],
+  internal_factory_ids: [] as number[],
   order_id: undefined as number | undefined,
   shipment_ids: [] as number[],
   material_estimates: [] as any[],
@@ -869,6 +1022,13 @@ const createForm = reactive({
 });
 const createRules: FormRules = {
   order_id: [{ required: true, message: '请输入订单ID', trigger: 'blur' }],
+  cost_company_id: [{
+    validator: (_rule, value, callback) => {
+      if (createForm.settlement_scope === 'CROSS_COMPANY' && !value) callback(new Error('请选择成本主体'));
+      else callback();
+    },
+    trigger: 'change',
+  }],
 };
 const orderShipments = ref<any[]>([]);
 function toggleBatch(id: number, on: boolean) {
@@ -885,14 +1045,96 @@ const previewLoading = ref(false);
 const previewTotal = computed(() => (costPreview.value?.rows ?? [])
   .reduce((s: number, r: any) => s + (+r.amount || 0), 0));
 
-// 【请求序号】连续切两个订单，第一个响应更慢会把第二个订单的出货批/成本预览盖掉（B108）
+// 跨公司合并结算：双主体资料预览（出口主体收入退税 + 成本主体成本/内部往来剔除）
+const crossPreview = ref<any>(null);
+const crossLoading = ref(false);
+let crossPreviewSeq = 0;
 let previewSeq = 0;
+async function loadCrossPreview() {
+  const orderId = createForm.order_id;
+  const costCompanyId = createForm.cost_company_id;
+  if (!orderId || !costCompanyId) { crossPreview.value = null; return; }
+  const mine = ++crossPreviewSeq;
+  crossLoading.value = true;
+  try {
+    const styleNo = createForm.cross_style_no.trim();
+    const res: any = await settlementApi.crossCompanyPreview({
+      order_id: Number(orderId),
+      cost_company_id: Number(costCompanyId),
+      ...(styleNo ? { style_no: styleNo } : {}),
+      ...(createForm.internal_factory_ids.length ? { internal_factory_ids: createForm.internal_factory_ids.join(',') } : {}),
+      ...(createForm.manual_contract_ids.length ? { contract_ids: createForm.manual_contract_ids.join(',') } : {}),
+    });
+    if (mine === crossPreviewSeq) crossPreview.value = res?.data ?? res;
+  } catch {
+    if (mine === crossPreviewSeq) crossPreview.value = null;
+  } finally {
+    if (mine === crossPreviewSeq) crossLoading.value = false;
+  }
+}
+function onManualContractsChange(ids: number[]) {
+  createForm.manual_contract_ids = ids;
+  if (createForm.settlement_scope === 'CROSS_COMPANY' && createForm.order_id && createForm.cost_company_id) {
+    void loadCrossPreview();
+  }
+}
+// 仅有一个可用成本主体时直接带出，单主体仍为默认模式。
+for (const form of [createForm, editForm]) {
+  watch(() => form.settlement_scope, scope => {
+    if (scope === 'SINGLE') form.cost_company_id = undefined;
+    else if (!form.cost_company_id && costCompanyOptions.value.length === 1) {
+      form.cost_company_id = Number(costCompanyOptions.value[0].id);
+    }
+  });
+}
+watch(() => [createForm.settlement_scope, createForm.cost_company_id], (next, previous) => {
+  const scope = next[0];
+  const costCompanyId = next[1];
+  const prevScope = previous?.[0];
+  if (previous?.[1] !== costCompanyId || scope !== 'CROSS_COMPANY') {
+    createForm.manual_contract_ids = [];
+    createForm.internal_factory_ids = [];
+  }
+  if (scope === 'CROSS_COMPANY') {
+    // 切到跨公司模式时清掉单主体成本预览，避免旧快照留在界面上
+    costPreview.value = null;
+    previewLoading.value = false;
+    previewSeq++;
+    if (createForm.order_id && costCompanyId) void loadCrossPreview();
+  } else {
+    // 切回单主体：彻底清空跨公司预览与在途请求，并重新拉取单主体成本预览
+    crossPreview.value = null;
+    crossLoading.value = false;
+    crossPreviewSeq++;
+    if (prevScope === 'CROSS_COMPANY' && createForm.order_id) {
+      void reloadSingleCostPreview(Number(createForm.order_id));
+    }
+  }
+});
+
+// 【请求序号】连续切两个订单，第一个响应更慢会把第二个订单的出货批/成本预览盖掉（B108）
+async function reloadSingleCostPreview(oid: number) {
+  if (!oid) { costPreview.value = null; return; }
+  const mine = ++previewSeq;
+  previewLoading.value = true;
+  try {
+    const r: any = await settlementApi.costPreview(oid);
+    if (mine === previewSeq) costPreview.value = r?.data ?? r;
+  } catch {
+    if (mine === previewSeq) costPreview.value = null;
+  } finally {
+    if (mine === previewSeq) previewLoading.value = false;
+  }
+}
 watch(() => createForm.order_id, async (oid) => {
   const mine = ++previewSeq;
   orderShipments.value = [];
   createForm.shipment_ids = [];
   createForm.material_estimates = [];
   createForm.cost_sheet = undefined;
+  createForm.cross_style_no = '';
+  createForm.manual_contract_ids = [];
+  createForm.internal_factory_ids = [];
   costPreview.value = null;
   if (!oid) return;
   try {
@@ -903,6 +1145,11 @@ watch(() => createForm.order_id, async (oid) => {
     if (od?.currency) createForm.currency = od.currency;   // #90：币种默认跟订单走
   } catch { if (mine === previewSeq) orderShipments.value = []; }
   if (mine !== previewSeq) return;
+  if (createForm.settlement_scope === 'CROSS_COMPANY') {
+    crossPreview.value = null;
+    if (createForm.cost_company_id) await loadCrossPreview();
+    return;
+  }
   previewLoading.value = true;
   try {
     const r: any = await settlementApi.costPreview(oid);
@@ -925,10 +1172,16 @@ async function loadAggregate() {
 function openCreate() { createVisible.value = true; }
 function resetCreateForm() {
   Object.assign(createForm, {
+    settlement_scope: 'SINGLE', cost_company_id: undefined, cross_style_no: '', manual_contract_ids: [], internal_factory_ids: [],
     order_id: undefined, shipment_ids: [], exchange_rate: undefined, invoice_amount_usd: undefined, receipt_usd: undefined,
     freight_fee: undefined, express_fee: undefined, sample_fee: undefined, other_fee: undefined,
     tax_refund: undefined, description: '', costs: [], currency: 'USD',
   });
+  crossPreview.value = null;
+  crossLoading.value = false;
+  crossPreviewSeq++;
+  costPreview.value = null;
+  previewLoading.value = false;
 }
 // 展示辅助
 const money = (v: any) => (v == null ? '—' : (+v).toFixed(2));
@@ -948,9 +1201,26 @@ function addCostLine() { createForm.costs.push({ cost_name: '', amount: undefine
 function removeCostLine(idx: number) { createForm.costs.splice(idx, 1); }
 async function doCreate() {
   await createFormRef.value?.validate();
+  if (createForm.settlement_scope === 'CROSS_COMPANY' && !createForm.cost_company_id) {
+    ElMessage.warning('请选择成本主体');
+    return;
+  }
   saving.value = true;
   try {
-    await settlementApi.create(createForm as any);
+    const payload: Record<string, unknown> = { ...createForm, settlement_scope: createForm.settlement_scope };
+    if (createForm.settlement_scope === 'CROSS_COMPANY') {
+      payload.cost_company_id = createForm.cost_company_id;
+      if (createForm.cross_style_no.trim()) payload.cross_style_no = createForm.cross_style_no.trim();
+      else delete payload.cross_style_no;
+      if (createForm.manual_contract_ids.length) payload.manual_contract_ids = createForm.manual_contract_ids;
+      else delete payload.manual_contract_ids;
+    } else {
+      delete payload.cost_company_id;
+      delete payload.cross_style_no;
+      delete payload.manual_contract_ids;
+    }
+    if (createForm.settlement_scope !== 'CROSS_COMPANY' || !createForm.internal_factory_ids.length) delete payload.internal_factory_ids;
+    await settlementApi.create(payload);
     ElMessage.success('创建成功');
     createVisible.value = false;
     load();
@@ -1017,9 +1287,10 @@ async function doAddReceipt() {
 
 function settlementDetailActions(row: any): RowAction[] {
   return [
-    { label: '编辑（补收汇/汇率/费用）', hidden: row.status !== 'DRAFT' || !canEdit.value, run: openEdit },
-    { label: '导出Excel', run: () => exportSettlementExcel(row) },
-    { label: '红冲重开', hidden: row.status !== 'CONFIRMED' || !isAdmin.value, danger: true,
+    { label: '编辑（补收汇/汇率/费用）', hidden: row.status !== 'DRAFT' || !canCrossCompany.value, run: openEdit },
+    { label: '导出Excel', run: () => exportRow(row) },
+    { label: '红冲重开', hidden: row.status !== 'CONFIRMED' || !(isAdmin.value ||
+      (row.settlement_scope === 'CROSS_COMPANY' && authStore.hasRole(UserRole.FINANCE) && !row.profit_reviewed_at)), danger: true,
       confirm: '红冲重开：本单退回草稿重算，当前数字将以版本快照留痕。确认？', run: doReopen },
   ];
 }
@@ -1048,4 +1319,10 @@ function settlementActions(row: any): RowAction[] {
 .hint-inline { font-size: 13px; color: var(--el-text-color-secondary); margin-left: 8px; }
 :deep(.row-unpaid) { color: var(--el-text-color-disabled); background: var(--el-fill-color-lighter); }
 .agg-hint { font-size: 13px; color: #3E8E7E; background: var(--el-fill-color-light); border-radius: 4px; padding: 8px 10px; margin-bottom: 12px; }
+.company-badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 12px; font-weight: 600; line-height: 1.5; border: 1px solid transparent; white-space: nowrap; margin-left: 4px; }
+.company-badge.export { background: #e8f1fb; color: #1d5fbf; border-color: #a9c9f5; }
+.company-badge.cost { background: #fff2e3; color: #b65c14; border-color: #f3c58f; }
+.company-badge.other { background: var(--el-fill-color); color: var(--el-text-color-secondary); border-color: var(--el-border-color-lighter); }
+.cross-sync-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.cross-sync-bar .hint-inline { margin-left: 0; }
 </style>

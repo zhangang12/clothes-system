@@ -1147,7 +1147,11 @@ CREATE TABLE IF NOT EXISTS `settlement` (
   `created_at`           DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at`           DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `company_id` BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类',
+  `settlement_scope` VARCHAR(20) NOT NULL DEFAULT 'SINGLE' COMMENT '结算范围：SINGLE单主体 / CROSS_COMPANY跨公司合并',
+  `cost_company_id` BIGINT DEFAULT NULL COMMENT '跨公司合并结算的成本主体(company_profile.id)',
+  `cross_options` JSON DEFAULT NULL COMMENT '跨公司补选合同、往来确认及逐笔折算依据',
   KEY `idx_company_id` (`company_id`),
+  KEY `idx_cost_company_id` (`cost_company_id`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_settlement_no` (`settlement_no`),
   KEY `idx_order` (`order_id`),
@@ -2974,6 +2978,12 @@ CALL _i9_add_col('settlement','updated_at',"DATETIME       NOT NULL DEFAULT CURR
 CALL _i9_sync_col('settlement','updated_at',"DATETIME","DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
 CALL _i9_add_col('settlement','company_id',"BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
 CALL _i9_sync_col('settlement','company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '单据归属的本司主体；空为历史待归类'");
+CALL _i9_add_col('settlement','settlement_scope',"VARCHAR(20) NOT NULL DEFAULT 'SINGLE' COMMENT '结算范围：SINGLE单主体 / CROSS_COMPANY跨公司合并'");
+CALL _i9_sync_col('settlement','settlement_scope',"VARCHAR(20)","VARCHAR(20) NOT NULL DEFAULT 'SINGLE' COMMENT '结算范围：SINGLE单主体 / CROSS_COMPANY跨公司合并'");
+CALL _i9_add_col('settlement','cost_company_id',"BIGINT DEFAULT NULL COMMENT '跨公司合并结算的成本主体(company_profile.id)'");
+CALL _i9_sync_col('settlement','cost_company_id',"BIGINT","BIGINT DEFAULT NULL COMMENT '跨公司合并结算的成本主体(company_profile.id)'");
+CALL _i9_add_col('settlement','cross_options',"JSON DEFAULT NULL COMMENT '跨公司补选合同、往来确认及逐笔折算依据'");
+CALL _i9_sync_col('settlement','cross_options',"JSON","JSON DEFAULT NULL COMMENT '跨公司补选合同、往来确认及逐笔折算依据'");
 
 -- settlement_refund_entry
 CALL _i9_add_col('settlement_refund_entry','settlement_id',"BIGINT NOT NULL");
@@ -3645,6 +3655,7 @@ CALL _i9_add_index('payment_request_line','idx_invoice_no','`invoice_no`');
 
 -- settlement
 CALL _i9_add_index('settlement','idx_company_id','`company_id`');
+CALL _i9_add_index('settlement','idx_cost_company_id','`cost_company_id`');
 CALL _i9_add_unique('settlement','uk_settlement_no','`settlement_no`');
 CALL _i9_add_index('settlement','idx_order','`order_id`');
 CALL _i9_add_index('settlement','idx_status','`status`,`deleted`');
@@ -3861,7 +3872,7 @@ CALL _i9_modify_col('reconciliation','style_no',"VARCHAR(200) DEFAULT NULL COMME
 -- 工厂放宽为可空（工时对账受款方为版师，无工厂）
 CALL _i9_modify_col('reconciliation','factory_id',"BIGINT DEFAULT NULL COMMENT '供应商对账=加工厂/供应商;工时对账为空'");
 -- 合同号加宽到 40：补料合同号「补料-母合同号-序号」超过 VARCHAR(20) 会插入失败(500)
-CALL _i9_modify_col('contract','contract_no',"VARCHAR(40) NOT NULL COMMENT 'HT-日期-序号；补料为 补料-母合同号-序号'");
+CALL _i9_modify_col('contract','contract_no',"VARCHAR(40) NOT NULL COMMENT 'HT-YYYYMMDD-001；补料合同为「补料-母合同号-序号」故留 40'");
 
 -- ═══════════════ 索引 ═══════════════
 CALL _i9_add_index('reconciliation','idx_patternmaker','`patternmaker_id`');

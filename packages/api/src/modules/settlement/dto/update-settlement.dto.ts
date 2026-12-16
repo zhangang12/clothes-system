@@ -1,4 +1,5 @@
-import { IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsIn, IsInt, IsNumber, IsOptional, IsPositive, IsString, Min } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
 // 结算单编辑（草稿限定）：财务两步走——建单后收汇/汇率/发票金额可回头补（结算稿B/D）
@@ -55,4 +56,16 @@ export class UpdateSettlementDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  @ApiPropertyOptional({ description: '结算模式：SINGLE / CROSS_COMPANY（草稿可切换）' })
+  @IsOptional()
+  @IsIn(['SINGLE', 'CROSS_COMPANY'])
+  settlement_scope?: 'SINGLE' | 'CROSS_COMPANY';
+
+  @ApiPropertyOptional({ description: '跨公司合并结算的成本主体（company_profile.id）' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  cost_company_id?: number;
 }

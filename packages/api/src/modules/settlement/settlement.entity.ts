@@ -19,6 +19,21 @@ export class Settlement {
   @Column({ type: 'bigint', nullable: true })
   company_id?: number | null;
 
+  /** 结算范围：SINGLE=单主体（默认） / CROSS_COMPANY=跨公司合并（出口主体+成本主体） */
+  @Column({ length: 20, default: 'SINGLE' })
+  settlement_scope: string;
+
+  /** 跨公司合并结算的成本主体（company_profile.id）；单主体为空 */
+  @Column({ type: 'bigint', nullable: true })
+  cost_company_id: number | null;
+
+  @Column({ type: 'json', nullable: true })
+  cross_options?: {
+    styleNo?: string;
+    contractIds?: number[];
+    internalFactoryIds?: number[];
+    conversion?: { usd: number; rate: number; cny: number };
+  } | null;
 
   @Column({ length: 30, unique: true })
   settlement_no: string;

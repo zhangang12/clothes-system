@@ -6,6 +6,7 @@ import SettlementListView from '../SettlementListView.vue';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
 import { commonStubs } from '@/test-utils/el-stubs';
+import { companyOptions, currentCompany } from '@/utils/companyScope';
 
 // ── Mock vue-router ─────────────────────────────────────────────────────────
 // 组件用 useRoute 读 :id / query 决定是否自动打开详情；不 mock 的话 useRoute() 返回
@@ -27,6 +28,9 @@ const mockAddCost = vi.fn();
 const mockAddReceipt = vi.fn();
 const mockUpdate = vi.fn();
 const mockCostPreview = vi.fn();
+const mockCrossPreview = vi.fn();
+const mockSyncCross = vi.fn();
+const mockExportData = vi.fn();
 const mockChangeLogs = vi.fn();
 const mockStats = vi.fn();
 const mockOrderList = vi.fn();
@@ -51,6 +55,9 @@ vi.mock('@/api/settlement', () => ({
     addReceipt: (...a: any[]) => mockAddReceipt(...a),
     update: (...a: any[]) => mockUpdate(...a),
     costPreview: (...a: any[]) => mockCostPreview(...a),
+    crossCompanyPreview: (...a: any[]) => mockCrossPreview(...a),
+    syncCrossCompany: (...a: any[]) => mockSyncCross(...a),
+    exportData: (...a: any[]) => mockExportData(...a),
     changeLogs: (...a: any[]) => mockChangeLogs(...a),
     stats: (...a: any[]) => mockStats(...a),
     refreshCost: vi.fn(),
@@ -100,6 +107,9 @@ describe('SettlementListView', () => {
     mockRemove.mockResolvedValue({});
     mockUpdate.mockResolvedValue({});
     mockCostPreview.mockResolvedValue({ data: { rows: [], paid_tax: 0, unpaid_tax: 0, unpaid_count: 0 } });
+    mockCrossPreview.mockResolvedValue({ data: { export_company: { id: 1, short_name: '达泰' }, cost_company: { id: 2, short_name: '滔远' }, contracts: [], reconciliations: [], payments: [], tax_invoices: [], external_fees: { rows: [], buckets: { freight: 0, express: 0, sample: 0, other: 0 }, total: 0 }, revenue: {}, refunds: {}, totals: { paid_goods_tax: 0, paid_goods_extax: 0, unpaid_goods_tax: 0, unpaid_count: 0, period_fees: { freight: 0, express: 0, sample: 0, other: 0 } }, cost_rows: [], internal_transactions: [] } });
+    mockSyncCross.mockResolvedValue({ data: {} });
+    mockExportData.mockResolvedValue({ data: {} });
     mockChangeLogs.mockResolvedValue({ data: [] });
     mockStats.mockResolvedValue({ data: { pending: 0, loss: 0, recalc: 0 } });
     mockOrderList.mockResolvedValue({ data: [] });
@@ -457,5 +467,257 @@ describe('SettlementListView', () => {
     expect(mockCostPreview).not.toHaveBeenCalledWith(11);   // 旧订单的预览根本不该发
     expect(vm.orderShipments).toEqual([]);                  // 慢到的旧出货批没盖上来
     expect(vm.createForm.currency).not.toBe('CNY');
+  });
+});
+
+describe('SettlementListView 跨公司合并结算', () => {
+  const crossSnapshot = () => ({
+    settlement_scope: 'CROSS_COMPANY',
+    export_company: { id: 1, name: '南京达泰服装有限公司', short_name: '达泰' },
+    cost_company: { id: 2, name: '江苏滔远体育户外用品有限公司', short_name: '滔远' },
+    contracts: [{
+      id: 10, contract_no: 'HT-INT-001', type: 'PROCESS', total_amount: '50000.00',
+      source_company_id: 1, source_company_name: '南京达泰服装有限公司', source_company_short_name: '达泰',
+      supplier_name: '江苏滔远体育户外用品有限公司', internal: true, internal_transaction: true,
+      internal_reason: '内部往来（滔远）· 不计成本',
+    }, {
+      id: 11, contract_no: 'HT-MAT-001', type: 'MATERIAL', total_amount: '221299.35',
+      source_company_id: 2, source_company_name: '江苏滔远体育户外用品有限公司', source_company_short_name: '滔远',
+      supplier_name: '杭州面料有限公司', internal: false, internal_transaction: false,
+    }],
+    reconciliations: [{
+      id: 101, reconcile_no: 'DZ-MAT-001', status: 'PAID', total_amount: '221299.35',
+      source_company_id: 2, source_company_name: '江苏滔远体育户外用品有限公司', source_company_short_name: '滔远',
+      supplier_name: '杭州面料有限公司', internal: false, internal_transaction: false,
+    }],
+    payments: [],
+    tax_invoices: [{
+      id: 801, invoice_no: '26322000010268210191', contract_no: 'S26DTX0108',
+      seller_name: '江苏滔远体育户外用品有限公司', buyer_name: '南京达泰服装有限公司',
+      total_amount: '411775.00', refundable_amount: '47372.35', invoice_status: '正常',
+      source_company_id: 2, source_company_name: '江苏滔远体育户外用品有限公司', source_company_short_name: '滔远',
+      internal: true, internal_transaction: true, internal_reason: '内部往来专票（滔远 开给 达泰）· 仅供退税核验，不计成本',
+    }],
+    external_fees: { rows: [], buckets: { freight: 0, express: 0, sample: 0, other: 0 }, total: 0 },
+    revenue: {
+      invoice_order_amount_usd: 61856.75, receipt_order_amount_usd: 59940.09,
+      available_cny_allocated: 400000, confirmed_fee_allocated: 1916.66,
+      invoices: [], receipts: [], fees: [],
+    },
+    refunds: { matches: [], total: 47372.34, estimated_total: 47372.35 },
+    totals: {
+      paid_goods_tax: 379884.35, paid_goods_extax: 336180.84, unpaid_goods_tax: 0, unpaid_count: 0,
+      period_fees: { freight: 0, express: 0, sample: 0, other: 0 },
+    },
+    cost_rows: [{
+      cost_name: '对账 DZ-MAT-001', amount: '221299.35', supplier_name: '杭州面料有限公司',
+      included: 1, source_company_id: 2, source_company_short_name: '滔远',
+    }],
+    internal_transactions: [{ kind: 'CONTRACT', doc_no: 'HT-INT-001', title: 'PROCESS 合同 HT-INT-001', amount: 50000, reason: '内部往来（滔远）· 不计成本' }],
+    candidate_contracts: [{
+      id: 13, contract_no: 'HT-OTHER-001', type: 'MATERIAL', total_amount: '50000.00', order_id: 200,
+      source_company_id: 2, source_company_name: '江苏滔远体育户外用品有限公司', source_company_short_name: '滔远',
+      supplier_name: '杭州面料有限公司', internal: false, internal_transaction: false,
+      selection_source: 'STYLE_NO_CANDIDATE', requires_manual_confirmation: true,
+      candidate_reason: '仅按款号「I27.230.03929」匹配到同款其他订单/未挂订单合同，需人工勾选确认后才计入成本',
+      referenced_by_settlements: ['JS-OTHER-001'],
+    }],
+  });
+
+  const crossDetail = (overrides: Record<string, unknown> = {}) => ({
+    id: 8, settlement_no: 'JS-CROSS-001', order_id: 100, status: 'DRAFT',
+    settlement_scope: 'CROSS_COMPANY', cost_company_id: 2, export_company_id: 1,
+    export_company_name: '南京达泰服装有限公司', export_company_short_name: '达泰',
+    cost_company_name: '江苏滔远体育户外用品有限公司', cost_company_short_name: '滔远',
+    profit_ready: 1, net_profit: '12345.67', consolidated_net_profit: '12345.67',
+    goods_amount_tax: '379884.35', goods_amount_extax: '336180.84', tax_refund: '47372.34',
+    costs: [
+      {
+        id: 1, cost_name: '对账 DZ-MAT-001', amount: '221299.35', included: 1, pay_status: 'PAID',
+        has_invoice: 1, tax_rate: 13, source_company_id: 2,
+        source_company_name: '江苏滔远体育户外用品有限公司', source_company_short_name: '滔远',
+      },
+      {
+        id: 2, cost_name: '对账 DZ-INT-001', amount: '50000.00', included: 1, pay_status: 'PAID',
+        has_invoice: 1, tax_rate: 13, source_company_id: 1,
+        source_company_name: '南京达泰服装有限公司', source_company_short_name: '达泰',
+      },
+    ],
+    receipts: [], refunds: [],
+    cross_company: crossSnapshot(),
+    ...overrides,
+  });
+
+  function mountWithCompanies(role: UserRole) {
+    // 登录清空上一账号的公司列表，按实际顺序在登录后加载主体。
+    const wrapper = mountView(role);
+    companyOptions.value = [
+      { id: 1, name: '南京达泰服装有限公司', short_name: '达泰' },
+      { id: 2, name: '江苏滔远体育户外用品有限公司', short_name: '滔远' },
+    ];
+    currentCompany.value = companyOptions.value[0];
+    return wrapper;
+  }
+
+  afterEach(() => {
+    companyOptions.value = [];
+    currentCompany.value = null;
+  });
+
+  it('详情展示跨公司模式/双主体徽标/内部往来灰态与退税专票，并可一键同步双主体数据', async () => {
+    mockGet.mockResolvedValue({ data: crossDetail() });
+    mockList.mockResolvedValue({ data: [makeSettlement({ id: 8, settlement_scope: 'CROSS_COMPANY' })], total: 1 });
+    const wrapper = mountWithCompanies(UserRole.ADMIN);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('JS-2024-001'));
+
+    await wrapper.findAll('button').find(b => b.text() === '详情')!.trigger('click');
+    await vi.waitFor(() => expect(mockGet).toHaveBeenCalledWith(8));
+    await vi.waitFor(() => expect(wrapper.text()).toContain('跨公司合并'));
+
+    expect(wrapper.text()).toContain('南京达泰服装有限公司'.slice(0, 4));
+    expect(wrapper.findAll('.company-badge').some(el => el.text().includes('达泰'))).toBe(true);
+    expect(wrapper.findAll('.company-badge').some(el => el.text().includes('滔远'))).toBe(true);
+    expect(wrapper.text()).toContain('内部往来·不计成本');
+    expect(wrapper.text()).toContain('26322000010268210191');
+    expect(wrapper.text()).toContain('合并含退税净利');
+    expect(wrapper.find('[data-role="included-costs"]').exists()).toBe(true);
+    expect(wrapper.find('[data-role="excluded-internal"]').text()).toContain('已剔除内部往来清单');
+    expect(wrapper.find('[data-role="excluded-internal"]').text()).toContain('内部往来·不计成本');
+    expect(wrapper.find('[data-role="style-candidates"]').text()).toContain('仅按款号候选·需人工确认');
+    expect(wrapper.find('[data-role="style-candidates"]').text()).toContain('已被结算单引用：JS-OTHER-001');
+
+    const syncBtn = wrapper.findAll('button').find(b => b.text() === '同步双主体数据')!;
+    expect(syncBtn).toBeTruthy();
+    await syncBtn.trigger('click');
+    await vi.waitFor(() => expect(mockSyncCross).toHaveBeenCalledWith(8, {}));
+    await vi.waitFor(() => expect(mockGet.mock.calls.length).toBeGreaterThanOrEqual(2));
+    wrapper.unmount();
+  });
+
+  it('重新打开草稿保留补选合同与已确认内部单位，取消选择必须显式提交空数组', async () => {
+    mockGet.mockResolvedValue({ data: { ...crossDetail(), cross_options: { contractIds: [13], internalFactoryIds: [9] } } });
+    const wrapper = mountWithCompanies(UserRole.FINANCE);
+    const vm = wrapper.vm as any;
+    await vm.viewDetail(8);
+    await wrapper.vm.$nextTick();
+    expect(vm.detailContracts).toEqual([13]);
+    expect(vm.detailInternal).toEqual([9]);
+    vm.detailContracts = [];
+    vm.detailInternal = [];
+    await vm.doSyncCross();
+    expect(mockSyncCross).toHaveBeenCalledWith(8, { manual_contract_ids: [], internal_factory_ids: [] });
+    wrapper.unmount();
+  });
+
+  it('财务只有单主体权限时不提供合并选项，仍可新建普通结算单', async () => {
+    mockList.mockResolvedValue({ data: [], total: 0, allowed_cost_company_ids: [] });
+    const wrapper = mountWithCompanies(UserRole.FINANCE);
+    await vi.waitFor(() => expect(mockList).toHaveBeenCalled());
+    expect((wrapper.vm as any).costCompanyOptions).toEqual([]);
+    expect(wrapper.text()).toContain('新建结算单');
+    wrapper.unmount();
+  });
+
+  it('新建弹窗切换跨公司合并：展示成本主体下拉，选择后自动同步双主体数据，保存携带模式与成本主体', async () => {
+    mockList.mockResolvedValue({ data: [], total: 0, allowed_cost_company_ids: [2] });
+    mockCreate.mockResolvedValue({ data: { id: 1 } });
+    mockCrossPreview.mockResolvedValue({ data: crossSnapshot() });
+    const wrapper = mountWithCompanies(UserRole.FINANCE);
+    await vi.waitFor(() => expect(mockList).toHaveBeenCalled());
+
+    await wrapper.findAll('button').find(b => b.text() === '新建结算单')!.trigger('click');
+    await wrapper.vm.$nextTick();
+    const vm = wrapper.vm as any;
+    expect(vm.createForm.settlement_scope).toBe('SINGLE');
+    expect(vm.costCompanyOptions.map((c: any) => c.id)).toEqual([2]);
+
+    vm.createForm.settlement_scope = 'CROSS_COMPANY';
+    await wrapper.vm.$nextTick();
+    expect(vm.createForm.cost_company_id).toBe(2);
+    const canReopen = (overrides: object) => !vm.settlementDetailActions({
+      status: 'CONFIRMED', settlement_scope: 'CROSS_COMPANY', ...overrides,
+    }).find((a: any) => a.label === '红冲重开').hidden;
+    expect(canReopen({})).toBe(true);
+    expect(canReopen({ profit_reviewed_at: '2026-12-16' })).toBe(false);
+    expect(canReopen({ settlement_scope: 'SINGLE' })).toBe(false);
+    vm.createForm.order_id = 100;
+    await vi.waitFor(() => expect(mockCrossPreview).toHaveBeenCalledWith({ order_id: 100, cost_company_id: 2 }));
+
+    await vi.waitFor(() => expect(wrapper.text()).toContain('已计入合并成本清单'));
+    expect(wrapper.text()).toContain('内部往来·不计成本');
+    expect(wrapper.findAll('.company-badge').some(el => el.text().includes('滔远'))).toBe(true);
+
+    await wrapper.findAll('button').find(b => b.text() === '保存')!.trigger('click');
+    await vi.waitFor(() => expect(mockCreate).toHaveBeenCalled());
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({
+      order_id: 100, settlement_scope: 'CROSS_COMPANY', cost_company_id: 2,
+    });
+    wrapper.unmount();
+  });
+
+  it('新建弹窗从跨公司切回单主体：清空跨公司预览并重新拉取单主体成本预览', async () => {
+    mockList.mockResolvedValue({ data: [], total: 0 });
+    mockCrossPreview.mockResolvedValue({ data: crossSnapshot() });
+    mockCostPreview.mockResolvedValue({ data: { rows: [{ cost_name: '单主体自动聚合行', amount: 100 }], paid_tax: 100, unpaid_tax: 0, unpaid_count: 0 } });
+    const wrapper = mountWithCompanies(UserRole.FINANCE);
+    await vi.waitFor(() => expect(mockList).toHaveBeenCalled());
+    await wrapper.findAll('button').find(b => b.text() === '新建结算单')!.trigger('click');
+    await wrapper.vm.$nextTick();
+    const vm = wrapper.vm as any;
+    vm.createForm.settlement_scope = 'CROSS_COMPANY';
+    vm.createForm.cost_company_id = 2;
+    await wrapper.vm.$nextTick();
+    vm.createForm.order_id = 100;
+    await vi.waitFor(() => expect(mockCrossPreview).toHaveBeenCalledWith({ order_id: 100, cost_company_id: 2 }));
+    await vi.waitFor(() => expect(wrapper.text()).toContain('已计入合并成本清单'));
+
+    vm.createForm.settlement_scope = 'SINGLE';
+    await wrapper.vm.$nextTick();
+    await vi.waitFor(() => expect(mockCostPreview).toHaveBeenCalledWith(100));
+    expect(vm.crossPreview).toBeNull();
+    await vi.waitFor(() => expect(wrapper.text()).toContain('单主体自动聚合行'));
+    expect(wrapper.text()).not.toContain('已计入合并成本清单');
+    wrapper.unmount();
+  });
+
+  it('编辑结算单可切换结算模式/成本主体，保存时随 DTO 提交', async () => {
+    mockGet.mockResolvedValue({ data: crossDetail() });
+    mockList.mockResolvedValue({ data: [makeSettlement({ id: 8, settlement_scope: 'CROSS_COMPANY' })], total: 1 });
+    mockUpdate.mockResolvedValue({ data: {} });
+    const wrapper = mountWithCompanies(UserRole.FINANCE);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('JS-2024-001'));
+
+    await wrapper.findAll('button').find(b => b.text() === '详情')!.trigger('click');
+    await vi.waitFor(() => expect(mockGet).toHaveBeenCalledWith(8));
+    await wrapper.findAll('button').find(b => b.text().includes('编辑'))!.trigger('click');
+    await wrapper.vm.$nextTick();
+    const vm = wrapper.vm as any;
+    expect(vm.editForm.settlement_scope).toBe('CROSS_COMPANY');
+    expect(vm.editForm.cost_company_id).toBe(2);
+    vm.editForm.settlement_scope = 'SINGLE';
+    await wrapper.vm.$nextTick();
+    expect(wrapper.text()).toContain('切换结算模式/成本主体后');
+    await wrapper.findAll('button').find(b => b.text().includes('保存并重算'))!.trigger('click');
+    await vi.waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate.mock.calls[0][0]).toBe(8);
+    expect(mockUpdate.mock.calls[0][1]).toMatchObject({ settlement_scope: 'SINGLE' });
+    expect(mockUpdate.mock.calls[0][1].cost_company_id).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('BUSINESS 导出 Excel 走单主体 get 接口（不触发 exportData 403）；SUPERVISOR 可见「新建结算单」', async () => {
+    mockList.mockResolvedValue({ data: [makeSettlement({ id: 9 })], total: 1 });
+    mockGet.mockResolvedValue({ data: makeSettlement({ id: 9 }) });
+    const bizWrapper = mountWithCompanies(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(bizWrapper.text()).toContain('JS-2024-001'));
+    await bizWrapper.findAll('button').find(b => b.text() === '导出Excel')!.trigger('click');
+    await vi.waitFor(() => expect(mockGet).toHaveBeenCalledWith(9));
+    expect(mockExportData).not.toHaveBeenCalled();
+    bizWrapper.unmount();
+
+    const supWrapper = mountWithCompanies(UserRole.SUPERVISOR);
+    await vi.waitFor(() => expect(supWrapper.text()).toContain('JS-2024-001'));
+    expect(supWrapper.findAll('button').some(b => b.text() === '新建结算单')).toBe(true);
+    supWrapper.unmount();
   });
 });

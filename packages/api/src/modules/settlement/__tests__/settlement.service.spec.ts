@@ -795,4 +795,49 @@ describe('SettlementService', () => {
       await expect(service.previewCosts(999)).rejects.toThrow(NotFoundException);
     });
   });
+
+  describe('跨水单分片撤销：reverseRefundEntryInTx 状态回退', () => {
+    it('删除最后一片 complete=true 后仍有 complete=false 分片 → 回退 PARTIAL，税额按剩余分片重算', async () => {
+      const s = makeSettlement({
+        refund_status: 'RECEIVED', refund_estimate: 0, tax_refund: 100.01,
+        net_profit_ex_refund: 50, net_profit: 150.01, profit_ready: 1,
+      });
+      const manager = makeManager(s);
+      manager.query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT amount,complete FROM settlement_refund_entry')) {
+          return [{ amount: '33.33', complete: 0 }];
+        }
+        return [];
+      });
+      await service.reverseRefundEntryInTx(manager as any, 1, 'tax-match-2-100', 7);
+      expect(manager.query).toHaveBeenCalledWith(
+        'DELETE FROM settlement_refund_entry WHERE settlement_id=? AND request_key=?', [1, 'tax-match-2-100']);
+      const saved = manager.save.mock.calls.find((call: any[]) => call[0] === Settlement)![1];
+      expect(saved.refund_status).toBe('PARTIAL');
+      expect(saved.tax_refund).toBe(33.33);
+      expect(saved.net_profit).toBe(83.33);
+    });
+
+    it('删除唯一分片后无剩余记录 → 回退 ESTIMATED 并按 refund_estimate 恢复预估税额', async () => {
+      const s = makeSettlement({
+        refund_status: 'RECEIVED', refund_estimate: 88.88, tax_refund: 100.01,
+        net_profit_ex_refund: 50, net_profit: 150.01, profit_ready: 1,
+      });
+      const manager = makeManager(s);
+      manager.query = jest.fn(async () => []);
+      await service.reverseRefundEntryInTx(manager as any, 1, 'tax-match-2-100', 7);
+      const saved = manager.save.mock.calls.find((call: any[]) => call[0] === Settlement)![1];
+      expect(saved.refund_status).toBe('ESTIMATED');
+      expect(saved.tax_refund).toBe(88.88);
+    });
+
+    it('结算单已核定最终净利时拦截，不删除退税记录', async () => {
+      const s = makeSettlement({ profit_reviewed_at: new Date(), refund_status: 'RECEIVED' });
+      const manager = makeManager(s);
+      manager.query = jest.fn(async () => []);
+      await expect(service.reverseRefundEntryInTx(manager as any, 1, 'tax-match-2-100', 7))
+        .rejects.toThrow('已核定最终净利');
+      expect(manager.query).not.toHaveBeenCalledWith(expect.stringContaining('DELETE FROM settlement_refund_entry'), expect.anything());
+    });
+  });
 });

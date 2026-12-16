@@ -142,4 +142,37 @@ export class CreateSettlementDto {
   @IsOptional()
   @IsArray()
   shipment_ids?: number[];
+
+  @ApiPropertyOptional({ description: '结算模式：SINGLE 单主体（默认）/ CROSS_COMPANY 跨公司合并' })
+  @IsOptional()
+  @IsIn(['SINGLE', 'CROSS_COMPANY'])
+  settlement_scope?: 'SINGLE' | 'CROSS_COMPANY';
+
+  @ApiPropertyOptional({ description: '跨公司合并结算的成本主体（company_profile.id）' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  cost_company_id?: number;
+
+  @ApiPropertyOptional({ description: '跨公司合并结算可选：按款号补充匹配成本合同' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  cross_style_no?: string;
+
+  @ApiPropertyOptional({ description: '跨公司合并结算可选：手动勾选补充的成本合同ID', type: [Number] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  manual_contract_ids?: number[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  internal_factory_ids?: number[];
 }

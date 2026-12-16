@@ -32,7 +32,7 @@
             <template v-if="canWrite">
               <el-button v-if="suggestionAction === 'EXACT_SINGLE'" size="small" type="primary" @click="emit('open-match', detail)">一键核销</el-button>
               <el-button v-else-if="suggestionAction === 'MERGE'" size="small" type="primary" @click="emit('open-merge', detail)">合并核销</el-button>
-              <el-button v-else-if="pendingSyncMatchId" size="small" type="warning" @click="emit('open-sync', detail)">补回写结算</el-button>
+              <el-button v-else-if="pendingSyncMatchId" size="small" type="warning" @click="emit('open-sync', detail, pendingSyncMatchId)">补回写结算</el-button>
             </template>
           </div>
         </div>
@@ -96,12 +96,16 @@
 
         <section class="block">
           <h4 class="block-title"><span class="badge c">C</span>银行电子退库与结算回写<span class="block-count">{{ detail.matches.length }} 笔</span></h4>
+          <div v-if="detail.matches.length > 1" class="multi-bank-note" data-role="multi-bank-note">
+            跨水单合同：共 {{ detail.matches.length }} 笔水单分片核销，实到合计 <b class="num">{{ fmtMoney(detail.totals.matchedAmount) }}</b>；撤销任一分片仅按该笔水单原路退回对应余额。
+          </div>
           <template v-if="detail.matches.length">
             <div v-for="match in detail.matches" :key="match.matchId" class="match-card">
               <div class="match-head">
                 <div class="match-bank">
                   <strong class="num">{{ fmtMoney(match.bank.creditAmount) }}</strong>
                   <span class="match-sub">{{ fmtDate(match.bank.txDate) }} · 流水号 <span :title="match.bank.bankSerialNo">{{ match.bank.bankSerialNo }}</span></span>
+                  <el-tag v-if="detail.matches.length > 1" type="info" size="small">水单分片</el-tag>
                   <el-tag :type="match.settlementSynced ? 'success' : 'warning'" size="small">
                     {{ match.settlementSynced ? '结算单已同步' : '待回写结算单' }}
                   </el-tag>
@@ -112,7 +116,7 @@
                   <span>差额 <b class="num" :class="{ warn: Math.abs(Number(match.diffAmount)) > 0.01 }">{{ fmtMoney(match.diffAmount) }}</b></span>
                 </div>
                 <div v-if="canWrite" class="match-ops">
-                  <el-button v-if="!match.settlementSynced" size="small" type="warning" @click="emit('open-sync', detail)">补回写结算</el-button>
+                  <el-button v-if="!match.settlementSynced" size="small" type="warning" @click="emit('open-sync', detail, match.matchId)">补回写结算</el-button>
                   <el-button size="small" link type="danger" @click="revoke(match.matchId)">撤销</el-button>
                 </div>
               </div>
@@ -162,7 +166,7 @@ const emit = defineEmits<{
   close: [];
   'open-match': [detail: ReconcileDetailResponse];
   'open-merge': [detail: ReconcileDetailResponse];
-  'open-sync': [detail: ReconcileDetailResponse];
+  'open-sync': [detail: ReconcileDetailResponse, matchId?: number];
   changed: [];
 }>();
 const router = useRouter();
@@ -213,7 +217,7 @@ function onVisible(visible: boolean) { if (!visible) emit('close'); }
 function openSettlement(settlementId: number) { void router.push('/settlements/' + settlementId + '/view'); }
 async function revoke(matchId: number) {
   try {
-    await ElMessageBox.confirm('撤销后该退库流水恢复未核销，已回写的结算单退税记录会一并回退。确认撤销？', '撤销核销',
+    await ElMessageBox.confirm('撤销后仅该笔退库流水按分片金额原路恢复余额，已回写的结算单退税记录会一并回退。确认撤销？', '撤销核销',
       { type: 'warning', confirmButtonText: '撤销核销', cancelButtonText: '取消' });
   } catch { return; }
   try {
@@ -260,6 +264,7 @@ watch(() => props.refreshKey, () => { if (props.contractNo) void load(); });
 .block-count { margin-left: auto; color: var(--gray-5); font-size: 12px; font-weight: 400; }
 .block-empty { margin: 0; padding: 10px 12px; border-radius: var(--r); background: var(--gray-0); color: var(--gray-5); font-size: 13px; }
 .match-card { border: 1px solid var(--gray-1); border-radius: var(--r); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.multi-bank-note { padding: 7px 10px; border-radius: var(--r); background: var(--el-color-primary-light-9); border: 1px solid var(--el-color-primary-light-8); color: var(--indigo); font-size: 12px; line-height: 1.5; }
 .match-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .match-bank { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .match-bank strong { color: var(--teal); font-size: 15px; }

@@ -29,6 +29,11 @@ export class ContractMatchItemDto {
   @IsPositive()
   matchedAmount: number;
 
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsPositive()
+  declaredAmount?: number;
+
   /** 空或不传 = 仅核销、标记「待回写」结算单 */
   @IsOptional()
   @IsArray()
@@ -38,11 +43,27 @@ export class ContractMatchItemDto {
   settlementAllocations?: SettlementAllocationItemDto[];
 }
 
-/** 确认单票或 1 对多合并核销（§4.5(3) / §4.8）。 */
+/** 确认单票或 1 对多合并核销（§4.5(3) / §4.8）；支持多笔银行退库水单合并核销。 */
 export class ConfirmRefundMatchDto {
+  /** 旧字段：单笔银行退库流水ID（向后兼容，与 bankStatementIds 统一归一化去重） */
+  @IsOptional()
   @IsInt()
   @IsPositive()
-  bankStatementId: number;
+  bankStatementId?: number;
+
+  /** 多笔银行退库水单合并核销（1~10 笔整数ID） */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(10)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  bankStatementIds?: number[];
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[0-9a-f]{64}$/)
+  filingSignature?: string;
 
   @IsArray()
   @ArrayMinSize(1)

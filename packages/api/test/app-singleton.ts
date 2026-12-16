@@ -46,7 +46,8 @@ export async function getTestApp() {
 
       // Auto-create / update tables in the test DB.
       const ds = app.get(DataSource);
-      await ds.synchronize();
+      // 按 init.sql 初始化的真库测试必须保留原始 DDL，禁止 ORM 重写。
+      if (process.env.I9_TEST_SCHEMA !== 'init.sql') await ds.synchronize();
 
       await app.init();
 

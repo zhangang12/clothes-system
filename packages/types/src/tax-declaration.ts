@@ -297,6 +297,7 @@ export interface ReconcileSyncDetail {
 }
 
 export interface ReconcileDetailMatch {
+  pendingFragments?: boolean;
   matchId: number;
   bank: BankRefundStatementItem;
   matchedAmount: number;
@@ -360,13 +361,20 @@ export interface SettlementAllocationInput {
 }
 
 export interface ContractMatchItem {
+  declaredAmount?: number;
   contractNo: string;
   matchedAmount: number;
   settlementAllocations?: SettlementAllocationInput[];
 }
 
+export type RefundFilingMatchMode = 'SINGLE' | 'MULTI_SAME_DAY' | 'MULTI_SUBSET' | 'NONE';
+
 export interface ConfirmRefundMatchPayload {
-  bankStatementId: number;
+  filingSignature?: string;
+  /** 旧字段：单笔银行退库流水ID（向后兼容） */
+  bankStatementId?: number;
+  /** 新字段：多笔银行退库流水合并核销（1~10 笔，Service 内统一归一化去重） */
+  bankStatementIds?: number[];
   items: ContractMatchItem[];
   remark?: string;
 }

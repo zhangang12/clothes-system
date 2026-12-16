@@ -787,9 +787,13 @@ export interface SettlementProfit {
   netProfitExRefund: number;  // 净利(不含退税)=毛利−期间费用−财务费7%
 }
 
+export type SettlementScope = 'SINGLE' | 'CROSS_COMPANY';
+
 export interface Settlement {
   id: number;
   jsNo: string;               // 结算单号
+  settlement_scope?: SettlementScope; // SINGLE 单主体 / CROSS_COMPANY 跨公司合并
+  cost_company_id?: number | null;    // 跨公司合并的成本主体
   orderId: number;
   styleNo?: string;           // 款号
   orderNo?: string;

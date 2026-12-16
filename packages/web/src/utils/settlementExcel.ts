@@ -24,6 +24,9 @@ export function exportSettlementExcel(detail: any): void {
   const costs: any[] = detail.costs ?? [];
   const receipts: any[] = detail.receipts ?? [];
   const no = String(detail.settlement_no ?? '');
+  const isCross = detail.settlement_scope === 'CROSS_COMPANY';
+  const exportCompanyLabel = detail.export_company_short_name || detail.export_company_name || '';
+  const costCompanyLabel = detail.cost_company_short_name || detail.cost_company_name || '';
 
   // profit_ready=0 表示收汇/汇率未齐，后端明确「缺值不出误导性负毛利」；详情弹框同样不展示裸数。
   // 导出跟随同一口径：这不是脱敏（全量导出不脱敏），是不让不可信的负毛利落进核算表被当真。
@@ -40,6 +43,10 @@ export function exportSettlementExcel(detail: any): void {
       title: '基本信息',
       pairs: [
         ['结算单编号', no],
+        ['结算模式', isCross ? '跨公司合并' : '单主体'],
+        ['出口主体', isCross ? exportCompanyLabel : '—'],
+        ['成本主体', isCross ? costCompanyLabel : '—'],
+        ['双主体来源标签', isCross ? `[${exportCompanyLabel}] 出口收入退税 / [${costCompanyLabel}] 面辅料·加工成本（内部往来已剔除）` : '—'],
         ['结算进度', lab(STATUS, detail.status)],
         ['订单货款', detail.collection_status], ['银行结汇', detail.conversion_status],
         ['订单ID', detail.order_id],
@@ -95,6 +102,7 @@ export function exportSettlementExcel(detail: any): void {
         ['测算净利（含预估退税）', n2(detail.estimated_profit)],
         ['最终净利（含实到退税）', detail.final_profit == null ? '待财务核定' : n2(detail.final_profit)],
         ['净利(不含退税)', p(detail.net_profit_ex_refund)],
+        ['合并含退税净利', p(detail.consolidated_net_profit ?? detail.net_profit)],
       ],
     },
   ];
@@ -126,10 +134,11 @@ export function exportSettlementExcel(detail: any): void {
   if (costs.length) {
     blocks.push({
       kind: 'table',
-      title: '成本明细行（对账付款汇总·含税）',
-      head: ['#', '费用名称', '供应商', '来源', '对账单号', '实发数', '单价', '金额', '发票', '税率%', '付款状态', '是否计入'],
+      title: isCross ? '成本明细行（双主体来源·含税）' : '成本明细行（对账付款汇总·含税）',
+      head: ['#', '主体', '费用名称', '供应商', '来源', '对账单号', '实发数', '单价', '金额', '发票', '税率%', '付款状态', '是否计入'],
       rows: costs.map((c, i) => [
         i + 1,
+        c.source_company_short_name || c.source_company_name || (isCross ? exportCompanyLabel : ''),
         c.cost_name,
         c.supplier_name,
         lab(COST_SRC, c.source),
@@ -145,13 +154,53 @@ export function exportSettlementExcel(detail: any): void {
       // 「金额」列合计是全部行（含负数冲减、含未付不计入行）的如实合计；
       // 与上方总货款对齐的口径另给一格「计入总货款」，只累计 included=1 的行。
       foot: [
-        '合计', '', '', '', '', '', '',
+        '合计', '', '', '', '', '', '', '',
         n2(sum(costs, (c) => c.amount)),
         '', '',
         '计入总货款',
         n2(sum(costs.filter((c) => Number(c.included) === 1), (c) => c.amount)),
       ],
     });
+  }
+
+  if (isCross) {
+    const internalRows: any[] = detail.cross_company?.internal_transactions ?? [];
+    if (internalRows.length) {
+      const kindLabel: Record<string, string> = {
+        CONTRACT: '合同', RECONCILIATION: '对账', PAYMENT: '付款', EXTERNAL_FEE: '外部费用', TAX_INVOICE: '退税专票',
+      };
+      blocks.push({
+        kind: 'table',
+        title: '内部往来抵消（集团内部购销/付款/专票，不计入合并成本）',
+        head: ['类型', '单号', '主体', '事项', '金额', '说明'],
+        rows: internalRows.map((row: any) => [
+          kindLabel[row.kind] ?? row.kind,
+          row.doc_no,
+          row.source_company_short_name || row.source_company_name || '',
+          row.title,
+          n2(row.amount),
+          row.reason || '内部往来·不计成本',
+        ]),
+      });
+    }
+    const taxInvoices: any[] = detail.cross_company?.tax_invoices ?? [];
+    if (taxInvoices.length) {
+      blocks.push({
+        kind: 'table',
+        title: '退税专票核验（含内部往来专票，仅供退税核验不计成本）',
+        head: ['发票号', '合同号', '主体', '销方 → 购方', '价税合计', '应退税额', '状态', '内部往来'],
+        rows: taxInvoices.map((row: any) => [
+          row.invoice_no,
+          row.contract_no,
+          row.source_company_short_name || row.source_company_name || '',
+          [row.seller_name, row.buyer_name].filter(Boolean).join(' → '),
+          n2(row.total_amount),
+          n2(row.refundable_amount),
+          row.invoice_status,
+          row.internal_transaction ? '内部往来·不计成本（保留退税核验）' : '',
+        ]),
+      });
+    }
   }
 
   if (receipts.length) {

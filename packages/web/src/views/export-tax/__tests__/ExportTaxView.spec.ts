@@ -252,12 +252,45 @@ describe('出口退税 4-Tab 工作台', () => {
     expect(dialog.text()).toContain('分摊合计');
     expect(dialog.text()).toContain('¥20,424.96');
 
-    // 把第一张结算单分摊从 15,185.84 改成 15,000 → 合计 20,239.12，差 185.84
-    await inputs[1].vm.$emit('update:modelValue', 15000);
+    // 分摊只差一分钱也不能提交
+    await inputs[1].vm.$emit('update:modelValue', 15185.83);
     await flushPromises();
     expect(dialog.text()).toContain('分摊合计');
     expect(dialog.text()).toContain('差额');
     expect(confirmButton()?.attributes('disabled')).toBeDefined();
+    w.unmount();
+  });
+});
+
+describe('分笔退库补回写', () => {
+  const mountSync = () => mount(ConfirmMatchDialog, {
+    props: {
+      modelValue: true, mode: 'sync',
+      row: { ...reconcileRow, matchId: 11, matchedAmount: 20424.96 } as any,
+      detail: { ...detail, matches: [{ matchId: 11, pendingFragments: true }] } as any,
+    },
+    global: { plugins: [ElementPlus], stubs: commonStubs },
+  });
+
+  it('同批仍有分片未回写时，本笔仅登记到账', async () => {
+    const w = mountSync();
+    await flushPromises();
+    expect(w.text()).toContain('暂不办结');
+    await w.findAll('button').find(b => b.text().includes('确认回写'))!.trigger('click');
+    expect(api.syncMatchSettlement).toHaveBeenCalledWith(11, { settlementAllocations: [
+      { settlementId: 1, amount: 15185.84, complete: false },
+      { settlementId: 2, amount: 5239.12, complete: false },
+    ] });
+    w.unmount();
+  });
+
+  it('候选结算单均已锁定时禁用回写', async () => {
+    api.settlementCandidates.mockResolvedValueOnce({ data: {
+      ...candidates, items: candidates.items.map(item => ({ ...item, writable: false })),
+    } });
+    const w = mountSync();
+    await flushPromises();
+    expect(w.findAll('button').find(b => b.text().includes('确认回写'))?.attributes('disabled')).toBeDefined();
     w.unmount();
   });
 });

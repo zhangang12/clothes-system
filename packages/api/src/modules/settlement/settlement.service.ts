@@ -3,11 +3,11 @@ import { FileService } from '../../common/services/file.service';
 import { createHash } from 'crypto';
 import { AllocateReceiptsDto, RefundEntryDto } from './dto/finance-review.dto';
 import { orderProgress, refundFigures } from './settlement-progress';
-import { companyWhere } from '../../common/company-scope';
-import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { companyWhere, currentCompanyId } from '../../common/company-scope';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Like, In, LessThan, FindOptionsWhere, DataSource, EntityManager } from 'typeorm';
-import { SettlementStatus, ReconcileType, isManualCostKey, type CostSheetEdits } from '@i9/types';
+import { UserRole, SettlementStatus, ReconcileType, isManualCostKey, type CostSheetEdits } from '@i9/types';
 import { Settlement } from './settlement.entity';
 import { readMaterialCosts } from './material-cost-report';
 import { SettlementCost } from './settlement-cost.entity';
@@ -30,6 +30,9 @@ import { AddReceiptDto } from './dto/add-receipt.dto';
 import { UpdateSettlementDto } from './dto/update-settlement.dto';
 import { QuerySettlementDto } from './dto/query-settlement.dto';
 import { recomputeOrderSettled } from '../order/order-settled';
+import { canAccessCrossCompany, loadCrossCompanySnapshot, snapshotAgg, toSettlementCostRow } from './cross-company';
+import { checkPair, checkRefundAccess, visibleSettlements } from './settlement-access';
+import { SyncCrossCompanyDto } from './dto/cross-company.dto';
 
 const r4 = (n: number) => +Number(n).toFixed(4);
 const r2 = (n: number) => +Number(n).toFixed(2);
@@ -134,6 +137,62 @@ export class SettlementService {
     private readonly dataSource: DataSource,
     @Optional() private readonly files?: FileService,
   ) {}
+
+  /**
+   * 跨公司合并结算权限闸门：须同时通过角色、账号授权及双主体有效性检查；
+   * 出口主体必须等于当前请求公司（保持全局 companyWhere 隔离，只对成本主体做定向取数）。
+   */
+  private async assertCrossCompanyAccess(
+    role: string | undefined | null,
+    costCompanyId: number,
+    expectedExportCompanyId?: number | null,
+    manager?: EntityManager,
+  ) {
+    const exportCompanyId = currentCompanyId();
+    if (!exportCompanyId) throw new BadRequestException('请选择公司主体。');
+    if (expectedExportCompanyId != null && Number(expectedExportCompanyId) !== Number(exportCompanyId)) {
+      throw new ForbiddenException('当前公司主体与结算单归属不一致，无法进行跨公司结算。');
+    }
+    if (!canAccessCrossCompany(role)) {
+      throw new ForbiddenException('跨公司合并结算仅限管理员、财务或主管操作。');
+    }
+    const costId = Number(costCompanyId);
+    if (!Number.isSafeInteger(costId) || costId <= 0) throw new BadRequestException('请选择成本主体。');
+    if (costId === exportCompanyId) throw new BadRequestException('成本主体不能与出口主体相同。');
+    checkPair(exportCompanyId, costId);
+    const db = manager ?? this.dataSource;
+    const profiles = await db.query(
+      'SELECT id FROM company_profile WHERE id IN (?,?) AND deleted=0', [exportCompanyId, costId]);
+    if (profiles.length !== 2) {
+      throw new ForbiddenException('当前账号不具备所选双主体的取数权限，请核对出口主体与成本主体。');
+    }
+    return { exportCompanyId, costCompanyId: costId };
+  }
+
+  private async loadCrossSnapshot(
+    order: any,
+    costCompanyId: number,
+    options: { styleNo?: string; internalFactoryIds?: number[]; contractIds?: number[]; settlementId?: number } = {},
+    manager?: EntityManager,
+  ) {
+    const vatRate = await this.config.getNumber('vat_rate', 13);
+    return loadCrossCompanySnapshot(manager ?? this.dataSource.manager, {
+      order: {
+        id: Number(order.id),
+        order_no: order.order_no ?? null,
+        style_no: order.style_no ?? null,
+        currency: order.currency ?? null,
+        company_id: order.company_id ?? null,
+      },
+      exportCompanyId: currentCompanyId()!,
+      costCompanyId: Number(costCompanyId),
+      styleNo: options.styleNo,
+      contractIds: options.contractIds,
+      internalFactoryIds: options.internalFactoryIds,
+      settlementId: options.settlementId,
+      vatRate,
+    });
+  }
 
   // 按【订单】从对账付款聚合总货款——合同(材料/加工/补料)挂订单，收入成本同口径，
   // 杜绝同款多订单每张结算单重复背整款成本（结算Q1）；无合同挂接的历史数据按款号兜底。
@@ -309,6 +368,11 @@ export class SettlementService {
       }
     }
     const receiptUsd = +(settlement.receipt_usd ?? 0);
+    const conversion = settlement.cross_options?.conversion;
+    // 保存逐笔折算结果。展示汇率只有四位小数，反乘会造成差额。
+    if (conversion && !receipts?.length && conversion.usd === receiptUsd && conversion.rate === Number(settlement.exchange_rate)) {
+      settleAmount = conversion.cny;
+    }
     if (settleAmount == null) settleAmount = r4(receiptUsd * +(settlement.exchange_rate ?? 0));
 
     const periodFeeTotal =
@@ -406,6 +470,7 @@ export class SettlementService {
   async saveCostSheet(id: number, dto: CostSheetDto, operator: number) {
     return this.dataSource.transaction(async manager => {
       const record = await manager.findOne(Settlement, {where:{...companyWhere(), id, deleted:0}, lock:{mode:'pessimistic_write'}});
+      if (record?.settlement_scope === 'CROSS_COMPANY') checkPair(Number(record.company_id), Number(record.cost_company_id));
       if (!record || record.status !== SettlementStatus.DRAFT) throw new BadRequestException('仅可修改当前公司的结算草稿');
       return this.writeCostSheet(manager, id, record.order_id, dto, operator);
     });
@@ -428,9 +493,20 @@ export class SettlementService {
     return this.orderCosts(0,true,id);
   }
 
-  async create(dto: CreateSettlementDto, createdBy: number): Promise<Settlement> {
+  async create(dto: CreateSettlementDto, createdBy: number, role?: string): Promise<Settlement> {
     const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: dto.order_id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${dto.order_id} 不存在`);
+
+    const scope: 'SINGLE' | 'CROSS_COMPANY' = dto.settlement_scope === 'CROSS_COMPANY' ? 'CROSS_COMPANY' : 'SINGLE';
+    let costCompanyId: number | null = null;
+    let crossSnapshot: Awaited<ReturnType<SettlementService['loadCrossSnapshot']>> | null = null;
+    if (scope === 'CROSS_COMPANY') {
+      const access = await this.assertCrossCompanyAccess(role, Number(dto.cost_company_id), order.company_id ?? undefined);
+      costCompanyId = access.costCompanyId;
+      crossSnapshot = await this.loadCrossSnapshot(order, costCompanyId, {
+        styleNo: dto.cross_style_no, contractIds: dto.manual_contract_ids, internalFactoryIds: dto.internal_factory_ids,
+      });
+    }
 
     // 结算单编号 JS-款号-序号（结算串流程 rec：按款号，便于按款检索）
     const settlement_no = await this.numbering.nextWithSegment(NUM_PREFIX.SETTLEMENT, order.style_no || 'NA');
@@ -451,12 +527,17 @@ export class SettlementService {
 
     // 无手工成本明细/总货款时，自动按订单从对账付款聚合（设计稿 D4/D6：成本明细源自对账付款、只读）
     const auto = !dto.costs?.length && dto.goods_amount_tax == null;
-    const agg = auto ? await this.aggregateGoods(order, vatRate) : null;
+    const agg = auto
+      ? (crossSnapshot ? snapshotAgg(crossSnapshot) : await this.aggregateGoods(order, vatRate))
+      : null;
     // 期间费用未填时，从无合同费用对账按款号归集（账实一致）
     const noPeriodInput = dto.freight_fee == null && dto.express_fee == null && dto.sample_fee == null && dto.other_fee == null;
-    const aggPeriod = noPeriodInput ? await this.aggregatePeriodExpense(order) : null;
+    const aggPeriod = noPeriodInput
+      ? (crossSnapshot ? crossSnapshot.totals.period_fees : await this.aggregatePeriodExpense(order))
+      : null;
 
-    return this.dataSource.transaction(async (manager) => {
+    const pendingLogs: Array<{ field: string; new: any }> = [];
+    const settlement = await this.dataSource.transaction(async (manager) => {
       const manualCosts = dto.costs ?? [];
       let goodsAmountTax: number;
       let goodsAmountExtax: number;
@@ -475,11 +556,39 @@ export class SettlementService {
         goodsAmountExtax = r4(goodsAmountTax / (1 + vatRate / 100));
         refundableExtax = goodsAmountExtax;
       }
-      // 退税额自动测算：可退税不含税采购额 × 退税率（未手填时用测算值）
-      const taxRefund = dto.tax_refund != null ? +dto.tax_refund : r4(refundableExtax * refundRate / 100);
+      // 退税额：跨公司合并按出口主体退税核销记录（实到优先，其次专票应退合计），其余仍按测算值
+      const taxRefund = dto.tax_refund != null
+        ? +dto.tax_refund
+        : scope === 'CROSS_COMPANY' && crossSnapshot
+          ? (crossSnapshot.refunds.total > 0
+            ? r4(crossSnapshot.refunds.total)
+            : crossSnapshot.refunds.estimated_total > 0
+              ? r4(crossSnapshot.refunds.estimated_total)
+              : r4(refundableExtax * refundRate / 100))
+          : r4(refundableExtax * refundRate / 100);
+      const invoiceAmountUsd = scope === 'CROSS_COMPANY' && crossSnapshot && dto.invoice_amount_usd == null
+        ? r4(crossSnapshot.revenue.invoice_order_amount_usd)
+        : r4(dto.invoice_amount_usd ?? 0);
+      const receiptUsd = scope === 'CROSS_COMPANY' && crossSnapshot && dto.receipt_usd == null
+        ? r4(crossSnapshot.revenue.receipt_order_amount_usd)
+        : r4(dto.receipt_usd ?? 0);
+      const exchangeRate = dto.exchange_rate != null
+        ? dto.exchange_rate
+        : scope === 'CROSS_COMPANY' && crossSnapshot && crossSnapshot.revenue.weighted_receipt_rate != null
+          ? crossSnapshot.revenue.weighted_receipt_rate
+          : null;
 
       const draft = manager.create(Settlement, {
         ...companyWhere(),
+        settlement_scope: scope,
+        cross_options: crossSnapshot ? {
+          styleNo: dto.cross_style_no ?? order.style_no ?? '',
+          contractIds: dto.manual_contract_ids ?? [],
+          internalFactoryIds: crossSnapshot.internal_candidates.filter(item => item.confirmed).map(item => item.id),
+          conversion: dto.exchange_rate == null && dto.receipt_usd == null && crossSnapshot.revenue.receipt_order_amount_cny != null
+            ? { usd: receiptUsd, rate: Number(exchangeRate), cny: crossSnapshot.revenue.receipt_order_amount_cny } : undefined,
+        } : null,
+        cost_company_id: costCompanyId,
         settlement_no,
         order_id: dto.order_id,
         style_no: order.style_no ?? null,
@@ -489,10 +598,10 @@ export class SettlementService {
         shipped_qty: shippedQty,
         shipment_ids: scopeIds.length ? scopeIds.join(',') : null,
         currency: dto.currency || order.currency || 'CNY',   // #90：允许建单时指定，不传沿用订单币种
-        exchange_rate: dto.exchange_rate ?? null,
+        exchange_rate: exchangeRate,
         status: SettlementStatus.DRAFT,
-        invoice_amount_usd: r4(dto.invoice_amount_usd ?? 0),
-        receipt_usd: r4(dto.receipt_usd ?? 0),
+        invoice_amount_usd: invoiceAmountUsd,
+        receipt_usd: receiptUsd,
         // 期间费用四项分列(P3#39):归集值按关键词入各自列,不再整笔落其它
         freight_fee: r4(dto.freight_fee ?? aggPeriod?.freight ?? 0),
         express_fee: r4(dto.express_fee ?? aggPeriod?.express ?? 0),
@@ -508,23 +617,23 @@ export class SettlementService {
       }) as Settlement;
       this.applyDerived(draft, goodsAmountTax, goodsAmountExtax, undefined, financeFeeRate);
 
-      const settlement = await manager.save(Settlement, draft);
+      const saved = await manager.save(Settlement, draft);
 
-      if (dto.cost_sheet) await this.writeCostSheet(manager, settlement.id, dto.order_id, dto.cost_sheet, createdBy);
+      if (dto.cost_sheet) await this.writeCostSheet(manager, saved.id, dto.order_id, dto.cost_sheet, createdBy);
       if (dto.material_estimates?.length) {
         const report = await loadOrderCosts(manager, dto.order_id);
-        const saved: Estimates = {};
+        const estimates: Estimates = {};
         for (const item of dto.material_estimates) {
-          if (saved[String(item.material_id)]) throw new BadRequestException('预计金额中包含重复材料');
-          mergeEstimate(report, saved, item, createdBy);
+          if (estimates[String(item.material_id)]) throw new BadRequestException('预计金额中包含重复材料');
+          mergeEstimate(report, estimates, item, createdBy);
         }
-        await manager.query('UPDATE settlement SET material_estimates=? WHERE id=?',[JSON.stringify(saved),settlement.id]);
+        await manager.query('UPDATE settlement SET material_estimates=? WHERE id=?',[JSON.stringify(estimates),saved.id]);
       }
 
       const costLines = [
         ...manualCosts.map((c) =>
           manager.create(SettlementCost, {
-            settlement_id: settlement.id,
+            settlement_id: saved.id,
             cost_name: c.cost_name,
             amount: r4(c.amount),
             has_invoice: c.has_invoice ?? 1,
@@ -533,30 +642,33 @@ export class SettlementService {
             included: 1,
           }),
         ),
-        ...(agg?.autoRows ?? []).map((rw) => manager.create(SettlementCost, { ...rw, settlement_id: settlement.id })),
+        ...(agg?.autoRows ?? []).map((rw) => manager.create(SettlementCost, { ...toSettlementCostRow(rw as any), settlement_id: saved.id })),
       ];
       if (costLines.length) await manager.save(SettlementCost, costLines);
 
       // B085：建单时业务/财务手填的期间费用留一条痕（原值空→填的值），「刷新付款汇总」据此认出这是人工定的，不拿归集值覆盖。
-      // 与 update() 的留痕同一张表同一口径（P2#21）；留痕失败不阻断建单（ChangeLogService 尽力而为）
+      // B084：changeLog.record 不在事务内调用（自带连接池连接），事务提交后再写。
       if (!noPeriodInput) {
-        await this.changeLog.record('SETTLEMENT', settlement.id, [
+        pendingLogs.push(
           { field: 'freight_fee', new: dto.freight_fee },
           { field: 'express_fee', new: dto.express_fee },
           { field: 'sample_fee', new: dto.sample_fee },
           { field: 'other_fee', new: dto.other_fee },
-        ].filter((d) => d.new != null), createdBy);
+        );
       }
 
-      await recomputeOrderSettled(manager, [settlement.order_id]); // #76 F：多了一张草稿结算单 → 不再算结清
-      return settlement;
+      await recomputeOrderSettled(manager, [saved.order_id]); // #76 F：多了一张草稿结算单 → 不再算结清
+      return saved;
     });
+    const logs = pendingLogs.filter((d) => d.new != null);
+    if (logs.length) await this.changeLog.record('SETTLEMENT', settlement.id, logs, createdBy);
+    return settlement;
   }
 
   async findAll(query: QuerySettlementDto) {
     const { page = 1, size = 20, keyword, status, order_id } = query;
     const base: FindOptionsWhere<Settlement> = {
-      ...companyWhere(),
+      ...companyWhere(), ...visibleSettlements(),
       deleted: 0,
       ...(status !== undefined && { status: status as SettlementStatus }),
       ...(order_id !== undefined && { order_id }),
@@ -585,22 +697,27 @@ export class SettlementService {
   // 列表徽标(P2#26):待收汇N/亏损预警N/待重算N
   async stats() {
     const [pending, loss, recalc] = await Promise.all([
-      this.repo.count({ where: { ...companyWhere(), deleted: 0, status: SettlementStatus.DRAFT } }),
-      this.repo.count({ where: { ...companyWhere(), deleted: 0, profit_ready: 1, net_profit: LessThan(0) as any } }),
-      this.repo.count({ where: { ...companyWhere(), deleted: 0, needs_recalc: 1 } }),
+      this.repo.count({ where: { ...companyWhere(), ...visibleSettlements(), deleted: 0, status: SettlementStatus.DRAFT } }),
+      this.repo.count({ where: { ...companyWhere(), ...visibleSettlements(), deleted: 0, profit_ready: 1, net_profit: LessThan(0) as any } }),
+      this.repo.count({ where: { ...companyWhere(), ...visibleSettlements(), deleted: 0, needs_recalc: 1 } }),
     ]);
     return { pending, loss, recalc };
   }
 
-  async findOne(id: number, withMaterialCosts = false) {
+  async findOne(id: number, withMaterialCosts = false, role?: string) {
     const settlement = await this.repo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
-    const costs = await this.costRepo.find({ where: { settlement_id: id }, order: { included: 'DESC', id: 'ASC' } });
+    const isCross = settlement.settlement_scope === 'CROSS_COMPANY';
+    if (isCross) {
+      await this.assertCrossCompanyAccess(role, Number(settlement.cost_company_id), settlement.company_id);
+    }
+    const storedCosts = await this.costRepo.find({ where: { settlement_id: id }, order: { included: 'DESC', id: 'ASC' } });
     const receipts = await this.receiptRepo.find({ where: { settlement_id: id }, order: { receipt_date: 'ASC' } });
     // 上游单据号（关联单据 chip 显示单据号而非裸 ID）：源订单号；订单已删→降级 null（B122 同类：回查要带 deleted:0）
     let order_no: string | null = null;
+    let order: OrderMain | null = null;
     if (settlement.order_id) {
-      const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: settlement.order_id, deleted: 0 } });
+      order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: settlement.order_id, deleted: 0 } });
       order_no = order?.order_no ?? null;
     }
     const material_costs = withMaterialCosts && order_no
@@ -608,14 +725,129 @@ export class SettlementService {
       : undefined;
     const progress = await orderProgress(this.dataSource, settlement.order_id ? [+settlement.order_id] : []);
     const refunds = await this.dataSource.query('SELECT id,mode,amount,received_date,bank_ref,proof_url,complete FROM settlement_refund_entry WHERE settlement_id=? ORDER BY received_date,id',[id]);
-    return { ...settlement, ...refundFigures(settlement), ...progress.get(+settlement.order_id), costs, receipts, refunds, order_no, material_costs };
+
+    let export_company: any = null;
+    let cost_company: any = null;
+    let cross_company: any = null;
+    let costs: any[] = storedCosts;
+    if (isCross && order) {
+      // 只在跨公司合并结算 + 具备角色/双主体权限时定向读取成本主体资料
+      const snapshot = await this.loadCrossSnapshot(order, Number(settlement.cost_company_id), { styleNo: order.style_no ?? undefined, ...settlement.cross_options, settlementId: settlement.id });
+      cross_company = snapshot;
+      export_company = snapshot.export_company;
+      cost_company = snapshot.cost_company;
+      const recByNo = new Map<string, any>(snapshot.reconciliations.map((row: any) => [row.reconcile_no, row]));
+      costs = storedCosts.map((cost: any) => {
+        const rec = cost.reconcile_no ? recByNo.get(String(cost.reconcile_no)) : null;
+        return {
+          ...cost,
+          source_company_id: rec ? Number(rec.source_company_id) : Number(export_company.id),
+          source_company_name: rec ? rec.source_company_name : export_company.name,
+          source_company_short_name: rec ? rec.source_company_short_name : export_company.short_name,
+          internal_transaction: false,
+        };
+      });
+    }
+    const detail: any = {
+      ...settlement, ...refundFigures(settlement), ...progress.get(+settlement.order_id),
+      costs, receipts, refunds, order_no, material_costs,
+    };
+    if (isCross) {
+      detail.export_company = export_company;
+      detail.cost_company = cost_company;
+      detail.cross_company = cross_company;
+      detail.export_company_id = settlement.company_id;
+      detail.export_company_name = export_company?.name ?? null;
+      detail.export_company_short_name = export_company?.short_name ?? null;
+      detail.cost_company_name = cost_company?.name ?? null;
+      detail.cost_company_short_name = cost_company?.short_name ?? null;
+      detail.consolidated_net_profit = settlement.net_profit;
+      detail.net_profit_with_refund = settlement.net_profit;
+      detail.source_companies = [export_company, cost_company].filter(Boolean);
+    }
+    return detail;
+  }
+
+  /** 跨公司合并结算预览：出口主体收入/收汇/退税 + 双主体成本/合同/付款/外部费用（内部往来剔除标记）。 */
+  async crossCompanyPreview(
+    orderId: number,
+    costCompanyId: number,
+    role: string | undefined | null,
+    options: { styleNo?: string; internalFactoryIds?: number[]; contractIds?: number[] } = {},
+  ) {
+    const access = await this.assertCrossCompanyAccess(role, costCompanyId);
+    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: orderId, deleted: 0 } });
+    if (!order) throw new NotFoundException(`订单 #${orderId} 不存在`);
+    return this.loadCrossSnapshot(order, access.costCompanyId, options);
+  }
+
+  /** 一键同步双主体数据：重建 AUTO 成本 + 拉取出口主体收入退税（草稿限定）。 */
+  async syncCrossCompany(id: number, options: SyncCrossCompanyDto, userId: number, role?: string) {
+    const result = await this.dataSource.transaction(async (manager) => {
+      const settlement = await manager.findOne(Settlement, {
+        where: { ...companyWhere(), id, deleted: 0 },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
+      if (settlement.status !== SettlementStatus.DRAFT) {
+        throw new BadRequestException('只有草稿状态才可同步双主体数据');
+      }
+      if (settlement.settlement_scope !== 'CROSS_COMPANY') {
+        throw new BadRequestException('仅跨公司合并结算单支持同步双主体数据');
+      }
+      const costCompanyId = Number(settlement.cost_company_id);
+      await this.assertCrossCompanyAccess(role, costCompanyId, settlement.company_id, manager);
+      const shipments = await manager.find(OrderShipment, { where: { order_id: settlement.order_id } });
+      const scopeIds = (settlement.shipment_ids ?? '').split(',').map(Number).filter(Boolean);
+      const scoped = scopeIds.length ? shipments.filter((item) => scopeIds.includes(+item.id)) : shipments;
+      settlement.shipped_qty = scoped.reduce((sum, item) => sum + item.qty, 0);
+      const order = await manager.findOne(OrderMain, {
+        where: { ...companyWhere(), id: settlement.order_id, deleted: 0 },
+      });
+      if (!order) throw new NotFoundException('当前公司未找到该结算单关联订单');
+      const previous = settlement.cross_options;
+      const selection = {
+        styleNo: options.style_no ?? previous?.styleNo ?? order.style_no ?? '',
+        contractIds: options.manual_contract_ids ?? previous?.contractIds ?? [],
+        internalFactoryIds: options.internal_factory_ids ?? previous?.internalFactoryIds ?? [],
+      };
+      const snapshot = await this.loadCrossSnapshot(order, costCompanyId, { ...selection, settlementId: settlement.id }, manager);
+      settlement.cross_options = {
+        ...previous, ...selection,
+        internalFactoryIds: snapshot.internal_candidates.filter(item => item.confirmed).map(item => item.id),
+      };
+      const saved = await this.applyCrossSnapshotToSettlement(manager, settlement, snapshot, {
+        syncRevenue: true, preserveManualPeriodFees: true,
+      });
+      return { saved, snapshot };
+    });
+    await this.changeLog.record('SETTLEMENT', id, [{
+      field: 'CROSS_COMPANY_SYNC',
+      new: `同步双主体数据：出口主体 ${result.snapshot.export_company.short_name} / 成本主体 ${result.snapshot.cost_company.short_name}；`
+        + `成本 ${result.snapshot.cost_rows.length} 行（内部往来剔除 ${result.snapshot.internal_transactions.length} 项）/ `
+        + `实到退税 ${result.snapshot.refunds.total}`,
+    }], userId);
+    return { settlement: result.saved, cross_company: result.snapshot };
+  }
+
+  /** 结算单导出/打印数据接口：透出 settlement_scope、双主体来源标签与合并含退税净利。 */
+  async exportData(id: number, role?: string) {
+    const detail: any = await this.findOne(id, true, role);
+    return {
+      ...detail,
+      consolidated_net_profit: detail.net_profit,
+      net_profit_with_refund: detail.net_profit,
+      source_companies: detail.cross_company
+        ? [detail.cross_company.export_company, detail.cross_company.cost_company]
+        : [],
+    };
   }
 
   // 结算单编辑（草稿限定）：财务两步走——建单后回头补收汇/汇率/发票金额/费用（结算稿B/D 断链修复）
-  async update(id: number, dto: UpdateSettlementDto, userId?: number): Promise<Settlement> {
+  async update(id: number, dto: UpdateSettlementDto, userId?: number, role?: string): Promise<Settlement> {
     const vatRate = await this.config.getNumber('vat_rate', 13);
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
-    return this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
         where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
@@ -625,11 +857,83 @@ export class SettlementService {
         throw new BadRequestException('只有草稿状态才可编辑结算单');
       }
 
+      // 结算模式/成本主体（草稿可切换；跨公司合并须角色与双主体校验）
+      const currentScope = settlement.settlement_scope === 'CROSS_COMPANY' ? 'CROSS_COMPANY' : 'SINGLE';
+      const previousCostCompanyId = settlement.cost_company_id != null ? Number(settlement.cost_company_id) : null;
+      const nextScope = dto.settlement_scope !== undefined ? dto.settlement_scope : currentScope;
+      let nextCostCompanyId = dto.cost_company_id !== undefined
+        ? Number(dto.cost_company_id)
+        : previousCostCompanyId;
+      if (nextScope === 'CROSS_COMPANY') {
+        const access = await this.assertCrossCompanyAccess(
+          role, Number(nextCostCompanyId), settlement.company_id, manager);
+        nextCostCompanyId = access.costCompanyId;
+        settlement.settlement_scope = 'CROSS_COMPANY';
+        settlement.cost_company_id = nextCostCompanyId;
+      } else {
+        settlement.settlement_scope = 'SINGLE';
+        settlement.cost_company_id = null;
+      }
+
       const before = {
         exchange_rate: settlement.exchange_rate, invoice_amount_usd: settlement.invoice_amount_usd,
         receipt_usd: settlement.receipt_usd, freight_fee: settlement.freight_fee, express_fee: settlement.express_fee,
         sample_fee: settlement.sample_fee, other_fee: settlement.other_fee, tax_refund: settlement.tax_refund,
       };
+      const sameNumValue = (x: unknown, y: unknown) =>
+        (x == null || x === '' ? null : +(x as any)) === (y == null || y === '' ? null : +(y as any));
+
+      // 模式/成本主体切换：彻底清理旧 AUTO 成本快照与跨公司费用，防止残留
+      const scopeChanged = currentScope !== nextScope;
+      const costCompanyChanged = nextScope === 'CROSS_COMPANY' && currentScope === 'CROSS_COMPANY'
+        && Number(previousCostCompanyId) !== Number(nextCostCompanyId);
+      const resetFeeFields = new Set<string>();
+      let resetCostBaseline = false;
+      if (scopeChanged || costCompanyChanged) {
+        resetCostBaseline = true;
+        settlement.cross_options = null;
+        const feeLogs = await manager.find(ChangeLog, {
+          where: { biz_type: 'SETTLEMENT', biz_id: id, field: In([...PERIOD_FEE_FIELDS]) },
+        });
+        const manualFee = new Set(feeLogs.filter(log => !sameNumValue(log.old_value, log.new_value)).map(log => log.field));
+        await manager.delete(SettlementCost, { settlement_id: id, source: 'AUTO' });
+        if (nextScope === 'SINGLE') {
+          const order = await manager.findOne(OrderMain, {
+            where: { ...companyWhere(), id: settlement.order_id, deleted: 0 },
+          });
+          const agg = order ? await this.aggregateGoods(order, vatRate, manager) : { ...EMPTY_AGG, autoRows: [] };
+          const aggPeriod = order
+            ? await this.aggregatePeriodExpense(order, manager)
+            : { freight: 0, express: 0, sample: 0, other: 0 };
+          if (agg.autoRows.length) {
+            await manager.save(SettlementCost, agg.autoRows.map(row =>
+              manager.create(SettlementCost, { ...row, settlement_id: id })));
+          }
+          settlement.unpaid_goods_tax = agg.unpaidTax;
+          settlement.unpaid_count = agg.unpaidCount;
+          for (const field of PERIOD_FEE_FIELDS) {
+            const dtoValue = (dto as any)[field];
+            const untouchedByUser = dtoValue === undefined || sameNumValue(dtoValue, (before as any)[field]);
+            if (!untouchedByUser) continue;
+            resetFeeFields.add(field);
+            if (manualFee.has(field)) continue; // 人工定过的期间费用保留原值
+            settlement[field] = (aggPeriod as any)[field.replace('_fee', '')] ?? 0;
+          }
+        } else {
+          // 跨公司切换到另一成本主体：旧成本主体 AUTO 快照/未付/费用全部清空，待重新同步
+          settlement.unpaid_goods_tax = 0;
+          settlement.unpaid_count = 0;
+          for (const field of PERIOD_FEE_FIELDS) {
+            const dtoValue = (dto as any)[field];
+            const untouchedByUser = dtoValue === undefined || sameNumValue(dtoValue, (before as any)[field]);
+            if (!untouchedByUser) continue;
+            resetFeeFields.add(field);
+            if (manualFee.has(field)) continue;
+            settlement[field] = 0;
+          }
+        }
+      }
+
       const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: id } });
       // B115 同类：后端约定 undefined=不改、null=清空。此前一律 != null 才写，前端把运杂费/退税清空
       // （el-input-number 清空发 null）保存后纹丝不动，只能改成 0。金额列 NOT NULL DEFAULT 0，清空即 0；汇率列可空，清空即 null
@@ -639,16 +943,16 @@ export class SettlementService {
       }
       if (dto.exchange_rate !== undefined) settlement.exchange_rate = dto.exchange_rate == null ? (null as any) : r4(dto.exchange_rate);
       if (dto.invoice_amount_usd !== undefined) settlement.invoice_amount_usd = r4(dto.invoice_amount_usd ?? 0);
-      if (dto.freight_fee !== undefined) settlement.freight_fee = r4(dto.freight_fee ?? 0);
-      if (dto.express_fee !== undefined) settlement.express_fee = r4(dto.express_fee ?? 0);
-      if (dto.sample_fee !== undefined) settlement.sample_fee = r4(dto.sample_fee ?? 0);
-      if (dto.other_fee !== undefined) settlement.other_fee = r4(dto.other_fee ?? 0);
+      if (dto.freight_fee !== undefined && !resetFeeFields.has('freight_fee')) settlement.freight_fee = r4(dto.freight_fee ?? 0);
+      if (dto.express_fee !== undefined && !resetFeeFields.has('express_fee')) settlement.express_fee = r4(dto.express_fee ?? 0);
+      if (dto.sample_fee !== undefined && !resetFeeFields.has('sample_fee')) settlement.sample_fee = r4(dto.sample_fee ?? 0);
+      if (dto.other_fee !== undefined && !resetFeeFields.has('other_fee')) settlement.other_fee = r4(dto.other_fee ?? 0);
       if (dto.tax_refund !== undefined && settlement.refund_status === 'ESTIMATED') settlement.tax_refund = r4(dto.tax_refund ?? 0);
       if (dto.description !== undefined) settlement.description = dto.description;
 
       const rows = await manager.find(SettlementCost, { where: { settlement_id: id } });
-      let goodsTax = +(settlement.goods_amount_tax ?? 0);
-      let goodsExtax = +(settlement.goods_amount_extax ?? 0);
+      let goodsTax = resetCostBaseline ? 0 : +(settlement.goods_amount_tax ?? 0);
+      let goodsExtax = resetCostBaseline ? 0 : +(settlement.goods_amount_extax ?? 0);
       if (rows.length) {
         const s = sumCostRows(rows, vatRate);
         if (s.rows) {
@@ -658,14 +962,14 @@ export class SettlementService {
       }
       this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
       const saved = await manager.save(Settlement, settlement);
-      // 改值留痕(P2#21):汇率/发票/收汇/费用/退税 原值→新值。
-      // 八列都是数值：库里读出来是 "0.0000"、改完是 0，按字符串比会把「没改」记成「改了」——
-      // B085 又拿这张表认「人工定过的期间费用」，结果编辑过一次的结算单期间费用再也不随对账刷新（2026-09-22 复查）
+      // 改值留痕(P2#21):汇率/发票/收汇/费用/退税 原值→新值；B084 提交后再写 change_log
       const numOrNull = (v: unknown) => (v == null || v === '' ? null : +(v as any));
-      await this.changeLog.record('SETTLEMENT', id, (Object.keys(before) as Array<keyof typeof before>)
-        .map((k) => ({ field: k, old: numOrNull(before[k]), new: numOrNull((saved as any)[k]) })), userId);
-      return saved;
+      const changes = (Object.keys(before) as Array<keyof typeof before>)
+        .map((k) => ({ field: String(k), old: numOrNull(before[k]), new: numOrNull((saved as any)[k]) }));
+      return { saved, changes };
     });
+    await this.changeLog.record('SETTLEMENT', id, result.changes, userId);
+    return result.saved;
   }
 
   async addCost(id: number, dto: AddCostDto): Promise<Settlement> {
@@ -757,6 +1061,7 @@ export class SettlementService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
+      if (settlement.settlement_scope === 'CROSS_COMPANY') checkPair(Number(settlement.company_id), Number(settlement.cost_company_id));
       if (settlement.status !== SettlementStatus.DRAFT) {
         throw new BadRequestException('只有草稿状态才可添加收汇');
       }
@@ -812,13 +1117,79 @@ export class SettlementService {
     });
   }
 
-  // 刷新付款汇总：重取出货件数（随船务更新）+ 按订单重聚合对账付款与期间费用分列，
-  // AUTO 快照行整组重建（结算稿D）；期间费用口径同 create（母单 CONFIRMED/PAID 且未删）
-  async refreshCost(id: number): Promise<Settlement> {
+  /** 跨公司合并结算：按双主体快照重建 AUTO 成本行/期间费用，并回写派生毛利（事务内，不写 changeLog.record） */
+  private async applyCrossSnapshotToSettlement(
+    manager: EntityManager,
+    settlement: Settlement,
+    snapshot: any,
+    options: { syncRevenue?: boolean; preserveManualPeriodFees?: boolean } = {},
+  ): Promise<Settlement> {
     const vatRate = await this.config.getNumber('vat_rate', 13);
     const refundRate = await this.config.getNumber('export_refund_rate', 13);
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
-    return this.dataSource.transaction(async (manager) => {
+    // B085：人工定过的期间费用不被归集值静默覆盖
+    const logs = await manager.find(ChangeLog, {
+      where: { biz_type: 'SETTLEMENT', biz_id: settlement.id, field: In([...PERIOD_FEE_FIELDS]) },
+    });
+    const sameNum = (x: unknown, y: unknown) => (x == null || x === '' ? null : +(x as any)) === (y == null || y === '' ? null : +(y as any));
+    const manualFee = new Set(logs.filter((l) => !sameNum(l.old_value, l.new_value)).map((l) => l.field));
+    if (!manualFee.has('freight_fee')) settlement.freight_fee = snapshot.totals.period_fees.freight;
+    if (!manualFee.has('express_fee')) settlement.express_fee = snapshot.totals.period_fees.express;
+    if (!manualFee.has('sample_fee')) settlement.sample_fee = snapshot.totals.period_fees.sample;
+    if (!manualFee.has('other_fee')) settlement.other_fee = snapshot.totals.period_fees.other;
+
+    await manager.delete(SettlementCost, { settlement_id: settlement.id, source: 'AUTO' });
+    if (snapshot.cost_rows.length) {
+      await manager.save(SettlementCost, snapshot.cost_rows.map((row: any) =>
+        manager.create(SettlementCost, { ...toSettlementCostRow(row), settlement_id: settlement.id })));
+    }
+    const manualRows = await manager.find(SettlementCost, { where: { settlement_id: settlement.id, source: 'MANUAL' } });
+    const manual = sumCostRows(manualRows, vatRate);
+    const goodsTax = r4(snapshot.totals.paid_goods_tax + manual.tax);
+    const goodsExtax = r4(snapshot.totals.paid_goods_extax + manual.extax);
+    settlement.unpaid_goods_tax = snapshot.totals.unpaid_goods_tax;
+    settlement.unpaid_count = snapshot.totals.unpaid_count;
+    if (settlement.refund_status === 'ESTIMATED') {
+      const refundDefault = snapshot.refunds.total > 0 ? snapshot.refunds.total : snapshot.refunds.estimated_total;
+      settlement.tax_refund = refundDefault > 0
+        ? r4(refundDefault)
+        : r4((snapshot.totals.refundable_extax + manual.refundableExtax) * refundRate / 100);
+    }
+    if (options.syncRevenue) {
+      const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: settlement.id } });
+      if (!receipts.length) {
+        if (snapshot.revenue.invoice_order_amount_usd > 0) {
+          settlement.invoice_amount_usd = r4(snapshot.revenue.invoice_order_amount_usd);
+        }
+        if (snapshot.revenue.receipt_order_amount_usd > 0) {
+          settlement.receipt_usd = r4(snapshot.revenue.receipt_order_amount_usd);
+        }
+        const previous = settlement.cross_options?.conversion;
+        if (settlement.exchange_rate == null || (previous && Number(settlement.exchange_rate) === previous.rate)) {
+          const revenue = snapshot.revenue;
+          settlement.exchange_rate = revenue.weighted_receipt_rate;
+          settlement.cross_options = {
+            ...settlement.cross_options,
+            conversion: revenue.receipt_order_amount_cny == null ? undefined : {
+              usd: revenue.receipt_order_amount_usd, rate: revenue.weighted_receipt_rate, cny: revenue.receipt_order_amount_cny,
+            },
+          };
+        }
+      }
+    }
+    const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: settlement.id } });
+    this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
+    settlement.needs_recalc = 0;
+    return manager.save(Settlement, settlement);
+  }
+
+  // 刷新付款汇总：重取出货件数（随船务更新）+ 按订单重聚合对账付款与期间费用分列，
+  // AUTO 快照行整组重建（结算稿D）；期间费用口径同 create（母单 CONFIRMED/PAID 且未删）
+  async refreshCost(id: number, userId?: number, role?: string): Promise<Settlement> {
+    const vatRate = await this.config.getNumber('vat_rate', 13);
+    const refundRate = await this.config.getNumber('export_refund_rate', 13);
+    const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
+    const result = await this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
         where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
@@ -826,6 +1197,22 @@ export class SettlementService {
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
       if (settlement.status !== SettlementStatus.DRAFT) {
         throw new BadRequestException('只有草稿状态才可刷新付款汇总');
+      }
+      if (settlement.settlement_scope === 'CROSS_COMPANY') {
+        const costCompanyId = Number(settlement.cost_company_id);
+        await this.assertCrossCompanyAccess(role, costCompanyId, settlement.company_id, manager);
+        const shipments = await manager.find(OrderShipment, { where: { order_id: settlement.order_id } });
+        const scopeIds = (settlement.shipment_ids ?? '').split(',').map(Number).filter(Boolean);
+        const scoped = scopeIds.length ? shipments.filter((x) => scopeIds.includes(+x.id)) : shipments;
+        settlement.shipped_qty = scoped.reduce((sum, s) => sum + s.qty, 0);
+        const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id: settlement.order_id, deleted: 0 } });
+        if (!order) throw new NotFoundException('当前公司未找到该结算单关联订单');
+        const snapshot = await this.loadCrossSnapshot(order, costCompanyId, { ...settlement.cross_options, settlementId: settlement.id }, manager);
+        const saved = await this.applyCrossSnapshotToSettlement(manager, settlement, snapshot, { preserveManualPeriodFees: true });
+        return { saved, log: {
+          field: 'RECALC',
+          new: `双主体货款${saved.goods_amount_tax}/未付${saved.unpaid_goods_tax}(${saved.unpaid_count}笔)/结算${saved.settle_amount}/净利${saved.net_profit}`,
+        } };
       }
 
       const shipments = await manager.find(OrderShipment, { where: { order_id: settlement.order_id } });
@@ -873,30 +1260,38 @@ export class SettlementService {
       this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
       settlement.needs_recalc = 0; // 重算完成,清「待重算」软锁(P2#22)
       const saved = await manager.save(Settlement, settlement);
-      await this.changeLog.record('SETTLEMENT', id, [{
+      return { saved, log: {
         field: 'RECALC',
         new: `货款${saved.goods_amount_tax}/未付${saved.unpaid_goods_tax}(${saved.unpaid_count}笔)/结算${saved.settle_amount}/净利${saved.net_profit}`,
-      }]);
-      return saved;
+      } };
     });
+    // B084：changeLog.record 自带连接池连接，必须在事务提交之后调用
+    await this.changeLog.record('SETTLEMENT', id, [result.log], userId);
+    return result.saved;
   }
 
   // 红冲重开(P2#22):已确认结算单退回草稿重算;关键数字快照留版本(change_log REOPEN)
-  async reopen(id: number, userId?: number): Promise<Settlement> {
-    return this.dataSource.transaction(async (manager) => {
+  async reopen(id: number, userId?: number, role?: UserRole): Promise<Settlement> {
+    const result = await this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
         where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
       });
       if (!settlement) throw new NotFoundException(`结算单 #${id} 不存在`);
+      if (settlement.settlement_scope === 'CROSS_COMPANY') {
+        checkPair(Number(settlement.company_id), Number(settlement.cost_company_id));
+      }
+      if (role === UserRole.FINANCE && (settlement.settlement_scope !== 'CROSS_COMPANY' || settlement.profit_reviewed_at)) {
+        throw new ForbiddenException('财务仅可重开尚未核定最终利润的跨公司结算单');
+      }
       if (settlement.status !== SettlementStatus.CONFIRMED) {
         throw new BadRequestException('只有已确认结算单才可红冲重开');
       }
-      await this.changeLog.record('SETTLEMENT', id, [{
+      const log = {
         field: 'REOPEN',
         old: `确认于${settlement.confirmed_at?.toISOString?.().slice(0, 19) ?? settlement.confirmed_at}`,
         new: `版本快照:货款${settlement.goods_amount_tax}/结算${settlement.settle_amount}/毛利${settlement.gross_profit}/净利${settlement.net_profit}/退税${settlement.tax_refund}`,
-      }], userId);
+      };
       settlement.status = SettlementStatus.DRAFT;
       settlement.confirmed_at = null as any;
       settlement.final_profit = null;
@@ -905,8 +1300,11 @@ export class SettlementService {
       settlement.needs_recalc = 0;
       const saved = await manager.save(Settlement, settlement);
       await recomputeOrderSettled(manager, [settlement.order_id]); // #76 F：红冲重开 → 订单回到未结清
-      return saved;
+      return { saved, log };
     });
+    // B084：changeLog.record 必须在事务提交之后
+    await this.changeLog.record('SETTLEMENT', id, [result.log], userId);
+    return result.saved;
   }
 
   private async lockSettlement(manager: EntityManager, id: number) {
@@ -924,6 +1322,9 @@ export class SettlementService {
     if (proof && !await this.files?.issueToken(decodeURIComponent(proof.split('?p=')[1]))) throw new BadRequestException('请重新上传可读取的退税到账回单');
     if (!bank && !proof) throw new BadRequestException('请填写银行流水号或上传到账回单');
     const s = await this.lockSettlement(manager,id);
+    if (s.settlement_scope === 'CROSS_COMPANY') {
+      await checkRefundAccess(manager, userId, Number(s.company_id), Number(s.cost_company_id));
+    }
     const entries = await manager.query('SELECT *, DATE_FORMAT(received_date,"%Y-%m-%d") AS day FROM settlement_refund_entry WHERE settlement_id=?',[id]);
     const prior = entries.find(e => e.request_key === dto.request_key);
     if (prior) {
@@ -957,10 +1358,17 @@ export class SettlementService {
    */
   async reverseRefundEntryInTx(manager: EntityManager, id: number, requestKey: string, userId: number): Promise<Settlement> {
     const s = await this.lockSettlement(manager, id);
+    if (s.settlement_scope === 'CROSS_COMPANY') {
+      await checkRefundAccess(manager, userId, Number(s.company_id), Number(s.cost_company_id));
+    }
     if (s.profit_reviewed_at) {
       throw new BadRequestException('结算单 ' + s.settlement_no + ' 已核定最终净利，请先红冲重开后再撤销核销');
     }
     await manager.query('DELETE FROM settlement_refund_entry WHERE settlement_id=? AND request_key=?', [id, requestKey]);
+    // 撤销任何退库分片后，即使另一笔曾标记办结，也必须重新补足再办结。
+    if (requestKey.startsWith('tax-match-')) {
+      await manager.query("UPDATE settlement_refund_entry SET complete=0 WHERE settlement_id=? AND mode='ACTUAL' AND complete=1", [id]);
+    }
     const entries: Array<{ amount: number | string; complete: number | boolean }> = await manager.query(
       'SELECT amount,complete FROM settlement_refund_entry WHERE settlement_id=?', [id]);
     if (entries.length) {
@@ -1053,7 +1461,7 @@ export class SettlementService {
   async pullInvoiceReceipts(id: number, userId?: number, dto: AllocateReceiptsDto = {}): Promise<Settlement> {
     const vatRate = await this.config.getNumber('vat_rate', 13);
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
-    return this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const settlement = await manager.findOne(Settlement, {
         where: { ...companyWhere(), id, deleted: 0 },
         lock: { mode: 'pessimistic_write' },
@@ -1098,19 +1506,24 @@ export class SettlementService {
       const goodsExtax = sums.rows ? sums.extax : +(settlement.goods_amount_extax ?? 0);
       this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
       const saved = await manager.save(Settlement, settlement);
-      await this.changeLog.record('SETTLEMENT', id, [{
-        field: 'PULL_INVOICE',
-        new: `同步 ${allocated.length} 笔发票分摊收汇,合计$${saved.receipt_usd}`,
-      }], userId);
-      return saved;
+      return {
+        saved,
+        log: {
+          field: 'PULL_INVOICE',
+          new: `同步 ${allocated.length} 笔发票分摊收汇,合计$${saved.receipt_usd}`,
+        },
+      };
     });
+    // B084：changeLog.record 必须在事务提交之后
+    await this.changeLog.record('SETTLEMENT', id, [result.log], userId);
+    return result.saved;
   }
 
   // 款号/订单累计汇总视图(Q18 推荐项):分批结算后看全款累计
   async aggregate(styleNo?: string, orderId?: number) {
     if (!styleNo && !orderId) throw new BadRequestException('请给出 style_no 或 order_id');
     const where: FindOptionsWhere<Settlement> = {
-      ...companyWhere(),
+      ...companyWhere(), ...visibleSettlements(),
       deleted: 0,
       ...(styleNo ? { style_no: styleNo } : {}),
       ...(orderId ? { order_id: orderId } : {}),

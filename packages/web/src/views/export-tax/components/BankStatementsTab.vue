@@ -42,7 +42,8 @@
         <el-table-column label="关联合同" min-width="152">
           <template #default="{ row }">
             <template v-if="row.contractNos?.length">
-              <el-tag v-for="no in row.contractNos" :key="no" size="small" type="success" class="contract-tag">{{ no }}</el-tag>
+              <el-tag v-for="no in row.contractNos" :key="no" size="small" type="success" class="contract-tag"
+                title="该合同可能由多笔水单分片核销；撤销请在「三源对账」明细中按分片操作，仅退回本水单对应余额">{{ no }}</el-tag>
             </template>
             <span v-else class="dash">—</span>
           </template>

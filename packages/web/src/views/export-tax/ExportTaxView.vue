@@ -314,7 +314,18 @@ function openMerge(row: ReconcileRow) {
   confirmMode.value = 'merge'; confirmRow.value = row; confirmDetail.value = null;
   confirmBank.value = bankFromSuggestion(row.suggestion); confirmVisible.value = true;
 }
-function openSync(row: ReconcileRow) {
+async function openSync(row: ReconcileRow) {
+  try {
+    const response = await exportTaxApi.reconcileDetail(row.contractNo);
+    const detail = response.data;
+    const targetMatch = detail.matches.find((item) => !item.settlementSynced) ?? detail.matches[0] ?? null;
+    if (targetMatch) {
+      openSyncFromDetail(detail, targetMatch.matchId);
+      return;
+    }
+  } catch {
+    // 兜底沿用行数据
+  }
   confirmMode.value = 'sync'; confirmRow.value = row; confirmDetail.value = null;
   confirmBank.value = bankFromSuggestion(row.suggestion); confirmVisible.value = true;
 }
@@ -322,13 +333,15 @@ function openMergeFromBank(bank: MatchBank) {
   confirmMode.value = 'merge'; confirmRow.value = null; confirmDetail.value = null;
   confirmBank.value = bank; confirmVisible.value = true;
 }
-function matchRowFromDetail(detail: ReconcileDetailResponse): MatchRow {
-  const match = detail.matches.find((item) => !item.settlementSynced) ?? detail.matches[0] ?? null;
+function matchRowFromDetail(detail: ReconcileDetailResponse, targetMatchId?: number): MatchRow {
+  const match = (targetMatchId != null
+    ? detail.matches.find((item) => Number(item.matchId) === Number(targetMatchId))
+    : null) ?? detail.matches.find((item) => !item.settlementSynced) ?? detail.matches[0] ?? null;
   return {
     contractNo: detail.contractNo,
     refundableTotal: Number(detail.totals.refundableTotal || 0),
     matchId: match ? Number(match.matchId) : null,
-    matchedAmount: Number(detail.totals.matchedAmount || 0),
+    matchedAmount: match ? Number(match.matchedAmount || 0) : Number(detail.totals.matchedAmount || 0),
     settlementSynced: !!match?.settlementSynced,
     reconcileStatus: match
       ? (match.settlementSynced ? 'CLOSED' : 'MATCHED_PENDING_SYNC')
@@ -344,9 +357,11 @@ function openMergeFromDetail(detail: ReconcileDetailResponse) {
   confirmMode.value = 'merge'; confirmDetail.value = detail; confirmRow.value = matchRowFromDetail(detail);
   confirmBank.value = bankFromSuggestion(detail.suggestion); confirmVisible.value = true;
 }
-function openSyncFromDetail(detail: ReconcileDetailResponse) {
-  const row = matchRowFromDetail(detail);
-  const match = detail.matches.find((item) => !item.settlementSynced) ?? detail.matches[0] ?? null;
+function openSyncFromDetail(detail: ReconcileDetailResponse, matchId?: number) {
+  const row = matchRowFromDetail(detail, matchId);
+  const match = (matchId != null
+    ? detail.matches.find((item) => Number(item.matchId) === Number(matchId))
+    : null) ?? detail.matches.find((item) => !item.settlementSynced) ?? detail.matches[0] ?? null;
   confirmMode.value = 'sync'; confirmDetail.value = detail; confirmRow.value = row;
   confirmBank.value = match ? {
     bankStatementId: Number(match.bank.id), bankSerialNo: match.bank.bankSerialNo, txDate: match.bank.txDate,

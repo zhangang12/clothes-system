@@ -6,6 +6,7 @@ import type {
   ReconcileDetailResponse,
   ReconcileRow,
   ReconcileSummary,
+  RefundFilingMatchMode,
   SettlementCandidatesResponse,
   SyncMatchSettlementPayload,
   TaxDeclarationItem,
@@ -55,6 +56,7 @@ export interface RefundFilingBankCandidate {
 }
 
 export interface RefundFilingContractRow {
+  declaredAmount?: number;
   contractNo: string;
   matchedAmount: number;
   lineCount: number;
@@ -62,12 +64,16 @@ export interface RefundFilingContractRow {
   declarationNos: string[];
   invoiceNos: string[];
   alreadyMatched: boolean;
+  /** 该合同已核销命中的水单ID（用于多选水单时防重复核销提示） */
+  matchedBankIds?: number[];
   hasSettlement: boolean;
   settlementCount: number;
   defaultAllocations: Array<{ settlementId: number; amount: number; complete?: boolean }>;
 }
 
 export interface RefundFilingPreviewResponse {
+  filingSignature?: string;
+  pendingAmount?: number;
   meta: {
     taxNo: string | null;
     taxpayerName: string | null;
@@ -81,6 +87,10 @@ export interface RefundFilingPreviewResponse {
   lineCount: number;
   contractCount: number;
   recommendedBank: RefundFilingBankCandidate | null;
+  /** 多笔水单合并推荐（按瀑布流顺序） */
+  recommendedBankStatementIds: number[];
+  matchMode: RefundFilingMatchMode;
+  matchHint: string;
   bankCandidates: RefundFilingBankCandidate[];
   contracts: RefundFilingContractRow[];
 }

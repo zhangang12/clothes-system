@@ -39,6 +39,7 @@
               关联结算单退税均已到账，不能重复回写；可关闭同步，仅核销三源记录。
             </span>
           </div>
+          <p v-if="pendingFragments" class="hint warn">本批尚有其他水单待处理，本次仅登记到账，暂不办结。</p>
           <template v-if="singleItem.candidates.length && singleItem.syncSettlement">
             <el-table :data="singleItem.candidates" border size="small" row-key="settlementId" class="alloc-table">
               <el-table-column label="结算单号" min-width="136" show-overflow-tooltip>
@@ -68,8 +69,8 @@
               </el-table-column>
               <el-table-column label="标记办结" width="82" align="center">
                 <template #default="{ row }">
-                  <el-checkbox :model-value="singleItem.complete[row.settlementId] !== false"
-                    :disabled="row.writable === false" @update:model-value="onCompleteInput(singleItem, row, $event)" />
+                  <el-checkbox :model-value="!pendingFragments && singleItem.complete[row.settlementId] !== false"
+                    :disabled="pendingFragments || row.writable === false" @update:model-value="onCompleteInput(singleItem, row, $event)" />
                 </template>
               </el-table-column>
             </el-table>
@@ -222,6 +223,8 @@ const dialogTitle = computed(() => {
   if (props.mode === 'merge') return '合并退库核销 · ' + (bank.value?.bankSerialNo ?? '');
   return '核销确认 · ' + singleContractNo.value;
 });
+const pendingFragments = computed(() => props.mode === 'sync' &&
+  !!props.detail?.matches.find(m => Number(m.matchId) === Number(props.row?.matchId))?.pendingFragments);
 const submitLabel = computed(() => props.mode === 'sync' ? '确认回写' : '确认核销');
 const EMPTY_ITEM: ContractItem = {
   contractNo: '', refundableTotal: 0, selected: false, amount: 0, syncSettlement: false,
@@ -265,7 +268,7 @@ function syncAllowed(item: ContractItem): boolean {
 function itemAllocationOk(item: ContractItem): boolean {
   if (!item.syncSettlement || !item.candidates.length) return item.loaded || !item.syncSettlement;
   if (!writableCandidates(item).length) return false;
-  return Math.abs(allocationDiff(item)) <= 0.01;
+  return allocationDiff(item) === 0;
 }
 
 function distribute(item: ContractItem) {
@@ -438,7 +441,7 @@ const canConfirm = computed(() => {
   if (props.mode === 'sync') {
     const item = contracts.value[0];
     if (!item) return false;
-    if (!item.candidates.length) return false;
+    if (!item.syncSettlement || !writableCandidates(item).length) return false;
     return itemAllocationOk(item);
   }
   if (props.mode === 'merge') {
@@ -459,6 +462,7 @@ const footerHint = computed(() => {
     if (!totalDiffOk.value) return '已选合计与流水余额不一致（差额 ' + fmtMoney(totalDiff.value) + '）';
   }
   const item = contracts.value[0];
+  if (props.mode === 'sync' && item && !writableCandidates(item).length) return '没有可回写的结算单';
   if (item && item.syncSettlement && item.candidates.length && !itemAllocationOk(item)) {
     return '结算单分摊合计与本次核销金额不一致';
   }
@@ -474,7 +478,7 @@ function buildAllocations(item: ContractItem): SettlementAllocationInput[] | und
     .map((candidate) => ({
       settlementId: candidate.settlementId,
       amount: round2(Number(item.allocations[candidate.settlementId] ?? 0)),
-      complete: item.complete[candidate.settlementId] !== false,
+      complete: !pendingFragments.value && item.complete[candidate.settlementId] !== false,
     }))
     // 后端要求每张结算单回写金额 > 0；分摊为 0 的候选行不提交
     .filter((allocation) => allocation.amount > 0);

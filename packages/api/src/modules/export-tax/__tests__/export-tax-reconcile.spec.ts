@@ -15,11 +15,16 @@ import { invoiceChecklist } from '../../invoice/invoice-check';
 import { ExportTaxController } from '../export-tax.controller';
 import { ExportTaxInvoiceService } from '../export-tax-invoice.service';
 import {
-  allocateSettlementCandidates, annotateReconcileSuggestions, buildReconcileRows, buildReconcileSummary,
-  findSubsetSum, recommendRefundMatches, type BankSource, type DeclarationSource, type InvoiceSource,
+  allocateSettlementCandidates, annotateReconcileSuggestions, apportionInvoiceTax, buildReconcileRows, buildReconcileSummary,
+  findSubsetSum, normalizeBankStatementIds, planBankRefundFragments, recommendRefundFilingBanks, recommendRefundMatches,
+  splitAllocationsByFragment, type BankSource, type DeclarationSource, type InvoiceSource,
   type MatchSource, type ReconcileSource,
 } from '../export-tax-reconcile.service';
 import { ExportTaxReconcileService } from '../export-tax-reconcile.service';
+import { ConfirmRefundMatchDto } from '../dto/confirm-refund-match.dto';
+import * as refundFilingWorkbook from '../tax-refund-filing-workbook';
+import { validate } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
 
 // =============================================================================
 // 基准数据：S26DTX0107（2 条报关明细 + 2 行数电进项专票 + 1 笔 ¥20,424.96 电子退库）
@@ -622,5 +627,515 @@ describe('进项发票列表 matchSource 逗号分隔多值过滤', () => {
 
     await expect(withCompany(1, () => service(listDb([])).list({ matchSource: 'BAD' })))
       .rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+// =============================================================================
+// 多笔银行退库水单合并核销（2026-12 退税申报表配水单支持多笔合并）
+// =============================================================================
+describe('多笔银行退库水单合并核销：推荐算法（全整数分）', () => {
+  const cand = (id: number, txDate: string, remaining: number) =>
+    ({ id, txDate, remaining, bankSerialNo: 'S-' + id });
+
+  it('真实基准：315,854.91 + 75,922.93 = 391,777.84 → 同日 2 笔 MULTI_SAME_DAY 自动预选', () => {
+    const result = recommendRefundFilingBanks(
+      [cand(2, '2026-12-09', 75922.93), cand(1, '2026-12-09', 315854.91)],
+      391777.84,
+    );
+    expect(result.mode).toBe('MULTI_SAME_DAY');
+    expect(result.ids).toEqual([1, 2]);
+    expect(result.hint).toContain('2 笔');
+    expect(result.hint).toContain('391777.84');
+  });
+
+  it('Tier1 单笔精确匹配优先，同额取最近一笔并提示', () => {
+    const result = recommendRefundFilingBanks(
+      [cand(1, '2026-12-01', 20424.96), cand(2, '2026-12-09', 20424.96)],
+      20424.96,
+    );
+    expect(result.mode).toBe('SINGLE');
+    expect(result.ids).toEqual([2]);
+    expect(result.hint).toContain('同额');
+  });
+
+  it('Tier2 同日 2~5 笔子集和精确匹配（5 笔也可命中）', () => {
+    const result = recommendRefundFilingBanks(
+      [cand(1, '2026-12-09', 10), cand(2, '2026-12-09', 20), cand(3, '2026-12-09', 30),
+        cand(4, '2026-12-09', 40), cand(5, '2026-12-09', 50)],
+      150,
+    );
+    expect(result.mode).toBe('MULTI_SAME_DAY');
+    expect(result.ids).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('Tier3 最近 25 笔跨日 2~4 笔唯一最优子集；多解与超出最近 25 笔不推荐', () => {
+    const unique = recommendRefundFilingBanks([
+      cand(1, '2026-12-01', 100), cand(2, '2026-12-02', 200),
+    ], 300);
+    expect(unique.mode).toBe('MULTI_SUBSET');
+    expect(unique.ids).toEqual([1, 2]);
+
+    const ambiguous = recommendRefundFilingBanks([
+      cand(1, '2026-12-01', 100), cand(2, '2026-12-02', 200),
+      cand(3, '2026-12-01', 150), cand(4, '2026-12-02', 150),
+    ], 300);
+    expect(ambiguous.mode).toBe('NONE');
+    expect(ambiguous.hint).toContain('人工');
+
+    const recent25 = [
+      ...Array.from({ length: 25 }, (_, index) => cand(index + 10, '2026-12-0' + ((index % 9) + 1), 1)),
+      cand(1, '2020-01-01', 500), cand(2, '2020-01-02', 500),
+    ];
+    expect(recommendRefundFilingBanks(recent25, 1000).mode).toBe('NONE');
+  });
+
+  it('流水ID归一化：新旧字段合并去重、限制 1~10 笔且必须为正整数', () => {
+    expect(normalizeBankStatementIds({ bankStatementIds: [2, 2, 1], bankStatementId: 1 })).toEqual([2, 1]);
+    expect(() => normalizeBankStatementIds({})).toThrow(BadRequestException);
+    expect(() => normalizeBankStatementIds({ bankStatementIds: Array.from({ length: 11 }, (_, i) => i + 1) }))
+      .toThrow(BadRequestException);
+    expect(() => normalizeBankStatementIds({ bankStatementIds: [1.5] })).toThrow(BadRequestException);
+    expect(() => normalizeBankStatementIds({ bankStatementId: 0 })).toThrow(BadRequestException);
+  });
+
+  it('瀑布流按 tx_date ASC, id ASC 顺次冲抵，并识别零消耗多余水单', () => {
+    const plan = planBankRefundFragments(
+      [{ id: 2, txDate: '2026-12-09', remaining: 100 }, { id: 1, txDate: '2026-12-08', remaining: 50 }],
+      [{ contractNo: 'A', matchedAmount: 120 }, { contractNo: 'B', matchedAmount: 30 }],
+    );
+    expect(plan.fragments).toEqual([
+      { contractNo: 'A', bankId: 1, amountCents: 5000 },
+      { contractNo: 'A', bankId: 2, amountCents: 7000 },
+      { contractNo: 'B', bankId: 2, amountCents: 3000 },
+    ]);
+    expect(plan.unusedBankIds).toEqual([]);
+
+    const extra = planBankRefundFragments(
+      [{ id: 1, txDate: '2026-12-09', remaining: 150 }, { id: 2, txDate: '2026-12-09', remaining: 50 }],
+      [{ contractNo: 'C', matchedAmount: 100 }],
+    );
+    expect(extra.unusedBankIds).toEqual([2]);
+    expect(extra.fragments).toEqual([{ contractNo: 'C', bankId: 1, amountCents: 10000 }]);
+
+    // 跨日排序：先按交易日升序再按 id 升序；较晚日期的水单若完全未被消耗必须识别为多余水单
+    const byDate = planBankRefundFragments(
+      [{ id: 1, txDate: '2026-12-10', remaining: 100000 }, { id: 2, txDate: '2026-12-09', remaining: 500000 }],
+      [{ contractNo: 'D', matchedAmount: 391777.84 }],
+    );
+    expect(byDate.fragments).toEqual([{ contractNo: 'D', bankId: 2, amountCents: 39177784 }]);
+    expect(byDate.unusedBankIds).toEqual([1]);
+  });
+
+  it('分摊拆片：各分片分摊合计精确等于分片金额，仅最后一片携带 complete', () => {
+    const fragments = [
+      { contractNo: 'C', bankId: 1, amountCents: 31585491 },
+      { contractNo: 'C', bankId: 2, amountCents: 7592293 },
+    ];
+    const split = splitAllocationsByFragment([{
+      contractNo: 'C', matchedAmount: 391777.84,
+      settlementAllocations: [
+        { settlementId: 100, amount: 300000, complete: true },
+        { settlementId: 101, amount: 91777.84, complete: true },
+      ],
+    }], fragments);
+    expect(split.get(0)).toEqual([
+      { settlementId: 100, amount: 300000, complete: true },
+      { settlementId: 101, amount: 15854.91, complete: false },
+    ]);
+    expect(split.get(1)).toEqual([
+      { settlementId: 101, amount: 75922.93, complete: true },
+    ]);
+    const shares = apportionInvoiceTax(10, [333, 333, 333]);
+    expect(shares).toEqual([333, 333, 334]);
+    expect(shares.reduce((n, v) => n + v, 0)).toBe(1000);
+
+    // 奇数分尾差：100.01 拆成 33.33 / 66.68，整数分尾差归最后一片，且只有最后一片 complete=true
+    const tail = splitAllocationsByFragment([{
+      contractNo: 'C', matchedAmount: 100.01,
+      settlementAllocations: [{ settlementId: 5, amount: 100.01, complete: true }],
+    }], [
+      { contractNo: 'C', bankId: 1, amountCents: 3333 },
+      { contractNo: 'C', bankId: 2, amountCents: 6668 },
+    ]);
+    expect(tail.get(0)).toEqual([{ settlementId: 5, amount: 33.33, complete: false }]);
+    expect(tail.get(1)).toEqual([{ settlementId: 5, amount: 66.68, complete: true }]);
+    expect(tail.get(0)!.reduce((sum, item) => sum + Math.round(item.amount * 100), 0)).toBe(3333);
+    expect(tail.get(1)!.reduce((sum, item) => sum + Math.round(item.amount * 100), 0)).toBe(6668);
+  });
+});
+
+describe('ConfirmRefundMatchDto 多笔水单校验', () => {
+  const fieldsOf = async (body: any) =>
+    (await validate(plainToInstance(ConfirmRefundMatchDto, body))).map(error => error.property);
+  const items = [{ contractNo: 'S26DTX0107', matchedAmount: 100 }];
+
+  it('旧字段 bankStatementId 与新增 bankStatementIds（1~10 整数）均通过', async () => {
+    expect(await fieldsOf({ bankStatementId: 9, items })).toEqual([]);
+    expect(await fieldsOf({ bankStatementIds: [1, 2], items })).toEqual([]);
+    expect(await fieldsOf({ bankStatementIds: [1, 2], bankStatementId: 3, items })).toEqual([]);
+  });
+
+  it('空数组 / 超过 10 笔 / 小数 / 字符串均被 class-validator 拦截', async () => {
+    expect(await fieldsOf({ bankStatementIds: [], items })).toContain('bankStatementIds');
+    expect(await fieldsOf({ bankStatementIds: Array.from({ length: 11 }, (_, i) => i + 1), items }))
+      .toContain('bankStatementIds');
+    expect(await fieldsOf({ bankStatementIds: [1.5], items })).toContain('bankStatementIds');
+    expect(await fieldsOf({ bankStatementIds: ['1'], items })).toContain('bankStatementIds');
+  });
+});
+
+function multiBankFixture(options: {
+  banks: Array<Record<string, any>>;
+  settlementRows?: Array<Record<string, any>>;
+  invoiceTax?: Record<string, number>;
+  orders?: Array<Record<string, any>>;
+}) {
+  let savedId = 0;
+  const saves: Array<Record<string, any>> = [];
+  const updates: Array<{ sql: string; params: any[] }> = [];
+  const queries: Array<{ sql: string; params: any[] }> = [];
+  const manager: any = {
+    query: jest.fn(async (sql: string, params: any[] = []) => {
+      queries.push({ sql, params });
+      if (sql.includes('FROM bank_refund_statement') && sql.includes('FOR UPDATE')) {
+        const ids = (Array.isArray(params[0]) ? params[0] : [params[0]]).map(Number);
+        return options.banks.filter(bank => ids.includes(Number(bank.id)))
+          .sort((a, b) => Number(a.id) - Number(b.id));
+      }
+      if (sql.includes('FROM export_tax_refund_match WHERE company_id=? AND bank_statement_id=?')) return [];
+      if (sql.includes('FROM export_invoice e')) {
+        return options.orders ?? [{ contract_no: 'S26DTX0107', order_id: 10 }, { contract_no: 'S26DTX0108', order_id: 11 }];
+      }
+      if (sql.includes('COALESCE(SUM(refundable_amount)')) {
+        const contractNo = String(params[1]);
+        return [{ total: options.invoiceTax?.[contractNo] ?? 0 }];
+      }
+      if (sql.includes('FROM settlement') && sql.includes('WHERE id IN')) {
+        const ids = (params[0] as any[]).map(Number);
+        return (options.settlementRows ?? []).filter(row => ids.includes(Number(row.id)));
+      }
+      if (sql.includes('UPDATE bank_refund_statement')) {
+        updates.push({ sql, params });
+        return [];
+      }
+      if (sql.includes('UPDATE export_tax_refund_match')) {
+        updates.push({ sql, params });
+        return [];
+      }
+      return [];
+    }),
+    create: jest.fn((_entity: any, data: any) => ({ ...data })),
+    save: jest.fn(async (_entity: any, data: any) => {
+      const row = { ...data, id: data.id ?? ++savedId };
+      saves.push(row);
+      return row;
+    }),
+  };
+  const db = {
+    transaction: jest.fn(async (_iso: string, work: any) => work(manager)),
+  } as unknown as DataSource;
+  return { db, manager, saves, updates, queries };
+}
+
+describe('确认核销：多笔水单瀑布流与结算拆分回写', () => {
+  const B1 = {
+    id: 1, bank_serial_no: 'B1', tx_date: '2026-12-09', credit_amount: '315854.91',
+    allocated_amount: '0.00', match_status: 'UNMATCHED',
+  };
+  const B2 = {
+    id: 2, bank_serial_no: 'B2', tx_date: '2026-12-09', credit_amount: '75922.93',
+    allocated_amount: '0.00', match_status: 'UNMATCHED',
+  };
+
+  it('真实基准 391,777.84：拆成 315,854.91 + 75,922.93 两片，结算单分摊精确且不重复入账，B084 日志在事务提交后写', async () => {
+    const fixture = multiBankFixture({
+      banks: [B1, B2],
+      settlementRows: [
+        { id: 100, settlement_no: 'JS-A', order_id: 10, refund_status: 'ESTIMATED' },
+        { id: 101, settlement_no: 'JS-B', order_id: 10, refund_status: 'ESTIMATED' },
+      ],
+      invoiceTax: { S26DTX0107: 391777.84 },
+    });
+    let inTransaction = false;
+    (fixture.db as any).transaction = jest.fn(async (_iso: string, work: any) => {
+      inTransaction = true;
+      try { return await work(fixture.manager); } finally { inTransaction = false; }
+    });
+    const settlements = settlementStub();
+    const changeLog = {
+      record: jest.fn(async () => { expect(inTransaction).toBe(false); }),
+    };
+    const service = reconcileService(fixture.db, settlements, changeLog);
+    const result = await withCompany(1, () => service.match({
+      bankStatementIds: [2, 1],
+      items: [{
+        contractNo: 'S26DTX0107', matchedAmount: 391777.84,
+        settlementAllocations: [
+          { settlementId: 100, amount: 300000, complete: true },
+          { settlementId: 101, amount: 91777.84, complete: true },
+        ],
+      }],
+    }, 3));
+
+    expect(result.matchIds).toHaveLength(2);
+    expect(result).toMatchObject({ settlementSynced: true, bankMatchStatus: 'MATCHED' });
+
+    const lockQuery = fixture.queries.find(item => item.sql.includes('FROM bank_refund_statement') && item.sql.includes('FOR UPDATE'));
+    expect(lockQuery?.sql).toContain('ORDER BY id ASC');
+    expect(lockQuery?.sql).toContain('FOR UPDATE');
+
+    const matchRows = new Map<number, any>();
+    for (const row of fixture.saves) if (row.contract_no) matchRows.set(Number(row.id), row);
+    const fragments = [...matchRows.values()].sort((a, b) => Number(a.bank_statement_id) - Number(b.bank_statement_id));
+    expect(fragments.map(row => row.bank_statement_id)).toEqual([1, 2]);
+    expect(fragments.map(row => Number(row.matched_amount))).toEqual([315854.91, 75922.93]);
+    expect(fragments.reduce((sum, row) => sum + Number(row.matched_amount), 0).toFixed(2)).toBe('391777.84');
+    expect(fragments.every(row => row.settlement_synced === 1)).toBe(true);
+    expect(fragments.reduce((sum, row) => sum + Number(row.invoice_tax_total), 0).toFixed(2)).toBe('391777.84');
+
+    // 结算单回写：按 settlementId 汇总后精确等于原分摊额；complete 只在每张结算单最后一片为 true
+    const calls = settlements.recordRefundEntryInTx.mock.calls.map((call: any[]) => ({
+      settlementId: Number(call[1]), dto: call[2],
+    }));
+    expect(calls).toHaveLength(3);
+    const bySettlement = new Map<number, number>();
+    for (const call of calls) {
+      bySettlement.set(call.settlementId, (bySettlement.get(call.settlementId) ?? 0) + Number(call.dto.amount));
+    }
+    expect(bySettlement.get(100)).toBe(300000);
+    expect(bySettlement.get(101)).toBe(91777.84);
+    expect(calls.reduce((sum, call) => sum + Number(call.dto.amount), 0).toFixed(2)).toBe('391777.84');
+    expect(new Set(calls.map(call => call.dto.request_key)).size).toBe(3);
+    const s100 = calls.filter(call => call.settlementId === 100);
+    expect(s100).toHaveLength(1);
+    expect(s100[0].dto.complete).toBe(true);
+    const s101 = calls.filter(call => call.settlementId === 101);
+    expect(s101.map(call => call.dto.complete).sort()).toEqual([false, true]);
+
+    const bankUpdates = fixture.updates.filter(item => item.sql.includes('UPDATE bank_refund_statement'));
+    expect(bankUpdates.map(item => item.params)).toEqual([
+      [315854.91, 'MATCHED', 1, 1],
+      [75922.93, 'MATCHED', 2, 1],
+    ]);
+    expect(changeLog.record).toHaveBeenCalledTimes(2);
+  });
+
+  it('部分核销：水单按瀑布流消耗后状态为 MATCHED / PARTIAL，无结算分摊时仅核销待回写', async () => {
+    const fixture = multiBankFixture({
+      banks: [
+        { id: 1, bank_serial_no: 'B1', tx_date: '2026-12-08', credit_amount: '60.00', allocated_amount: '0.00', match_status: 'UNMATCHED' },
+        { id: 2, bank_serial_no: 'B2', tx_date: '2026-12-09', credit_amount: '200.00', allocated_amount: '0.00', match_status: 'UNMATCHED' },
+      ],
+      invoiceTax: { S26DTX0107: 100 },
+    });
+    const service = reconcileService(fixture.db);
+    const result = await withCompany(1, () => service.match({
+      bankStatementIds: [1, 2],
+      items: [{ contractNo: 'S26DTX0107', matchedAmount: 100 }],
+    }, 3));
+    expect(result).toMatchObject({ settlementSynced: false, bankMatchStatus: 'PARTIAL' });
+    expect(result.matchIds).toHaveLength(2);
+    const bankUpdates = fixture.updates.filter(item => item.sql.includes('UPDATE bank_refund_statement'));
+    expect(bankUpdates.map(item => item.params.slice(0, 2))).toEqual([
+      [60, 'MATCHED'],
+      [40, 'PARTIAL'],
+    ]);
+    const matchRows = new Map<number, any>();
+    for (const row of fixture.saves) if (row.contract_no) matchRows.set(Number(row.id), row);
+    expect([...matchRows.values()].map(row => Number(row.matched_amount)).sort((a, b) => a - b)).toEqual([40, 60]);
+  });
+
+  it('选中水单存在实际消耗为 0 的多余水单 → 400 拦截且不写任何核销/结算记录', async () => {
+    const fixture = multiBankFixture({
+      banks: [
+        { id: 1, bank_serial_no: 'B1', tx_date: '2026-12-08', credit_amount: '150.00', allocated_amount: '0.00', match_status: 'UNMATCHED' },
+        { id: 2, bank_serial_no: 'B2', tx_date: '2026-12-09', credit_amount: '50.00', allocated_amount: '0.00', match_status: 'UNMATCHED' },
+      ],
+      invoiceTax: { S26DTX0107: 100 },
+    });
+    const settlements = settlementStub();
+    const service = reconcileService(fixture.db, settlements);
+    await expect(withCompany(1, () => service.match({
+      bankStatementIds: [1, 2],
+      items: [{ contractNo: 'S26DTX0107', matchedAmount: 100 }],
+    }, 3))).rejects.toThrow('多余水单');
+    expect(fixture.manager.save).not.toHaveBeenCalled();
+    expect(settlements.recordRefundEntryInTx).not.toHaveBeenCalled();
+    expect(fixture.updates).toHaveLength(0);
+  });
+
+  it('向后兼容：只传旧字段 bankStatementId 可正常核销；多选列表重复ID自动去重', async () => {
+    const fixture = multiBankFixture({
+      banks: [{ id: 9, bank_serial_no: 'S9', tx_date: '2026-12-09', credit_amount: '20424.96', allocated_amount: '0.00', match_status: 'UNMATCHED' }],
+      invoiceTax: { S26DTX0107: 20424.96 },
+    });
+    const service = reconcileService(fixture.db);
+    const result = await withCompany(1, () => service.match({
+      bankStatementIds: [9, 9],
+      bankStatementId: 9,
+      items: [{ contractNo: 'S26DTX0107', matchedAmount: 20424.96 }],
+    }, 3));
+    expect(result.matchIds).toHaveLength(1);
+    expect(result.bankMatchStatus).toBe('MATCHED');
+  });
+
+  it('撤销核销：按 match.bank_statement_id 原路退回该笔水单余额，不影响另一笔分片', async () => {
+    const match = {
+      id: 6, contract_no: 'S26DTX0107', bank_statement_id: 2, matched_amount: '40.00',
+      invoice_tax_total: '40.00', settlement_synced: 0, sync_detail: null,
+    };
+    const queries: Array<{ sql: string; params: any[] }> = [];
+    const fixture = multiBankFixture({ banks: [] });
+    const manager = {
+      query: jest.fn(async (sql: string, params: any[] = []) => {
+        queries.push({ sql, params });
+        if (sql.includes('FROM export_tax_refund_match WHERE id=? AND company_id=? FOR UPDATE')) return [match];
+        if (sql.includes('FROM bank_refund_statement')) {
+          return [{ id: 2, bank_serial_no: 'B2', credit_amount: '200.00', allocated_amount: '40.00' }];
+        }
+        return [];
+      }),
+    };
+    (fixture.db as any).transaction = jest.fn(async (_iso: string, work: any) => work(manager));
+    const service = reconcileService(fixture.db);
+    const result = await withCompany(1, () => service.remove(6, 3));
+    expect(result).toEqual({ removed: true, bankMatchStatus: 'UNMATCHED' });
+    const bankUpdate = queries.find(item => item.sql.includes('UPDATE bank_refund_statement'));
+    expect(bankUpdate?.params).toEqual([0, 'UNMATCHED', 2, 1]);
+    const lockedBank = queries.find(item => item.sql.includes('FROM bank_refund_statement') && item.sql.includes('FOR UPDATE'));
+    expect(lockedBank?.params).toEqual([2, 1]);
+  });
+});
+
+describe('退税申报表预览接口：多笔水单推荐字段', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('真实基准 391,777.84 命中同日两笔 → 返回 recommendedBankStatementIds / matchMode / matchHint / matchedBankIds', async () => {
+    jest.spyOn(refundFilingWorkbook, 'parseRefundPurchaseGrid').mockReturnValue({ rows: [] } as any);
+    jest.spyOn(refundFilingWorkbook, 'parseRefundExportGrid').mockReturnValue({ rows: [] } as any);
+    jest.spyOn(refundFilingWorkbook, 'pairRefundFiling').mockReturnValue({
+      meta: { taxNo: '91320102593536520X', taxpayerName: '南京达泰服装有限公司', period: '2026年12月', batch: '002', declaredTotal: 391777.84 },
+      purchaseFilename: 'p.xlsx', exportFilename: 'e.xlsx',
+      totalAmount: 391777.84, lineCount: 2,
+      contracts: [{ contractNo: 'S26DTX0108', matchedAmount: 391777.84, lineCount: 2, linkNos: ['1'], declarationNos: ['2231'], invoiceNos: ['2632'] }],
+    } as any);
+    const { db } = fakeDb({
+      extra: (sql) => {
+        if (sql.includes('FROM company_profile')) return [{ name: '南京达泰服装有限公司', tax_no: '91320102593536520X' }];
+        if (sql.includes('FROM bank_refund_statement')) return [
+          { id: 1, tx_date: '2026-12-09', bank_serial_no: 'B1', credit_amount: '315854.91', allocated_amount: '0.00', match_status: 'UNMATCHED', counterparty_name: null, remark: null },
+          { id: 2, tx_date: '2026-12-09', bank_serial_no: 'B2', credit_amount: '75922.93', allocated_amount: '0.00', match_status: 'UNMATCHED', counterparty_name: null, remark: null },
+        ];
+        if (sql.includes('FROM export_tax_refund_match')) return [];
+        if (sql.includes('FROM export_invoice WHERE invoice_no')) return [];
+        return undefined;
+      },
+    });
+    const service = reconcileService(db);
+    const result: any = await withCompany(1, () => service.previewRefundFiling(
+      { rows: [], filename: 'p.xlsx' }, { rows: [], filename: 'e.xlsx' },
+    ));
+    expect(result.recommendedBankStatementIds).toEqual([1, 2]);
+    expect(result.matchMode).toBe('MULTI_SAME_DAY');
+    expect(result.matchHint).toContain('2 笔');
+    expect(result.matchHint).toContain('391777.84');
+    expect(result.recommendedBank).toBeNull();
+    expect(result.bankCandidates).toHaveLength(2);
+    expect(result.contracts[0]).toMatchObject({ contractNo: 'S26DTX0108', alreadyMatched: false, matchedBankIds: [] });
+  });
+
+  it('previewRefundFiling 无推荐水单(NONE)时仍对全部候选水单做防重标记，且不可写(RECEIVED)结算单不自动带出 defaultAllocations', async () => {
+    jest.spyOn(refundFilingWorkbook, 'parseRefundPurchaseGrid').mockReturnValue({ rows: [] } as any);
+    jest.spyOn(refundFilingWorkbook, 'parseRefundExportGrid').mockReturnValue({ rows: [] } as any);
+    jest.spyOn(refundFilingWorkbook, 'pairRefundFiling').mockReturnValue({
+      meta: { taxNo: '91320102593536520X', taxpayerName: '南京达泰服装有限公司', period: '2026年12月', batch: '003', declaredTotal: 500 },
+      purchaseFilename: 'p.xlsx', exportFilename: 'e.xlsx',
+      totalAmount: 500, lineCount: 1,
+      contracts: [{ contractNo: 'S26DTX0201', matchedAmount: 500, lineCount: 1, linkNos: ['1'], declarationNos: ['2231'], invoiceNos: ['2632'] }],
+    } as any);
+    const { db } = fakeDb({
+      extra: (sql) => {
+        if (sql.includes('FROM company_profile')) return [{ name: '南京达泰服装有限公司', tax_no: '91320102593536520X' }];
+        if (sql.includes('FROM bank_refund_statement')) return [
+          { id: 9, tx_date: '2026-12-09', bank_serial_no: 'B9', credit_amount: '800.00', allocated_amount: '0.00', match_status: 'UNMATCHED', counterparty_name: null, remark: null },
+        ];
+        if (sql.includes('FROM export_tax_refund_match')) return [
+          { contract_no: 'S26DTX0201', bank_statement_id: 9 },
+        ];
+        if (sql.includes('FROM export_invoice WHERE invoice_no')) return [{ id: 50 }];
+        if (sql.includes('FROM export_invoice_item')) return [{ order_id: 60, order_amount: '1000.00' }];
+        if (sql.includes('FROM settlement WHERE company_id')) return [
+          { id: 70, settlement_no: 'JS-70', order_id: 60, refund_status: 'RECEIVED', tax_refund: '500.00', profit_reviewed_at: null },
+        ];
+        if (sql.includes('FROM order_main WHERE id IN')) return [{ id: 60, order_no: 'ORD-60', style_no: 'ST-60' }];
+        return undefined;
+      },
+    });
+    const service = reconcileService(db);
+    const result: any = await withCompany(1, () => service.previewRefundFiling(
+      { rows: [], filename: 'p.xlsx' }, { rows: [], filename: 'e.xlsx' },
+    ));
+    expect(result.matchMode).toBe('NONE');
+    expect(result.contracts[0].matchedBankIds).toEqual([9]);
+    expect(result.contracts[0].defaultAllocations).toEqual([]);
+  });
+
+  it('match() 按瀑布流实际分片查重：B 合同曾核销水单1但本次只分配到水单2时不误报 409', async () => {
+    const fixture = multiBankFixture({
+      banks: [
+        { id: 1, bank_serial_no: 'B1', tx_date: '2026-12-01', credit_amount: '100.00', allocated_amount: '0.00', match_status: 'UNMATCHED' },
+        { id: 2, bank_serial_no: 'B2', tx_date: '2026-12-02', credit_amount: '100.00', allocated_amount: '0.00', match_status: 'UNMATCHED' },
+      ],
+    });
+    const origQuery = fixture.manager.query;
+    fixture.manager.query = jest.fn(async (sql: string, params: any[] = []) => {
+      if (sql.includes('FROM export_tax_refund_match WHERE company_id=? AND bank_statement_id=? AND contract_no IN (?)')) {
+        const [, bankId, contractNos] = params;
+        if (Number(bankId) === 1 && Array.isArray(contractNos) && contractNos.includes('C-B')) {
+          return [{ contract_no: 'C-B' }];
+        }
+        return [];
+      }
+      return origQuery(sql, params);
+    });
+    const service = reconcileService(fixture.db);
+    const res = await withCompany(1, () => service.match({
+      bankStatementIds: [1, 2],
+      items: [
+        { contractNo: 'C-A', matchedAmount: 100 },
+        { contractNo: 'C-B', matchedAmount: 100 },
+      ],
+    }, 3));
+    expect(res.matchIds).toHaveLength(2);
+    expect(fixture.saves).toEqual([
+      expect.objectContaining({ contract_no: 'C-A', bank_statement_id: 1, matched_amount: 100 }),
+      expect.objectContaining({ contract_no: 'C-B', bank_statement_id: 2, matched_amount: 100 }),
+    ]);
+  });
+});
+
+describe('申报核销剩余额度', () => {
+  it('同日21笔时也能找出最早两笔', () => {
+    const banks = Array.from({ length: 21 }, (_, i) => ({
+      id: i + 1, txDate: '2026-05-01', remaining: [315854.91, 75922.93][i] ?? 10,
+    }));
+    expect(recommendRefundFilingBanks(banks, 391777.84).ids).toEqual([1, 2]);
+  });
+  it('未签名的旧自动核销请求须先重新预览，不能换水单重复提交', async () => {
+    const service = reconcileService(matchFixture().db);
+    await expect(withCompany(1, () => service.match({
+      bankStatementId: 3, remark: '退税申报表自动核销（202605 批次001）',
+      items: [{ contractNo: 'A', matchedAmount: 391777.84 }],
+    }, 3))).rejects.toThrow('重新上传');
+  });
+});
+
+describe('分片回写和历史申报表核对', () => {
+  it('旧版备注与数字年月归一，同合同不同批次可独立办理', () => {
+    const { remainingFilingAmount, filingKey } = require('../refund-filing-state');
+    const history = [{ contract_no: 'A', remark: '退税申报表自动核销（2026年5月 批次001）', matched_amount: 75922.93 }];
+    const item = { contractNo: 'A', matchedAmount: 391777.84 };
+    expect(remainingFilingAmount(filingKey('202605', '1'), item, history)).toBe(315854.91);
+    expect(remainingFilingAmount(filingKey('202605', '2'), item, history)).toBe(391777.84);
   });
 });

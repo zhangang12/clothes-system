@@ -3,8 +3,8 @@ import { DataSource, EntityManager } from 'typeorm';
 import type {
   BankRefundStatementItem, ConfirmRefundMatchPayload, ReconcileDetailDeclaration, ReconcileDetailMatch,
   ReconcileDetailResponse, ReconcileInvoiceCheckStatus, ReconcileListResponse, ReconcileMatchStatus, ReconcileRow,
-  ReconcileSuggestion, ReconcileSuggestionContract, ReconcileSummary, SettlementAllocationCandidate,
-  SettlementCandidatesResponse, SettlementAllocationInput, TaxInvoiceLineItem,
+  ReconcileSuggestion, ReconcileSuggestionContract, ReconcileSummary, RefundFilingMatchMode,
+  SettlementAllocationCandidate, SettlementCandidatesResponse, SettlementAllocationInput, TaxInvoiceLineItem,
 } from '@i9/types';
 import { currentCompanyId } from '../../common/company-scope';
 import { ChangeLogService } from '../../common/changelog/change-log.service';
@@ -14,6 +14,8 @@ import { TaxRefundMatch } from './tax-refund-match.entity';
 import {
   pairRefundFiling, parseRefundExportGrid, parseRefundPurchaseGrid, type PairedRefundFiling,
 } from './tax-refund-filing-workbook';
+import { randomUUID } from 'crypto';
+import { cents, filingKey, filingSignature, readGroup, remainingFilingAmount, remarkKey } from './refund-filing-state';
 import type { Cell } from './tax-workbook';
 
 const r2 = (n: number) => +Number(n).toFixed(2);
@@ -83,6 +85,13 @@ export interface MatchSource {
   remark?: string | null;
   created_at?: string | Date;
 }
+function hasPendingFragments(match: MatchSource, history: MatchSource[]) {
+  const group = readGroup(match);
+  const siblings = history.filter(row => row.contract_no === match.contract_no && readGroup(row).key === group.key);
+  return siblings.some(row => Number(row.id) !== Number(match.id) && !Number(row.settlement_synced))
+    || siblings.reduce((n, row) => n + cents(row.matched_amount), 0) < group.target;
+}
+
 export interface BankSource {
   id: number;
   bank_serial_no: string;
@@ -104,6 +113,23 @@ const num = (value: unknown) => {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
 };
+
+/** 归一化 bankStatementId / bankStatementIds：去重、整数校验并限制 1~10 笔。 */
+export function normalizeBankStatementIds(input: { bankStatementId?: number; bankStatementIds?: number[] }): number[] {
+  const raw = [
+    ...(Array.isArray(input.bankStatementIds) ? input.bankStatementIds : []),
+    ...(input.bankStatementId != null ? [input.bankStatementId] : []),
+  ];
+  const ids: number[] = [];
+  for (const value of raw) {
+    const id = Number(value);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new BadRequestException('银行退库流水ID无效。');
+    if (!ids.includes(id)) ids.push(id);
+  }
+  if (!ids.length) throw new BadRequestException('请选择至少一笔银行退库流水。');
+  if (ids.length > 10) throw new BadRequestException('单次最多合并选择 10 笔银行退库水单。');
+  return ids;
+}
 
 /** 交易日期升序（同日期按 id），供 1:1 与子集和推荐按流水先后处理。 */
 export function openBankList(banks: BankSource[]) {
@@ -218,11 +244,22 @@ export function buildReconcileRows(source: ReconcileSource): ReconcileRow[] {
       invoiceCheckStatus = diffDetails.length ? 'DIFF_WARN' : 'MATCHED';
     }
     const latestMatch = contractMatches.length ? contractMatches[contractMatches.length - 1] : null;
+    const pendingSyncMatch = contractMatches.find(match => !Number(match.settlement_synced)) ?? null;
     const latestBank = latestMatch ? bankById.get(Number(latestMatch.bank_statement_id)) : undefined;
     const matchedAmount = r2(contractMatches.reduce((n, match) => n + num(match.matched_amount), 0));
-    const settlementSynced = contractMatches.length > 0 && contractMatches.every(match => !!Number(match.settlement_synced));
+    const groups = new Map<string, { target: number; amount: number }>();
+    for (const match of contractMatches) {
+      const { key, target } = readGroup(match);
+      if (!key) continue;
+      const group = groups.get(key) ?? { target: 0, amount: 0 };
+      group.target = Math.max(group.target, target);
+      group.amount += cents(match.matched_amount);
+      groups.set(key, group);
+    }
+    const incomplete = [...groups.values()].some(group => group.target > group.amount);
+    const settlementSynced = !incomplete && contractMatches.length > 0 && contractMatches.every(match => !!Number(match.settlement_synced));
     const reconcileStatus: ReconcileMatchStatus = contractMatches.length
-      ? (settlementSynced ? 'CLOSED' : 'MATCHED_PENDING_SYNC')
+      ? (incomplete ? 'INVOICED_WAIT_BANK' : settlementSynced ? 'CLOSED' : 'MATCHED_PENDING_SYNC')
       : refundableTotal > 0 ? 'INVOICED_WAIT_BANK' : 'WAIT_INVOICE';
     rows.push({
       contractNo,
@@ -247,7 +284,7 @@ export function buildReconcileRows(source: ReconcileSource): ReconcileRow[] {
       matchedAt: latestMatch?.created_at ? new Date(latestMatch.created_at as any).toISOString() : null,
       bankSerialNo: latestBank?.bank_serial_no ?? null,
       settlementSynced,
-      matchId: latestMatch ? Number(latestMatch.id) : null,
+      matchId: pendingSyncMatch ? Number(pendingSyncMatch.id) : (latestMatch ? Number(latestMatch.id) : null),
       suggestion: null,
     });
   }
@@ -372,6 +409,287 @@ export function recommendRefundMatches(banks: BankSource[], contracts: OpenContr
     }
   }
   return suggestions;
+}
+
+// =============================================================================
+// 退税申报表配水单：多笔银行退库水单合并核销（全整数分计算）
+// =============================================================================
+
+export interface FilingBankCandidate {
+  id: number;
+  txDate: string;
+  remaining: number;
+  bankSerialNo?: string;
+  creditAmount?: number;
+  allocatedAmount?: number;
+  matchStatus?: string;
+  counterpartyName?: string | null;
+  remark?: string | null;
+  exactMatch?: boolean;
+}
+
+export interface FilingBankRecommendation {
+  ids: number[];
+  mode: RefundFilingMatchMode;
+  hint: string;
+}
+
+const yuan = (cents: number) => '¥' + (cents / 100).toFixed(2);
+const serializeBank = (bank: FilingBankCandidate) =>
+  `${bank.txDate} 流水 ${bank.bankSerialNo ?? '#' + bank.id}`;
+
+/**
+ * 退税申报表配水单自动推荐（全整数分，避免浮点误差）：
+ *  Tier 1 单笔精确匹配；
+ *  Tier 2 同日 2~5 笔子集和精确匹配；
+ *  Tier 3 最近 25 笔跨日 2~4 笔唯一最优子集和匹配。
+ * 返回的 ids 按瀑布流顺序（tx_date ASC, id ASC）排列。
+ */
+export function recommendRefundFilingBanks(banks: FilingBankCandidate[], totalAmount: number): FilingBankRecommendation {
+  const total = Math.round(Number(totalAmount) * 100);
+  if (!Number.isFinite(total) || total <= 0) {
+    return { ids: [], mode: 'NONE', hint: '申报退税总额无效，无法推荐水单。' };
+  }
+  const open = banks
+    .map(bank => ({ ...bank, id: Number(bank.id), txDate: String(bank.txDate ?? '').slice(0, 10), cents: Math.round(Number(bank.remaining) * 100) }))
+    .filter(bank => bank.id > 0 && bank.cents > 0)
+    // 最近优先：交易日期倒序、同日期 id 倒序（Tier1 取最近同额、最近 25 笔窗口都依赖此顺序）
+    .sort((a, b) => (a.txDate === b.txDate ? b.id - a.id : b.txDate.localeCompare(a.txDate)));
+  const byWaterfall = (a: { txDate: string; id: number }, b: { txDate: string; id: number }) =>
+    a.txDate === b.txDate ? a.id - b.id : a.txDate.localeCompare(b.txDate);
+
+  // Tier 1：单笔精确匹配（多笔同额时取最近一笔，提示里注明）
+  const singleHits = open.filter(bank => bank.cents === total);
+  if (singleHits.length) {
+    const bank = singleHits[0];
+    return {
+      ids: [bank.id], mode: 'SINGLE',
+      hint: `单笔精确匹配：${serializeBank(bank)}，可核销 ${yuan(total)}` + (singleHits.length > 1 ? `（另有 ${singleHits.length - 1} 笔同额水单未选）` : ''),
+    };
+  }
+
+  // Tier 2：同日 2~5 笔子集和精确匹配（优先笔数最少、日期最近；跨日 Tier 3 才限制最近 25 笔）
+  const groups = new Map<string, typeof open>();
+  for (const bank of open) {
+    const list = groups.get(bank.txDate) ?? [];
+    list.push(bank);
+    groups.set(bank.txDate, list);
+  }
+  const dates = [...groups.keys()].sort((a, b) => b.localeCompare(a));
+  for (let k = 2; k <= 5; k++) {
+    for (const date of dates) {
+      const dayBanks = [...(groups.get(date) ?? [])].sort((a, b) => a.id - b.id);
+      const combo = findCombinationExact(dayBanks.filter(b => b.cents < total), k, total);
+      if (combo) {
+        const ordered = [...combo].sort(byWaterfall);
+        return {
+          ids: ordered.map(bank => bank.id), mode: 'MULTI_SAME_DAY',
+          hint: `同日 ${date} ${k} 笔水单合并精确匹配：${ordered.map(serializeBank).join(' + ')} = ${yuan(total)}`,
+        };
+      }
+    }
+  }
+
+  // Tier 3：最近 25 笔跨日 2~4 笔唯一最优子集和匹配（最优=笔数最少；同笔数多组解则不自动推荐）
+  const recent = open.slice(0, 25);
+  const pool = [...recent].sort(byWaterfall);
+  for (let k = 2; k <= 4; k++) {
+    const solutions: Array<Array<(typeof pool)[number]>> = [];
+    collectCombinationsExact(pool, k, total, 2, solutions);
+    const crossDay = solutions.filter(solution => new Set(solution.map(bank => bank.txDate)).size >= 2);
+    if (crossDay.length === 1) {
+      const ordered = [...crossDay[0]].sort(byWaterfall);
+      return {
+        ids: ordered.map(bank => bank.id), mode: 'MULTI_SUBSET',
+        hint: `跨日 ${k} 笔水单唯一最优匹配：${ordered.map(serializeBank).join(' + ')} = ${yuan(total)}`,
+      };
+    }
+    if (crossDay.length > 1) {
+      return { ids: [], mode: 'NONE', hint: `存在 ${crossDay.length} 组 ${k} 笔水单组合均可凑足 ${yuan(total)}，需人工核对后选择。` };
+    }
+  }
+  return { ids: [], mode: 'NONE', hint: '未找到精确匹配的单笔或组合水单，请手工选择。' };
+}
+
+function findCombinationExact<T extends { cents: number }>(pool: T[], k: number, target: number): T[] | null {
+  if (pool.length < k) return null;
+  // 保存每个金额最靠后的两笔，左侧最多枚举三笔。索引严格递增，同一水单只能使用一次。
+  const pairs = new Map<number, [number, number]>();
+  for (let i = 0; i < pool.length; i++) {
+    for (let j = i + 1; j < pool.length; j++) {
+      const sum = pool[i].cents + pool[j].cents;
+      if (sum <= target) pairs.set(sum, [i, j]);
+    }
+  }
+  const picked: T[] = [];
+  function walk(start: number, rest: number): T[] | null {
+    if (picked.length === k - 2) {
+      const pair = pairs.get(rest);
+      return pair && pair[0] >= start ? [...picked, pool[pair[0]], pool[pair[1]]] : null;
+    }
+    for (let i = start; i <= pool.length - (k - picked.length); i++) {
+      if (pool[i].cents >= rest) continue;
+      picked.push(pool[i]);
+      const found = walk(i + 1, rest - pool[i].cents);
+      if (found) return found;
+      picked.pop();
+    }
+    return null;
+  }
+  return walk(0, target);
+}
+
+function collectCombinationsExact<T extends { cents: number }>(
+  pool: T[], k: number, target: number, limit: number, out: T[][],
+): void {
+  if (out.length >= limit + 1) return;
+  const picked: T[] = [];
+  const walk = (start: number, sum: number) => {
+    if (out.length > limit) return;
+    if (picked.length === k) {
+      if (sum === target) out.push([...picked]);
+      return;
+    }
+    if (pool.length - start < k - picked.length) return;
+    for (let i = start; i < pool.length; i++) {
+      picked.push(pool[i]);
+      walk(i + 1, sum + pool[i].cents);
+      picked.pop();
+      if (out.length > limit) return;
+    }
+  };
+  walk(0, 0);
+}
+
+/** 按瀑布流（tx_date ASC, id ASC）把各票申报退税额顺次分摊到所选水单，返回整数分计划。 */
+export interface BankWaterfallInput { id: number; txDate: string; remaining: number; }
+export interface ContractWaterfallInput { contractNo: string; matchedAmount: number; }
+export interface BankRefundFragment { contractNo: string; bankId: number; amountCents: number; }
+export interface BankRefundPlan {
+  fragments: BankRefundFragment[];
+  bankUsedCents: Map<number, number>;
+  unusedBankIds: number[];
+}
+
+export function planBankRefundFragments(
+  banks: BankWaterfallInput[], items: ContractWaterfallInput[],
+): BankRefundPlan {
+  const orderedBanks = banks
+    .map(bank => ({ ...bank, id: Number(bank.id), txDate: String(bank.txDate ?? '').slice(0, 10), remainingCents: Math.round(Number(bank.remaining) * 100) }))
+    .sort((a, b) => (a.txDate === b.txDate ? a.id - b.id : a.txDate.localeCompare(b.txDate)));
+  const leftByBank = new Map(orderedBanks.map(bank => [bank.id, bank.remainingCents]));
+  const usedByBank = new Map<number, number>(orderedBanks.map(bank => [bank.id, 0]));
+  const fragments: BankRefundFragment[] = [];
+  for (const item of items) {
+    let left = Math.round(Number(item.matchedAmount) * 100);
+    for (const bank of orderedBanks) {
+      if (left <= 0) break;
+      const available = leftByBank.get(bank.id) ?? 0;
+      if (available <= 0) continue;
+      const take = Math.min(left, available);
+      if (take <= 0) continue;
+      fragments.push({ contractNo: item.contractNo, bankId: bank.id, amountCents: take });
+      leftByBank.set(bank.id, available - take);
+      usedByBank.set(bank.id, (usedByBank.get(bank.id) ?? 0) + take);
+      left -= take;
+    }
+  }
+  return {
+    fragments,
+    bankUsedCents: usedByBank,
+    unusedBankIds: orderedBanks.filter(bank => (usedByBank.get(bank.id) ?? 0) === 0).map(bank => bank.id),
+  };
+}
+
+export interface SplitAllocationInput {
+  settlementId: number;
+  amount: number;
+  complete?: boolean;
+}
+
+/**
+ * 把「合同级结算单回写分摊」拆到各水单分片：每个分片的分摊合计必须精确等于该分片金额，
+ * 且同一结算单的退税记录只会在最后一个分片标记 complete，避免中途被置 RECEIVED 后无法继续入账。
+ */
+export function splitAllocationsByFragment(
+  items: Array<{ contractNo: string; matchedAmount: number; settlementAllocations?: SplitAllocationInput[] }>,
+  fragments: BankRefundFragment[],
+): Map<number, SplitAllocationInput[]> {
+  interface QueueItem {
+    settlementId: number; remainingCents: number; complete: boolean; contractNo: string;
+  }
+  const queues = new Map<string, QueueItem[]>();
+  for (const item of items) {
+    const list: QueueItem[] = [];
+    for (const allocation of item.settlementAllocations ?? []) {
+      const cents = Math.round(Number(allocation.amount) * 100);
+      if (cents > 0) list.push({ settlementId: Number(allocation.settlementId), remainingCents: cents, complete: allocation.complete !== false, contractNo: item.contractNo });
+    }
+    if (list.length) queues.set(item.contractNo, list);
+  }
+  interface Chunk { settlementId: number; cents: number; complete: boolean; }
+  const chunksByFragment = new Map<number, Chunk[]>();
+  for (let index = 0; index < fragments.length; index++) {
+    const fragment = fragments[index];
+    const queue = queues.get(fragment.contractNo);
+    if (!queue?.length) continue;
+    let need = fragment.amountCents;
+    const chunks: Chunk[] = [];
+    let cursor = 0;
+    while (need > 0) {
+      while (cursor < queue.length && queue[cursor].remainingCents <= 0) cursor++;
+      if (cursor >= queue.length) {
+        throw new BadRequestException('合同 ' + fragment.contractNo + ' 的结算单分摊合计小于核销金额，请核对分摊。');
+      }
+      const entry = queue[cursor];
+      const take = Math.min(need, entry.remainingCents);
+      chunks.push({ settlementId: entry.settlementId, cents: take, complete: false });
+      entry.remainingCents -= take;
+      need -= take;
+    }
+    chunksByFragment.set(index, chunks);
+  }
+  // 同一结算单：按分片执行顺序，只有最后一笔分片携带原始 complete 标记
+  const lastChunk = new Map<number, { fragmentIndex: number; chunkIndex: number; complete: boolean }>();
+  for (let index = 0; index < fragments.length; index++) {
+    const chunks = chunksByFragment.get(index) ?? [];
+    for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
+      const chunk = chunks[chunkIndex];
+      const queue = queues.get(fragments[index].contractNo) ?? [];
+      const source = queue.find(entry => entry.settlementId === chunk.settlementId && entry.complete !== undefined);
+      const complete = source ? source.complete : true;
+      const previous = lastChunk.get(chunk.settlementId);
+      if (previous) previous.complete = false;
+      lastChunk.set(chunk.settlementId, { fragmentIndex: index, chunkIndex, complete });
+    }
+  }
+  for (const [settlementId, last] of lastChunk) {
+    const chunks = chunksByFragment.get(last.fragmentIndex) ?? [];
+    if (chunks[last.chunkIndex]) chunks[last.chunkIndex].complete = last.complete;
+  }
+  const result = new Map<number, SplitAllocationInput[]>();
+  for (const [index, chunks] of chunksByFragment) {
+    if (!chunks.length) continue;
+    result.set(index, chunks.map(chunk => ({
+      settlementId: chunk.settlementId, amount: chunk.cents / 100, complete: chunk.complete,
+    })));
+  }
+  return result;
+}
+
+/** 把发票应退税额按分片金额比例拆分（floor 分配、尾差归最后一片），Σ 与合同应退税额一致。 */
+export function apportionInvoiceTax(invoiceTaxTotal: number, fragmentCents: number[]): number[] {
+  const totalCents = Math.round(Number(invoiceTaxTotal) * 100);
+  const sumCents = fragmentCents.reduce((n, c) => n + c, 0);
+  if (!fragmentCents.length) return [];
+  if (sumCents <= 0) return fragmentCents.map((_, index) => (index === fragmentCents.length - 1 ? totalCents : 0));
+  let allocated = 0;
+  return fragmentCents.map((cents, index) => {
+    if (index === fragmentCents.length - 1) return totalCents - allocated;
+    const share = Math.floor(totalCents * cents / sumCents);
+    allocated += share;
+    return share;
+  });
 }
 
 /** 把推荐挂到对账行上，并把有精确/合并推荐的未核销行标为 READY_TO_MATCH。 */
@@ -586,7 +904,13 @@ export class ExportTaxReconcileService {
           invoiceTaxTotal: r2(num(row.invoice_tax_total)),
           diffAmount: r2(num(row.diff_amount)),
           settlementSynced: !!Number(row.settlement_synced),
-          syncDetail: jsonValue(row.sync_detail, []),
+          pendingFragments: hasPendingFragments(row, source.matches),
+          syncDetail: readGroup(row).entries.map(entry => ({
+            settlementId: Number(entry.settlement_id ?? entry.settlementId),
+            settlementNo: entry.settlement_no ?? entry.settlementNo,
+            amount: num(entry.amount), orderId: entry.order_id ?? entry.orderId,
+            requestKey: entry.request_key ?? entry.requestKey,
+          })),
           remark: row.remark ?? null,
           createdAt: row.created_at ? new Date(row.created_at as any).toISOString() : undefined,
         };
@@ -711,7 +1035,7 @@ export class ExportTaxReconcileService {
     userId: number,
   ) {
     const total = r2(allocations.reduce((n, item) => n + num(item.amount), 0));
-    if (Math.abs(total - matchedAmount) > 0.01) {
+    if (cents(total) !== cents(matchedAmount)) {
       throw new BadRequestException('结算单分摊合计 ¥' + total.toFixed(2) + ' 与本票核销额 ¥' + r2(matchedAmount).toFixed(2) + ' 不一致。');
     }
     const ids = allocations.map(item => Number(item.settlementId));
@@ -750,20 +1074,32 @@ export class ExportTaxReconcileService {
     return detail;
   }
 
-  /** 确认单票或 1 对多合并核销（可选同事务回写结算单）。 */
+  /** 确认单票或 1 对多合并核销（可按 1~10 笔银行退库水单合并核销，可选同事务回写结算单）。 */
   async match(dto: ConfirmRefundMatchPayload, userId: number) {
     const companyId = activeCompany();
+    const bankIds = normalizeBankStatementIds(dto);
+    const key = remarkKey(dto.remark);
+    if (dto.filingSignature || dto.remark?.startsWith('退税申报表自动核销') || dto.items?.some(i => i.declaredAmount != null)) {
+      if (!key || !dto.filingSignature || dto.filingSignature !== filingSignature(companyId, key, dto.items)) {
+        throw new BadRequestException('申报表核销信息无效，请重新上传两张申报表并确认。');
+      }
+    }
     // B084：事务持有 FOR UPDATE 行锁期间不得再借连接池写 change_log（changeLog.record 自带连接），
     // 统一收集到事务提交之后再写；事务回滚时也不会留下与数据不符的日志。
     const pendingLogs: Array<{ matchId: number; text: string }> = [];
     const result = await this.db.transaction('READ COMMITTED', async manager => {
-      const [bank] = await manager.query(
+      // 同公司不同水单可能同时核销同一批次。先锁稳定存在的公司行，再读取已提交的全部分片。
+      if (key) await manager.query('SELECT id FROM company_profile WHERE id=? FOR UPDATE', [companyId]);
+      // 按 id ASC 顺序加行锁，避免多请求并发时交叉锁表死锁
+      const banks: Array<Record<string, any>> = await manager.query(
         `SELECT id,bank_serial_no,DATE_FORMAT(tx_date,'%Y-%m-%d') AS tx_date,credit_amount,allocated_amount,match_status
-         FROM bank_refund_statement WHERE id=? AND company_id=? FOR UPDATE`,
-        [dto.bankStatementId, companyId]);
-      if (!bank) throw new NotFoundException('未找到该银行退库流水（可能已删除或不属于当前公司）。');
-      const remaining = r2(num(bank.credit_amount) - num(bank.allocated_amount));
-      const items = dto.items ?? [];
+         FROM bank_refund_statement WHERE id IN (?) AND company_id=? ORDER BY id ASC FOR UPDATE`,
+        [bankIds, companyId]);
+      if (banks.length !== bankIds.length) {
+        throw new NotFoundException('部分银行退库流水不存在或不属于当前公司，请刷新后核对。');
+      }
+      const bankById = new Map(banks.map(bank => [Number(bank.id), bank]));
+      const items = (dto.items ?? []).map(item => ({ ...item }));
       if (!items.length) throw new BadRequestException('请选择要核销的出口合同号。');
       if (items.length > 100) throw new BadRequestException('单次最多核销 100 个出口合同号。');
       const contracts = items.map(item => String(item.contractNo ?? '').trim());
@@ -772,56 +1108,148 @@ export class ExportTaxReconcileService {
         if (!contractNo || contractNo.length > 100) throw new BadRequestException('出口合同号无效。');
         if (!(num(item.matchedAmount) > 0)) throw new BadRequestException('核销金额应大于 0。');
       }
-      if (new Set(contracts).size !== contracts.length) throw new BadRequestException('出口合同号重复。');
-      const total = r2(items.reduce((n, item) => n + num(item.matchedAmount), 0));
-      if (total > remaining + 0.005) {
-        throw new BadRequestException('核销金额合计 ¥' + total.toFixed(2) + ' 超过该笔流水可核销余额 ¥' + remaining.toFixed(2) + '。');
+      if (new Set(contracts.map(c => c.toUpperCase())).size !== contracts.length) throw new BadRequestException('出口合同号重复。');
+      const history = key ? await this.filingHistory(manager, contracts) : [];
+      if (key) {
+        for (const item of items) {
+          const remaining = remainingFilingAmount(key, item, history);
+          if (cents(remaining) !== cents(item.matchedAmount)) {
+            throw new ConflictException(item.contractNo + ' 本批可核销余额已变更为 ¥' + remaining.toFixed(2) + '，请重新预览。');
+          }
+          if (history.some(row => row.contract_no === item.contractNo && readGroup(row).key === key && !Number(row.settlement_synced))) {
+            item.settlementAllocations = undefined; // 原分片尚未回写时，统一走补回写
+          }
+        }
       }
-      const duplicated: Array<{ contract_no: string }> = await manager.query(
-        'SELECT contract_no FROM export_tax_refund_match WHERE company_id=? AND bank_statement_id=? AND contract_no IN (?)',
-        [companyId, bank.id, contracts]);
-      if (duplicated.length) {
-        throw new ConflictException('合同号 ' + duplicated.map(row => row.contract_no).join('、') + ' 与该笔流水已核销，请刷新后核对。');
+      const total = r2(items.reduce((n, item) => n + num(item.matchedAmount), 0));
+      const available = r2(banks.reduce((n, bank) => n + num(bank.credit_amount) - num(bank.allocated_amount), 0));
+      if (total > available + 0.005) {
+        throw new BadRequestException('核销金额合计 ¥' + total.toFixed(2) + ' 超过所选水单可核销余额合计 ¥' + available.toFixed(2) + '。');
+      }
+      // 分摊结构先行校验，避免事务内插入部分核销记录后才发现分摊不合法
+      for (const item of items) {
+        const allocations = item.settlementAllocations ?? [];
+        if (!allocations.length) continue;
+        const contractNo = String(item.contractNo).trim();
+        const ids = allocations.map(allocation => Number(allocation.settlementId));
+        if (new Set(ids).size !== ids.length) throw new BadRequestException('结算单分摊行重复。');
+        for (const allocation of allocations) if (!(num(allocation.amount) > 0)) throw new BadRequestException('结算单分摊金额应大于 0。');
+        const allocatedTotal = r2(allocations.reduce((n, allocation) => n + num(allocation.amount), 0));
+        const matchedAmount = r2(num(item.matchedAmount));
+        if (cents(allocatedTotal) !== cents(matchedAmount)) {
+          throw new BadRequestException('结算单分摊合计 ¥' + allocatedTotal.toFixed(2) + ' 与合同 ' + contractNo + ' 核销额 ¥' + matchedAmount.toFixed(2) + ' 不一致。');
+        }
+      }
+      // 瀑布流（tx_date ASC, id ASC）顺次冲抵各票合同；有多余未消耗水单直接拦截
+      const planBanks: BankWaterfallInput[] = banks.map(bank => ({
+        id: Number(bank.id), txDate: day(bank.tx_date),
+        remaining: r2(num(bank.credit_amount) - num(bank.allocated_amount)),
+      }));
+      const plan = planBankRefundFragments(planBanks, items.map(item => ({
+        contractNo: String(item.contractNo).trim(), matchedAmount: r2(num(item.matchedAmount)),
+      })));
+      if (plan.unusedBankIds.length) {
+        const serials = plan.unusedBankIds
+          .map(id => String(bankById.get(id)?.bank_serial_no ?? id))
+          .join('、');
+        throw new BadRequestException('所选水单中存在未被消耗的多余水单（' + serials + '），请剔除后再核销。');
+      }
+      const contractsByBank = new Map<number, string[]>();
+      for (const fragment of plan.fragments) {
+        const list = contractsByBank.get(fragment.bankId) ?? [];
+        if (!list.includes(fragment.contractNo)) list.push(fragment.contractNo);
+        contractsByBank.set(fragment.bankId, list);
+      }
+      for (const [bankId, plannedContracts] of contractsByBank) {
+        const duplicated: Array<{ contract_no: string }> = await manager.query(
+          'SELECT contract_no FROM export_tax_refund_match WHERE company_id=? AND bank_statement_id=? AND contract_no IN (?)',
+          [companyId, bankId, plannedContracts]);
+        if (duplicated.length) {
+          throw new ConflictException('合同号 ' + duplicated.map(row => row.contract_no).join('、') + ' 与该笔流水已核销，请刷新后核对。');
+        }
       }
       const orderMap = await this.contractOrders(manager, contracts);
+      const allocationsByFragment = splitAllocationsByFragment(
+        items.map(item => ({
+          contractNo: String(item.contractNo).trim(),
+          matchedAmount: r2(num(item.matchedAmount)),
+          settlementAllocations: item.settlementAllocations,
+        })),
+        plan.fragments,
+      );
+      const fragmentIndicesByContract = new Map<string, number[]>();
+      plan.fragments.forEach((fragment, index) => {
+        const list = fragmentIndicesByContract.get(fragment.contractNo) ?? [];
+        list.push(index);
+        fragmentIndicesByContract.set(fragment.contractNo, list);
+      });
+      const invoiceTaxByContract = new Map<string, number>();
+      for (const contractNo of contracts) {
+        const prior = history.filter(row => row.contract_no === contractNo && readGroup(row).key === key)
+          .reduce((sum, row) => sum + cents(row.invoice_tax_total), 0);
+        const tax = await this.matchedInvoiceTax(manager, contractNo);
+        invoiceTaxByContract.set(contractNo, Math.max(0, cents(tax) - prior) / 100);
+      }
+      const invoiceShareByFragment = new Map<number, number>();
+      for (const [contractNo, indices] of fragmentIndicesByContract) {
+        const shares = apportionInvoiceTax(
+          invoiceTaxByContract.get(contractNo) ?? 0,
+          indices.map(index => plan.fragments[index].amountCents),
+        );
+        indices.forEach((fragmentIndex, i) => invoiceShareByFragment.set(fragmentIndex, shares[i] ?? 0));
+      }
+      const groups = new Map(items.map(item => {
+        const no = item.contractNo.trim();
+        const split = fragmentIndicesByContract.get(no)!.length > 1;
+        return [no, key || split ? { key: key || randomUUID(), target: cents(item.declaredAmount ?? item.matchedAmount) } : null] as const;
+      }));
       const matchIds: number[] = [];
       const syncDetails: Array<{ matchId: number; synced: boolean }> = [];
-      for (const item of items) {
-        const contractNo = String(item.contractNo).trim();
-        const matchedAmount = r2(num(item.matchedAmount));
-        const invoiceTaxTotal = await this.matchedInvoiceTax(manager, contractNo);
+      for (let fragmentIndex = 0; fragmentIndex < plan.fragments.length; fragmentIndex++) {
+        const fragment = plan.fragments[fragmentIndex];
+        const bank = bankById.get(fragment.bankId) as { id: number; bank_serial_no: string; tx_date: string | Date } & Record<string, any>;
+        const contractNo = fragment.contractNo;
+        const matchedAmount = r2(fragment.amountCents / 100);
+        const invoiceTaxTotal = r2((invoiceShareByFragment.get(fragmentIndex) ?? 0) / 100);
         const match = manager.create(TaxRefundMatch, {
           company_id: companyId, contract_no: contractNo, bank_statement_id: Number(bank.id),
           matched_amount: matchedAmount, invoice_tax_total: invoiceTaxTotal,
           diff_amount: r2(matchedAmount - invoiceTaxTotal), settlement_synced: 0,
-          sync_detail: null, remark: dto.remark ?? null, created_by: userId,
+          sync_detail: groups.get(contractNo) ?? null, remark: dto.remark ?? null, created_by: userId,
         });
         const saved = await manager.save(TaxRefundMatch, match);
-        matchIds.push(Number(saved.id));
-        if (item.settlementAllocations?.length) {
+        const matchId = Number(saved.id);
+        matchIds.push(matchId);
+        const allocations = allocationsByFragment.get(fragmentIndex);
+        if (allocations?.length) {
           const detail = await this.recordAllocations(
-            manager, Number(saved.id), contractNo, matchedAmount, item.settlementAllocations, bank,
+            manager, matchId, contractNo, matchedAmount, allocations, bank,
             orderMap.get(contractNo), userId);
           saved.settlement_synced = 1;
-          saved.sync_detail = detail as any;
+          saved.sync_detail = groups.get(contractNo) ? { ...groups.get(contractNo), entries: detail } : detail;
           await manager.save(TaxRefundMatch, saved);
-          syncDetails.push({ matchId: Number(saved.id), synced: true });
+          syncDetails.push({ matchId, synced: true });
         } else {
-          syncDetails.push({ matchId: Number(saved.id), synced: false });
+          syncDetails.push({ matchId, synced: false });
         }
         pendingLogs.push({
-          matchId: Number(saved.id),
+          matchId,
           text: '银行流水 ' + bank.bank_serial_no + ' 核销合同 ' + contractNo + ' ¥' + matchedAmount.toFixed(2),
         });
       }
-      const allocated = r2(num(bank.allocated_amount) + total);
-      const matchStatus = remaining - total <= 0.005 ? 'MATCHED' : 'PARTIAL';
-      await manager.query('UPDATE bank_refund_statement SET allocated_amount=?, match_status=? WHERE id=? AND company_id=?',
-        [allocated, matchStatus, bank.id, companyId]);
+      const statuses: string[] = [];
+      for (const bank of banks) {
+        const used = (plan.bankUsedCents.get(Number(bank.id)) ?? 0) / 100;
+        const allocated = r2(num(bank.allocated_amount) + used);
+        const matchStatus = r2(num(bank.credit_amount) - allocated) <= 0.005 ? 'MATCHED' : 'PARTIAL';
+        statuses.push(matchStatus);
+        await manager.query('UPDATE bank_refund_statement SET allocated_amount=?, match_status=? WHERE id=? AND company_id=?',
+          [allocated, matchStatus, bank.id, companyId]);
+      }
       return {
         matchIds,
         settlementSynced: syncDetails.length > 0 && syncDetails.every(item => item.synced),
-        bankMatchStatus: matchStatus,
+        bankMatchStatus: statuses.every(status => status === 'MATCHED') ? 'MATCHED' : 'PARTIAL',
       };
     });
     for (const log of pendingLogs) {
@@ -834,6 +1262,13 @@ export class ExportTaxReconcileService {
    * 退税申报表配对预览：解析《进货明细申报表》+《出口明细申报表》，按「关联号」关联并汇总各出口合同号退税额，
    * 自动匹配本公司未核销的银行退库流水，并预查每个出口合同号在系统内的结算单候选（单结算单自动带出默认回写分摊）。
    */
+  private filingHistory(db: DataSource | EntityManager, contracts: string[]): Promise<MatchSource[]> {
+    if (!contracts.length) return Promise.resolve([]);
+    return db.query(
+      'SELECT id, contract_no, bank_statement_id, matched_amount, invoice_tax_total, settlement_synced, sync_detail, remark FROM export_tax_refund_match WHERE company_id=? AND contract_no IN (?)',
+      [activeCompany(), contracts]);
+  }
+
   async previewRefundFiling(
     purchaseInput: { rows: Cell[][]; filename: string },
     exportInput: { rows: Cell[][]; filename: string },
@@ -847,6 +1282,12 @@ export class ExportTaxReconcileService {
       taxNo: profile?.tax_no ?? null,
     });
 
+    const key = filingKey(paired.meta.period, paired.meta.batch);
+    const history = await this.filingHistory(this.db, paired.contracts.map(c => c.contractNo));
+    const outstanding = paired.contracts.map(c => ({
+      ...c, declaredAmount: c.matchedAmount, matchedAmount: remainingFilingAmount(key, c, history),
+    }));
+    const pending = outstanding.reduce((sum, c) => sum + cents(c.matchedAmount), 0) / 100;
     const bankRows: Array<{
       id: number; tx_date: string; bank_serial_no: string; credit_amount: string; allocated_amount: string;
       match_status: string; counterparty_name: string | null; remark: string | null;
@@ -863,7 +1304,7 @@ export class ExportTaxReconcileService {
       const creditAmount = r2(num(b.credit_amount));
       const allocatedAmount = r2(num(b.allocated_amount));
       const remaining = r2(creditAmount - allocatedAmount);
-      const exactMatch = Math.abs(remaining - paired.totalAmount) <= 0.01;
+      const exactMatch = cents(remaining) === cents(pending);
       return {
         id: Number(b.id),
         txDate: b.tx_date,
@@ -878,31 +1319,52 @@ export class ExportTaxReconcileService {
       };
     });
 
-    const recommendedBank = bankCandidates.find(b => b.exactMatch) ?? null;
+    // 多笔水单合并推荐：Tier1 单笔精确 → Tier2 同日 2~5 笔 → Tier3 最近 25 笔跨日 2~4 笔唯一最优子集
+    const recommendation: FilingBankRecommendation = pending
+      ? recommendRefundFilingBanks(bankCandidates, pending)
+      : { mode: 'NONE', ids: [], hint: '本批申报已全部核销。' };
+    const recommendedBankIds = recommendation.ids;
+    const recommendedBankSet = new Set(recommendedBankIds);
+    const recommendedBank = recommendation.mode === 'SINGLE'
+      ? bankCandidates.find(b => recommendedBankSet.has(b.id)) ?? null
+      : null;
 
-    // 查当前已核销（针对推荐水单，防重复）
-    const existingSet = new Set<string>();
-    if (recommendedBank && paired.contracts.length) {
-      const existRows: Array<{ contract_no: string }> = await this.db.query(
-        'SELECT contract_no FROM export_tax_refund_match WHERE company_id=? AND bank_statement_id=? AND contract_no IN (?)',
-        [companyId, recommendedBank.id, paired.contracts.map(c => c.contractNo)],
-      );
-      for (const r of existRows) existingSet.add(String(r.contract_no));
+    const matchedBankIdsByContract = new Map<string, number[]>();
+    for (const row of history) {
+      const list = matchedBankIdsByContract.get(row.contract_no) ?? [];
+      list.push(Number(row.bank_statement_id));
+      matchedBankIdsByContract.set(row.contract_no, list);
     }
 
     // 查每个合同号的出口发票 & 结算单候选（复用现有 settlementCandidates 按货值占比自动分摊）
-    const contracts = await Promise.all(paired.contracts.map(async c => {
-      const cand = await this.settlementCandidates(c.contractNo, c.matchedAmount);
-      const settlements = cand.items ?? [];
-      const unlocked = settlements.length > 0 && settlements.every(it => !it.profitReviewedAt);
+    const contracts = await Promise.all(outstanding.map(async c => {
+      const cand = c.matchedAmount > 0
+        ? await this.settlementCandidates(c.contractNo, c.declaredAmount)
+        : { hasSettlement: false, items: [] };
+      // 先按申报原额计算每单应分摊额，再扣掉各单存续的分片，避免撤销后按剩余总额二次按比例分配。
+      const booked = new Map<number, number>();
+      const previous = history.filter(row => row.contract_no === c.contractNo && readGroup(row).key === key);
+      for (const row of previous) {
+        for (const entry of readGroup(row).entries) {
+          const id = Number(entry.settlement_id);
+          booked.set(id, (booked.get(id) ?? 0) + cents(entry.amount));
+        }
+      }
+      const settlements = cand.items.map(it => ({
+        ...it, defaultAmount: (cents(it.defaultAmount) - (booked.get(Number(it.settlementId)) ?? 0)) / 100,
+      }));
+      const due = settlements.filter(it => it.defaultAmount > 0);
+      const unlocked = previous.every(row => Number(row.settlement_synced))
+        && due.every(it => !it.profitReviewedAt && it.writable)
+        && due.reduce((sum, it) => sum + cents(it.defaultAmount), 0) === cents(c.matchedAmount);
       const defaultAllocations = unlocked
-        ? settlements
-          .filter(it => Number(it.defaultAmount) > 0)
-          .map(it => ({ settlementId: Number(it.settlementId), amount: r2(Number(it.defaultAmount)), complete: true }))
+        ? due.map(it => ({ settlementId: Number(it.settlementId), amount: it.defaultAmount, complete: true }))
         : [];
+      const matchedBankIds = matchedBankIdsByContract.get(c.contractNo) ?? [];
       return {
         ...c,
-        alreadyMatched: existingSet.has(c.contractNo),
+        alreadyMatched: !c.matchedAmount,
+        matchedBankIds,
         hasSettlement: cand.hasSettlement,
         settlementCount: settlements.length,
         settlements,
@@ -912,12 +1374,17 @@ export class ExportTaxReconcileService {
 
     return {
       meta: paired.meta,
+      filingSignature: filingSignature(companyId, key, outstanding),
+      pendingAmount: pending,
       purchaseFilename: paired.purchaseFilename,
       exportFilename: paired.exportFilename,
       totalAmount: paired.totalAmount,
       lineCount: paired.lineCount,
       contractCount: contracts.length,
       recommendedBank,
+      recommendedBankStatementIds: recommendedBankIds,
+      matchMode: recommendation.mode,
+      matchHint: recommendation.hint,
       bankCandidates,
       contracts,
     };
@@ -927,6 +1394,7 @@ export class ExportTaxReconcileService {
   async syncSettlement(matchId: number, dto: { settlementAllocations: SettlementAllocationInput[] }, userId: number) {
     const companyId = activeCompany();
     const result = await this.db.transaction('READ COMMITTED', async manager => {
+      await manager.query('SELECT id FROM company_profile WHERE id=? FOR UPDATE', [companyId]);
       const [match] = await manager.query(
         'SELECT * FROM export_tax_refund_match WHERE id=? AND company_id=? FOR UPDATE', [matchId, companyId]);
       if (!match) throw new NotFoundException('未找到该核销记录。');
@@ -935,14 +1403,18 @@ export class ExportTaxReconcileService {
         `SELECT id,bank_serial_no,DATE_FORMAT(tx_date,'%Y-%m-%d') AS tx_date FROM bank_refund_statement
          WHERE id=? AND company_id=?`, [match.bank_statement_id, companyId]);
       if (!bank) throw new NotFoundException('未找到该核销记录关联的银行退库流水。');
-      const allocations = dto.settlementAllocations ?? [];
+      const group = readGroup(match);
+      const pending = hasPendingFragments(match, await this.filingHistory(manager, [match.contract_no]));
+      const allocations = (dto.settlementAllocations ?? []).map(row => ({
+        ...row, complete: !pending && row.complete !== false,
+      }));
       if (!allocations.length) throw new BadRequestException('请提供结算单分摊。');
       const orderMap = await this.contractOrders(manager, [String(match.contract_no)]);
       const detail = await this.recordAllocations(
         manager, Number(match.id), String(match.contract_no), r2(num(match.matched_amount)),
         allocations, bank, orderMap.get(String(match.contract_no)), userId);
       await manager.query('UPDATE export_tax_refund_match SET settlement_synced=1, sync_detail=? WHERE id=? AND company_id=?',
-        [JSON.stringify(detail), match.id, companyId]);
+        [JSON.stringify(group.target ? { ...group, entries: detail } : detail), match.id, companyId]);
       return { matchId: Number(match.id), settlementSynced: true, syncDetail: detail, bankMatchStatus: null };
     });
     // B084：提交后再写审计日志，避免事务持锁期间二次借连接池
@@ -962,6 +1434,7 @@ export class ExportTaxReconcileService {
     let removedContract = '';
     let removedAmount = 0;
     const result = await this.db.transaction('READ COMMITTED', async manager => {
+      await manager.query('SELECT id FROM company_profile WHERE id=? FOR UPDATE', [companyId]);
       const [match] = await manager.query(
         'SELECT * FROM export_tax_refund_match WHERE id=? AND company_id=? FOR UPDATE', [matchId, companyId]);
       if (!match) throw new NotFoundException('未找到该核销记录。');
@@ -969,7 +1442,7 @@ export class ExportTaxReconcileService {
         `SELECT id,bank_serial_no,credit_amount,allocated_amount FROM bank_refund_statement
          WHERE id=? AND company_id=? FOR UPDATE`, [match.bank_statement_id, companyId]);
       if (!bank) throw new NotFoundException('未找到该核销记录关联的银行退库流水。');
-      const detail = jsonValue<Array<Record<string, any>>>(match.sync_detail, []);
+      const detail = readGroup(match).entries;
       if (Number(match.settlement_synced) && detail.length) {
         const ids = detail.map(row => Number(row.settlement_id));
         const rows: Array<Record<string, any>> = await manager.query(
