@@ -1,4 +1,4 @@
-import { revisionKey } from './order-revision';
+import { checkPoMeta, poMeta, revisionKey } from './order-revision';
 import { calcPurchase } from './purchase';
 export { calcPurchase } from './purchase';
 import { sampleCompanyWhere, companyWhere, currentCompanyId, companySql, sharedCompanyWhere } from '../../common/company-scope';
@@ -120,10 +120,20 @@ export class OrderService {
     if (!quote || quote.status===QuoteStatus.VOID) throw new BadRequestException('来源报价不可用或已作废');
   }
 
+  // 同公司同款在原订单追加 PO。用公司行串行化同款的并发建单，历史重复单仍可在原单编辑。
+  private async checkStyle(manager:EntityManager, style?:string, except=0) {
+    const company=currentCompanyId(),key=style?.trim();
+    if(!company||!key)return;
+    await manager.query('SELECT id FROM company_profile WHERE id=? AND deleted=0 FOR UPDATE',[company]);
+    const [found]=await manager.query('SELECT order_no FROM order_main WHERE company_id=? AND deleted=0 AND id<>? AND UPPER(TRIM(style_no))=UPPER(?) LIMIT 1 FOR UPDATE',[company,except,key]);
+    if(found)throw new BadRequestException('同款已登记在 '+found.order_no+'，请在原订单追加 PO。');
+  }
+
   async create(dto: CreateOrderDto, createdBy: number): Promise<OrderMain> {
     if (currentCompanyId() && dto.quote_id && !await this.quoteRepo.countBy({ id: dto.quote_id, deleted: 0, ...companyWhere() })) {
       throw new BadRequestException('请选择当前公司的报价单');
     }
+    checkPoMeta(dto.matrix_data);
     const order_no = await this.numbering.next(NUM_PREFIX.ORDER);
     const today = todayLocal(); // B061：toISOString 是 UTC 日期，北京时间 0–8 点建单会写成昨天（单号却是今天）
     // 中间商默认佣金率带出(P3#36/ORD B8):未显式给佣金时取客户档案默认值
@@ -135,10 +145,11 @@ export class OrderService {
     }
 
     return this.dataSource.transaction(async (manager) => {
+      await this.checkStyle(manager,dto.style_no);
       if(dto.quote_id) await this.lockQuoteSource(manager,dto.quote_id,companyWhere());
       const order = await manager.save(OrderMain, manager.create(OrderMain, {
         ...companyWhere(),
-        order_no, customer_id: dto.customer_id, customer_po: dto.customer_po, quote_id: dto.quote_id,
+        order_no, customer_id: dto.customer_id, customer_po: dto.customer_po, bds_order_no: dto.bds_order_no?.trim() || null, quote_id: dto.quote_id,
         style_name: dto.style_name, style_no: dto.style_no, buyer_id: dto.buyer_id,
         delivery_date: dto.delivery_date as any, qty_total: dto.qty_total, currency: dto.currency ?? 'USD',
         unit_price: dto.unit_price,
@@ -183,7 +194,7 @@ export class OrderService {
       ...(customer_id !== undefined && { customer_id }),
       ...(quote_id !== undefined && { quote_id }), // 报价→订单反查（关联单据 chip）
     };
-    const searchable = ['order_no', 'customer_po', 'style_no', 'style_name', 'middleman_name', 'buyer_name'];
+    const searchable = ['order_no', 'customer_po', 'bds_order_no', 'style_no', 'style_name', 'middleman_name', 'buyer_name'];
     const where: FindOptionsWhere<OrderMain> | FindOptionsWhere<OrderMain>[] = keyword
       ? searchable.map((f) => ({ ...base, [f]: Like(`%${keyword}%`) }))
       : base;
@@ -200,7 +211,11 @@ export class OrderService {
         `SELECT order_id, contract_no FROM contract WHERE deleted = 0${companySql()} AND order_id IN (?)
          UNION SELECT om.order_id, c.contract_no FROM order_material om
            JOIN contract_material cm ON cm.order_material_id = om.id JOIN contract c ON c.id = cm.contract_id
-          WHERE c.deleted = 0${companySql('c')} AND om.order_id IN (?)`, [ids, ids]);
+          WHERE c.deleted = 0${companySql('c')} AND om.order_id IN (?)
+         UNION SELECT i.order_id, e.invoice_no FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+          WHERE e.deleted=0${companySql('e')} AND i.order_id IN (?)
+         UNION SELECT order_id, settlement_no FROM settlement WHERE deleted=0${companySql()} AND order_id IN (?)`,
+        [ids, ids, ids, ids]);
       const blocked = new Map<number, string[]>();
       for (const ref of refs) {
         const id = Number(ref.order_id);
@@ -256,12 +271,20 @@ export class OrderService {
     // （生产 157 行、54 张订单）。与 B007 删行、#172 锁行、ContractService.contractedOrderMaterialIds 同一口径：
     // 任一未删合同引用了这行就算已订。合同挂在别的订单时带上那张订单号，页面提示「合在哪张订单的合同里」
     const linked: Array<{
-      omid: string | number; contract_id: string | number; contract_no: string;
+      shipped: string | number | null; omid: string | number; contract_id: string | number; contract_no: string;
       order_id: string | number | null; order_no: string | null;
     }> = materials.length
       ? await this.dataSource.query(
         `SELECT cm.order_material_id AS omid, c.id AS contract_id, c.contract_no AS contract_no,
-                c.order_id AS order_id, o.order_no AS order_no
+                c.order_id AS order_id, o.order_no AS order_no,
+                SUM((SELECT SUM(CASE
+                     WHEN si.material_id = cm.id THEN si.qty
+                     WHEN si.id IS NULL AND NOT EXISTS
+                       (SELECT 1 FROM contract_material alt WHERE alt.contract_id = cm.contract_id AND alt.id <> cm.id)
+                       THEN b.qty END)
+                  FROM contract_shipment b
+                  LEFT JOIN contract_shipment_item si ON si.shipment_id=b.id
+                 WHERE b.contract_id=cm.contract_id AND b.approval_status <> 'REJECTED')) AS shipped
            FROM contract_material cm
            JOIN contract c ON c.id = cm.contract_id
            LEFT JOIN order_main o ON o.id = c.order_id${companySql('o')}
@@ -271,8 +294,11 @@ export class OrderService {
       )
       : [];
     const byMaterial = new Map<string, Array<{ id: number; contract_no: string; order_id: number | null; order_no: string | null }>>();
+    // 数量保留四位，按材料行合并各批次及合同。旧多材料批次无行明细时不拆猜。
+    const shipped = new Map<string, number>();
     for (const r of linked) {
       const key = String(r.omid);
+      if (r.shipped != null) shipped.set(key, (shipped.get(key) ?? 0) + Math.round(Number(r.shipped) * 10000));
       if (!byMaterial.has(key)) byMaterial.set(key, []);
       byMaterial.get(key)!.push({
         id: +r.contract_id, contract_no: r.contract_no,
@@ -281,7 +307,8 @@ export class OrderService {
     }
     const materialsWithFlag = materials.map((m) => {
       const contracts = byMaterial.get(String(m.id)) ?? [];
-      return { ...m, contracted: contracts.length > 0, contracts };
+      const units = shipped.get(String(m.id));
+      return { ...m, shipped_qty: units == null ? null : units / 10000, contracted: contracts.length > 0, contracts };
     });
 
     return {
@@ -296,8 +323,10 @@ export class OrderService {
     if (order.status !== OrderStatus.DRAFT) {
       throw new BadRequestException('只有草稿状态的订单可以编辑');
     }
+    checkPoMeta(dto.matrix_data);
+    const changedStyle = dto.style_no!=null && dto.style_no.trim().toUpperCase() !== order.style_no?.trim().toUpperCase();
     const map: Array<[keyof CreateOrderDto, keyof OrderMain]> = [
-      ['customer_po', 'customer_po'], ['style_name', 'style_name'], ['style_no', 'style_no'],
+      ['customer_po', 'customer_po'], ['bds_order_no', 'bds_order_no'], ['style_name', 'style_name'], ['style_no', 'style_no'],
       ['buyer_id', 'buyer_id'], ['qty_total', 'qty_total'], ['currency', 'currency'], ['unit_price', 'unit_price'],
       ['commission_rate', 'commission_rate'], ['factory_id', 'factory_id'], ['salesperson', 'salesperson'],
       ['split_mode', 'split_mode'], ['remark', 'remark'],
@@ -328,6 +357,7 @@ export class OrderService {
     order.content_updated_at = new Date(); // 内容级修改——合同侧「源订单已变更」标记依据(P2#20)
 
     return this.dataSource.transaction(async (manager) => {
+      if(changedStyle)await this.checkStyle(manager,dto.style_no,id);
       await this.lockLiveDraft(manager, id);
       await manager.save(OrderMain, order);
       if (dto.materials !== undefined) {
@@ -397,8 +427,8 @@ export class OrderService {
       // 锁订单行：与「生成合同」并发时，别一边按旧行生成合同、一边把这些行改掉或删掉
       const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
-      if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
-        throw new BadRequestException('只有已生成合同或生产中的订单在这里改材料；草稿订单请直接编辑保存');
+      if (![OrderStatus.CONFIRMED, OrderStatus.CONTRACTED, OrderStatus.PRODUCING].includes(order.status)) {
+        throw new BadRequestException('只有已下单、已生成合同或生产中的订单在这里改材料；草稿订单请直接编辑保存');
       }
       const existing = await manager.find(OrderMaterial, { where: { order_id: id } });
       const byId = new Map(existing.map((r) => [String(r.id), r]));
@@ -506,7 +536,7 @@ export class OrderService {
       const cleanPos = pos.map((p: any, i: number) => {
         const po_no = txt(p?.po_no);
         if (!po_no) throw new BadRequestException(`第 ${i + 1} 个 PO 列没填 PO 号`);
-        return { po_no, destination: txt(p?.destination), consignee: txt(p?.consignee) };
+        return { po_no, destination: txt(p?.destination), consignee: txt(p?.consignee), ...poMeta(p) };
       });
       const cleanRows = rows.map((r: any, i: number) => {
         const qtys = Array.isArray(r?.qtys) ? r.qtys.map((q: unknown) => Number(q ?? 0)) : [];
@@ -589,6 +619,7 @@ export class OrderService {
     }
 
     return this.dataSource.transaction(async (manager) => {
+      if (!order.style_no) await this.checkStyle(manager,quote.style_no,id);
       await this.lockQuoteSource(manager,quoteId,scope);
       await this.lockLiveDraft(manager, id);
       order.quote_id = quoteId;
@@ -664,7 +695,7 @@ export class OrderService {
         const order_no = await this.numbering.next(NUM_PREFIX.ORDER);
         const qty = +r.qty_total || 0;
         const price = r.unit_price != null && r.unit_price !== '' ? +r.unit_price : null;
-        await this.orderRepo.save(this.orderRepo.create({
+        const imported=this.orderRepo.create({
           ...companyWhere(),
           order_no,
           external_no: r.external_no ? String(r.external_no).slice(0, 50) : null,
@@ -683,7 +714,13 @@ export class OrderService {
           status,
           created_by: createdBy,
           deleted: 0,
-        } as any) as any);
+        } as any) as any;
+        if(currentCompanyId()&&imported.style_no) {
+          await this.dataSource.transaction(async manager=>{
+            await this.checkStyle(manager,imported.style_no);
+            await manager.save(OrderMain,imported);
+          });
+        } else await this.orderRepo.save(imported);
         ok++;
       } catch (e: any) {
         failures.push({ row: i + 1, reason: e?.message ?? '未知错误' });
@@ -707,6 +744,7 @@ export class OrderService {
         order_no,
         make_date: todayLocal(),
         external_no: null,
+        style_no: null, settled_at: null, bds_order_no: null, customer_po: null, att_po:null,
         status: OrderStatus.DRAFT,
         approval_status: ApprovalStatus.NONE,
         approved_by: null, approved_at: null,
@@ -722,7 +760,9 @@ export class OrderService {
       }
       const matrix = await manager.findOne(OrderSizeMatrix, { where: { order_id: id } });
       if (matrix) {
-        await manager.save(OrderSizeMatrix, manager.create(OrderSizeMatrix, { order_id: saved.id, matrix_data: matrix.matrix_data }));
+        const data:any=matrix.matrix_data;
+        const snapshot=data?.pos&&data?.rows ? {...data,pos:data.pos.map((p:any)=>({...p,po_no:'',bds_order_no:'',payment_route:''})),rows:data.rows.map((r:any)=>({...r,style_no:''}))}:data;
+        await manager.save(OrderSizeMatrix, manager.create(OrderSizeMatrix, { order_id: saved.id, matrix_data:snapshot }));
       }
       return saved;
     });
@@ -835,6 +875,7 @@ export class OrderService {
 
   // 尺码数量搭配矩阵独立更新(M9):终态守卫 + 回填 qty_total + 重算材料,保证矩阵/主表/材料三线一致
   async updateMatrix(id: number, matrix_data: Record<string, unknown>): Promise<OrderSizeMatrix> {
+    checkPoMeta(matrix_data);
     const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
     // 状态守卫：只认草稿（2026-11-03 收紧，原来只拦已完成）。
@@ -959,6 +1000,12 @@ export class OrderService {
         `该订单的材料已合进别的订单的合同（${merged.join('、')}），不能删除；如确需删除，请先在这些合同里去掉本订单的材料`,
       );
     }
+    const refs = await manager.query(
+      `SELECT e.invoice_no FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+        WHERE i.order_id=? AND e.deleted=0 LIMIT 1`, [id]);
+    if (refs.length) throw new BadRequestException('该订单已关联出口发票，请先核对发票的订单归属，不能删除');
+    const settlements = await manager.query('SELECT id FROM settlement WHERE order_id=? AND deleted=0 LIMIT 1', [id]);
+    if (settlements.length) throw new BadRequestException('该订单已关联结算单，不能删除');
     order.deleted = 1;
     await manager.save(OrderMain, order);
   }

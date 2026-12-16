@@ -1,13 +1,9 @@
-// Authentication E2E tests
-// Covers: POST /auth/login (admin), POST /auth/login (wrong creds),
-//         GET /auth/profile (valid JWT), GET /auth/profile (no JWT).
-//
-// NOTE: The app has no GET /auth/profile endpoint in the current controller.
-// Those tests therefore exercise the 404 code-path and confirm the JWT guard
-// is correctly wired on other protected routes.
+// Authentication E2E tests: login, JWT guards and supplier account isolation.
 
 import * as request from 'supertest';
-import { initApp, getApp, adminAuth } from './e2e-helpers';
+import { randomBytes } from 'node:crypto';
+import { FactoryType } from '@i9/types';
+import { initApp, getApp, adminAuth, authHeader } from './e2e-helpers';
 
 const BASE = '/api/v1';
 
@@ -18,12 +14,12 @@ describe('Auth (e2e)', () => {
   // ── POST /auth/login ───────────────────────────────────────────────────────
 
   describe('POST /auth/login', () => {
-    it('returns 200 + access_token + role for valid admin credentials', async () => {
+    it('returns 201 + access_token + role for valid admin credentials', async () => {
       const res = await request(getApp().getHttpServer())
         .post(`${BASE}/auth/login`)
         .send({ username: 'e2e_admin', password: 'Admin@123' });
 
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(201);
       // ResponseInterceptor wraps the payload in { code, msg, data }
       expect(res.body.code).toBe(0);
       expect(res.body.data).toHaveProperty('access_token');
@@ -60,8 +56,6 @@ describe('Auth (e2e)', () => {
   });
 
   // ── JWT guard on a protected route ────────────────────────────────────────
-  // We use GET /factories as a representative protected route because the auth
-  // controller itself has no GET endpoints beyond login.
 
   describe('JWT guard on protected routes', () => {
     it('returns 401 when Authorization header is absent', async () => {
@@ -100,6 +94,31 @@ describe('Auth (e2e)', () => {
   // ── Supplier portal login ─────────────────────────────────────────────────
 
   describe('POST /auth/portal/login', () => {
+    it('trims the supplier account only, enforces portal isolation and revokes access on disable', async () => {
+      const server = getApp().getHttpServer();
+      const username = 'e2e_s_' + randomBytes(8).toString('hex');
+      const password = ' Test7_' + randomBytes(12).toString('hex') + ' ';
+      const factory = await request(server).post(`${BASE}/factories`).set(adminAuth())
+        .send({ type: FactoryType.FABRIC, name: username, contacts: [{ name: '登录测试' }],
+          portalAccount: username, portalPassword: password }).expect(201);
+      const accounts = await request(server).get(`${BASE}/auth/admin/suppliers`).set(adminAuth()).expect(200);
+      const account = accounts.body.data.find((s: { account: string }) => s.account === username);
+      expect(Number(account.factory_id)).toBe(Number(factory.body.data.id));
+      const login = (pwd: string) => request(server).post(`${BASE}/auth/portal/login`)
+        .send({ username: '　' + username + ' ', password: pwd });
+      await login(password.trim()).expect(401);
+      const loggedIn = await login(password).expect(201);
+      expect(Number(loggedIn.body.data.factory_id)).toBe(Number(factory.body.data.id));
+      const session = authHeader(loggedIn.body.data.access_token);
+      await request(server).get(`${BASE}/portal/contracts`).set(session).expect(200);
+      await request(server).get(`${BASE}/factories`).set(session).expect(403);
+      await request(server).patch(`${BASE}/auth/admin/suppliers/${account.id}`)
+        .set(adminAuth()).send({ status: 0 }).expect(200);
+      await request(server).get(`${BASE}/portal/contracts`).set(session).expect(401);
+      await login(password).expect(401);
+      await request(server).delete(`${BASE}/factories/${factory.body.data.id}`).set(adminAuth()).expect(200);
+    });
+
     it('returns 401 for non-existent supplier account', async () => {
       const res = await request(getApp().getHttpServer())
         .post(`${BASE}/auth/portal/login`)

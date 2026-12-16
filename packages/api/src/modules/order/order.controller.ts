@@ -1,3 +1,9 @@
+import { readCustomerPo } from '../upload/invoice-ocr';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { mkdtemp, writeFile, rm } from 'fs/promises';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import { BadRequestException, UseInterceptors, UploadedFile } from '@nestjs/common';
 import { ReviseOrderDto } from './order-revision';
 import { OrderRevisionService } from './order-revision.service';
 import {
@@ -21,6 +27,23 @@ import { UpdateOrderDto, UpdateMatrixDto, UpdateOrderMaterialsDto, UpdateCustome
 @Controller('orders')
 export class OrderController {
   constructor(private readonly service: OrderService, private readonly revisions:OrderRevisionService) {}
+
+  @Post('po-preview')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @UseInterceptors(FileInterceptor('file',{limits:{files:1,fileSize:15*1024*1024}}))
+  async previewPo(@UploadedFile() file:Express.Multer.File) {
+    const ext = file?.buffer?.subarray(0,5).toString()==='%PDF-' ? '.pdf'
+      : file?.buffer?.length>=4 && file.buffer.readUInt32BE(0)===0x504b0304 ? '.xlsx' : '';
+    if(!ext || !file.originalname.toLowerCase().endsWith(ext)) throw new BadRequestException('请选择原始 Excel（.xlsx）或 PDF 订单');
+    const folder=await mkdtemp(join(tmpdir(),'order-po-'));
+    try {
+      const path=join(folder,'po'+ext);
+      await writeFile(path,file.buffer,{mode:0o600});
+      return await readCustomerPo(path);
+    } finally {
+      await rm(folder,{recursive:true,force:true});
+    }
+  }
 
   @Post(':id/revisions')
   @Roles(UserRole.ADMIN,UserRole.BUSINESS)

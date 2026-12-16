@@ -85,6 +85,8 @@ describe('#203 结算单按款核对费用', () => {
         expect(calc(await stored()).total).toBe(402435);
         expect(await m.countBy(ChangeLog,{biz_type:'SETTLEMENT',biz_id:set,field:'手填费用'})).toBe(3);
         await m.query('UPDATE settlement SET profit_ready=1 WHERE id=?', [set]);
+        await expect(service.confirm(set)).rejects.toThrow('补齐已付款成本');
+        await m.query('UPDATE settlement SET goods_amount_tax=?, needs_recalc=0 WHERE id=?',[402435,set]);
         await service.confirm(set);
         await m.query('UPDATE reconciliation_expense_item SET amount=990 WHERE reconcile_id=?', [fee]);
         const frozen = await service.orderCosts(0,false,set,true);

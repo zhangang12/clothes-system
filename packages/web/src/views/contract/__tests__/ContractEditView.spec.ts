@@ -559,3 +559,27 @@ describe('ContractEditView 只读实发数量列与实发核算金额（需求1�
     w.unmount();
   });
 });
+
+// ── 12-16 老板反馈：订单管理填了加工厂，生成加工合同时不应再填一遍 ───────────────
+describe('新建加工合同沿用订单加工厂/款号/交期', () => {
+  const state = (w: any) => (w.vm as any).$.setupState;
+  afterEach(() => {
+    Object.assign(mockRoute, { params: { id: '334' }, query: {}, fullPath: '/contracts/334/edit' });
+    vi.mocked(orderApi.get).mockResolvedValue({ data: { id: 148, order_no: 'O-20261021-001' } } as any);
+  });
+  it('从订单点「生成加工合同」进入新建页：自动带出订单上的加工厂、款号和交期', async () => {
+    Object.assign(mockRoute, { params: {}, query: { type: 'PROCESS', order_id: '148' }, fullPath: '/contracts/new?type=PROCESS&order_id=148' });
+    vi.mocked(orderApi.get).mockResolvedValue({ data: {
+      id: 148, order_no: 'O-20261021-001', factory_id: 139, style_no: 'ST-1', delivery_date: '2026-12-30',
+    } } as any);
+    const w = mountView();
+    await flushPromises();
+    await flushPromises();
+    const st = state(w);
+    expect(String(st.form.factory_id)).toBe('139');
+    expect(st.form.style_nos).toBe('ST-1');
+    expect(st.form.delivery_deadline).toBe('2026-12-20');
+    expect(st.selectedFactory?.name).toBe('金湖县德泰制衣有限公司');
+    w.unmount();
+  });
+});

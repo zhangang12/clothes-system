@@ -487,6 +487,7 @@ CREATE TABLE IF NOT EXISTS `quotation_fee` (
 CREATE TABLE IF NOT EXISTS `order_main` (
   `id`             BIGINT        NOT NULL AUTO_INCREMENT,
   `order_no`       VARCHAR(20)   NOT NULL COMMENT 'O-YYYYMMDD-001',
+  `bds_order_no`   VARCHAR(100)  DEFAULT NULL COMMENT 'BDS订单号',
   `customer_po`    VARCHAR(255)  DEFAULT NULL COMMENT '客户PO号(可含多个,逗号分隔——一张订单常跨多个PO)',
   `customer_id`    BIGINT        NOT NULL COMMENT '中间商客户ID',
   `quote_id`       BIGINT        DEFAULT NULL COMMENT '关联报价',
@@ -1174,6 +1175,51 @@ CREATE TABLE IF NOT EXISTS `export_tax_declaration` (
   KEY `idx_tax_company_contract` (`company_id`,`contract_no`),
   KEY `idx_tax_company_date` (`company_id`,`export_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税报关明细，保留税务商品项号';
+
+CREATE TABLE IF NOT EXISTS `domestic_invoice` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `company_id` BIGINT NOT NULL,
+  `invoice_no` VARCHAR(40) NOT NULL,
+  `buyer` VARCHAR(200) NOT NULL,
+  `buyer_tax_no` VARCHAR(30) DEFAULT NULL,
+  `issued_on` DATE NOT NULL,
+  `amount` DECIMAL(15,2) NOT NULL,
+  `remark` VARCHAR(500) DEFAULT NULL,
+  `created_by` BIGINT NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_domestic_no` (`company_id`,`invoice_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='内销开票登记（按销方归属，人民币）';
+
+CREATE TABLE IF NOT EXISTS `domestic_invoice_order` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `invoice_id` BIGINT NOT NULL,
+  `order_id` BIGINT NOT NULL,
+  `linked_by` BIGINT NOT NULL,
+  `linked_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_domestic_link` (`invoice_id`,`order_id`),
+  KEY `idx_domestic_order` (`order_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='内销凭证关联的本公司出口订单';
+
+CREATE TABLE IF NOT EXISTS `domestic_receipt` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `company_id` BIGINT NOT NULL,
+  `invoice_id` BIGINT NOT NULL,
+  `bank_ref` VARCHAR(100) NOT NULL,
+  `amount` DECIMAL(15,2) NOT NULL,
+  `received_on` DATE NOT NULL,
+  `export_invoice_id` BIGINT NULL COMMENT '财务指定的出口应收',
+  `offset_usd` DECIMAL(15,2) NULL COMMENT '实收当笔人工抵减美元，不是收汇',
+  `order_allocations` JSON NULL COMMENT '按订单分配的实收人民币和抵减美元',
+  `created_by` BIGINT NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `voided_by` BIGINT DEFAULT NULL,
+  `voided_at` DATETIME DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_domestic_offset` (`company_id`,`export_invoice_id`,`voided_at`),
+  KEY `idx_domestic_receipt` (`invoice_id`,`bank_ref`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='人民币内销收款，不改出口收汇记录';
 
 CREATE TABLE IF NOT EXISTS `export_invoice_item` (
   `id`          BIGINT        NOT NULL AUTO_INCREMENT,

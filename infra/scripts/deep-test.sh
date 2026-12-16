@@ -89,7 +89,7 @@ fx_factory() {
   echo "$RESP" | jval data.id
 }
 fx_sample()   { api POST /samples "{\"categories\":\"初样\",\"middlemanId\":$1,\"styleNo\":\"S_$SFX\",\"materials\":[{\"itemName\":\"面料\",\"part\":\"主面料\"}]}"; echo "$RESP" | jval data.id; }
-fx_quote()    { api POST /quotes "{\"middlemanId\":$1,\"styleNo\":\"K_$SFX\",\"currency\":\"USD\",\"exchangeRate\":7,\"profitRate\":10,\"items\":[{\"itemName\":\"面料\",\"unit\":\"米\",\"quoteUsage\":1.5,\"rmbPrice\":8,\"lossRate\":5}]}"; echo "$RESP" | jval data.id; }
+fx_quote()    { api POST /quotes "{\"middlemanId\":$1,\"styleNo\":\"${2:-K}_$SFX\",\"currency\":\"USD\",\"exchangeRate\":7,\"profitRate\":10,\"items\":[{\"itemName\":\"面料\",\"unit\":\"米\",\"quoteUsage\":1.5,\"rmbPrice\":8,\"lossRate\":5}]}"; echo "$RESP" | jval data.id; }
 fx_order()    { api POST /orders "{\"customer_id\":$1,\"qty_total\":1000,\"currency\":\"USD\",\"unit_price\":12,\"materials\":[{\"item_name\":\"面料\",\"net_usage\":1.5,\"loss_rate\":5,\"unit_price\":8}]}"; echo "$RESP" | jval data.id; }
 # 下单并生成材料合同后可登记第一批成衣出货。
 fx_order_ready_to_ship() {
@@ -321,8 +321,8 @@ test_quote() {
   qid=$(fx_quote "$cid")
   [[ -n "$qid" ]] && ok "创建报价 id=$qid" || bad "创建报价失败 ${RESP:0:120}"
   api GET "/quotes/${qid:-0}"
-  # 含损金额=8×1.5×(1+5%)=12.6；报价人民币价格=12.6×(1+10%)=13.86（设计稿公式）
-  expect_num data.rmb_total 13.86 "报价人民币价格=(8×1.5×1.05)×1.1=13.86"
+  # 含损金额=8×1.5×(1+5%)=12.6；报价人民币价格=12.6÷(1-10%)=14.00（反馈 #228）
+  expect_num data.rmb_total 14.00 "报价人民币价格=(8×1.5×1.05)÷0.9=14.00"
   expect_eq data.fees.0.fee_name 加工费 "费用明细新建自动带首行=加工费"
   q2=$(fx_quote "$cid")
   api PATCH "/quotes/${q2:-0}/adjust" ''
@@ -910,13 +910,13 @@ test_quote_ext() {
 
   # ── 多明细+费用合计手算(设计稿公式)──
   # 面料 10×2×(1+0%)=20; 辅料 5×4×(1+20%)=24; 含损合计=44
-  # 费用:加工8×1 + 运费2×1 = 10; (44+10)×(1+利润10%)=59.4
+  # 费用:加工8×1 + 运费2×1 = 10; (44+10)÷(1-利润10%)=60.00
   api POST /quotes "{\"middlemanId\":${cid:-0},\"styleNo\":\"M_$SFX\",\"currency\":\"USD\",\"exchangeRate\":6,\"profitRate\":10,\"items\":[{\"itemName\":\"面料\",\"unit\":\"米\",\"quoteUsage\":2,\"rmbPrice\":10,\"lossRate\":0},{\"itemName\":\"辅料\",\"quoteUsage\":4,\"rmbPrice\":5,\"lossRate\":20}],\"fees\":[{\"feeName\":\"加工费\",\"rmbPrice\":8,\"quoteUsage\":1},{\"feeName\":\"运费\",\"rmbPrice\":2,\"quoteUsage\":1}]}"
   qm=$(echo "$RESP" | jval data.id)
   api GET "/quotes/${qm:-0}"
-  expect_num data.rmb_total 59.4 "报价人民币价格=(44含损+10费用)×1.1=59.4"
+  expect_num data.rmb_total 60 "报价人民币价格=(44含损+10费用)÷0.9=60"
   expect_num data.items.1.loss_amount 24 "辅料含损金额=5×4×1.2=24"
-  expect_num data.usd_total 9.9 "报价美元价格=59.4/6=9.9"
+  expect_num data.usd_total 10 "报价美元价格=60/6=10"
 
   # ── CRUD:草稿编辑 PUT 后 GET 详情验证字段确实变化 ──
   qd=$(fx_quote "$cid")
@@ -1068,7 +1068,7 @@ test_order_ext() {
   # ── 状态联动：下单反写报价「已成单」；生成合同反写订单「已生成合同」(设计稿 订单D2/合同A9) ──
   local wf_fid wf_qid wf_oid
   wf_fid=1
-  wf_qid=$(fx_quote "$cid")
+  wf_qid=$(fx_quote "$cid" "WF")
   api PATCH "/quotes/${wf_qid:-0}/submit" ''; expect_ok "报价提交(草稿→已报价)"
   wf_oid=$(fx_order "$cid")
   api PATCH "/orders/${wf_oid:-0}/import-quote/${wf_qid:-0}" ''
@@ -1080,6 +1080,8 @@ test_order_ext() {
   api PATCH "/orders/${wf_oid:-0}/advance" ''; expect_ok "订单下单(草稿→已下单)"
   api GET "/quotes/${wf_qid:-0}"
   expect_eq data.status ORDERED "下单自动反写关联报价「已成单」"
+  api POST /orders "{\"customer_id\":$cid,\"style_no\":\"WF_$SFX\",\"qty_total\":5}"
+  expect_code 400 "同一主体再次登记同款应提示追加 PO"
   api POST /contracts "{\"type\":\"MATERIAL\",\"factory_id\":${wf_fid:-0},\"order_id\":${wf_oid:-0},\"materials\":[{\"item_name\":\"面料\",\"unit_price\":8,\"qty\":100}]}"
   expect_ok "从已下单订单生成材料合同"
   local wf_ct wf_rc

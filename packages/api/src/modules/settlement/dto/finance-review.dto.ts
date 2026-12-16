@@ -17,6 +17,7 @@ export class AllocationLineDto {
 }
 
 export class AllocateReceiptsDto {
+  @IsOptional() @IsBoolean() sync_invoice_amount?: boolean;
   @IsOptional() @IsArray() @ArrayMaxSize(1000) @ValidateNested({ each: true }) @Type(() => AllocationLineDto)
   lines?: AllocationLineDto[];
   @IsOptional() @Matches(/^[a-f0-9]{64}$/) revision?: string;

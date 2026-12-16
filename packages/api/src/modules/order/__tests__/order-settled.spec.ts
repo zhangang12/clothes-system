@@ -7,6 +7,7 @@ function fakeDb(inv: any[], st: any[]) {
   const updates: [string, any[]][] = [];
   const db = {
     query: jest.fn(async (sql: string, params: any[] = []) => {
+      if(sql.includes('FROM export_invoice_item src')||sql.includes('FROM domestic_invoice_order'))return [];
       if (sql.includes('FROM export_invoice_item i') && sql.includes('JOIN export_invoice e')) return inv.filter((r) => params.includes(Number(r.order_id)));
       if (sql.includes('FROM settlement')) return st.filter((r) => params.includes(Number(r.order_id)));
       if (sql.startsWith('UPDATE order_main')) { updates.push([sql, params]); return { affectedRows: params.length }; }
@@ -46,12 +47,12 @@ describe('#76 F 已结清口径', () => {
     expect(updates[0][1]).toEqual([1, 2, 3, 4]);
   });
 
-  it('一票多单：同一张发票收齐，两张订单各自看自己的结算单', async () => {
+  it('一票多单：任一款未确认，整票暂不完结', async () => {
     const { db } = fakeDb(
-      [{ order_id: 5, invoice_id: 9, total_amount: 3000, received: 3000 }, { order_id: 6, invoice_id: 9, total_amount: 3000, received: 3000 }],
+      [{ order_id: 5, invoice_id: 9, pending_style:1, total_amount: 3000, received: 3000 }, { order_id: 6, invoice_id: 9, total_amount: 3000, received: 3000 }],
       [{ order_id: 5, n: 1, confirmed: 1 }, { order_id: 6, n: 1, confirmed: 0 }],
     );
-    expect(await recomputeOrderSettled(db, [5, 6])).toEqual([{ orderId: 5, settled: true }, { orderId: 6, settled: false }]);
+    expect(await recomputeOrderSettled(db, [5, 6])).toEqual([{ orderId: 5, settled: false }, { orderId: 6, settled: false }]);
   });
 
   it('没有订单 id：不查库', async () => {

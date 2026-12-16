@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import ElementPlus from 'element-plus';
+import ElementPlus, { ElMessageBox } from 'element-plus';
 import ContractListView from '../ContractListView.vue';
 import { contractApi } from '@/api/contract';
 import { useAuthStore } from '@/stores/auth';
@@ -48,6 +48,26 @@ describe('ContractListView 复制 / 补料跳转（#154）', () => {
     await btn!.trigger('click');
     expect(mockPush).toHaveBeenCalledWith({ path: '/contracts/new', query: { type: 'SUPPLEMENT', parent_id: '68', copy_from: '68' } });
     expect(JSON.stringify(mockPush.mock.calls)).not.toContain('©');
+  });
+
+  it('批量推送只选当前页可推送的草稿，金额为零时提示，逐份返回失败单号', async () => {
+    const data = ['DRAFT','PUSHED','DRAFT','DRAFT'].map((portal_status,index) => ({
+      ...rows[0],id:String(index+1),portal_status,contract_no:'HT-'+index,
+      approval_status:index===3?'PENDING':'NONE',total_amount:index===0?'0':'300'
+    }));
+    vi.mocked(contractApi.list).mockResolvedValueOnce({data});
+    vi.mocked(contractApi.push).mockReset().mockResolvedValueOnce({} as any).mockRejectedValueOnce({response:{data:{msg:'数量缺失'}}});
+    const confirm=vi.spyOn(ElMessageBox,'confirm').mockResolvedValue('confirm' as any);
+    const alert=vi.spyOn(ElMessageBox,'alert').mockResolvedValue('confirm' as any);
+    try {
+      const w:any=mountView();await flushPromises();
+      w.vm.setPicked(w.vm.list);expect(w.vm.picked).toHaveLength(2);
+      await Promise.all([w.vm.batchPush(),w.vm.batchPush()]);
+      expect(confirm.mock.calls[0][0]).toContain('金额为零');
+      expect(vi.mocked(contractApi.push).mock.calls.map(c=>c[0])).toEqual(['1','3']);
+      expect(alert.mock.calls[0][0]).toContain('HT-2');
+      expect(w.vm.picked).toHaveLength(0);
+    } finally {confirm.mockRestore();alert.mockRestore();}
   });
 
   it('复制：带上源合同 copy_from 与类型', async () => {

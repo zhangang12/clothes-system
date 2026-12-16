@@ -226,6 +226,7 @@ export const QUOTE_EDITABLE_STATUSES: readonly QuoteStatus[] = [QuoteStatus.DRAF
 export const DEFAULT_QUOTE_FEES = ['加工费', '线', '包装', '样衣费', '测试费', '运费'];
 
 // 订单状态机（订单设计稿 §B：草稿/已下单/已生成合同/生产中/已完成）
+export { quotePrice } from './quote-price';
 export enum OrderStatus {
   DRAFT = 'DRAFT',           // 草稿
   CONFIRMED = 'CONFIRMED',   // 已下单

@@ -1,4 +1,4 @@
-import { IsString, IsNumber, IsOptional, IsIn, Min, Max, MaxLength } from 'class-validator';
+import { IsString, IsNumber, IsOptional, IsIn, NotEquals, Min, Max, MaxLength } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class AddCostDto {
@@ -9,6 +9,7 @@ export class AddCostDto {
 
   @ApiProperty({ description: '金额;负数=退运/索赔冲减行(P3#39/结算Q19)' })
   @IsNumber()
+  @NotEquals(0, { message: '追加成本金额不能为零，索赔冲减请填负数' })
   amount: number;
 
   @ApiPropertyOptional({ default: 1 })

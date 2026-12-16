@@ -1,4 +1,5 @@
 import { invoiceCollection } from '@i9/types';
+import {offsetSql} from '../invoice/domestic-offset';
 import { confirmedFeeSql } from '../invoice/receipt-fees';
 import { companySql } from '../../common/company-scope';
 
@@ -19,21 +20,51 @@ export interface SettledState { orderId: number; settled: boolean }
 export async function recomputeOrderSettled(db: QueryRunnerLike, orderIds: Array<number | string | null | undefined>): Promise<SettledState[]> {
   const ids = [...new Set(orderIds.map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0))];
   if (!ids.length) return [];
+  // 同一票所有款的结算都确认后才能完结。一款重开时，重新检查同票其它款。
+  const peers:any[] = await db.query(`SELECT DISTINCT sib.order_id FROM export_invoice_item src
+     JOIN export_invoice e ON e.id=src.invoice_id AND e.deleted=0${companySql('e')}
+     JOIN export_invoice_item sib ON sib.invoice_id=e.id
+     JOIN order_main o ON o.id=sib.order_id AND o.company_id=e.company_id AND o.deleted=0
+     WHERE src.order_id IN (?)`,[ids]) ?? [];
+  const domesticPeers:any[]=await db.query(`SELECT DISTINCT sib.order_id FROM domestic_invoice_order src
+    JOIN domestic_invoice b ON b.id=src.invoice_id${companySql('b')}
+    JOIN domestic_invoice_order sib ON sib.invoice_id=b.id
+    JOIN order_main o ON o.id=sib.order_id AND o.company_id=b.company_id AND o.deleted=0
+    WHERE src.order_id IN (?)`,[ids])??[];
+  for(const peer of [...peers,...domesticPeers])if(+peer.order_id>0&&!ids.includes(+peer.order_id))ids.push(+peer.order_id);
   const ph = ids.map(() => '?').join(',');
   const invRows: any[] = (await db.query(
     `SELECT i.order_id, e.id AS invoice_id, e.total_amount,
             COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received,
-            ${confirmedFeeSql} AS confirmed_fee
+            ${confirmedFeeSql} AS confirmed_fee,${offsetSql} AS domestic_offset,
+            EXISTS(SELECT 1 FROM export_invoice_item sib
+              LEFT JOIN order_main so ON so.id=sib.order_id AND so.deleted=0 AND so.company_id=e.company_id
+              WHERE sib.invoice_id=e.id AND (so.id IS NULL
+                OR NOT EXISTS(SELECT 1 FROM settlement st WHERE st.company_id=e.company_id AND st.order_id=so.id AND st.deleted=0)
+                OR EXISTS(SELECT 1 FROM settlement st WHERE st.company_id=e.company_id AND st.order_id=so.id AND st.deleted=0 AND (st.status<>'CONFIRMED' OR st.needs_recalc=1))
+              )) AS pending_style
        FROM export_invoice_item i
        JOIN export_invoice e ON e.id = i.invoice_id AND e.deleted = 0${companySql('e')}
       WHERE i.order_id IN (${ph})`, ids)) ?? [];
   const stRows: any[] = (await db.query(
-    `SELECT order_id, COUNT(*) AS n, SUM(status = 'CONFIRMED') AS confirmed
+    `SELECT order_id, COUNT(*) AS n, SUM(status = 'CONFIRMED' AND needs_recalc=0) AS confirmed
        FROM settlement WHERE deleted = 0${companySql()} AND order_id IN (${ph}) GROUP BY order_id`, ids)) ?? [];
 
+  const domestic:any[] = await db.query(`SELECT l.order_id,b.id,b.amount,
+     EXISTS(SELECT 1 FROM domestic_invoice_order sib
+       LEFT JOIN order_main so ON so.id=sib.order_id AND so.company_id=b.company_id AND so.deleted=0
+       WHERE sib.invoice_id=b.id AND (so.id IS NULL
+          OR NOT EXISTS(SELECT 1 FROM settlement st WHERE st.company_id=b.company_id AND st.order_id=so.id AND st.deleted=0)
+          OR EXISTS(SELECT 1 FROM settlement st WHERE st.company_id=b.company_id AND st.order_id=so.id AND st.deleted=0
+             AND (st.status<>'CONFIRMED' OR st.needs_recalc=1)))) AS pending_style,
+     COALESCE((SELECT SUM(dr.amount) FROM domestic_receipt dr WHERE dr.invoice_id=b.id AND dr.company_id=b.company_id AND dr.voided_at IS NULL),0) AS paid
+     FROM domestic_invoice_order l JOIN domestic_invoice b ON b.id=l.invoice_id${companySql('b')}
+     WHERE l.order_id IN (?)`,[ids]) ?? [];
   const out: SettledState[] = ids.map((id) => {
     const invs = invRows.filter((r) => Number(r.order_id) === id);
-    const invoiceOk = invs.length > 0 && invs.every((r) => invoiceCollection(Number(r.total_amount), Number(r.received), Number(r.confirmed_fee ?? 0)).settled);
+    const local=domestic.filter(r=>+r.order_id===id);
+    const invoiceOk = (invs.length > 0||local.length>0) && local.every(r=>!+r.pending_style && +r.paid===+r.amount)
+      && invs.every(r=>!+r.pending_style&&invoiceCollection(+r.total_amount,+r.received,+r.confirmed_fee||0,+r.domestic_offset||0).settled);
     const st = stRows.find((r) => Number(r.order_id) === id);
     const settleOk = !!st && Number(st.n) > 0 && Number(st.confirmed) === Number(st.n);
     return { orderId: id, settled: invoiceOk && settleOk };

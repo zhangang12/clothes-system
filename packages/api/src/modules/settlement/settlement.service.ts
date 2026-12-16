@@ -1,3 +1,6 @@
+import { applyDerived } from './settlement-amounts';
+import { syncDomestic, validateDomestic, checkDomesticRefund, readLocal, type DomesticSource } from './domestic-settlement';
+import {checkRia,checkSettlementEvidence} from './settlement-checks';
 import { Optional } from '@nestjs/common';
 import { FileService } from '../../common/services/file.service';
 import { createHash } from 'crypto';
@@ -35,7 +38,6 @@ import { checkPair, checkRefundAccess, visibleSettlements } from './settlement-a
 import { SyncCrossCompanyDto } from './dto/cross-company.dto';
 
 const r4 = (n: number) => +Number(n).toFixed(4);
-const r2 = (n: number) => +Number(n).toFixed(2);
 
 interface CostLike {
   amount: number;
@@ -78,45 +80,6 @@ interface GoodsAgg {
 }
 
 const EMPTY_AGG: GoodsAgg = { paidTax: 0, paidExtax: 0, refundableExtax: 0, unpaidTax: 0, unpaidCount: 0, autoRows: [] };
-
-interface DerivedInput {
-  goodsAmountTax: number; // 总货款含税
-  goodsAmountExtax: number; // 总货款不含税
-  shippedQty: number; // 出货件数（来自船务）
-  invoiceAmountUsd: number; // 发票金额 USD
-  settleAmount: number; // 结算金额 RMB（逐笔收汇×各自汇率求和，或收汇×结算汇率）
-  periodFeeTotal: number; // 期间费用合计（运杂+快邮+打样+其它）
-  taxRefund: number; // 出口退税
-  financeFeeRate: number; // 财务及管理费率%（系统参数，缺省7）
-}
-
-// 结算派生量：结算金额→毛利→财务费→净利→成本单价→保本汇率（设计稿逐式）
-function calcDerived(i: DerivedInput) {
-  const costPerUnitTax = i.shippedQty > 0 ? r4(i.goodsAmountTax / i.shippedQty) : undefined; // 成本单价含税
-  const costPerUnitExtax = i.shippedQty > 0 ? r4(i.goodsAmountExtax / i.shippedQty) : undefined; // 成本单价不含税
-  const usdUnitPrice = i.shippedQty > 0 ? r4(i.invoiceAmountUsd / i.shippedQty) : undefined; // 美金单价 = 发票金额÷出货件数
-  const grossProfit = r4(i.settleAmount - i.goodsAmountExtax); // 毛利 = 结算金额 − 总货款不含税
-  const grossMargin = i.settleAmount > 0 ? r2((grossProfit / i.settleAmount) * 100) : undefined;
-  const financeFee = r4(i.settleAmount * i.financeFeeRate / 100); // 财务及管理费 = 结算金额×费率
-  const netProfitExRefund = r4(grossProfit - i.periodFeeTotal - financeFee); // 净利(不含退税) = 毛利 − 期间费用 − 财务费
-  const netProfit = r4(netProfitExRefund + i.taxRefund); // 净利(含退税) = 净利 + 出口退税
-  const breakevenRateTax =
-    usdUnitPrice && usdUnitPrice > 0 && costPerUnitTax != null ? r4(costPerUnitTax / usdUnitPrice) : undefined; // 保本汇率(含税)
-  const breakevenRateExtax =
-    usdUnitPrice && usdUnitPrice > 0 && costPerUnitExtax != null ? r4(costPerUnitExtax / usdUnitPrice) : undefined; // 保本汇率(不含税)
-  return {
-    costPerUnitTax,
-    costPerUnitExtax,
-    usdUnitPrice,
-    grossProfit,
-    grossMargin,
-    financeFee,
-    netProfitExRefund,
-    netProfit,
-    breakevenRateTax,
-    breakevenRateExtax,
-  };
-}
 
 @Injectable()
 export class SettlementService {
@@ -348,66 +311,6 @@ export class SettlementService {
     };
   }
 
-  // 用 settlement 现存财务录入 + 货款重算所有派生量并写回实体（不落库）。
-  // receipts 给定且非空时：收汇总额=逐笔累计；各笔均带汇率则结算金额=Σ(金额×汇率)、
-  // 头上汇率写回加权平均（结算Q2/Q13 多汇率链）；否则结算金额=收汇×结算汇率。
-  // 必填闸门（结算稿C/E）：收汇与汇率齐备(结算金额>0)才出毛利/净利，防缺值按0出误导性负毛利。
-  private applyDerived(
-    settlement: Settlement,
-    goodsAmountTax: number,
-    goodsAmountExtax: number,
-    receipts: SettlementReceipt[] | undefined,
-    financeFeeRate: number,
-  ) {
-    let settleAmount: number | null = null;
-    if (receipts && receipts.length) {
-      settlement.receipt_usd = r4(receipts.reduce((s, rc) => s + +rc.amount, 0));
-      if (receipts.every((rc) => rc.exchange_rate != null && +rc.exchange_rate > 0)) {
-        settleAmount = r4(receipts.reduce((s, rc) => s + +rc.amount * +(rc.exchange_rate as any), 0));
-        if (+settlement.receipt_usd > 0) settlement.exchange_rate = r4(settleAmount / +settlement.receipt_usd);
-      }
-    }
-    const receiptUsd = +(settlement.receipt_usd ?? 0);
-    const conversion = settlement.cross_options?.conversion;
-    // 保存逐笔折算结果。展示汇率只有四位小数，反乘会造成差额。
-    if (conversion && !receipts?.length && conversion.usd === receiptUsd && conversion.rate === Number(settlement.exchange_rate)) {
-      settleAmount = conversion.cny;
-    }
-    if (settleAmount == null) settleAmount = r4(receiptUsd * +(settlement.exchange_rate ?? 0));
-
-    const periodFeeTotal =
-      +(settlement.freight_fee ?? 0) + +(settlement.express_fee ?? 0) + +(settlement.sample_fee ?? 0) + +(settlement.other_fee ?? 0);
-    const d = calcDerived({
-      goodsAmountTax,
-      goodsAmountExtax,
-      shippedQty: settlement.shipped_qty ?? 0,
-      invoiceAmountUsd: +(settlement.invoice_amount_usd ?? 0),
-      settleAmount,
-      periodFeeTotal,
-      taxRefund: +(settlement.tax_refund ?? 0),
-      financeFeeRate,
-    });
-    const ready = receiptUsd > 0 && settleAmount > 0;
-    settlement.profit_ready = ready ? 1 : 0;
-    settlement.goods_amount_tax = goodsAmountTax;
-    settlement.goods_amount_extax = goodsAmountExtax;
-    settlement.cost_per_unit_tax = d.costPerUnitTax;
-    settlement.cost_per_unit_extax = d.costPerUnitExtax;
-    settlement.usd_unit_price = d.usdUnitPrice;
-    settlement.settle_amount = settleAmount;
-    settlement.finance_fee = ready ? d.financeFee : 0;
-    settlement.gross_profit = ready ? d.grossProfit : 0;
-    settlement.gross_margin = ready ? d.grossMargin : undefined;
-    settlement.breakeven_rate_tax = d.breakevenRateTax;
-    settlement.breakeven_rate_extax = d.breakevenRateExtax;
-    settlement.net_profit = ready ? d.netProfit : 0;
-    settlement.net_profit_ex_refund = ready ? d.netProfitExRefund : 0;
-    // 兼容旧列语义：revenue=结算金额, total_cost=总货款含税, cost_per_unit=不含税成本单价
-    settlement.revenue = settleAmount;
-    settlement.total_cost = goodsAmountTax;
-    settlement.cost_per_unit = d.costPerUnitExtax;
-  }
-
   async orderCosts(orderId: number, finance: boolean, settlementId?: number, businessSheet = false) {
     return this.dataSource.transaction('REPEATABLE READ', async manager => {
       let estimates: Estimates = {}, label = '订单当前凭证';
@@ -493,6 +396,21 @@ export class SettlementService {
     return this.orderCosts(0,true,id);
   }
 
+  // 只从本公司、同币种、同订单读取。分批结算不能将整单发票重复带入。
+  private async wholeOrderInvoice(manager: EntityManager, s: Settlement) {
+    if (!s.company_id || s.shipment_ids || s.settlement_scope === 'CROSS_COMPANY') return null;
+    const [other] = await manager.query(
+      'SELECT id FROM settlement WHERE company_id=? AND order_id=? AND deleted=0 AND id<>? LIMIT 1',
+      [s.company_id,s.order_id,s.id || 0]);
+    if (other) return null;
+    const [row] = await manager.query(
+      `SELECT SUM(i.amount) AS total FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+       JOIN order_main o ON o.id=i.order_id AND o.company_id=e.company_id AND o.deleted=0
+       WHERE e.company_id=? AND i.order_id=? AND e.currency=? AND e.deleted=0`,
+      [s.company_id,s.order_id,s.currency]);
+    return Number(row?.total) > 0 ? r4(+row.total) : null;
+  }
+
   async create(dto: CreateSettlementDto, createdBy: number, role?: string): Promise<Settlement> {
     const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: dto.order_id, deleted: 0 } });
     if (!order) throw new NotFoundException(`订单 #${dto.order_id} 不存在`);
@@ -508,6 +426,7 @@ export class SettlementService {
       });
     }
 
+    await checkRia(this.dataSource,dto.order_id,scope,costCompanyId);
     // 结算单编号 JS-款号-序号（结算串流程 rec：按款号，便于按款检索）
     const settlement_no = await this.numbering.nextWithSegment(NUM_PREFIX.SETTLEMENT, order.style_no || 'NA');
 
@@ -538,6 +457,16 @@ export class SettlementService {
 
     const pendingLogs: Array<{ field: string; new: any }> = [];
     const settlement = await this.dataSource.transaction(async (manager) => {
+      if(currentCompanyId()) {
+        const locked = await manager.query('SELECT id FROM order_main WHERE id=? AND company_id=? AND deleted=0 FOR UPDATE',
+          [dto.order_id,currentCompanyId()]);
+        if (!locked.length) throw new BadRequestException('订单已变更，请刷新');
+      }
+      if (dto.sync_invoice) {
+        if (!canAccessCrossCompany(role)) throw new ForbiddenException('仅财务、主管和管理员可同步出口收汇');
+        if (crossSnapshot || scopeIds.length || dto.receipt_usd != null || dto.exchange_rate != null || dto.invoice_amount_usd != null)
+          throw new BadRequestException('分批、跨公司或手工录入时请单独核对收汇');
+      }
       const manualCosts = dto.costs ?? [];
       let goodsAmountTax: number;
       let goodsAmountExtax: number;
@@ -615,10 +544,34 @@ export class SettlementService {
         created_by: createdBy,
         deleted: 0,
       }) as Settlement;
-      this.applyDerived(draft, goodsAmountTax, goodsAmountExtax, undefined, financeFeeRate);
+      const synced: SettlementReceipt[] = [];
+      if (dto.sync_invoice) {
+        const total = await this.wholeOrderInvoice(manager,draft);
+        if (total != null) {
+          draft.invoice_amount_usd = total;
+          const sources = await this.exportInvoice.allocatedReceiptsForOrder(dto.order_id,manager);
+          for (const r of sources) {
+            if (r.currency !== draft.currency || !(r.amount > 0)) continue;
+            synced.push(manager.create(SettlementReceipt, {
+              amount:r.amount, exchange_rate:r.exchange_rate, receipt_date:r.receipt_date,
+              slip_url:r.slip_url, source:'INVOICE', source_receipt_id:r.source_receipt_id,
+              invoice_no:r.invoice_no, remark:'按订单份额同步发票收汇',
+            }));
+          }
+          pendingLogs.push({field:'PULL_INVOICE',new:'带入发票金额 ' + total + '，收汇 ' + synced.length + ' 笔'});
+        }
+      }
+      const local = await syncDomestic(manager,draft);
+      if(local && ((!local.mixed && dto.receipt_usd) || dto.tax_refund))
+        throw new BadRequestException('人民币收入按内销实收自动带入。自营出口的退税请按出口合同另行登记。');
+      applyDerived(draft, goodsAmountTax, goodsAmountExtax, synced, financeFeeRate);
 
       const saved = await manager.save(Settlement, draft);
 
+      if (synced.length) {
+        for (const row of synced) row.settlement_id = saved.id;
+        await manager.save(SettlementReceipt, synced);
+      }
       if (dto.cost_sheet) await this.writeCostSheet(manager, saved.id, dto.order_id, dto.cost_sheet, createdBy);
       if (dto.material_estimates?.length) {
         const report = await loadOrderCosts(manager, dto.order_id);
@@ -752,6 +705,12 @@ export class SettlementService {
       ...settlement, ...refundFigures(settlement), ...progress.get(+settlement.order_id),
       costs, receipts, refunds, order_no, material_costs,
     };
+    if (settlement.cross_options?.domestic && (role===UserRole.ADMIN || role===UserRole.FINANCE)) {
+      const sources:DomesticSource[]=[];
+      const current=await readLocal(this.dataSource,settlement,sources);
+      if(current?.amount_cny===settlement.cross_options.domestic.amount_cny)detail.domestic_receipts=sources;
+      else detail.domestic_warning='内销来源已变化，请刷新后重新核对。';
+    }
     if (isCross) {
       detail.export_company = export_company;
       detail.cost_company = cost_company;
@@ -875,6 +834,7 @@ export class SettlementService {
         settlement.cost_company_id = null;
       }
 
+      if(dto.settlement_scope!==undefined||dto.cost_company_id!==undefined)await checkRia(manager,settlement.order_id,nextScope,nextCostCompanyId);
       const before = {
         exchange_rate: settlement.exchange_rate, invoice_amount_usd: settlement.invoice_amount_usd,
         receipt_usd: settlement.receipt_usd, freight_fee: settlement.freight_fee, express_fee: settlement.express_fee,
@@ -960,7 +920,10 @@ export class SettlementService {
           goodsExtax = s.extax;
         }
       }
-      this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
+      const local = await syncDomestic(manager,settlement);
+      if(local && ((!local.mixed && dto.receipt_usd) || (settlement.refund_status==='ESTIMATED' && dto.tax_refund)))
+        throw new BadRequestException('人民币收入按内销实收自动带入。自营出口的退税请按出口合同另行登记。');
+      applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
       const saved = await manager.save(Settlement, settlement);
       // 改值留痕(P2#21):汇率/发票/收汇/费用/退税 原值→新值；B084 提交后再写 change_log
       const numOrNull = (v: unknown) => (v == null || v === '' ? null : +(v as any));
@@ -1022,7 +985,7 @@ export class SettlementService {
       const costs = await manager.find(SettlementCost, { where: { settlement_id: id } });
       const s = sumCostRows(costs, vatRate);
       const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: id } });
-      this.applyDerived(settlement, s.tax, s.extax, receipts, financeFeeRate);
+      applyDerived(settlement, s.tax, s.extax, receipts, financeFeeRate);
       return manager.save(Settlement, settlement);
     });
   }
@@ -1047,7 +1010,7 @@ export class SettlementService {
       const costs = await manager.find(SettlementCost, { where: { settlement_id: id } });
       const s = sumCostRows(costs, vatRate);
       const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: id } });
-      this.applyDerived(settlement, s.tax, s.extax, receipts, financeFeeRate);
+      applyDerived(settlement, s.tax, s.extax, receipts, financeFeeRate);
       return manager.save(Settlement, settlement);
     });
   }
@@ -1066,6 +1029,8 @@ export class SettlementService {
         throw new BadRequestException('只有草稿状态才可添加收汇');
       }
 
+      const local=await syncDomestic(manager,settlement);
+      if(local)throw new BadRequestException('内销请登记人民币收款，自营出口请同步对应发票的收汇。');
       await manager.save(
         SettlementReceipt,
         manager.create(SettlementReceipt, {
@@ -1084,7 +1049,7 @@ export class SettlementService {
       const s = sumCostRows(costs, vatRate);
       const goodsTax = s.rows ? s.tax : +(settlement.goods_amount_tax ?? 0);
       const goodsExtax = s.rows ? s.extax : +(settlement.goods_amount_extax ?? 0);
-      this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
+      applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
       return manager.save(Settlement, settlement);
     });
   }
@@ -1112,7 +1077,7 @@ export class SettlementService {
       const s = sumCostRows(costs, vatRate);
       const goodsTax = s.rows ? s.tax : +(settlement.goods_amount_tax ?? 0);
       const goodsExtax = s.rows ? s.extax : +(settlement.goods_amount_extax ?? 0);
-      this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
+      applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
       return manager.save(Settlement, settlement);
     });
   }
@@ -1178,7 +1143,8 @@ export class SettlementService {
       }
     }
     const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: settlement.id } });
-    this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
+    await syncDomestic(manager,settlement);
+    applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
     settlement.needs_recalc = 0;
     return manager.save(Settlement, settlement);
   }
@@ -1257,7 +1223,8 @@ export class SettlementService {
       }
 
       const receipts = await manager.find(SettlementReceipt, { where: { settlement_id: id } });
-      this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
+      await syncDomestic(manager,settlement);
+      applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
       settlement.needs_recalc = 0; // 重算完成,清「待重算」软锁(P2#22)
       const saved = await manager.save(Settlement, settlement);
       return { saved, log: {
@@ -1332,6 +1299,9 @@ export class SettlementService {
         prior.proof_url === proof && Boolean(prior.complete) === dto.complete) return s;
       throw new ConflictException('此笔登记已保存，请刷新后核对');
     }
+    if(s.cross_options?.domestic?.mixed && !proof && !String(bank||'').replace(/\s*\[[^\]]+\]$/,'').trim())
+      throw new BadRequestException('请填写银行流水号或上传到账回单。');
+    await checkDomesticRefund(manager,s,dto.request_key,bank);
     if (entries.some(e => (bank && e.bank_ref === bank) || (proof && e.proof_url === proof))) throw new ConflictException('本单已登记此笔流水或回单');
     if (dto.mode === 'PROOF') {
       const documented = entries.reduce((n,e) => n + +e.amount,0);
@@ -1395,6 +1365,8 @@ export class SettlementService {
         throw new BadRequestException('请先核清待核成本、收汇并确认结算单');
       }
       if (s.profit_reviewed_at) return s;
+      const local=await validateDomestic(manager,s);
+      const pureDomestic=local && !local.mixed;
       const [snapshot] = await manager.query('SELECT material_snapshot FROM settlement WHERE id=?',[id]);
       const costs = parseJson<any>(snapshot?.material_snapshot,null);
       if (!costs || costs.pending?.length || costs.rows?.some(row => row.confirmed == null || row.gross == null || Math.abs(+row.gross - +row.confirmed) > 0.00005) ||
@@ -1404,23 +1376,23 @@ export class SettlementService {
         LEFT JOIN export_invoice e ON e.id=rc.invoice_id AND e.deleted=0 AND e.company_id <=> ?
           AND EXISTS (SELECT 1 FROM export_invoice_item i WHERE i.invoice_id=e.id AND i.order_id=?)
         WHERE a.settlement_id=?`, [s.company_id,s.order_id,id]);
-      if (!rows.length || Math.abs(rows.reduce((n,r) => n + +r.amount,0) - +s.receipt_usd) > 0.00005 ||
+      if ((!rows.length && !pureDomestic) || Math.abs(rows.reduce((n,r) => n + +r.amount,0) - +s.receipt_usd) > 0.00005 ||
         rows.some(r => !r.invoice_id || r.available_cny == null || !(+r.bank_amount>0) || +r.conversion_amount < +r.bank_amount)) {
         throw new BadRequestException('请核对逐笔收汇分摊，补全银行实际结汇和可用人民币');
       }
       const invoiceIds = [...new Set<number>(rows.map(r => Number(r.invoice_id)))];
       const progress = (await orderProgress(manager,[+s.order_id],invoiceIds)).get(+s.order_id);
-      if (!['已收齐','已结清'].includes(progress?.collection_status) || progress?.conversion_status !== '已结汇') {
+      if (!pureDomestic && (!['已收齐','已结清'].includes(progress?.collection_status) || progress?.conversion_status !== '已结汇')) {
         throw new BadRequestException('请先核清本结算单所分摊出口发票的货款和实际结汇');
       }
-      if (noRefund && s.refund_status === 'ESTIMATED' && +s.tax_refund === 0) {
+      if ((noRefund || pureDomestic) && s.refund_status === 'ESTIMATED' && +s.tax_refund === 0) {
         s.refund_estimate = 0;
         s.refund_status = 'NOT_APPLICABLE';
       }
       if (!['RECEIVED','NOT_APPLICABLE'].includes(s.refund_status)) throw new BadRequestException('请核清退税实到，或确认本单无需退税');
       const [proof] = await manager.query('SELECT COALESCE(SUM(amount),0) AS documented FROM settlement_refund_entry WHERE settlement_id=?',[id]);
       if (+proof.documented !== refundFigures(s).actual_refund) throw new BadRequestException('请补挂历史退税到账凭证');
-      const available = rows.reduce((n,r) => n + +r.available_cny * +r.amount / +r.bank_amount,0);
+      const available = (local?.amount_cny || 0) + rows.reduce((n,r) => n + +r.available_cny * +r.amount / +r.bank_amount,0);
       const fees = +s.freight_fee + +s.express_fee + +s.sample_fee + +s.other_fee;
       const feeRate = costs.fee_rate ?? await this.config.getNumber('finance_fee_rate',7);
       s.final_profit = r4(available - +s.goods_amount_extax - fees - r4(available * feeRate / 100) + refundFigures(s).actual_refund);
@@ -1444,8 +1416,9 @@ export class SettlementService {
       const legacy = used.find(r => +r.settlement_id !== +s.id && !r.source_receipt_id && (!r.invoice_no || r.invoice_no === a.invoice_no));
       return {...a, other, current, available: legacy ? 0 : Math.max(0,r4(a.amount - other)), legacy: legacy?.settlement_no ?? null};
     });
-    const revision = createHash('sha256').update(JSON.stringify([used,rows])).digest('hex');
-    return {rows, revision, historical: ownLegacy.length};
+    const invoiceAmount = !Number(s.invoice_amount_usd) ? await this.wholeOrderInvoice(manager,s) : null;
+    const revision = createHash('sha256').update(JSON.stringify([used,rows,invoiceAmount])).digest('hex');
+    return {rows, revision, historical: ownLegacy.length, invoiceAmount};
   }
 
   async receiptAllocation(id: number) {
@@ -1474,6 +1447,11 @@ export class SettlementService {
       const preview = await this.allocationPreview(manager,settlement);
       if ((dto.lines && dto.revision !== preview.revision) || (!dto.lines && (settlement.shipment_ids || preview.historical))) {
         throw new ConflictException('请重新打开收汇分摊，核对每批金额后保存');
+      }
+      if (dto.sync_invoice_amount) {
+        if (!preview.invoiceAmount || dto.revision !== preview.revision)
+          throw new ConflictException('发票或结算范围已变化，请重新核对');
+        settlement.invoice_amount_usd = preview.invoiceAmount;
       }
       const selections = new Map((dto.lines || []).map(r => [r.source_receipt_id,r.amount]));
       if (dto.lines && (selections.size !== dto.lines.length || [...selections.keys()].some(key => !preview.rows.some(r => r.source_receipt_id === key)))) {
@@ -1504,7 +1482,8 @@ export class SettlementService {
       const sums = sumCostRows(costs, vatRate);
       const goodsTax = sums.rows ? sums.tax : +(settlement.goods_amount_tax ?? 0);
       const goodsExtax = sums.rows ? sums.extax : +(settlement.goods_amount_extax ?? 0);
-      this.applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
+      await syncDomestic(manager,settlement);
+      applyDerived(settlement, goodsTax, goodsExtax, receipts, financeFeeRate);
       const saved = await manager.save(Settlement, settlement);
       return {
         saved,
@@ -1558,10 +1537,21 @@ export class SettlementService {
       if (settlement.status !== SettlementStatus.DRAFT) {
         throw new BadRequestException('只有草稿状态才可确认');
       }
+      const local=await validateDomestic(manager,settlement);
+      if(local?.mixed) {
+        const sources=await this.exportInvoice.allocatedReceiptsForOrder(+settlement.order_id,manager);
+        const direct=sources.filter(r=>local.direct_contracts.includes(r.invoice_no));
+        const receipts=await manager.find(SettlementReceipt,{where:{settlement_id:id}});
+        if(!direct.length || direct.length!==receipts.length || direct.some(row=>!receipts.some(r=>
+            r.source==='INVOICE' && +r.source_receipt_id===+row.source_receipt_id && +r.amount===row.amount &&
+            Number(r.exchange_rate)===row.exchange_rate)))
+          throw new BadRequestException('请同步自营出口合同的逐笔收汇，核对各款收款后再确认。');
+      }
       // 必填闸门（结算稿C/E）：收汇与汇率齐备、毛利/净利已生成才可确认
       if (!settlement.profit_ready) {
         throw new BadRequestException('收汇金额与结算汇率齐备后才可确认（毛利/净利尚未生成，请先编辑补齐）');
       }
+      await checkSettlementEvidence(manager,settlement);
       const [stored] = await manager.query('SELECT material_estimates,cost_sheet_edits FROM settlement WHERE id=?',[id]);
       const report = await loadSettlementCosts(manager, settlement.order_id, parseJson<Estimates>(stored.material_estimates,{}), true);
       const snapshot = { ...report, sheet_edits: parseJson(stored.cost_sheet_edits, {}), manual_freight: await this.manualFreight(manager,id), fee_rate: await this.config.getNumber('finance_fee_rate',7) };

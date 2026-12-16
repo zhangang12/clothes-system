@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { SettlementController } from './settlement.controller';
+import { MaterialLinkController } from './material-link.controller';
 import { SettlementService } from './settlement.service';
 import { Settlement } from './settlement.entity';
 import { SettlementCost } from './settlement-cost.entity';
@@ -17,7 +18,7 @@ import { ExportInvoiceModule } from '../invoice/export-invoice.module';
   imports: [ExportInvoiceModule, TypeOrmModule.forFeature([
     Settlement, SettlementCost, SettlementReceipt, OrderMain, OrderShipment, Contract, Factory, Reconciliation, ReconciliationExpenseItem,
   ])],
-  controllers: [SettlementController],
+  controllers: [SettlementController, MaterialLinkController],
   providers: [SettlementService],
   exports: [SettlementService],
 })

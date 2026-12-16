@@ -12,19 +12,26 @@
       <van-form @submit="handleLogin">
         <van-cell-group inset class="login-fields">
           <van-field
-            v-model="form.username" label="账号" placeholder="工厂编号，如 s001"
-            autocomplete="username" clearable required
+            v-model="form.username" name="username" label="账号" placeholder="门户账号，如 s001"
+            autocomplete="username" autocapitalize="none" autocorrect="off" :spellcheck="false" clearable required
           />
           <van-field
-            v-model="form.password" label="密码" type="password" placeholder="请输入密码"
-            autocomplete="current-password" required
-          />
+            v-model="form.password" name="password" label="密码" :type="showPassword ? 'text' : 'password'"
+            placeholder="请输入密码" autocomplete="current-password" autocapitalize="none" autocorrect="off" :spellcheck="false" required
+          >
+            <template #button>
+              <button class="show-password" type="button" :aria-pressed="showPassword" @click="showPassword = !showPassword">
+                {{ showPassword ? '隐藏' : '显示' }}
+              </button>
+            </template>
+          </van-field>
         </van-cell-group>
+        <div v-if="problem" role="alert" class="login-problem">{{ problem }}</div>
         <div class="login-btn-wrap">
           <van-button type="primary" native-type="submit" block round :loading="loading">登 录</van-button>
         </div>
       </van-form>
-      <div class="login-hint">合同推送后自动开通账号 · 如忘记密码请联系业务员重置</div>
+      <div class="login-hint">门户账号通常为工厂编号。首次登录或忘记密码，请联系业务员核对账号。</div>
     </div>
 
     <div class="login-footer">DATEX 服装智造 · 从一片布，到一张单，全程可控</div>
@@ -33,23 +40,47 @@
 
 <script setup lang="ts">
 import { ref } from 'vue';
-import { useRouter } from 'vue-router';
-import { showToast } from 'vant';
+import { useRoute, useRouter } from 'vue-router';
+import { showNotify } from 'vant';
 import { usePortalAuthStore } from '../stores/auth';
 import { http } from '../api/index';
 const router = useRouter();
+const problem = ref(useRoute().query.expired === '1' ? '登录已失效，请重新登录。' : '');
 const auth = usePortalAuthStore();
 const loading = ref(false);
+const showPassword = ref(false);
 const form = ref({ username: '', password: '' });
 async function handleLogin() {
+  if (loading.value) return;
+  const username = form.value.username.replace(/^[\s\u200B]+|[\s\u200B]+$/g, '');
+  if (!username || !form.value.password) { problem.value = '请填写门户账号和密码。'; return; }
+  if (form.value.password.length < 6) { problem.value = '密码至少 6 位，请核对后再登录。'; return; }
+  problem.value = '';
+  showPassword.value = false;
   loading.value = true;
   try {
-    const res: any = await http.post('/auth/portal/login', form.value);
-    auth.setAuth(res.data, form.value.username.trim());
-    router.push('/portal/contracts');
+    const res: any = await http.post('/auth/portal/login', { username, password: form.value.password });
+    if (!res?.data?.access_token) {
+      problem.value = '登录服务未返回有效信息，请重新打开门户后再试。';
+      return;
+    }
+    auth.setAuth(res.data, username);
+    if (auth.temporary) {
+      showNotify({ type: 'warning', duration: 5500, message: '当前浏览器无法保存登录，刷新后需重新登录。可在手机浏览器中打开门户。' });
+    }
+    try {
+      await router.replace('/portal/contracts');
+    } catch {
+      problem.value = '登录成功，合同页面加载失败。请检查网络或在手机浏览器中打开门户。';
+    }
   } catch (e: any) {
-    // 登录失败留在本页、输入不清空:401=账号或密码错误,其余给通用提示(M11)
-    showToast(e?.response?.status === 401 ? '账号或密码错误' : (e?.response?.data?.msg ?? '网络错误，请稍后重试'));
+    const status = e?.response?.status;
+    const headers = e?.response?.headers;
+    const wait = Number(headers?.['retry-after-login'] || headers?.['retry-after-global'] || headers?.['retry-after']);
+    problem.value = status === 401 ? '请核对门户账号和密码，注意大小写与空格。仍无法登录时，请联系业务员确认账号已启用。'
+      : status === 429 ? `尝试次数较多，请${wait > 0 && Number.isFinite(wait) ? `等 ${Math.ceil(wait)} 秒` : '稍后'}再试。`
+      : status === 400 ? '请核对门户账号和密码格式，密码至少 6 位。'
+      : status ? '登录服务暂时不可用，请稍后重试。' : '未能连接服务器，请检查网络或在手机浏览器中打开门户。';
   } finally {
     loading.value = false;
   }
@@ -95,4 +126,6 @@ async function handleLogin() {
   color: rgba(255, 255, 255, 0.45);
   padding: 24px 0 20px;
 }
+.login-problem { margin: 10px 14px; color: #a53721; font-size: 14px; line-height: 1.5; }
+.show-password { border: 0; background: none; color: #18695a; padding: 0 4px; }
 </style>

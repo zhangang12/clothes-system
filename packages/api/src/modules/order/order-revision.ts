@@ -11,9 +11,11 @@ import { UpdateOrderDto } from './dto/update-order.dto';
 
 export const fields = [
   'customer_po',
+  'bds_order_no',
   'unit_price',
   'currency',
   'delivery_date',
+  'factory_id',
   'remark',
   'att_artwork',
   'att_sizechart',
@@ -59,10 +61,32 @@ function text(value: any) {
   if (typeof value !== 'string' || value.length > 255) throw new BadRequestException('请检查尺码表中的文字和长度');
   return value.trim();
 }
+// 每个 PO 单独记录付款路径。订单表头币种是客人报价币种，不能据此推断我司收款币种。
+export function poMeta(p:any) {
+  const route=text(p?.payment_route);
+  if (route && !['DIRECT','FEIWU','HAIQI','JINJIANG','DOMESTIC'].includes(route))
+    throw new BadRequestException('请选择有效的 PO 收款方式');
+  const bds=text(p?.bds_order_no);
+  if (bds.length>100) throw new BadRequestException('BDS 订单号不能超过 100 字');
+  return {...(route?{payment_route:route}:{}),...(bds?{bds_order_no:bds}:{})};
+}
+export function checkPoMeta(mx:any) {
+  if(!Array.isArray(mx?.pos)) return;
+  const seen = new Map<string,string>();
+  for (const p of mx.pos) {
+    const k=text(p?.po_no).toUpperCase();
+    const meta=JSON.stringify(poMeta(p));
+    if(k && seen.has(k) && seen.get(k)!==meta) throw new BadRequestException('同一 PO 的收款方式及 BDS 订单号须一致');
+    if(k) seen.set(k,meta);
+  }
+}
+
 export function normalizeMatrix(data: any) {
   if (!Array.isArray(data?.pos) || !data.pos.length || !Array.isArray(data.rows))
     throw new BadRequestException('请填写客户 PO 和尺码数量');
+  checkPoMeta(data);
   const pos = data.pos.map((p: any) => ({
+    ...poMeta(p),
     po_no: text(p?.po_no),
     destination: text(p?.destination),
     consignee: text(p?.consignee),

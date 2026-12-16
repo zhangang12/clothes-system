@@ -6,6 +6,7 @@
       <template v-if="preview">
         <p>{{ record.settlement_no }} · {{ record.currency }}。本批金额可以分次登记，保存时重新核对剩余额度。</p>
         <el-alert v-if="preview.historical" type="warning" :closable="false" title="本单已有旧版发票分摊记录。请逐笔按原件核对，本次保存将替换本单原有发票分摊。" />
+        <el-checkbox v-if="preview.invoiceAmount" v-model="preview.syncAmount">同时补入本订单发票金额 {{ preview.invoiceAmount }} {{ record.currency }}</el-checkbox>
         <el-alert v-if="manual" type="info" :closable="false" title="本单有手工收汇记录。请先核对水单，避免将同一笔收汇重复分摊。" />
         <el-table :data="preview.rows" size="small" border empty-text="本订单尚无同币种的出口收汇">
           <el-table-column prop="invoice_no" label="出口合同号" min-width="125" />
@@ -34,12 +35,12 @@ const manual=computed(()=>props.record.receipts?.some((r:any)=>r.source==='MANUA
 async function open() {
   visible.value=true;loading.value=true;preview.value=null;error.value='';
   try {const {data}=await settlementApi.receiptAllocation(props.record.id);
-    preview.value={...data,rows:data.rows.map((r:any)=>({...r,selected:r.current || (props.record.shipment_ids || data.historical || manual.value ? 0 : r.available)}))};
+    preview.value={...data,syncAmount:!!data.invoiceAmount,rows:data.rows.map((r:any)=>({...r,selected:r.current || (props.record.shipment_ids || data.historical || manual.value ? 0 : r.available)}))};
   } catch(e:any){error.value=e?.response?.data?.msg || '读取收汇份额失败';} finally{loading.value=false;}
 }
 async function save() {
   if (saving.value || !preview.value) return; saving.value=true;
-  try {await settlementApi.pullInvoiceReceipts(props.record.id,{revision:preview.value.revision,lines:preview.value.rows.map((r:any)=>({source_receipt_id:r.source_receipt_id,amount:r.selected || 0}))});
+  try {await settlementApi.pullInvoiceReceipts(props.record.id,{...(preview.value.syncAmount ? {sync_invoice_amount:true}:{}),revision:preview.value.revision,lines:preview.value.rows.map((r:any)=>({source_receipt_id:r.source_receipt_id,amount:r.selected || 0}))});
     visible.value=false;emit('changed');ElMessage.success('已保存本批收汇分摊');}
   catch(e:any){errToast(e?.response?.data?.msg || '保存失败'); if(e?.response?.status===409) await open();}
   finally{saving.value=false;}

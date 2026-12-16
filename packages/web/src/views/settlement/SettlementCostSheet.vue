@@ -51,6 +51,9 @@
         <b>{{ item.kind === '待分配' ? '待分摊' : item.kind }}</b> ·
         <CostDocumentLink :number="item.doc" :link="data.documents?.[item.doc]" /> · {{ item.description }}
         <span v-if="item.amount != null"> · {{ format(item.amount, 2) }} {{ item.currency }}</span>
+        <MaterialSourceLink v-if="editable && item.missing_material_line_id"
+          :key="item.missing_material_line_id" :line-id="item.missing_material_line_id" :edits="edits"
+          @refresh="emit('refresh')" />
       </p>
     </template>
     <el-dialog
@@ -102,6 +105,7 @@ import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import { computed, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import CostDocumentLink from './CostDocumentLink.vue';
+import MaterialSourceLink from './MaterialSourceLink.vue';
 import {
   calculateCostSheet, isManualCostKey, type CostSheetDocument,
   type CostSheetEdits,
@@ -112,7 +116,7 @@ import { settlementApi } from '@/api/settlement';
 const props = defineProps<{
   data: { sources: CostSheetSource[]; order_qty: number | null; shipped: number; edits: CostSheetEdits;
     order_count?: number; documents?: Record<string, CostSheetDocument>;
-    pending?: {kind: string; doc: string; description: string; amount?: number | null; currency?: string}[] };
+    pending?: {kind: string; doc: string; description: string; amount?: number | null; currency?: string; missing_material_line_id?: string}[] };
   editable: boolean;
   settlement?: number | string;
   modelValue?: CostSheetEdits;

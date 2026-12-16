@@ -5,6 +5,7 @@
       <div class="toolbar">
         <div class="tools-left">
           <el-button v-if="canEdit" type="primary" :icon="Plus" @click="goCreate">新建</el-button>
+          <el-button v-if="canEdit" plain :icon="Upload" @click="router.push({name:'OrderCreate',query:{po:'upload'}})">上传客户 PO</el-button>
           <el-button plain :icon="Download" :loading="exporting" @click="exportCsv">导出</el-button>
           <el-button v-if="isAdmin" plain :icon="Upload" @click="importDialog = true">历史导入</el-button>
           <el-button v-if="isAdmin" type="danger" plain :icon="Delete" :disabled="!selected.length" @click="batchRemove">
@@ -46,8 +47,9 @@
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
         <el-table-column prop="order_no" label="订单编号" width="150" :sortable="sortableLocal" />
-        <el-table-column prop="style_no" label="客户款号" min-width="120"><template #default="{ row }">{{ row.style_no || row.style_name || '-' }}</template></el-table-column>
-        <el-table-column prop="customer_po" label="客户PO" min-width="130"><template #default="{ row }">{{ row.customer_po || '-' }}</template></el-table-column>
+        <el-table-column prop="style_no" label="款号" min-width="120"><template #default="{ row }">{{ row.style_no || row.style_name || '-' }}</template></el-table-column>
+        <el-table-column prop="customer_po" label="PO号" min-width="130"><template #default="{ row }">{{ row.customer_po || '-' }}</template></el-table-column>
+        <el-table-column prop="bds_order_no" label="BDS订单号" min-width="130" show-overflow-tooltip><template #default="{ row }">{{ row.bds_order_no || '—' }}</template></el-table-column>
         <el-table-column label="中间商/买家" min-width="150"><template #default="{ row }">{{ [row.middleman_name, row.buyer_name].filter(Boolean).join(' / ') || '-' }}</template></el-table-column>
         <el-table-column label="大货总数" width="90" align="right"><template #default="{ row }">{{ row.qty_total ?? 0 }}</template></el-table-column>
         <!-- 别写回 `currency === 'RMB' ? '¥' : '$'`：币种字典发的是 **CNY**，'RMB' 永远不命中，
@@ -303,7 +305,7 @@ async function batchRemove() {
 // 导出：当前筛选下全量、逐页拉取（B152）。原来只导当前一页 20 行，文件却叫「订单.csv」
 const exporting = ref(false);
 const EXPORT_COLS = [
-  { key: 'order_no', title: '订单编号' }, { key: 'style_no', title: '客户款号' }, { key: 'customer_po', title: '客户PO' },
+  { key: 'order_no', title: '订单编号' }, { key: 'style_no', title: '款号' }, { key: 'customer_po', title: 'PO号' }, { key: 'bds_order_no', title: 'BDS订单号' },
   { key: 'middleman_name', title: '中间商' }, { key: 'buyer_name', title: '最终买家' }, { key: 'qty_total', title: '大货总数' },
   { key: 'unit_price', title: '单品单价' }, { key: 'currency', title: '币种' }, { key: 'delivery_date', title: '约定交期' },
   { key: 'status', title: '状态', format: (r: any) => statusLabel(r.status) },
@@ -333,7 +335,7 @@ function orderActions(row: any): RowAction[] {
     { label: '打印生产通知单', hint: '不含客户和价格', run: () => onPrint('factory', row) },
     { label: '打印内部单据', hint: '含全部字段', run: () => onPrint('internal', row) },
     { label: '撤回', hidden: row.status !== 'CONFIRMED' || row.approval_status==='PENDING' || !canEdit.value, disabled: acting.value !== null, run: () => doRevert(row) },
-    { label: '删除草稿', danger: true, hidden: !canDeleteDraft(row), disabled: !!acting.value || referenced, hint: referenced ? '已被合同引用：' + row.delete_blocked_by.join('、') : undefined, run: () => removeDraft(row) },
+    { label: '删除草稿', danger: true, hidden: !canDeleteDraft(row), disabled: !!acting.value || referenced, hint: referenced ? '已被以下单据引用：' + row.delete_blocked_by.join('、') : undefined, run: () => removeDraft(row) },
   ];
 }
 </script>

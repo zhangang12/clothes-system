@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { showToast } from 'vant';
 import { UPLOAD_413_MSG } from '@i9/types';
+import { usePortalAuthStore } from '../stores/auth';
 
 export const http = axios.create({
   baseURL: '/api/v1',
@@ -8,7 +9,8 @@ export const http = axios.create({
 });
 
 http.interceptors.request.use((config) => {
-  const token = localStorage.getItem('portal_token');
+  if (config.url === '/auth/portal/login') return config;
+  const token = usePortalAuthStore().currentToken();
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
@@ -27,8 +29,13 @@ http.interceptors.response.use(
       return Promise.reject(err);
     }
     if (err.response?.status === 401) {
-      localStorage.removeItem('portal_token');
-      window.location.href = '/portal/login';
+      // 已切换账号或重新登录时，迟到的旧请求不能清掉新登录。
+      const auth = usePortalAuthStore();
+      const token = auth.currentToken();
+      if (!token || err.config?.headers?.Authorization === `Bearer ${token}`) {
+        auth.clearAuth();
+        window.location.replace('/portal/login?expired=1');
+      }
     } else if (err.response?.status === 413) {
       // 文件超过上限：nginx 回 HTML、后端回英文，都给不出人话（#164）
       showToast({ message: UPLOAD_413_MSG, duration: 4000 });

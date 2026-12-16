@@ -151,7 +151,7 @@
           <el-col :span="8"><el-form-item label="外销员" prop="salesperson"><el-input v-model="form.salesperson" /></el-form-item></el-col>
           <el-col :span="8">
             <el-form-item label="利润率(%)" prop="profitRate">
-              <el-input v-model="form.profitRate" type="number" class="hl-input" />
+              <el-input v-model="form.profitRate" type="number" min="0" max="99.99" step="0.01" class="hl-input" />
             </el-form-item>
           </el-col>
           <el-col :span="8"><el-form-item label="报价数量"><el-input v-model="form.quoteQty" type="number" /></el-form-item></el-col>
@@ -266,13 +266,22 @@
       </section-block>
 
       <!-- 报价合计 -->
-      <section-block title="▣ 报价合计" badge="3 字段">
+      <section-block title="▣ 报价合计">
+        <div v-if="!contentDisabled" class="quote-breakdown" aria-live="polite">
+          <template v-if="calculated">
+            <span>（含损材料 {{ pricePart(itemsSum) }} ＋ 费用 {{ pricePart(feesSum) }}）</span>
+            <span>÷（1 − 利润率 {{ Number(form.profitRate) }}%）</span>
+            <strong>＝ {{ rmbTotal }} 元</strong>
+            <span v-if="rate > 0" class="quote-fx">按汇率 {{ rate }} 折算为 {{ usdTotal }} {{ curCode }}</span>
+          </template>
+          <span v-else class="quote-warning">暂无法计算，请核对金额和利润率。利润率须低于 100%。</span>
+        </div>
         <el-row :gutter="16">
-          <el-col :span="8"><el-form-item label="报价人民币价格"><el-input :model-value="rmbTotal" readonly class="total-input" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item :label="`报价${curCode}价格`"><el-input :model-value="usdTotal" readonly class="total-input" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="报价人民币价格" label-width="122px"><el-input :model-value="rmbTotal" readonly class="total-input" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item :label="`报价${curCode}价格`" label-width="114px"><el-input :model-value="usdTotal" readonly class="total-input" /></el-form-item></el-col>
           <el-col :span="24"><el-form-item label="备注说明"><el-input v-model="form.totalRemark" type="textarea" :rows="2" /></el-form-item></el-col>
         </el-row>
-        <div class="hint">报价人民币价格 = (含损金额合计 + 费用合计) × (1 + 利润率%)；{{ curCode }} 价格按汇率换算。</div>
+        <div v-if="contentDisabled" class="hint">显示已保存的报价金额。</div>
       </section-block>
     </el-form>
 
@@ -438,14 +447,18 @@ const curCode = computed(() => String(form.currency || 'USD').toUpperCase());
 const fxLabel = computed(() => fxPriceLabel(curCode.value));
 const usd = (rmb: any) => (rate.value > 0 && rmb !== '' && rmb != null ? (Number(rmb) / rate.value).toFixed(2) : '-');
 const lossAmt = (row: any) => {
-  const v = (Number(row.rmbPrice) || 0) * (Number(row.quoteUsage) || 0) * (1 + (Number(row.lossRate) || 0) / 100);
+  const v = row2loss(row);
   return v ? v.toFixed(2) : '0.00';
 };
-const itemsSum = computed(() => form.items.reduce((s: number, r: any) => s + (Number(row2loss(r))), 0));
-function row2loss(row: any) { return (Number(row.rmbPrice) || 0) * (Number(row.quoteUsage) || 0) * (1 + (Number(row.lossRate) || 0) / 100); }
-const feesSum = computed(() => form.fees.reduce((s: number, f: any) => s + (Number(f.rmbPrice) || 0) * (Number(f.quoteUsage) || 0), 0));
-const rmbTotal = computed(() => ((itemsSum.value + feesSum.value) * (1 + (Number(form.profitRate) || 0) / 100)).toFixed(2));
-const usdTotal = computed(() => (rate.value > 0 ? (Number(rmbTotal.value) / rate.value).toFixed(2) : '-'));
+import {quotePrice} from '@i9/types';
+const storedPrice=ref<{rmb_total:number|null;usd_total:number|null}>();
+const itemsSum = computed(() => form.items.filter((x:any)=>x.itemName).reduce((s: number, r: any) => s + (Number(row2loss(r))), 0));
+function row2loss(row: any) { return +((Number(row.rmbPrice) || 0) * (Number(row.quoteUsage) || 0) * (1 + (num(row.lossRate) ?? 3) / 100)).toFixed(4); }
+const feesSum = computed(() => form.fees.filter((x:any)=>x.feeName).reduce((s: number, f: any) => s + (Number(f.rmbPrice) || 0) * (num(f.quoteUsage) ?? 1), 0));
+const pricePart = (n:number) => n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+const calculated=computed(()=>contentDisabled.value&&storedPrice.value? storedPrice.value : quotePrice(itemsSum.value,feesSum.value,Number(form.profitRate),rate.value));
+const rmbTotal = computed(() => calculated.value?.rmb_total==null?'-':Number(calculated.value.rmb_total).toFixed(2));
+const usdTotal = computed(() => calculated.value?.usd_total==null?'-':Number(calculated.value.usd_total).toFixed(2));
 const statusLabel = computed(() => (QUOTE_STATUS_LABEL as any)[form.status] ?? '');
 
 const formRef = ref<FormInstance>();
@@ -483,7 +496,7 @@ const rules: FormRules = {
   settlementMethod: [{ required: true, message: '请选择结汇方式', trigger: 'change' }],
   priceTerms: [{ required: true, message: '请选择价格条款', trigger: 'change' }],
   salesperson: [{ required: true, message: '请填写外销员', trigger: 'blur' }],
-  profitRate: [{ required: true, message: '请填写利润率', trigger: 'blur' }],
+  profitRate: [{ required: true, message: '请填写利润率', trigger: 'blur' },{pattern:/^(?:\d{1,2})(?:\.\d{1,2})?$/,message:'利润率应为 0 至 99.99%',trigger:'blur'}],
 };
 
 function addItem() { form.items.push(emptyItem()); }
@@ -932,6 +945,7 @@ async function load(initial = false) {
   }
   const res: any = await quoteApi.get(editId.value);
   const d = res.data ?? res;
+  storedPrice.value={rmb_total:d.rmb_total,usd_total:d.usd_total};
   transferSource.value = d;
   sharedQuote.value = d.company_id === null;
   if (initial) await loadRefs();
@@ -1197,7 +1211,12 @@ onMounted(async () => {
 .table-scroll { overflow-x: auto; }
 .calc { color: #C04042; font-weight: 600; }
 :deep(.hl-input .el-input__wrapper) { background: #EAF6F3; }
-.total-input :deep(.el-input__wrapper) { background: #FDF0EF; font-weight: 700; }
+.quote-breakdown { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:10px 12px; margin-bottom:16px; background:#eaf5f2; border-radius:5px; color:#254c4a; font-size:13px; line-height:1.65; font-variant-numeric:tabular-nums; }
+.quote-breakdown strong { color:#00675e; font-size:15px; }
+.quote-fx { margin-left:auto; }
+.quote-warning { color:#a23f23; }
+.total-input :deep(.el-input__wrapper) { background:#fff; font-weight:700; }
+.total-input :deep(.el-input__inner) { font-weight:700; color:var(--el-color-primary); font-variant-numeric:tabular-nums; }
 :deep(.section-block) { border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; }
 :deep(.section-head) { display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: #F5EDDC; border-bottom: 1px solid var(--el-border-color-light); }
 :deep(.section-title) { font-weight: 600; color: #1E3A5F; }

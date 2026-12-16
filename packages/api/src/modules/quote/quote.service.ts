@@ -27,7 +27,7 @@ import { todayLocal } from '../../common/utils/local-date';
 // 业务日期取本地日历日(B061)：原来 toISOString() 是 UTC，北京时间 00:00–08:00 建单「单号是今天、询价日期是昨天」
 const today = () => todayLocal();
 const r4 = (n: number) => +n.toFixed(4);
-const r2 = (n: number) => +n.toFixed(2);
+import {quotePrice} from '@i9/types';
 
 // #218 供应商双向同步的匹配键：品名+部位（历史无 sample_material_id 时的降级匹配）
 const normText = (v: unknown): string => String(v ?? '').trim();
@@ -85,16 +85,17 @@ export class QuoteService {
     });
   }
 
-  // 报价合计 = (含损金额合计 + 费用合计) × (1 + 利润率%)
+  // 报价合计 = (含损金额合计 + 费用合计) ÷ (1 - 利润率%)
   private calcTotals(items: QuotationItem[], fees: QuotationFee[], rate: number, profitRate: number) {
     const itemsSum = items.reduce((s, i) => s + (+i.loss_amount || 0), 0);
     const feesSum = fees.reduce((s, f) => s + (+f.rmb_price || 0) * (+f.quote_usage || 0), 0);
-    const rmbTotal = r2((itemsSum + feesSum) * (1 + profitRate / 100));
-    return { rmb_total: rmbTotal, usd_total: rate > 0 ? r2(rmbTotal / rate) : null };
+    const totals=quotePrice(itemsSum,feesSum,profitRate,rate);
+    if(!totals || Number(totals.usd_total)>=1e11) throw new BadRequestException('请核对报价金额、汇率和利润率，利润率须小于 100%');
+    return totals;
   }
 
   private async persistTotals(manager: EntityManager, quote: Quotation, items: QuotationItem[], fees: QuotationFee[]) {
-    const totals = this.calcTotals(items, fees, +quote.exchange_rate, +quote.profit_rate);
+    const totals = this.calcTotals(items, fees, +(quote.exchange_rate ?? 0), +(quote.profit_rate ?? 0));
     quote.rmb_total = totals.rmb_total;
     quote.usd_total = totals.usd_total;
     await manager.update(Quotation, quote.id, totals);

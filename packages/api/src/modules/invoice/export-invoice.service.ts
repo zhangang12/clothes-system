@@ -24,6 +24,7 @@ import { recomputeOrderSettled, ordersOfInvoice } from '../order/order-settled';
 
 // 部分早期数据库使用 TypeORM 自动生成的索引名，正式 DDL 使用 uk_invoice_no。
 const legacyNumberIndex = new DefaultNamingStrategy().indexName('export_invoice', ['invoice_no']);
+import {offsets,offsetSql,checkReceiptRoute} from './domestic-offset';
 const r4 = (n: number) => +Number(n).toFixed(4);
 
 function receiptWithConversion(receipt: InvoiceReceipt) {
@@ -36,22 +37,33 @@ function lineDetails(line: { po_no?: string; quantity?: number; unit_price?: num
 }
 
 type InvoiceOrderOption = {
-  id: string; order_no: string; style_no: string; customer_po: string;
-  matrix_pos: unknown; order_qty: number; unit_price: number; currency: string;
+  id: string; order_no: string; style_no: string; customer_po: string; bds_order_no?: string;
+  matrix_pos: unknown; po_pairs?: unknown; order_qty: number; unit_price: number; currency: string;
   customer_id: string | number | null; customer_name: string | null;
 };
 
 // PO 可登记在订单头，也可分别登记在尺码矩阵的各批次列。仅取 PO 号，不读取尺码行。
-const orderOptionSelect = `SELECT o.id,o.order_no,o.style_no,o.customer_po,o.qty_total AS order_qty,o.unit_price,o.currency,
+const orderOptionSelect = `SELECT o.id,o.order_no,o.style_no,o.customer_po,o.bds_order_no,o.qty_total AS order_qty,o.unit_price,o.currency,
   o.customer_id, COALESCE(c.name,c.legal_name) AS customer_name,
-  JSON_EXTRACT(mx.matrix_data, '$.pos[*].po_no') AS matrix_pos
+  JSON_EXTRACT(mx.matrix_data, '$.pos[*].po_no') AS matrix_pos, JSON_EXTRACT(mx.matrix_data, '$.pos') AS po_pairs
   FROM order_main o LEFT JOIN order_size_matrix mx ON mx.order_id=o.id
   LEFT JOIN customer c ON c.id=o.customer_id`;
-const matrixPoTable = "JSON_TABLE(mx.matrix_data, '$.pos[*]' COLUMNS(po_no VARCHAR(100) PATH '$.po_no')) AS batch";
+const matrixPoTable = "JSON_TABLE(mx.matrix_data, '$.pos[*]' COLUMNS(po_no VARCHAR(255) PATH '$.po_no',bds_no VARCHAR(100) PATH '$.bds_order_no')) AS batch";
+
+function bdsForPo(order:InvoiceOrderOption,po=''):string[]{
+  const rows=typeof order.po_pairs==='string'?JSON.parse(order.po_pairs):order.po_pairs;
+  const key=po.trim().toUpperCase();
+  const batches=Array.isArray(rows)?rows:[];
+  const exact=batches.filter(r=>!key||String(r?.po_no||'').trim().toUpperCase()===key);
+  const numbers=exact.map(r=>String(r?.bds_order_no||'').trim()).filter(Boolean);
+  const header=String(order.bds_order_no||'').split(/[,，;；、]+/).map(s=>s.trim()).filter(Boolean);
+  if(key&&batches.some(r=>r?.bds_order_no))return [...new Set(numbers)];
+  return [...new Set([...numbers,...header])];
+}
 
 function orderPoNumbers(order: InvoiceOrderOption): string[] {
   const batches = typeof order.matrix_pos === 'string' ? JSON.parse(order.matrix_pos) : order.matrix_pos;
-  return [...new Set([order.customer_po, ...(Array.isArray(batches) ? batches : [])]
+  return [...new Set([order.customer_po, ...String(order.customer_po || '').split(/[,，、;；\n]+/), ...(Array.isArray(batches) ? batches : [])]
     .map(po => String(po ?? '').trim()).filter(Boolean))];
 }
 
@@ -149,46 +161,52 @@ export class ExportInvoiceService {
 
   async orderOptions(keyword = '') {
     const search = String(keyword).trim().slice(0, 100), term = '%' + search + '%';
-    const batchFilter = search ? ` OR EXISTS (SELECT 1 FROM ${matrixPoTable} WHERE batch.po_no LIKE ?)` : '';
+    const batchFilter = search ? ` OR EXISTS (SELECT 1 FROM ${matrixPoTable} WHERE batch.po_no LIKE ? OR batch.bds_no LIKE ?)` : '';
     const rows: InvoiceOrderOption[] = await this.dataSource.query(
       `${orderOptionSelect} WHERE o.deleted=0${companySql('o')}
-       AND (o.order_no LIKE ? OR o.style_no LIKE ? OR o.customer_po LIKE ?${batchFilter}) ORDER BY o.id DESC LIMIT 50`,
-      search ? [term, term, term, term] : [term, term, term],
+       AND (o.order_no LIKE ? OR o.style_no LIKE ? OR o.customer_po LIKE ? OR o.bds_order_no LIKE ?${batchFilter}) ORDER BY o.id DESC LIMIT 50`,
+      search ? [term, term, term, term, term, term] : [term, term, term, term],
     );
     return rows.map(order => {
       const pos = orderPoNumbers(order);
       const exact = pos.find(po => po.toUpperCase() === search.toUpperCase());
-      return { id: order.id, order_no: order.order_no, style_no: order.style_no, order_qty: order.order_qty,
+      const bds=bdsForPo(order,exact);
+      return { id: order.id, order_no: order.order_no, style_no: order.style_no?.trim(), bds_order_no: bds.length===1?bds[0]:undefined, order_qty: order.order_qty,
         unit_price: order.unit_price, currency: order.currency, po_no: exact || order.customer_po || (pos.length === 1 ? pos[0] : null),
         customer_id: order.customer_id == null ? null : Number(order.customer_id), customer_name: order.customer_name ?? null };
     });
   }
 
-  async matchImportOrders(items: {order_no: string; po_no?: string; style_no: string; amount: number | null}[]) {
+  async matchImportOrders(items: {order_no: string; po_no?: string; bds_order_no?: string; style_no: string; amount: number | null}[]) {
     const norm = (value: string) => String(value || '').trim().toUpperCase();
-    const terms = [...new Set(items.flatMap(row => [norm(row.order_no), norm(row.po_no), norm(row.style_no)]).filter(Boolean))];
+    const terms = [...new Set(items.flatMap(row => [norm(row.order_no), norm(row.po_no), norm(row.style_no), norm(row.bds_order_no)]).filter(Boolean))];
     const orders: InvoiceOrderOption[] = terms.length ? await this.dataSource.query(
       `${orderOptionSelect} WHERE o.deleted=0${companySql('o')}
-       AND (o.order_no IN (?) OR o.customer_po IN (?) OR o.style_no IN (?)
-         OR EXISTS (SELECT 1 FROM ${matrixPoTable} WHERE batch.po_no IN (?)))`,
-      [terms, terms, terms, terms],
+       AND (o.order_no IN (?) OR o.customer_po IN (?) OR TRIM(o.style_no) IN (?) OR o.bds_order_no IN (?)
+         OR EXISTS (SELECT 1 FROM JSON_TABLE(
+           CONCAT('[', REPLACE(JSON_QUOTE(REPLACE(REPLACE(REPLACE(COALESCE(o.customer_po,''),'，',','),'、',','),';',',')),',','","'), ']'),
+           '$[*]' COLUMNS(po VARCHAR(255) PATH '$')) AS parts WHERE TRIM(parts.po) IN (?))
+         OR EXISTS (SELECT 1 FROM ${matrixPoTable} WHERE batch.po_no IN (?) OR batch.bds_no IN (?)))`,
+      [terms, terms, terms, terms, terms, terms, terms],
     ) : [];
     const matches = new Map<string, InvoiceOrderOption[]>();
     const poById = new Map(orders.map(order => [order.id, orderPoNumbers(order).map(norm)]));
     for (const order of orders) {
-      for (const value of new Set([norm(order.order_no), norm(order.style_no), ...poById.get(order.id)].filter(Boolean))) {
+      for (const value of new Set([norm(order.order_no), norm(order.style_no), ...bdsForPo(order).map(norm), ...poById.get(order.id)].filter(Boolean))) {
         const bucket = matches.get(value) || [];
         bucket.push(order);
         matches.set(value, bucket);
       }
     }
     return items.map(row => {
-      const number = norm(row.order_no), po = norm(row.po_no), style = norm(row.style_no);
-      const candidates = (matches.get(number || po || style) || []).filter(order =>
+      const number = norm(row.order_no), po = norm(row.po_no), style = norm(row.style_no), bds = norm(row.bds_order_no);
+      const candidates = (matches.get(number || po || bds || style) || []).filter(order =>
         (!number || norm(order.order_no) === number || poById.get(order.id).includes(number)) &&
-        (!po || poById.get(order.id).includes(po)) && (!style || norm(order.style_no) === style));
+        (!po || poById.get(order.id).includes(po)) && (!bds || bdsForPo(order,po).map(norm).includes(bds)) && (!style || norm(order.style_no) === style));
       const order = candidates.length === 1 ? candidates[0] : null;
-      return {...row, order_id: order ? Number(order.id) : null, order_label: order?.order_no, order_qty: order?.order_qty ?? null, style_no: row.style_no || order?.style_no || ''};
+      const codes=order?bdsForPo(order,po):[];
+      return {...row, order_id: order ? Number(order.id) : null, order_label: order?.order_no, order_qty: order?.order_qty ?? null, style_no: row.style_no || order?.style_no?.trim() || '',
+        ...(codes.length===1 && !row.bds_order_no ? { bds_order_no: codes[0] } : {})};
     });
   }
 
@@ -254,6 +272,7 @@ export class ExportInvoiceService {
       }
     }
     const oldIds = new Set(previousLines.map(line => Number(line.order_id)).filter(Boolean));
+    if (previous) await this.protectDomesticLinks(manager, previous, [...oldIds].filter(id=>!ids.includes(id)));
     const sameOrders = ids.length === oldIds.size && ids.every(orderId => oldIds.has(orderId));
     const { customerId, customerName } = await this.resolveCustomer(dto, manager, previous, sameOrders);
     const invoice = manager.create(ExportInvoice, {
@@ -432,6 +451,7 @@ export class ExportInvoiceService {
         }),
         this.settlementUses(this.dataSource, ids), readReceiptFees(this.dataSource, ids),
       ]);
+      const reductions=await offsets(this.dataSource,ids);
       const customerIds = [...new Set((items as any[]).map(i => Number(i.customer_id)).filter(Boolean))];
       const customerRows: { id: number; name: string | null; legal_name: string | null }[] = customerIds.length
         ? await this.dataSource.query('SELECT id,name,legal_name FROM customer WHERE id IN (?) AND deleted=0', [customerIds])
@@ -444,7 +464,7 @@ export class ExportInvoiceService {
         inv.customer_legal_name = customer?.legal_name ?? null;
         const rs = receipts.filter((rc) => +rc.invoice_id === +inv.id);
         const fees = allFees.filter(f => +f.invoice_id === +inv.id);
-        Object.assign(inv, invoiceCollection(+inv.total_amount, r4(rs.reduce((sum, rc) => sum + +rc.amount, 0)), confirmedTotal(fees)));
+        Object.assign(inv, invoiceCollection(+inv.total_amount, r4(rs.reduce((sum, rc) => sum + +rc.amount, 0)), confirmedTotal(fees),reductions.get(+inv.id)));
         inv.receipt_count = rs.length;
         inv.conversions = rs.filter(r => r.conversion_amount != null && r.conversion_rate != null && r.conversion_date)
           .map(r => ({
@@ -453,7 +473,7 @@ export class ExportInvoiceService {
             conversion_cny: invoiceMoneyProduct(r.conversion_amount, r.conversion_rate), available_cny: r.available_cny,
           }));
         Object.assign(inv, paymentPlan(inv, rs, fees));
-        inv.mutation_block_reason = blockReason(rs.length, uses.find(use => +use.invoice_id === +inv.id));
+        inv.mutation_block_reason = reductions.has(+inv.id)?'已有内销抵减，请先核对收款':blockReason(rs.length, uses.find(use => +use.invoice_id === +inv.id));
         inv.edit_version = editVersion(inv, inv.items);
       }
     }
@@ -476,14 +496,15 @@ export class ExportInvoiceService {
         WHERE id IN (?) AND deleted=0 AND company_id <=> ?${companySql()}`, [orderIds, inv.company_id ?? null],
     ) : [];
     const orders = new Map(orderRows.map(row => [+row.id, row]));
+    const reduction=(await offsets(this.dataSource,[id])).get(id);
     const receipt_total = r4(receipts.reduce((s, rc) => s + +rc.amount, 0));
     return { ...inv, ...paymentPlan(inv, receipts, fees), customer_label: customers[0]?.name || customers[0]?.legal_name || null,
       customer_legal_name: customers[0]?.legal_name ?? null, items: items.map(line => {
         const order = orders.get(+line.order_id);
         return { ...line, order_no: order?.order_no, order_qty: order?.order_qty ?? null };
       }), receipts: receipts.map(r => ({ ...receiptWithConversion(r), fees: fees.filter(f => +f.receipt_id === +r.id) })),
-      ...invoiceCollection(+inv.total_amount, receipt_total, confirmedTotal(fees)),
-      mutation_block_reason: blockReason(receipts.length, uses[0]), edit_version: editVersion(inv, items) };
+      ...invoiceCollection(+inv.total_amount, receipt_total, confirmedTotal(fees),reduction),
+      mutation_block_reason: reduction?'已有内销收款抵减，请先核对内销记录':blockReason(receipts.length, uses[0]), edit_version: editVersion(inv, items) };
   }
 
   private settlementUses(db: InvoiceQuery, ids: number[]): Promise<SettlementUse[]> {
@@ -513,6 +534,7 @@ export class ExportInvoiceService {
     await manager.query(
       `SELECT s.id FROM settlement s JOIN export_invoice_item i ON i.order_id=s.order_id
         WHERE i.invoice_id=? AND s.deleted=0${companySql('s')} FOR SHARE`, [id]);
+    if((await offsets(manager,[id])).has(id)) throw new BadRequestException('本票已有内销抵减，请先核对内销收款');
     const receiptCount = await manager.count(InvoiceReceipt, { where: { invoice_id: id } });
     const uses = receiptCount ? [] : await this.settlementUses(manager, [id]);
     const reason = blockReason(receiptCount, uses[0]);
@@ -572,6 +594,7 @@ export class ExportInvoiceService {
     if (!currentCompanyId()) throw new BadRequestException('请选择发票所属公司');
     return this.dataSource.transaction(async manager => {
       const invoice = await this.lockInvoice(manager, id);
+    if((await offsets(manager,[id])).has(id)) throw new BadRequestException('本票已有内销抵减，请先核对内销收款');
       const fee = await reviewReceiptFee(manager, invoice, receiptId, kind, dto, actor);
       await this.markSettlementsRecalc(manager,id,true);
       await recomputeOrderSettled(manager, await ordersOfInvoice(manager, id));
@@ -588,6 +611,8 @@ export class ExportInvoiceService {
       // B048：锁发票行、事务内累计——同一水单登记两次 / 并发双击都拦在「累计收汇 ≤ 发票金额」闸门，
       // 与付款侧超付闸门同口径；此前收汇 2 倍照收，结算同步后金额与毛利跟着虚高
       const inv = await this.lockInvoice(manager, id);
+    if((await offsets(manager,[id])).has(id)) throw new BadRequestException('本票已有内销抵减，请先核对内销收款');
+      if(inv.company_id && currentCompanyId())await checkReceiptRoute(manager,id,+inv.company_id,false);
       const existed = await manager.find(InvoiceReceipt, { where: { invoice_id: id } });
       const fees = await readReceiptFees(manager, [id]);
       const received = r4(existed.reduce((s, rc) => s + +rc.amount, 0));
@@ -643,9 +668,22 @@ export class ExportInvoiceService {
     });
   }
 
+  // 内销收款以仍在有效出口发票上的本公司订单为依据，最后一条来源不可静默移除。
+  private async protectDomesticLinks(manager: EntityManager, invoice: ExportInvoice, orderIds: number[]) {
+    if (!invoice.company_id || !orderIds.length) return;
+    const linked = await manager.query(
+      `SELECT b.id FROM domestic_invoice_order l JOIN domestic_invoice b ON b.id=l.invoice_id
+        WHERE b.company_id=? AND l.order_id IN (?) AND NOT EXISTS (
+          SELECT 1 FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+          WHERE i.order_id=l.order_id AND e.company_id=b.company_id AND e.id<>? AND e.deleted=0
+        ) LIMIT 1 FOR SHARE`, [invoice.company_id, orderIds, invoice.id]);
+    if (linked.length) throw new BadRequestException('该订单已关联内销发票，请先在内销核对并解除关联');
+  }
+
   async remove(id: number, user: InvoiceActor, version?: string) {
     await this.dataSource.transaction(async manager => {
       const { invoice, lines } = await this.lockMutable(manager, id, user, version);
+      await this.protectDomesticLinks(manager,invoice,lines.map(line=>Number(line.order_id)).filter(Boolean));
       invoice.deleted = 1;
       invoice.invoice_no = releasedInvoiceNo(invoice.invoice_no, +invoice.id, 50);
       await manager.save(ExportInvoice, invoice);
@@ -662,7 +700,7 @@ export class ExportInvoiceService {
     const rows: any[] = (await this.dataSource.query(
       `SELECT e.id, e.invoice_date, e.currency, e.total_amount, e.customer_id, e.customer_name, c.name AS cust_name,
               COALESCE((SELECT SUM(r.amount) FROM invoice_receipt r WHERE r.invoice_id = e.id), 0) AS received,
-              ${confirmedFeeSql} AS confirmed_fee
+              ${confirmedFeeSql} AS confirmed_fee,${offsetSql} AS domestic_offset
          FROM export_invoice e
          LEFT JOIN customer c ON c.id = e.customer_id
         WHERE e.deleted = 0${companySql('e')}`)) ?? [];
@@ -694,7 +732,9 @@ export class ExportInvoiceService {
       g.invoiced = r4(g.invoiced + total);
       g.received = r4(g.received + got);
       const fees = Number(r.confirmed_fee ?? 0);
-      const balance = invoiceCollection(total, got, fees);
+      const reduction=Number(r.domestic_offset??0);
+      const balance = invoiceCollection(total, got, fees,reduction);
+      if(reduction)g.domestic_offset=r4((g.domestic_offset||0)+reduction);
       g.confirmed_fee = r4(g.confirmed_fee + fees);
       g.outstanding = r4(g.outstanding + balance.receipt_balance);
       if (!balance.settled) {

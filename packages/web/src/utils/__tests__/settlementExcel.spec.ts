@@ -45,6 +45,17 @@ const crossDetail = () => ({
 describe('exportSettlementExcel 跨公司合并导出/打印模板', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
+  it('内销实收在结算总额中单列，明细按分配给本款的金额汇总',()=>{
+    exportSettlementExcel({...crossDetail(),settle_amount:2100,receipt_usd:100,
+      cross_options:{domestic:{mixed:true,amount_cny:1400}},
+      domestic_receipts:[{invoice_no:'001',amount_cny:600,offset_usd:80},{invoice_no:'002',amount_cny:800,offset_usd:120}]});
+    const blocks:any[]=(exportDocExcel as any).mock.calls[0][0].blocks;
+    const amounts=blocks.find(b=>b.title==='财务收汇 · 毛利对比').pairs;
+    expect(amounts).toEqual(expect.arrayContaining([['结算金额¥','2100.00'],['其中内销实收（元）','1400.00'],['实际收汇$','100.00']]));
+    const part=blocks.find(b=>b.title.includes('内销实收明细'));
+    expect(part.foot).toEqual(['合计','','1400.00','','200.00']);
+  });
+
   it('导出基本信息透出结算模式与双主体、成本表带主体列、含内部往来抵消与退税专票核验、合并含退税净利', () => {
     exportSettlementExcel(crossDetail());
     expect(exportDocExcel).toHaveBeenCalledTimes(1);

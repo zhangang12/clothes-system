@@ -1,21 +1,42 @@
 // Reconciliation E2E tests
-// Covers: create (DRAFT), list, detail with shipments, confirm (DRAFT→CONFIRMED),
+// Covers: create (DRAFT), list, detail with shipments, confirm (DRAFT→REVIEWED→CONFIRMED),
 //         double-confirm guard (400), delete DRAFT (200), delete CONFIRMED (400).
 
 import * as request from 'supertest';
-import { initApp, getApp, adminAuth, financeAuth } from './e2e-helpers';
+import { JwtService } from '@nestjs/jwt';
+import { DataSource } from 'typeorm';
+import { initApp, getApp, adminAuth, financeAuth, authHeader } from './e2e-helpers';
 import { FactoryType, ReconcileType } from '@i9/types';
 
 const BASE = '/api/v1';
 
 describe('Reconciliations (e2e)', () => {
   // Shared factory created once for all reconciliation tests.
-  let factoryId: number;
+  const tag = 'RC' + Date.now().toString(36).toUpperCase();
+  let factoryId: number, contractId: number, supervisorId: number;
+  let supervisorAuth: ReturnType<typeof authHeader>, db: DataSource;
+  const shipments: { shipment_id: number; item_name: string; qty: number; snapshot_unit_price: number }[] = [];
+
+  async function submit(id: number, token = adminAuth()) {
+    const res = await request(getApp().getHttpServer())
+      .patch(`${BASE}/reconciliations/${id}/submit`).set(token).expect(200);
+    expect(res.body.data.status).toBe('REVIEWED');
+    expect(res.body.data.reviewed_at).toBeTruthy();
+    return res.body.data;
+  }
   // IDs tracked for cleanup.
   const createdReconcileIds: number[] = [];
 
   beforeAll(async () => {
     await initApp();
+    db = getApp().get(DataSource);
+    const username = tag + 'Supervisor';
+    supervisorId = Number((await db.query(
+      "INSERT INTO sys_user (username,password,real_name,role,status) VALUES (?, 'unusable', ?, 'SUPERVISOR', 1)",
+      [username, tag])).insertId);
+    supervisorAuth = authHeader(getApp().get(JwtService).sign({
+      sub: supervisorId, username, role: 'SUPERVISOR', type: 'admin',
+    }));
 
     const res = await request(getApp().getHttpServer())
       .post(`${BASE}/factories`)
@@ -23,10 +44,29 @@ describe('Reconciliations (e2e)', () => {
       .send({
         name: `ReconcileFactory-${Date.now()}`,
         type: FactoryType.FABRIC,
+        contacts: [{ name: '对账测试联系人' }],
       });
 
     expect(res.status).toBe(201);
-    factoryId = res.body.data.id;
+    factoryId = Number(res.body.data.id);
+    // 使用本次测试的真实发货批次，避免固定编号误占其他合同的发货记录。
+    contractId = Number((await db.query(
+      `INSERT INTO contract (company_id,contract_no,type,factory_id,total_amount,created_by,portal_status,shipped_qty)
+         VALUES (1,?,'MATERIAL',?,2250,?,'SHIPPING',135)`, [tag, factoryId, supervisorId])).insertId);
+    for (const [item_name, qty, price] of [
+      ['T-Shirt Blue', 100, 10], ['T-Shirt Red', 10, 10], ['Jacket', 20, 50], ['Pants', 5, 30],
+    ] as const) {
+      const material = await db.query(
+        'INSERT INTO contract_material (contract_id,item_name,qty,unit_price,amount) VALUES (?,?,?,?,?)',
+        [contractId, item_name, qty, price, qty * price]);
+      const batch = await db.query(
+        "INSERT INTO contract_shipment (contract_id,qty,snapshot_unit_price,amount,approval_status) VALUES (?,?,?,?,'APPROVED')",
+        [contractId, qty, price, qty * price]);
+      await db.query(
+        'INSERT INTO contract_shipment_item (shipment_id,material_id,item_name,qty,unit_price,amount) VALUES (?,?,?,?,?,?)',
+        [batch.insertId, material.insertId, item_name, qty, price, qty * price]);
+      shipments.push({ shipment_id: Number(batch.insertId), item_name, qty, snapshot_unit_price: price });
+    }
   });
 
   afterAll(async () => {
@@ -36,12 +76,21 @@ describe('Reconciliations (e2e)', () => {
         .delete(`${BASE}/reconciliations/${id}`)
         .set(adminAuth());
     }
-    // Clean up the factory.
+    // 主管确认后的单据无法在界面删除。仅清理本次新建工厂生成的测试数据。
     if (factoryId) {
-      await request(getApp().getHttpServer())
-        .delete(`${BASE}/factories/${factoryId}`)
-        .set(adminAuth());
+      await db.query('DELETE rs FROM reconciliation_shipment rs JOIN reconciliation r ON r.id=rs.reconcile_id WHERE r.factory_id=?', [factoryId]);
+      await db.query('DELETE e FROM reconciliation_expense_item e JOIN reconciliation r ON r.id=e.reconcile_id WHERE r.factory_id=?', [factoryId]);
+      await db.query('DELETE FROM reconciliation WHERE factory_id=?', [factoryId]);
+      if (contractId) {
+        await db.query('DELETE i FROM contract_shipment_item i JOIN contract_shipment s ON s.id=i.shipment_id WHERE s.contract_id=?', [contractId]);
+        await db.query('DELETE FROM contract_shipment WHERE contract_id=?', [contractId]);
+        await db.query('DELETE FROM contract_material WHERE contract_id=?', [contractId]);
+        await db.query('DELETE FROM contract WHERE id=?', [contractId]);
+      }
+      await db.query('DELETE FROM factory_contact WHERE factory_id=?', [factoryId]);
+      await db.query('DELETE FROM factory WHERE id=?', [factoryId]);
     }
+    if (supervisorId) await db.query('DELETE FROM sys_user WHERE id=?', [supervisorId]);
   });
 
   // ── POST /reconciliations ──────────────────────────────────────────────────
@@ -57,16 +106,14 @@ describe('Reconciliations (e2e)', () => {
 
     it('creates a DRAFT reconciliation (admin) and returns 201', async () => {
       const payload = {
-        type: ReconcileType.NO_CONTRACT,
+        type: ReconcileType.CONTRACT,
+        contract_id: contractId,
         factory_id: factoryId,
         tax_rate: 13,
-        invoice_no: 'INV-2026-001',
+        invoice_no: tag + '-001',
         invoice_amount: 1100,
         description: 'e2e test reconcile',
-        shipments: [
-          { shipment_id: 1001, item_name: 'T-Shirt Blue', snapshot_unit_price: 10, qty: 100 },
-          { shipment_id: 1002, item_name: 'T-Shirt Red',  snapshot_unit_price: 10, qty: 10 },
-        ],
+        shipments: shipments.slice(0, 2),
       };
 
       const res = await request(getApp().getHttpServer())
@@ -77,7 +124,9 @@ describe('Reconciliations (e2e)', () => {
       expect(res.status).toBe(201);
       expect(res.body.code).toBe(0);
       expect(res.body.data.status).toBe('DRAFT');
-      expect(res.body.data.factory_id).toBe(factoryId);
+      expect(Number(res.body.data.factory_id)).toBe(factoryId);
+      expect(Number(res.body.data.contract_id)).toBe(contractId);
+      expect(Number(res.body.data.company_id)).toBe(1);
       // total_amount = 10 * 100 + 10 * 10 = 1100
       expect(Number(res.body.data.total_amount)).toBe(1100);
       // tax_amount = 1100 * 13 / 100 = 143
@@ -95,6 +144,7 @@ describe('Reconciliations (e2e)', () => {
         .set(financeAuth())
         .send({
           type: ReconcileType.CONTRACT,
+          contract_id: contractId,
           factory_id: factoryId,
           shipments: [],
         });
@@ -102,6 +152,28 @@ describe('Reconciliations (e2e)', () => {
       expect(res.status).toBe(201);
       expect(res.body.data.status).toBe('DRAFT');
       createdReconcileIds.push(res.body.data.id);
+    });
+
+    it('sums two expense lines for a no-contract draft, including tax and invoice difference', async () => {
+      const res = await request(getApp().getHttpServer())
+        .post(`${BASE}/reconciliations`).set(adminAuth())
+        .send({
+          type: ReconcileType.NO_CONTRACT,
+          factory_id: factoryId,
+          invoice_no: tag + '-002', invoice_amount: 1100, tax_rate: 13,
+          expenses: [
+            { expense_name: '运费', qty: 100, unit_price: 10, amount: 1000 },
+            { expense_name: '快递费', qty: 10, unit_price: 10, amount: 100 },
+          ],
+        }).expect(201);
+      const result = res.body.data;
+      createdReconcileIds.push(result.id);
+      expect(result.status).toBe('DRAFT');
+      expect(result.type).toBe(ReconcileType.NO_CONTRACT);
+      expect(Number(result.total_amount)).toBe(1100);
+      expect(Number(result.tax_amount)).toBeCloseTo(143, 2);
+      expect(result.invoice_diff).not.toBeNull();
+      expect(Number(result.invoice_diff)).toBeCloseTo(0, 4);
     });
 
     it('creates a reconciliation with no shipments (total_amount = 0)', async () => {
@@ -148,8 +220,9 @@ describe('Reconciliations (e2e)', () => {
 
       expect(res.status).toBe(200);
       // Every returned item must belong to the test factory.
+      expect(res.body.data.length).toBeGreaterThan(0);
       (res.body.data as any[]).forEach((item) => {
-        expect(item.factory_id).toBe(factoryId);
+        expect(Number(item.factory_id)).toBe(factoryId);
       });
     });
 
@@ -175,11 +248,10 @@ describe('Reconciliations (e2e)', () => {
         .post(`${BASE}/reconciliations`)
         .set(adminAuth())
         .send({
-          type: ReconcileType.NO_CONTRACT,
+          type: ReconcileType.CONTRACT,
+          contract_id: contractId,
           factory_id: factoryId,
-          shipments: [
-            { shipment_id: 2001, item_name: 'Jacket', snapshot_unit_price: 50, qty: 20 },
-          ],
+          shipments: [shipments[2]],
         });
       expect(res.status).toBe(201);
       reconId = res.body.data.id;
@@ -192,7 +264,7 @@ describe('Reconciliations (e2e)', () => {
         .set(adminAuth());
 
       expect(res.status).toBe(200);
-      expect(res.body.data.id).toBe(reconId);
+      expect(Number(res.body.data.id)).toBe(Number(reconId));
       expect(Array.isArray(res.body.data.shipments)).toBe(true);
       expect(res.body.data.shipments).toHaveLength(1);
       expect(res.body.data.shipments[0].item_name).toBe('Jacket');
@@ -217,31 +289,35 @@ describe('Reconciliations (e2e)', () => {
         .post(`${BASE}/reconciliations`)
         .set(adminAuth())
         .send({
-          type: ReconcileType.NO_CONTRACT,
+          type: ReconcileType.CONTRACT,
+          contract_id: contractId,
           factory_id: factoryId,
-          shipments: [
-            { shipment_id: 3001, item_name: 'Pants', snapshot_unit_price: 30, qty: 5 },
-          ],
+          shipments: [shipments[3]],
         });
       expect(res.status).toBe(201);
       reconId = res.body.data.id;
       // Do NOT add to createdReconcileIds – we want to keep it CONFIRMED for further checks.
     });
 
-    it('transitions DRAFT → CONFIRMED and returns 200', async () => {
+    it('requires submission and a separate supervisor for DRAFT → REVIEWED → CONFIRMED', async () => {
+      await request(getApp().getHttpServer())
+        .patch(`${BASE}/reconciliations/${reconId}/confirm`).set(supervisorAuth).expect(400);
+      const reviewed = await submit(reconId);
       const res = await request(getApp().getHttpServer())
         .patch(`${BASE}/reconciliations/${reconId}/confirm`)
-        .set(adminAuth());
+        .set(supervisorAuth);
 
       expect(res.status).toBe(200);
       expect(res.body.data.status).toBe('CONFIRMED');
       expect(res.body.data.confirmed_at).toBeTruthy();
+      expect(Number(res.body.data.confirmed_by)).toBe(supervisorId);
+      expect(Number(reviewed.reviewed_by)).not.toBe(supervisorId);
     });
 
     it('returns 400 when trying to confirm an already-CONFIRMED reconciliation', async () => {
       const res = await request(getApp().getHttpServer())
         .patch(`${BASE}/reconciliations/${reconId}/confirm`)
-        .set(adminAuth());
+        .set(supervisorAuth);
 
       expect(res.status).toBe(400);
       expect(res.body.code).toBe(1001);
@@ -257,13 +333,23 @@ describe('Reconciliations (e2e)', () => {
       const id = createRes.body.data.id;
       createdReconcileIds.push(id);
 
-      // PATTERNMAKER role would be refused – but we only have ADMIN and FINANCE tokens.
-      // The simplest way to hit 403 is to call without any token at all (→ 401)
-      // or with a supplier token. Since we don't have those, just verify FINANCE CAN confirm.
+      await submit(id, financeAuth());
       const finRes = await request(getApp().getHttpServer())
         .patch(`${BASE}/reconciliations/${id}/confirm`)
         .set(financeAuth());
-      expect(finRes.status).toBe(200);
+      expect(finRes.status).toBe(403);
+      await request(getApp().getHttpServer())
+        .patch(`${BASE}/reconciliations/${id}/confirm`).set(adminAuth()).expect(403);
+    });
+
+    it('rejects approval by the same supervisor who submitted', async () => {
+      const created = await request(getApp().getHttpServer()).post(`${BASE}/reconciliations`)
+        .set(adminAuth()).send({ type: ReconcileType.NO_CONTRACT, factory_id: factoryId }).expect(201);
+      const id = created.body.data.id;
+      await submit(id, supervisorAuth);
+      const result = await request(getApp().getHttpServer())
+        .patch(`${BASE}/reconciliations/${id}/confirm`).set(supervisorAuth).expect(403);
+      expect(result.body.msg).toContain('复核人和审批人不能是同一个人');
     });
   });
 
@@ -299,9 +385,11 @@ describe('Reconciliations (e2e)', () => {
       expect(createRes.status).toBe(201);
       const id = createRes.body.data.id;
 
-      await request(getApp().getHttpServer())
+      await submit(id);
+      const confirmed = await request(getApp().getHttpServer())
         .patch(`${BASE}/reconciliations/${id}/confirm`)
-        .set(adminAuth());
+        .set(supervisorAuth).expect(200);
+      expect(confirmed.body.data.status).toBe('CONFIRMED');
 
       const delRes = await request(getApp().getHttpServer())
         .delete(`${BASE}/reconciliations/${id}`)

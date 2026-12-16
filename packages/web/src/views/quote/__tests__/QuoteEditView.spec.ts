@@ -178,6 +178,20 @@ describe('QuoteEditView 报价行移入费用明细', () => {
     return wrapper;
   }
 
+  it('#228 人民币和外销报价同步试算，利润率 100% 不生成无效报价',async()=>{
+    const w=await open();
+    const vm:any=w.vm;
+    vm.form.profitRate=20;vm.form.exchangeRate=6.5;
+    vm.form.items=[{itemName:'面料',rmbPrice:30,quoteUsage:2,lossRate:0}];
+    vm.form.fees=[{feeName:'加工费',rmbPrice:20,quoteUsage:1}];
+    expect(vm.rmbTotal).toBe('100.00');expect(vm.usdTotal).toBe('15.38');
+    await vm.$nextTick();
+    expect(w.text()).toContain('含损材料 60.00 ＋ 费用 20.00');
+    vm.form.profitRate=100;
+    expect(vm.rmbTotal).toBe('-');
+    w.unmount();
+  });
+
   it('按原行顺序移动、同名空预设只用一次，原有材料和手填费用保留', async () => {
     const w = await open();
     const vm = w.vm as any;

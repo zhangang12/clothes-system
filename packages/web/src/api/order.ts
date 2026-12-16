@@ -1,6 +1,11 @@
 import { http } from './index';
 
 export const orderApi = {
+  previewPo: (file:File) => {
+    const data=new FormData();
+    data.append('file',file);
+    return http.post<unknown,{data:any}>('/orders/po-preview',data,{timeout:105000});
+  },
   revise: (id:number, body:Record<string,unknown>)=>http.post<unknown,{data:any}>(`/orders/${id}/revisions`,body),
   history: (id:number)=>http.get<unknown,{data:any[]}>(`/orders/${id}/revisions`),
   review: (id:number,rid:number,action:'approve'|'cancel')=>http.patch(`/orders/${id}/revisions/${rid}/${action}`),

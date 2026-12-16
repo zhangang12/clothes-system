@@ -48,7 +48,7 @@ export class CreateQuoteDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(50) settlementMethod?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(50) priceTerms?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(50) salesperson?: string;
-  @ApiPropertyOptional({ example: 0, description: '利润率%' }) @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) profitRate?: number;
+  @ApiPropertyOptional({ example: 0, description: '利润率%' }) @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99.99,{ message:'利润率应为 0 至 99.99%' }) profitRate?: number;
   @ApiPropertyOptional() @IsOptional() @Type(() => Number) @IsInt() @Min(0) quoteQty?: number;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(255) image1?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(255) image2?: string;

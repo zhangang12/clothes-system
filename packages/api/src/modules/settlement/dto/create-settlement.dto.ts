@@ -1,4 +1,4 @@
-import { IsInt, IsPositive, IsNumber, IsOptional, IsString, IsArray, ValidateNested, ArrayMaxSize, IsIn, Min, Max, MaxLength } from 'class-validator';
+import { IsBoolean, IsInt, IsPositive, IsNumber, IsOptional, IsString, IsArray, ValidateNested, ArrayMaxSize, IsIn, Min, Max, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -50,6 +50,7 @@ export class CostSheetDto {
 }
 
 export class CreateSettlementDto {
+  @IsOptional() @IsBoolean() sync_invoice?: boolean;
   @IsOptional() @ValidateNested() @Type(() => CostSheetDto) cost_sheet?: CostSheetDto;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => MaterialEstimateDto)
   material_estimates?: MaterialEstimateDto[];

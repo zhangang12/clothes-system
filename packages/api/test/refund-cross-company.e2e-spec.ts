@@ -66,7 +66,12 @@ describe('退税分片和合并结算（MySQL）', () => {
   });
 
   it('先撤第一笔，再补足，换水单并发重试只成功一次', async () => {
-    const no = tag + '0';
+    // 初始发票含 900 元尚未关联的款，不能将整笔默认分给唯一已挂订单。
+    const incomplete=await scoped(()=>tax.settlementCandidates(tag+'0',391777.84));
+    expect(incomplete.items).toHaveLength(0);
+    const no=tag+'READY';
+    const invoice_id=await insert('export_invoice',{invoice_no:no,company_id:company,total_amount:1000,currency:'USD'});
+    await insert('export_invoice_item',{invoice_id,order_id:order,amount:1000});
     const id = await insert('settlement', { settlement_no: tag, order_id: order, company_id: company,
       tax_refund: 391777.84, profit_ready: 1, net_profit_ex_refund: 100 });
     const banks = [await bank('1', 315854.91), await bank('2', 75922.93)];
@@ -111,6 +116,68 @@ describe('退税分片和合并结算（MySQL）', () => {
       expect(s.refund_status).toBe(i ? 'RECEIVED' : 'PARTIAL');
       expect(+s.tax_refund).toBe(i ? 100 : 60);
     }
+  });
+
+  it('S26DTX0107 达泰收汇、滔远成本，两款按开票额分摊实退，银行材料补齐并确认两款才结清',async()=>{
+    const http=request(getApp().getHttpServer());
+    const no=tag+'107';
+    const inv=await insert('export_invoice',{invoice_no:no,company_id:company,total_amount:26580.4,currency:'USD',customer_name:'LOJAS RIACHUELO S.A.'});
+    const rc=await insert('invoice_receipt',{invoice_id:inv,amount:25756.79,exchange_rate:6.6622,receipt_date:'2026-11-18',
+      conversion_date:'2026-11-19',conversion_rate:6.6622,conversion_amount:25756.79});
+    await insert('invoice_receipt_fee',{invoice_id:inv,receipt_id:rc,fee_type:'DISCOUNT_INTEREST',payer:'COMPANY',status:'CONFIRMED',amount:823.61,updated_by:1});
+    const factory_id=await insert('factory',{factory_no:tag+'107',name:tag+'测试外部工厂'});
+    const ids:number[]=[],orders:number[]=[],contracts:number[]=[];
+    for (const [j,style] of ['I27.105.00563','I27.115.08567'].entries()) {
+      const oid=await insert('order_main',{order_no:tag+'R'+j,style_no:style,customer_id:1,middleman_name:'RIACHUELO',company_id:company,
+        currency:'USD',qty_total:j?1012:3300,created_by:1});
+      orders.push(oid);
+      await insert('export_invoice_item',{invoice_id:inv,order_id:oid,amount:j?6780.4:19800,quantity:j?1012:3300});
+      // 历史采购与出口分别建单。相同款号只提供候选，财务核对后再计入。
+      const source=await insert('order_main',{order_no:tag+'C'+j,style_no:style,customer_id:1,
+        middleman_name:'RIACHUELO',company_id:cost,currency:'USD',qty_total:j?1012:3300,created_by:1});
+      const contract_id=await insert('contract',{company_id:cost,order_id:source,style_nos:style,contract_no:tag+'R'+j,factory_id,type:j?'PROCESS':'MATERIAL',total_amount:1000,created_by:1});
+      contracts.push(contract_id);
+      await insert('reconciliation',{company_id:cost,contract_id,reconcile_no:tag+'R'+j,factory_id,status:'PAID',total_amount:1000,created_by:1});
+    }
+    for(const oid of orders){
+      await http.post(url).set(scope()).send({order_id:oid}).expect(400);
+      const style=['I27.105.00563','I27.115.08567'][ids.length];
+      const preview=(await http.get(url+'/cross-company-preview').set(scope()).query({
+        order_id:oid,cost_company_id:cost,style_no:style,
+      }).expect(200)).body.data;
+      expect(preview.contracts).toHaveLength(0);
+      expect(preview.candidate_contracts.map(c=>c.id)).toEqual([contracts[ids.length]]);
+      const r=await http.post(url).set(scope()).send({order_id:oid,settlement_scope:'CROSS_COMPANY',
+        cost_company_id:cost,cross_style_no:style,manual_contract_ids:[contracts[ids.length]]}).expect(201);
+      ids.push(+r.body.data.id);
+      expect(+r.body.data.goods_amount_tax).toBe(1000);
+      if(ids.length===1)expect((await scoped(()=>tax.settlementCandidates(no,20424.95))).items).toHaveLength(0);
+    }
+    const plan=await scoped(()=>tax.settlementCandidates(no,20424.95));
+    expect(plan.items.map(r=>r.defaultAmount)).toEqual([15214.75,5210.2]);
+    await http.post('/api/v1/export-tax/reconcile/match').set(scope()).send({
+      bankStatementIds:[await bank('107',20424.95)],items:[{contractNo:no,matchedAmount:20424.95,
+      settlementAllocations:plan.items.map(r=>({settlementId:r.settlementId,amount:r.defaultAmount,complete:true}))}],
+    }).expect(201);
+    const status=async()=>Number((await db.query('SELECT COUNT(*) n FROM order_main WHERE id IN (?) AND settled_at IS NOT NULL',[orders]))[0].n);
+    const act=(idx:number,op='confirm')=>http.patch(url+'/'+ids[idx]+'/'+op).set(scope()).send({});
+    expect(await status()).toBe(0);
+    const missing=await act(0).expect(400);
+    expect(missing.body.msg).toContain('可用人民币');
+    expect(await status()).toBe(0);
+    // 仅为验证确认流程补入模拟银行可用人民币。
+    await db.query('UPDATE invoice_receipt SET available_cny=171000 WHERE id=?',[rc]);
+    for(const [j,id] of ids.entries()){
+      await http.post(url+'/'+id+'/sync-cross-company').set(scope()).send({}).expect(201);
+      const d=(await http.get(url+'/'+id).set(scope()).expect(200)).body.data;
+      expect(+d.tax_refund).toBe(plan.items[j].defaultAmount);
+      expect(+d.cross_company.refunds.total).toBe(+d.tax_refund);
+      expect(+d.receipt_usd).toBe(j?6570.3051:19186.4849);
+      await act(j).expect(200);
+      expect(await status()).toBe(j?2:0);
+    }
+    await act(1,'reopen').expect(200);
+    expect(await status()).toBe(0);
   });
 
   it('双主体实查、重新同步、导出、权限与主动取消补选', async () => {

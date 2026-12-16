@@ -13,6 +13,17 @@ const num = (value: unknown) => {
 };
 const r2 = (n: number) => +Number(n).toFixed(2);
 const r4 = (n: number) => +Number(n).toFixed(4);
+export function shareCents(total:number,weights:number[],target:number) {
+  const sum=weights.reduce((x,y)=>x+BigInt(y),BigInt(0));
+  if(sum<=0||weights.some(n=>n<0))throw new BadRequestException('请核实各款开票货值。');
+  let remaining=total;
+  for(let i=0;i<weights.length;i++){
+    const n=i===weights.length-1?remaining:Math.min(remaining,Number((BigInt(total)*BigInt(weights[i])+sum/BigInt(2))/sum));
+    if(i===target)return n;
+    remaining-=n;
+  }
+  return 0;
+}
 const taxDenom = (rate: number) => {
   const d = 1 + (Number(rate) || 0) / 100;
   return d > 0 ? d : 1;
@@ -644,16 +655,31 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
       [exportCompanyId, contractNos],
     );
   }
+  // 按实际发票明细的先后顺序分到分。跨多笔水单时，按累计应分金额减去上次已分金额。
+  const bases: Array<{invoice_no:string;order_id:string|number;amount:number|string}>=refundRows.length?
+    await manager.query(`SELECT e.invoice_no,i.order_id,SUM(i.amount) AS amount
+      FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+      WHERE e.company_id=? AND e.deleted=0 AND e.invoice_no IN (?)
+      GROUP BY e.invoice_no,i.order_id ORDER BY MIN(i.id)`,[exportCompanyId,contractNos]):[];
+  const cumulative=new Map<string,number>();
   const refunds = refundRows.map(row => {
     const contractNo = String(row.contract_no ?? '');
     const share = invoiceShareByNo.get(contractNo) ?? 1;
     const matchedAmount = r2(num(row.matched_amount));
+    const rows=bases.filter(r=>r.invoice_no===contractNo);
+    const index=rows.findIndex(r=>Number(r.order_id)===orderId);
+    const before=cumulative.get(contractNo)??0;
+    const after=before+Math.round(matchedAmount*100);
+    cumulative.set(contractNo,after);
+    const weights=rows.map(r=>Math.round(num(r.amount)*10000));
+    const allocated=index<0?r2(matchedAmount*share):
+      (shareCents(after,weights,index)-shareCents(before,weights,index))/100;
     return {
       id: Number(row.id),
       contract_no: contractNo,
       bank_statement_id: Number(row.bank_statement_id),
       matched_amount: matchedAmount,
-      allocated_amount: r2(matchedAmount * share),
+      allocated_amount: allocated,
       order_share: r4(share),
       invoice_tax_total: r2(num(row.invoice_tax_total)),
       diff_amount: r2(num(row.diff_amount)),

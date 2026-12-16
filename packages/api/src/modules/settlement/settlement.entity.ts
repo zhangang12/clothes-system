@@ -32,6 +32,14 @@ export class Settlement {
     styleNo?: string;
     contractIds?: number[];
     internalFactoryIds?: number[];
+    domestic?: {
+      amount_cny: number;
+      complete: boolean;
+      mixed: boolean;
+      invoice_count: number;
+      issue?: string;
+      direct_contracts: string[];
+    };
     conversion?: { usd: number; rate: number; cny: number };
   } | null;
 

@@ -1,4 +1,4 @@
-import { impact, mix, normalizeMatrix, recalcMaterials, revisionKey } from '../order-revision';
+import { fields, impact, mix, normalizeMatrix, recalcMaterials, revisionKey } from '../order-revision';
 
 describe('订单变更', () => {
   const rows = [
@@ -48,6 +48,11 @@ describe('订单变更', () => {
     expect(mix(rows)).toEqual(mix(rows.map((r) => ({ ...r, qtys: [100, r.qtys[0] - 100] }))));
     for (const n of [-1, 0, 1.5, NaN])
       expect(() => normalizeMatrix({ pos: [{}], rows: [{ qtys: [n] }] })).toThrow();
+  });
+  it('订单变更支持修改加工厂（已下单后仍能改加工厂，生成加工合同时沿用）', () => {
+    expect(fields).toContain('factory_id');
+    const o: any = { id: 1, company_id: 1, factory_id: 7 };
+    expect(revisionKey(o, rows)).not.toEqual(revisionKey({ ...o, factory_id: 9 }, rows));
   });
   it('客户 PO、配比或主体变化使旧页面失效', () => {
     const o: any = { id: 1, company_id: 1, customer_po: 'PO-1' };

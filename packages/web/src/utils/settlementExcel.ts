@@ -23,6 +23,9 @@ const yn = (v: unknown, y = '是', n = '否'): string => (Number(v) ? y : n);
 export function exportSettlementExcel(detail: any): void {
   const costs: any[] = detail.costs ?? [];
   const receipts: any[] = detail.receipts ?? [];
+  const domestic=detail.cross_options?.domestic;
+  const domesticReceipts:any[]=detail.domestic_receipts??[];
+  const pending=domestic?'待核对收款':'待补收汇/汇率';
   const no = String(detail.settlement_no ?? '');
   const isCross = detail.settlement_scope === 'CROSS_COMPANY';
   const exportCompanyLabel = detail.export_company_short_name || detail.export_company_name || '';
@@ -31,7 +34,7 @@ export function exportSettlementExcel(detail: any): void {
   // profit_ready=0 表示收汇/汇率未齐，后端明确「缺值不出误导性负毛利」；详情弹框同样不展示裸数。
   // 导出跟随同一口径：这不是脱敏（全量导出不脱敏），是不让不可信的负毛利落进核算表被当真。
   const ready = !!Number(detail.profit_ready ?? 0);
-  const p = (v: unknown): string => (ready ? n2(v) : '待补收汇/汇率');
+  const p = (v: unknown): string => (ready ? n2(v) : pending);
   const isLoss = ready && Number(detail.net_profit) < 0;
 
   const periodFee = ['freight_fee', 'express_fee', 'sample_fee', 'other_fee']
@@ -58,8 +61,8 @@ export function exportSettlementExcel(detail: any): void {
         ['订单数量', detail.order_qty],
         ['出货件数', detail.shipped_qty],
         ['结算汇率', n4(detail.exchange_rate)],
-        ['利润测算条件', ready ? '可测算' : '待补收汇/汇率'],
-        ['是否亏损', ready ? (isLoss ? '是（亏损）' : '否') : '—（待补收汇/汇率）'],
+        ['利润测算条件', ready ? '可测算' : pending],
+        ['是否亏损', ready ? (isLoss ? '是（亏损）' : '否') : '—（'+pending+'）'],
         ['待重算', yn(detail.needs_recalc)],
         ['建单日期', d10(detail.created_at)],
         ['确认时间', d10(detail.confirmed_at)],
@@ -86,6 +89,7 @@ export function exportSettlementExcel(detail: any): void {
         ['实际收汇$', n2(detail.receipt_usd)],
         ['美金单价', n4(detail.usd_unit_price)],
         ['结算金额¥', n2(detail.settle_amount ?? detail.revenue)],
+        ['其中内销实收（元）', domestic ? n2(domestic.amount_cny) : '—'],
         ['毛利', p(detail.gross_profit)],
         ['毛利率', ready && detail.gross_margin != null ? `${n2(detail.gross_margin)}%` : '—'],
         ['财务及管理费', n2(detail.finance_fee)],
@@ -96,7 +100,7 @@ export function exportSettlementExcel(detail: any): void {
         ['打样费', n2(detail.sample_fee)],
         ['其它费用', n2(detail.other_fee)],
         ['预估退税', n2(detail.estimated_refund)], ['实到退税', n2(detail.actual_refund)],
-        ['退税状态', lab(REFUND, detail.refund_status)],
+        ['退税状态', domestic && !domestic.mixed ? '已含在内销货款中' : lab(REFUND, detail.refund_status)],
         ['保本汇率(含税)', n4(detail.breakeven_rate_tax)],
         ['保本汇率(不含税)', n4(detail.breakeven_rate_extax)],
         ['测算净利（含预估退税）', n2(detail.estimated_profit)],
@@ -203,6 +207,16 @@ export function exportSettlementExcel(detail: any): void {
     }
   }
 
+  if(domesticReceipts.length){
+    blocks.push({
+      kind:'table',
+      title:'内销实收明细（已计入结算金额，抵减美元仅减少应收）',
+      head:['内销发票号','到账日期','本款实收（元）','抵减出口合同号','抵减美元'],
+      rows:domesticReceipts.map(r=>[r.invoice_no,d10(r.received_on),n2(r.amount_cny),r.export_contract_no || '—',
+        r.offset_usd?n2(r.offset_usd):'—']),
+      foot:['合计','',n2(sum(domesticReceipts,r=>r.amount_cny)),'',n2(sum(domesticReceipts,r=>r.offset_usd))],
+    });
+  }
   if (receipts.length) {
     blocks.push({
       kind: 'table',

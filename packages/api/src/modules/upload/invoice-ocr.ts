@@ -48,6 +48,11 @@ async function readLocal<T>(script: string, file: string, unavailable: T, busy: 
     running = false;
   }
 }
+export function readCustomerPo(file: string) {
+  return readLocal<{lines?: unknown[]; error?: string}>('customer-po.py',file,
+    {error:'原件识别未完成，请检查文件或选择手动选列。'},{error:'正在识别其他文件，请稍后重试。'});
+}
+
 export function readInvoiceNumber(file: string): Promise<Result> {
   return readLocal(
     'invoice-number.py',

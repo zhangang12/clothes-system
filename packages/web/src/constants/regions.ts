@@ -54,7 +54,7 @@ export const TRADE_COUNTRIES = Object.keys(COUNTRY_REGION);
 
 // 客户资料·字典型 ButtonEdit 字段的候选值（点选弹窗）
 export const DICT_PRICE_TERMS = ['FOB 上海', 'FOB 宁波', 'FOB 深圳', 'CIF', 'C&F', 'EXW', 'DDP', 'DDU'];
-export const DICT_SETTLEMENT = ['T/T 30天', 'T/T 45天', 'T/T 60天', 'L/C at sight', 'L/C 30天', 'D/A 90天', 'D/P'];
+export const DICT_SETTLEMENT = ['T/T 30天', 'T/T 45天', 'T/T 60天', 'L/C at sight', 'L/C 30天', 'D/A 90天', 'D/P', '180 days global confirming'];
 export const DICT_COOPERATION = ['战略客户', '重点客户', '普通客户', '新客户'];
 export const DICT_CUSTOMER_SOURCE = ['展会', '老客户介绍', '网络询盘', '主动开发', '其他'];
 export const DICT_DEPARTMENT = ['销售部', '业务部', '财务部', '采购部', '跟单部', '仓库', '生产部', '品质部'];

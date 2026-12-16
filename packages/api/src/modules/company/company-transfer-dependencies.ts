@@ -100,6 +100,23 @@ export async function inspectTransferDependencies(manager: EntityManager, docs: 
   const revisions = paths.length ? await manager.query(
     'SELECT relative_path,revision FROM company_file_transfer WHERE relative_path IN (?) ORDER BY relative_path', [paths]) : [];
   const {entries, blockers} = await inspectOffsets(manager, docs, from);
+  // 银行退库流水属于原公司，整组更正不能将结算凭证与核销拆开。
+  const settlements = idsOf(docs, 'settlement');
+  const invoices = idsOf(docs, 'export_invoice');
+  const orders = idsOf(docs, 'order_main');
+  if (settlements.length || invoices.length) {
+    const refund = await manager.query(
+      `SELECT m.id FROM export_tax_refund_match m
+         WHERE m.company_id=? AND (EXISTS (
+            SELECT 1 FROM export_invoice e WHERE e.id IN (?) AND e.company_id=m.company_id AND e.invoice_no=m.contract_no)
+         OR EXISTS (SELECT 1 FROM JSON_TABLE(m.sync_detail,'$[*]' COLUMNS(sid BIGINT PATH '$.settlement_id')) x
+            WHERE x.sid IN (?))) LIMIT 1`, [from,invoices.length ? invoices : [0],settlements.length ? settlements : [0]]);
+    if (refund.length) blockers.push('本组单据已有退税核销，银行流水不能随单据更改公司。请先由财务核实核销归属。');
+  }
+  if (orders.length) {
+    const domestic = await manager.query('SELECT id FROM domestic_invoice_order WHERE order_id IN (?) LIMIT 1', [orders]);
+    if (domestic.length) blockers.push('本组订单已关联内销发票，请先核对内销归属。');
+  }
   if (sources.some(s => s.target_sample != null && +s.target_sample !== +s.sample_id && !Number(s.target_deleted))) {
     blockers.push('目标公司已从同一份报价生成另一张样衣，请先核实两张样衣的来源。');
   }

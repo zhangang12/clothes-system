@@ -19,6 +19,7 @@ export interface MaterialCostReference {
   kind: Source;
   trial?: boolean;
   source_id?: string;
+  missing_material_line_id?: string;
   tax_rate?: number;
   doc: string;
   description: string;
@@ -53,6 +54,7 @@ interface ContractLine {
   contract_id: string;
   contract_no: string;
   type: string;
+  is_material_contract: number;
   currency: string;
   signed: number;
   contract_total: number;
@@ -193,7 +195,7 @@ export async function readMaterialCosts(db: EntityManager, orderId: number, orde
   );
   const lines: ContractLine[] = await db.query(
     `SELECT c.id contract_id,c.contract_no,CASE WHEN c.type='SUPPLEMENT' THEN COALESCE(parent.type,'MATERIAL') ELSE c.type END type,
-       c.currency,c.vat_rate,c.total_amount contract_total,c.order_id owner_id,cm.color,f.name supplier,
+       c.type='MATERIAL' is_material_contract,c.currency,c.vat_rate,c.total_amount contract_total,c.order_id owner_id,cm.color,f.name supplier,
        (c.stamped_at IS NOT NULL OR c.portal_status IN ('STAMPED','SHIPPING','RECONCILED','COMPLETED')) signed,
        cm.id line_id,cm.order_material_id material_id,src.id source_order,src.customer_id source_customer,head.customer_id owner_customer,
        COALESCE(TRIM(cm.style_no),'')<>'' has_line_style,TRIM(cm.style_no)=? matches_style,cm.item_name,cm.qty,cm.unit_price price,cm.amount
@@ -246,8 +248,10 @@ export async function readMaterialCosts(db: EntityManager, orderId: number, orde
   let incomplete = false;
   const unknownRemainder = new Set<MaterialCostRow>();
   function flag(kind: Source, doc: string, description: string, currency: string, n: number, trial = false, taxRate?: number, sourceId?: string) {
-    references.push({ kind, doc, description, currency: currency || 'CNY', amount: n == null ? null : round(+n), ...(orderOnly ? { trial, tax_rate: taxRate, source_id: sourceId } : {}) });
+    const reference: MaterialCostReference = { kind, doc, description, currency: currency || 'CNY', amount: n == null ? null : round(+n), ...(orderOnly ? { trial, tax_rate: taxRate, source_id: sourceId } : {}) };
+    references.push(reference);
     if (kind === '待分配') incomplete = true;
+    return reference;
   }
   const confirmedQty = new Map<string, number>();
   const lineRates = new Map<string, Set<number>>();
@@ -256,14 +260,19 @@ export async function readMaterialCosts(db: EntityManager, orderId: number, orde
     if (l.type === 'PROCESS' && !orderOnly) continue;
     const m = material.get(id(l.material_id));
     if (!m) {
-      if (unresolvedHere.has(l) && +l.signed)
-        flag(
+      if (unresolvedHere.has(l) && +l.signed) {
+        const ref = flag(
           '待分配',
           l.contract_no,
           l.line_id ? '合同行缺少来源用料 · ' + l.item_name + (+l.has_line_style ? '（行款号与合同客户相符）' : '（仅有表头订单）') : '合同缺少材料明细',
           l.currency,
           l.line_id ? l.amount : l.contract_total,
         );
+        if (orderOnly && l.line_id && l.material_id == null && +l.is_material_contract && l.currency === 'CNY' &&
+            +l.matches_style && l.owner_customer && id(l.owner_customer) === currentCustomer) {
+          ref.missing_material_line_id = id(l.line_id);
+        }
+      }
       continue;
     }
     if (!m.contracts.includes(l.contract_no)) m.contracts.push(l.contract_no);

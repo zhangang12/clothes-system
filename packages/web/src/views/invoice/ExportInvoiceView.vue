@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <RuleHint>拼柜<b>一票多款</b>:每款一行、金额为该款发票金额;逐笔收汇<b>按各款发票金额占比分摊</b>;在结算单点「同步发票收汇」即按订单份额拉取收汇。</RuleHint>
+    <RuleHint v-if="view !== 'domestic'">拼柜<b>一票多款</b>:每款一行、金额为该款发票金额;逐笔收汇<b>按各款发票金额占比分摊</b>;在结算单点「同步发票收汇」即按订单份额拉取收汇。</RuleHint>
     <el-card class="search-card">
       <el-form inline @submit.prevent="search">
         <!-- #76 E：财务/管理员多一个「按客户应收」 -->
@@ -8,6 +8,7 @@
           <el-radio-group v-model="view" @change="onViewChange">
             <el-radio-button value="list">发票</el-radio-button>
             <el-radio-button value="receivables">按客户应收</el-radio-button>
+            <el-radio-button value="domestic">内销</el-radio-button>
           </el-radio-group>
         </el-form-item>
         <template v-if="view === 'list'">
@@ -21,15 +22,19 @@
           </el-form-item>
           <el-form-item>
             <el-button type="primary" :icon="Search" native-type="submit">搜索</el-button>
+            <el-button :loading="exportingList" :disabled="loading || !list.length" @click="downloadList">导出 Excel</el-button>
           </el-form-item>
         </template>
       </el-form>
     </el-card>
 
     <!-- #76 E qiao「收款后上传水单，可统计出已收汇金额和未收汇金额」：每家客户已开票、已收汇、未收汇 -->
+    <DomesticInvoices v-if="view === 'domestic' && canSeeReceivables" />
     <el-card v-if="view === 'receivables'" v-loading="recLoading">
       <template #header>
-        <div class="card-header"><span>按客户应收（同币种相加，不同币种分开）</span></div>
+        <div class="card-header"><span>按客户应收（同币种相加，不同币种分开）</span>
+          <el-button type="primary" plain :disabled="recLoading || !receivables.length" :loading="exportingRec" @click="downloadRec">导出 Excel</el-button>
+        </div>
       </template>
       <TableColumnScroll :table="receivableTable" />
       <el-table class="business-list-table" ref="receivableTable" :data="receivables" border stripe empty-text="还没有出口发票">
@@ -38,6 +43,7 @@
         <el-table-column prop="invoice_count" label="发票张数" width="90" align="right" />
         <el-table-column label="已开票" width="130" align="right"><template #default="{ row }">{{ money(row.invoiced) }}</template></el-table-column>
         <el-table-column label="已收汇" width="130" align="right"><template #default="{ row }">{{ money(row.received) }}</template></el-table-column>
+        <el-table-column label="内销抵减" width="120" align="right"><template #default="{ row }">{{ money(row.domestic_offset||0) }}</template></el-table-column>
         <el-table-column label="本公司扣费" width="130" align="right"><template #default="{ row }">{{ money(row.confirmed_fee) }}</template></el-table-column>
         <el-table-column label="客户待收余额" width="145" align="right">
           <template #default="{ row }"><span :class="{ 'rec-open': row.outstanding > 0.01 }">{{ money(row.outstanding) }}</span></template>
@@ -53,7 +59,7 @@
         </el-table-column>
       </el-table>
       <div v-if="recTotals.length" class="rec-total">
-        合计：<span v-for="t in recTotals" :key="t.currency" class="rec-total-item">{{ t.currency }} 已开票 {{ money(t.invoiced) }} · 已收汇 {{ money(t.received) }} · 本公司扣费 {{ money(t.confirmed_fee) }} · 待收余额 {{ money(t.outstanding) }}</span>
+        合计：<span v-for="t in recTotals" :key="t.currency" class="rec-total-item">{{ t.currency }} 已开票 {{ money(t.invoiced) }} · 已收汇 {{ money(t.received) }} · 内销抵减 {{ money(t.domestic_offset) }} · 本公司扣费 {{ money(t.confirmed_fee) }} · 待收余额 {{ money(t.outstanding) }}</span>
       </div>
     </el-card>
 
@@ -144,6 +150,7 @@
           </template>
         </el-table-column>
         <el-table-column label="本公司扣费" min-width="115" align="right"><template #default="{ row }">{{ money(row.invoice.confirmed_fee) }}</template></el-table-column>
+        <el-table-column label="内销抵减" min-width="108" align="right"><template #default="{ row }">{{ money(row.invoice.domestic_offset||0) }}</template></el-table-column>
         <el-table-column label="客户待收余额" min-width="135" align="right"><template #default="{ row }">{{ money(row.invoice.receipt_balance) }}</template></el-table-column>
         <el-table-column label="收款约定" width="125"><template #default="{ row }">{{ row.invoice.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.invoice.deposit_rate) + '% ＋ 尾款' }}</template></el-table-column>
         <!-- 操作列：桌面 3 个直显按钮+更多；窄屏只直显主操作，其余收进「更多」并收窄列，
@@ -227,10 +234,10 @@
           <div class="order-cell">
             <label class="mobile-label">关联订单</label>
             <el-select v-model="it.order_id" filterable remote reserve-keyword clearable :remote-method="searchOrders" :loading="ordersLoading"
-              aria-label="关联订单" placeholder="关联订单(输入款号/订单号搜索)" @change="(v: any) => onPickOrder(it, v)">
+              aria-label="关联订单" placeholder="搜索款号、PO、BDS 或订单号" @change="(v: any) => onPickOrder(it, v)">
               <el-option v-if="it.order_id && !orders.some(o => Number(o.id) === Number(it.order_id))"
                 :value="it.order_id" :label="it.order_label || '已关联订单'" />
-              <el-option v-for="o in orders" :key="o.id" :label="(o.style_no || '无款号') + ' · ' + o.order_no" :value="o.id" />
+              <el-option v-for="o in orders" :key="o.id" :label="[o.style_no || '无款号', o.po_no && 'PO ' + o.po_no, o.bds_order_no && 'BDS ' + o.bds_order_no, o.order_no].filter(Boolean).join(' · ')" :value="o.id" />
             </el-select>
             <small class="order-qty">订单数量　{{ it.order_qty ?? '—' }}</small>
           </div>
@@ -289,13 +296,14 @@
           <el-descriptions-item label="发票总额">{{ detail.currency || 'USD' }} {{ amountText(Number(detail.total_amount)) }}</el-descriptions-item>
           <el-descriptions-item label="银行实收">{{ detail.currency }} {{ money(detail.receipt_total) }}</el-descriptions-item>
           <el-descriptions-item label="本公司已核实扣费">{{ detail.currency }} {{ money(detail.confirmed_fee) }}</el-descriptions-item>
+          <el-descriptions-item v-if="detail.domestic_offset" label="内销抵减">USD {{ money(detail.domestic_offset) }}</el-descriptions-item>
           <el-descriptions-item label="客户待收余额">{{ detail.currency }} {{ money(detail.receipt_balance) }} · {{ detail.collection_status }}</el-descriptions-item>
         </el-descriptions>
         <h3 id="invoice-check-items" class="section-title">款项明细 <small>{{ detail.currency || 'USD' }}</small></h3>
         <TableColumnScroll :table="detailItemTable" />
         <el-table ref="detailItemTable" :data="detail.items" border size="small" empty-text="暂无款项">
           <el-table-column prop="style_no" label="款号" min-width="133" />
-          <el-table-column label="订单号" min-width="135"><template #default="{ row }">{{ row.order_no || '—' }}</template></el-table-column>
+          <el-table-column label="订单号" min-width="135"><template #default="{ row }">{{ row.order_no || (row.order_id ? '原订单失效，请核对' : '—') }}</template></el-table-column>
           <el-table-column label="订单数量" width="94" align="right"><template #default="{ row }">{{ row.order_qty ?? '—' }}</template></el-table-column>
           <el-table-column label="PO号" min-width="102"><template #default="{ row }">{{ row.po_no || '—' }}</template></el-table-column>
           <el-table-column label="BDS订单号" min-width="121"><template #default="{ row }">{{ row.bds_order_no || '—' }}</template></el-table-column>
@@ -319,7 +327,7 @@
         </template>
         <div class="section-toolbar">
           <h3 id="invoice-check-receipts" class="section-title">逐笔收汇与结汇</h3>
-          <el-button v-if="canRecordReceipt" size="small" type="primary" @click="openReceipt()">登记收汇</el-button>
+          <el-button v-if="canRecordReceipt && !detail.domestic_offset" size="small" type="primary" @click="openReceipt()">登记收汇</el-button>
         </div>
         <TableColumnScroll :table="receiptTable" />
         <el-table ref="receiptTable" :data="detail.receipts" border size="small" empty-text="尚未登记收汇">
@@ -445,6 +453,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import { droppedButFilledRows, droppedMessage } from '@/utils/lineCheck';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { exportDocXlsx, numCell } from '@/utils/docExcel';
 import { exportInvoiceTemplate } from '@/utils/exportInvoiceTemplate';
 import { Search, Plus } from '@element-plus/icons-vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
@@ -452,6 +461,7 @@ import { exportInvoiceApi } from '@/api/exportInvoice';
 import { customerApi } from '@/api/customer';
 import { useRemoteOptions } from '@/utils/remoteOptions';
 import { useAuthStore } from '@/stores/auth';
+import DomesticInvoices from './DomesticInvoices.vue';
 import InvoiceChecklist from './InvoiceChecklist.vue';
 import ReceiptFeeDialog from './ReceiptFeeDialog.vue';
 import { invoiceMoneyProduct, PAYMENT_SLIP_ROLES, UserRole, INVOICE_FEE_LABEL, type ReceiptFeeRecord, type InvoiceFeePayer, type InvoiceFeeKind, type CheckAction } from '@i9/types';
@@ -537,9 +547,35 @@ async function load() {
 function search() { page.value = 1; load(); }
 
 // ── #76 E 按客户应收 ──
-const view = ref<'list' | 'receivables'>('list');
+const view = ref<'list' | 'receivables' | 'domestic'>('list');
 const receivables = ref<any[]>([]);
 const recLoading = ref(false);
+const exportingRec = ref(false);
+import {downloadLedger} from '@/utils/financeLedger';
+const exportingList=ref(false);
+async function downloadList(){
+ if(exportingList.value)return;
+ exportingList.value=true;
+ try{await downloadLedger('invoice',exportInvoiceApi.list,{keyword:keyword.value||undefined,customer_id:customerFilter.value?.id,customer_name:customerFilter.value?.customerName||undefined});}
+ catch(e:any){errToast(e.message||'导出失败，请重试');}
+ finally{exportingList.value=false;}
+}
+async function downloadRec() {
+  exportingRec.value = true;
+  try {
+    const amounts = (r:any) => [r.invoiced, r.received, r.domestic_offset ?? 0, r.confirmed_fee ?? 0, r.outstanding].map(n => numCell(Number(Number(n).toFixed(2))));
+    const rows = receivables.value.map(r => [r.customer, r.currency, numCell(r.invoice_count, '0'), ...amounts(r),
+      numCell(r.open_count ?? 0, '0'), r.oldest_open_date || '']);
+    for (const total of recTotals.value) {
+      const items = receivables.value.filter(r => r.currency === total.currency);
+      const sum = (k:string) => numCell(items.reduce((n,r) => n + Number(r[k] || 0), 0), '0');
+      rows.push(['合计', total.currency, sum('invoice_count'), ...amounts(total), sum('open_count'), '']);
+    }
+    await exportDocXlsx({ sheetName: '按客户应收', title: '按客户应收', filename: '按客户应收.xlsx',
+      blocks: [{ kind: 'table', head: ['客户','币种','发票张数','已开票','已收汇','内销抵减','本公司扣费','客户待收余额','未收齐张数','最早未收齐开票日'], rows }] });
+  } catch { errToast('应收表导出失败，请重试'); }
+  finally { exportingRec.value = false; }
+}
 const customerFilter = ref<{ id?: number; customerName?: string; name: string } | null>(null);
 function afterTransfer() {
   detailVisible.value = false;
@@ -553,12 +589,12 @@ async function loadReceivables() {
   catch (e: any) { errToast(e?.response?.data?.msg ?? '应收汇总获取失败'); }
   finally { recLoading.value = false; }
 }
-function onViewChange(v: any) { if (v === 'receivables') loadReceivables(); }
+function onViewChange(v: any) { if (v === 'receivables') loadReceivables(); else if(v==='list')load(); }
 const recTotals = computed(() => {
-  const by = new Map<string, { currency: string; invoiced: number; received: number; confirmed_fee: number; outstanding: number }>();
+  const by = new Map<string, { currency: string; invoiced: number; received: number; domestic_offset:number; confirmed_fee: number; outstanding: number }>();
   for (const r of receivables.value) {
-    const t = by.get(r.currency) ?? { currency: r.currency, invoiced: 0, received: 0, confirmed_fee: 0, outstanding: 0 };
-    t.invoiced += +r.invoiced; t.received += +r.received; t.confirmed_fee += Number(r.confirmed_fee ?? 0); t.outstanding += +r.outstanding;
+    const t = by.get(r.currency) ?? { currency: r.currency, invoiced: 0, received: 0, domestic_offset:0, confirmed_fee: 0, outstanding: 0 };
+    t.domestic_offset+=Number((r as any).domestic_offset||0); t.invoiced += +r.invoiced; t.received += +r.received; t.confirmed_fee += Number(r.confirmed_fee ?? 0); t.outstanding += +r.outstanding;
     by.set(r.currency, t);
   }
   return [...by.values()];
@@ -612,10 +648,11 @@ function onPickOrder(it: InvoiceItemForm, id?: number) {
   const order = orders.value.find(o => o.id === id);
   const from = it.suggested;
   if (!it.style_no || it.style_no === from.style_no) it.style_no = order?.style_no || '';
+  if (!it.bds_order_no || it.bds_order_no === from.bds_order_no) it.bds_order_no = order?.bds_order_no || '';
   if (!it.po_no || it.po_no === from.po_no) it.po_no = order?.po_no || '';
   const price = order?.currency === form.currency ? optionalNumber(order?.unit_price) : undefined;
   if (it.unit_price == null || it.unit_price === from.unit_price) it.unit_price = price;
-  it.suggested = { style_no: order?.style_no || '', po_no: order?.po_no || '', unit_price: price };
+  it.suggested = { style_no: order?.style_no || '', po_no: order?.po_no || '', bds_order_no: order?.bds_order_no || '', unit_price: price };
   it.order_label = order?.order_no || '';
   it.order_qty = optionalNumber(order?.order_qty);
   suggestAmount(it);
@@ -654,7 +691,7 @@ function optionalNumber(value?: NumericInput): number | undefined {
 }
 function newItem(item: InvoiceItemData = {}) {
   return {
-    key: ++lineKey, suggested: { style_no: '', po_no: '', unit_price: undefined as number | undefined },
+    key: ++lineKey, suggested: { style_no: '', po_no: '', bds_order_no: '', unit_price: undefined as number | undefined },
     order_id: optionalNumber(item.order_id), order_label: item.order_no || '', order_qty: optionalNumber(item.order_qty),
     style_no: item.style_no || '', po_no: item.po_no || '', bds_order_no: item.bds_order_no || '', quantity: optionalNumber(item.quantity),
     unit_price: optionalNumber(item.unit_price), freight: optionalNumber(item.freight), amount: optionalNumber(item.amount),

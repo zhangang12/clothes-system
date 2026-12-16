@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus, { ElMessageBox } from 'element-plus';
+import * as excel from '@/utils/docExcel';
 import ExportInvoiceView from '../ExportInvoiceView.vue';
 import { commonStubs } from '@/test-utils/el-stubs';
 import { useAuthStore } from '@/stores/auth';
@@ -38,7 +39,7 @@ const mockErr = vi.fn();
 vi.mock('@/api', () => ({ errToast: (...a: any[]) => mockErr(...a) }));
 
 const REC = [
-  { customer_id: 21, customer: 'BDS', currency: 'USD', invoice_count: 3, invoiced: 3300, received: 1500, confirmed_fee: 50, outstanding: 1750, open_count: 2, oldest_open_date: '2026-08-15' },
+  { customer_id: 21, customer: 'BDS', currency: 'USD', invoice_count: 3, invoiced: 3300, received: 1500, domestic_offset:0, confirmed_fee: 50, outstanding: 1750, open_count: 2, oldest_open_date: '2026-08-15' },
   { customer_id: null, customer: 'SALPIMAR S.A.', currency: 'USD', invoice_count: 1, invoiced: 50, received: 0, outstanding: 50, open_count: 1, oldest_open_date: null },
   { customer_id: 21, customer: 'BDS', currency: 'EUR', invoice_count: 1, invoiced: 100, received: 100, outstanding: 0, open_count: 0, oldest_open_date: null },
 ];
@@ -69,6 +70,30 @@ beforeEach(() => {
 });
 
 describe('#76 E 按客户应收', () => {
+  it('导出的 Excel 包含数值金额、最早日期和分币种合计，不混算客户余额',async()=>{
+    const write=vi.spyOn(excel,'exportDocXlsx').mockResolvedValue();
+    const w:any=mountAs(UserRole.FINANCE);
+    try{
+      await flushPromises();await w.vm.loadReceivables();await w.vm.downloadRec();
+      const data=write.mock.calls[0][0];
+      expect(data.filename).toBe('按客户应收.xlsx');
+      const rows=(data.blocks[0] as any).rows;
+      expect(rows[0][5].num).toBe(0);
+      expect(rows[0][9]).toBe('2026-08-15');
+      expect(rows.slice(-2).map((r:any[])=>[r[1],r[7].num])).toEqual([['USD',1800],['EUR',0]]);
+      expect(w.text()).toContain('内销');
+    }finally{write.mockRestore();w.unmount();}
+  });
+  it('选订单带入三项编号，切换订单时保留已手填的BDS号', async()=>{
+    mockOrders.mockResolvedValue({data:[{id:'4',style_no:'ST',po_no:'001',bds_order_no:'B-08'}]});
+    const w:any=mountAs(UserRole.FINANCE);
+    try{
+      await flushPromises();await w.vm.loadOrders();await flushPromises();
+      const row=w.vm.newItem();w.vm.onPickOrder(row,4);
+      expect([row.style_no,row.po_no,row.bds_order_no]).toEqual(['ST','001','B-08']);
+      row.bds_order_no='B-09';w.vm.onPickOrder(row,undefined);expect(row.bds_order_no).toBe('B-09');
+    }finally{w.unmount()}
+  });
   it('财务看得到「按客户应收」，切过去拉汇总、按币种合计；业务看不到这个入口', async () => {
     const w: any = mountAs(UserRole.FINANCE);
     await flushPromises();
@@ -80,8 +105,8 @@ describe('#76 E 按客户应收', () => {
     expect(w.text()).toContain('2 张，最早 2026-08-15');
     expect(w.text()).toContain('都已收齐');
     expect(w.vm.recTotals).toEqual([
-      { currency: 'USD', invoiced: 3350, received: 1500, confirmed_fee: 50, outstanding: 1800 },
-      { currency: 'EUR', invoiced: 100, received: 100, confirmed_fee: 0, outstanding: 0 },
+      { currency: 'USD', invoiced: 3350, received: 1500, domestic_offset:0, confirmed_fee: 50, outstanding: 1800 },
+      { currency: 'EUR', invoiced: 100, received: 100, domestic_offset:0, confirmed_fee: 0, outstanding: 0 },
     ]);
     const biz: any = mountAs(UserRole.BUSINESS);
     await flushPromises();

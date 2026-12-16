@@ -29,6 +29,16 @@ export function settlementGrants(role: string, active: number[], setting?: strin
   return new Set<number>();
 }
 
+/**
+ * 未配置账号级授权时的默认可办主体：
+ *  - 优先沿用「南京达泰 + 江苏滔远」两家唯一全称（生产正式口径）；
+ *  - 名称不明确时不扩大可见范围。有显式配置时以配置为准。
+ */
+export function defaultGrantCompanies(role: string, companies: { id: number | string; name: string }[]): number[] {
+  if (!canAccessCrossCompany(role)) return [];
+  return financePair(companies);
+}
+
 async function loadGrants(db: DataSource | EntityManager, user: { id: number; role: UserRole; menu_keys?: string[] | null }) {
   if (!canAccessCrossCompany(user.role) || !resolveMenuKeys(user.role, user.menu_keys ?? null).includes('settlements')) {
     return new Set<number>();
@@ -36,7 +46,7 @@ async function loadGrants(db: DataSource | EntityManager, user: { id: number; ro
   const companies = await db.query('SELECT id,name FROM company_profile WHERE deleted=0');
   const [grant] = await db.query('SELECT cfg_value FROM sys_config WHERE cfg_key=?',
     ['settlement_companies.' + user.id]);
-  if (!grant && user.role === UserRole.FINANCE) return new Set(financePair(companies));
+  if (!grant) return new Set(defaultGrantCompanies(user.role, companies));
   return settlementGrants(user.role, companies.map(row => Number(row.id)), grant?.cfg_value);
 }
 

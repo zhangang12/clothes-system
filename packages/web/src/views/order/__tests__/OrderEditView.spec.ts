@@ -139,6 +139,21 @@ describe('OrderEditView · 尺码矩阵表尾合计（H3 回归）', () => {
   });
   afterEach(() => { vi.clearAllMocks(); });
 
+  it('单独刷新实发数不会覆盖手填采购量，BDS 订单号随订单保存', async()=>{
+    const doc={...makeDetail('DRAFT',[PO_A],[matrixRow([5])]),bds_order_no:'BDS-09',
+      materials:[{id:1,item_name:'拉链',final_purchase:12,shipped_qty:5}]};
+    mockGet.mockResolvedValue({data:doc});
+    const w:any=mountView();await flushPromises();
+    expect(w.vm.form.materials[0].shippedQty).toBe(5);
+    w.vm.form.materials[0].finalPurchase='18';
+    mockGet.mockResolvedValueOnce({data:{materials:[{id:'1',shipped_qty:7}]}});
+    await w.vm.refreshShipped();
+    expect(w.vm.form.materials[0]).toMatchObject({shippedQty:7,finalPurchase:'18'});
+    expect(w.vm.buildDto().bds_order_no).toEqual('BDS-09');
+    expect(w.vm.buildDto().materials[0]).not.toHaveProperty('shipped_qty');
+    w.unmount();
+  });
+
   it('编辑态·单 PO：合计落在 PO 列，不串到「尺码」列', async () => {
     mockGet.mockResolvedValue({ data: makeDetail('DRAFT', [PO_A], [matrixRow([5]), matrixRow([2])]) });
     const wrapper = mountView();
@@ -406,7 +421,7 @@ describe('#76 导入客人 PO（订单页）', () => {
 
   it('按钮打开对话框；客户按订单自己的客户（详情里是字符串 id）、本单款号、客户 PO、尺码表里有内容的行数传进去', async () => {
     const w = await mounted(detail());
-    await w.findAll('button').find((b: any) => b.text().includes('导入客人 PO'))!.trigger('click');
+    await w.findAll('button').find((b: any) => b.text().includes('手动选列'))!.trigger('click');
     const dlg = w.findComponent(PoImportDialog);
     expect(dlg.props()).toMatchObject({ modelValue: true, customerId: 42, orderStyleNo: 'ST-1', defaultPo: 'PO-1, PO-2', existingRows: 1 });
     expect(w.vm.form.att6).toBe('/api/v1/uploads/file?p=private%2Fold.xlsx');
@@ -926,5 +941,81 @@ describe('#177 调整 PO 分配', () => {
     w.vm.$.setupState.selSizes = [w.vm.form.matrix.rows[0]];
     w.vm.copyMatrixRows();
     expect(w.vm.form.matrix.rows[1]).toMatchObject({ style_no: 'LM003T', color: 'C044', size: 'S', article: '2299928' });
+  });
+});
+
+// ── 12-16 老板反馈：保存后留在本页；推进后仍能编辑材料/分批生成合同 ───────────────
+describe('OrderEditView · 保存不退出 / 推进后仍可编辑与分批生成合同', () => {
+  const detail = (status = 'DRAFT', materials: any[] = []) => ({
+    id: 1, order_no: 'O-1', status, style_no: 'ST-1', customer_po: 'PO-1', delivery_date: '2026-10-01',
+    quote_id: 9, customer_id: 42, unit_price: 12.5, factory_id: 7, qty_total: 100,
+    matrix: { matrix_data: { pos: [{ po_no: 'PO-1' }], rows: [{ style_no: 'ST-1', color: '黑', size: 'S', qtys: [100] }] } },
+    materials,
+  });
+  const btn = (w: any, t: string) => w.findAll('button').filter((b: any) => b.text() === t);
+
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem('role', UserRole.BUSINESS);
+    mockRoute.params = { id: '1' };
+    mockRoute.meta = {};
+    mockRoute.name = 'OrderEdit';
+    mockPush.mockClear();
+    mockReplace.mockClear();
+    mockUpdate.mockClear().mockResolvedValue({ data: { id: 1 } });
+    mockOrderCreate.mockReset();
+    mockGet.mockReset();
+  });
+  afterEach(() => { vi.clearAllMocks(); mockRoute.name = undefined; mockRoute.params = { id: '1' }; mockRoute.meta = {}; });
+
+  it('编辑已存在订单点保存：留在当前编辑页并重新装载，不再跳回订单列表', async () => {
+    mockGet.mockResolvedValue({ data: detail('DRAFT') });
+    const w: any = mountView();
+    await vi.waitFor(() => expect(w.vm.form.orderNo).toBe('O-1'));
+    await flushPromises();
+    mockGet.mockClear();
+    await w.vm.save();
+    await flushPromises();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockGet).toHaveBeenCalled(); // 保存后重新装载本单最新数据
+    expect(mockPush).not.toHaveBeenCalledWith({ name: 'Orders' });
+    expect(w.vm.form.orderNo).toBe('O-1');
+  });
+
+  it('新建订单点保存：留在该订单编辑页，不跳回列表，可直接点推进状态', async () => {
+    mockRoute.params = {};
+    mockOrderCreate.mockResolvedValue({ data: { id: 88 } });
+    const w: any = mountView();
+    await flushPromises();
+    const st = w.vm.$.setupState;
+    st.quotes = [{ id: 8, quote_no: 'Q-8', customer_id: 42 }];
+    w.vm.onQuoteChange(8);
+    Object.assign(w.vm.form, { customerPo: 'PO-1', styleNo: 'ST-1', deliveryDate: '2026-10-01' });
+    await w.vm.save();
+    await flushPromises();
+    expect(mockOrderCreate).toHaveBeenCalledTimes(1);
+    expect(mockReplace).toHaveBeenCalledWith({ name: 'OrderEdit', params: { id: 88 } });
+    expect(mockPush).not.toHaveBeenCalledWith({ name: 'Orders' });
+  });
+
+  it('推进到已下单后（编辑页）：抬头变更可用、材料可编辑、分批生成合同入口保留', async () => {
+    mockGet.mockResolvedValue({ data: detail('CONFIRMED', [
+      { id: 11, item_name: '面料A', supplier: '坤业', unit: '米', net_usage: 1, loss_rate: 3, split_mode: 'NONE', contracted: false },
+      { id: 12, item_name: '里布B', supplier: '待定', unit: '米', net_usage: 1, loss_rate: 3, split_mode: 'NONE', contracted: false },
+    ]) });
+    const w: any = mountView();
+    await vi.waitFor(() => expect(w.vm.form.materials.length).toBe(2));
+    await flushPromises();
+    const st = w.vm.$.setupState;
+    expect(st.revising).toBe(true);
+    expect(st.matOpen).toBe(true);
+    expect(st.matReadonly).toBe(false);
+    expect(st.canGenContract).toBe(true);
+    expect(btn(w, '保存变更')).toHaveLength(1);
+    expect(btn(w, '保存用料')).toHaveLength(1);
+    expect(btn(w, '为未下单的材料生成')).toHaveLength(1);
+    expect(btn(w, '生成加工合同')).toHaveLength(1);
+    expect((btn(w, '为未下单的材料生成')[0].element as HTMLButtonElement).disabled).toBe(false);
+    expect((btn(w, '生成加工合同')[0].element as HTMLButtonElement).disabled).toBe(false);
   });
 });

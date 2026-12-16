@@ -1,6 +1,6 @@
 <template>
   <div class="page-container">
-    <RuleHint>总货款<b>仅汇总【已付款】对账</b>(已确认未付灰显、不计入);<b>收汇与结算汇率齐备后才生成毛利/净利</b>(缺值不出误导性负毛利);同一订单可圈定不同出货批分批结算;已确认结算单可「红冲重开」。</RuleHint>
+    <RuleHint>成本只计已付款的对账单。自营出口按收汇及汇率折算。内销按人民币实收计入，按款整单结算，货款含退税。</RuleHint>
     <el-card class="search-card">
       <el-form :model="query" inline>
         <el-form-item label="关键词">
@@ -36,6 +36,7 @@
         <div class="card-header">
           <span>结算单列表</span>
           <div>
+            <el-button :loading="exportingList" :disabled="loading||!list.length" @click="downloadList">导出 Excel</el-button>
             <el-button @click="openAggregate">款号累计视图</el-button>
             <el-button v-if="canCreate" type="primary" :icon="Plus" @click="openCreate">新建结算单</el-button>
           </div>
@@ -59,7 +60,10 @@
           </template>
         </el-table-column>
         <el-table-column prop="settle_amount" label="结算金额" width="110" align="right">
-          <template #default="{ row }">{{ (+(row.settle_amount ?? row.revenue ?? 0)).toFixed(2) }}</template>
+          <template #default="{ row }">
+            {{ (+(row.settle_amount ?? row.revenue ?? 0)).toFixed(2) }}
+            <div class="muted" v-if="row.cross_options?.domestic">{{ row.cross_options.domestic.mixed ? '含内销' : '内销' }} ¥{{ money(row.cross_options.domestic.amount_cny) }}</div>
+          </template>
         </el-table-column>
         <el-table-column prop="goods_amount_tax" label="总货款(含税)" width="112" align="right">
           <template #default="{ row }">
@@ -136,7 +140,9 @@
         <el-alert
           v-if="detailData.status === 'DRAFT' && !+(detailData.profit_ready ?? 0)"
           type="warning" :closable="false" show-icon style="margin-bottom:10px"
-          title="收汇金额与结算汇率尚未齐备——毛利/净利暂不生成（防误导性负毛利），补齐后方可确认结算"
+          :title="domesticHint || (['已收齐','已结清','部分收汇'].includes(detailData.collection_status) && !Number(detailData.receipt_usd)
+            ? '出口发票已有收汇，本单尚未分摊。请在下方「收汇记录」核对收汇分摊，无需重复登记水单。'
+            : '本单还缺收汇金额或结算汇率，补齐后可核算毛利和净利。')"
         />
         <el-descriptions :column="3" border size="small">
           <el-descriptions-item label="结算单编号">{{ detailData.settlement_no }}</el-descriptions-item>
@@ -164,7 +170,21 @@
           </el-descriptions-item>
         </el-descriptions>
 
-        <RefundLedger :key="detailData.id" :record="detailData" :editable="canEdit" @changed="afterFinanceChange" />
+        <el-descriptions v-if="domestic" :column="3" border size="small" style="margin-top:8px">
+          <el-descriptions-item label="收款方式">{{ domestic.mixed ? '自营出口及内销' : '人民币内销' }}</el-descriptions-item>
+          <el-descriptions-item label="本款内销实收">¥{{ money(domestic.amount_cny) }}</el-descriptions-item>
+          <el-descriptions-item label="内销发票">{{ domestic.invoice_count }} 张 · {{ domestic.complete ? '已收齐' : '待核清' }}</el-descriptions-item>
+        </el-descriptions>
+        <p class="hint-inline" v-if="domestic">内销实收按本款分配金额计入结算，已含退税。抵减美元仅减少应收。{{ domestic.mixed ? '另计自营 PO 的收汇及退税。' : '无需登记收汇和结汇。' }}</p>
+        <el-alert v-if="detailData.domestic_warning" type="warning" :title="detailData.domestic_warning" :closable="false" />
+        <el-table v-if="detailData.domestic_receipts?.length" :data="detailData.domestic_receipts" size="small" border>
+          <el-table-column prop="invoice_no" label="内销发票号" min-width="176" />
+          <el-table-column prop="received_on" label="收款日期" width="115" />
+          <el-table-column label="本款实收（元）" align="right"><template #default="{row}">{{ money(row.amount_cny) }}</template></el-table-column>
+          <el-table-column prop="export_contract_no" label="抵减出口合同号" />
+          <el-table-column label="抵减美元" align="right"><template #default="{row}">{{ row.offset_usd ? money(row.offset_usd) : '—' }}</template></el-table-column>
+        </el-table>
+        <RefundLedger v-if="!pureDomestic || detailData.refunds?.length" :key="detailData.id" :record="detailData" :editable="canEdit" @changed="afterFinanceChange" />
         <OrderCostPreview :order-id="detailData.order_id" :settlement="detailData.id" :sheet-editable="canCreate && detailData.status === 'DRAFT'" :finance="canEdit" :editable="canEdit && detailData.status === 'DRAFT'" :form="detailData" />
         <MaterialCosts v-if="detailData.material_costs" :report="detailData.material_costs" />
         <el-divider content-position="left">成本明细（对账付款汇总）</el-divider>
@@ -189,7 +209,7 @@
           <el-descriptions-item :label="`实际收汇${detailSym}`">{{ money(detailData.receipt_usd) }}</el-descriptions-item>
           <el-descriptions-item label="结算金额¥">{{ money(detailData.settle_amount ?? detailData.revenue) }}</el-descriptions-item>
           <el-descriptions-item label="毛利">
-            <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">待补收汇/汇率</span>
+            <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">{{ domestic ? '待核对收款' : '待补收汇/汇率' }}</span>
             <span v-else>{{ money(detailData.gross_profit) }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="毛利率">
@@ -207,13 +227,13 @@
             <el-button v-if="canEdit && detailData.status === 'CONFIRMED' && detailData.final_profit == null" link type="primary" @click="reviewProfit">核定最终利润</el-button>
           </el-descriptions-item>
           <el-descriptions-item label="不含退税净利">
-            <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">待补收汇/汇率</span>
+            <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">{{ domestic ? '待核对收款' : '待补收汇/汇率' }}</span>
             <span v-else :class="{ 'text-danger': +detailData.net_profit_ex_refund < 0, 'text-success': +detailData.net_profit_ex_refund > 0 }">
               {{ (+detailData.net_profit_ex_refund).toFixed(2) }}
             </span>
           </el-descriptions-item>
           <el-descriptions-item v-if="isCrossDetail" label="合并含退税净利">
-            <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">待补收汇/汇率</span>
+            <span v-if="!+(detailData.profit_ready ?? 0)" class="muted">{{ domestic ? '待核对收款' : '待补收汇/汇率' }}</span>
             <span v-else>{{ money(detailData.consolidated_net_profit ?? detailData.net_profit) }}</span>
           </el-descriptions-item>
         </el-descriptions>
@@ -281,14 +301,14 @@
             v-model:selected-contract-ids="detailContracts" v-model:internal-ids="detailInternal" />
         </template>
 
-        <div class="dialog-section-bar">
+        <div v-if="!pureDomestic || detailData.receipts?.length" class="dialog-section-bar">
           <h3>收汇记录（逐笔×各自汇率）</h3>
           <div class="section-action-group">
             <ReceiptAllocation v-if="detailData.status === 'DRAFT' && canEdit" :key="detailData.id" :record="detailData" @changed="afterFinanceChange" />
-            <el-button v-if="canAddReceipt" size="small" type="primary" @click="openAddReceipt">+ 登记收汇</el-button>
+            <el-button v-if="canAddReceipt && !domestic && detailData.status==='DRAFT'" size="small" type="primary" @click="openAddReceipt">+ 登记收汇</el-button>
           </div>
         </div>
-        <el-table :data="detailData.receipts ?? []" border size="small">
+        <el-table v-if="!pureDomestic || detailData.receipts?.length" :data="detailData.receipts ?? []" border size="small">
           <el-table-column prop="receipt_date" label="收汇日期" width="110" />
           <el-table-column prop="amount" :label="`收汇金额${detailSym}`" width="110" align="right">
             <template #default="{ row }">{{ (+row.amount).toFixed(2) }}</template>
@@ -363,13 +383,16 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <div v-if="canCrossCompany && !costCompanyOptions.length" class="hint-inline" style="margin:-4px 0 10px 100px">
+          当前没有可用的跨公司成本主体：请确认至少维护了两家有效本司主体，且当前账号未被单独限制结算主体授权。
+        </div>
         <div v-if="editModeChanged" class="hint-inline" style="margin:-4px 0 10px 100px">
           切换结算模式/成本主体后，保存将清空原跨公司成本快照并按新模式重算（跨公司需再点「同步双主体数据」重新拉取）。
         </div>
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="结算汇率">
-              <el-input-number v-model="editForm.exchange_rate" :min="0" :precision="4" :disabled="hasRatedReceipts" placeholder="收汇后填" style="width:100%" />
+              <el-input-number v-model="editForm.exchange_rate" :min="0" :precision="4" :disabled="hasRatedReceipts || pureDomestic" placeholder="收汇后填" style="width:100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
@@ -381,12 +404,12 @@
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item :label="`实际收汇${detailSym}`">
-              <el-input-number v-model="editForm.receipt_usd" :min="0" :precision="2" :disabled="hasReceiptRows" style="width:100%" />
+              <el-input-number v-model="editForm.receipt_usd" :min="0" :precision="2" :disabled="hasReceiptRows || (!!domestic && !detailData?.receipt_usd)" style="width:100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
             <el-form-item label="出口退税">
-              <el-input-number v-model="editForm.tax_refund" :disabled="detailData?.refund_status !== 'ESTIMATED'" :min="0" :precision="2" style="width:100%" />
+              <el-input-number v-model="editForm.tax_refund" :disabled="!!domestic || detailData?.refund_status !== 'ESTIMATED'" :min="0" :precision="2" style="width:100%" />
             </el-form-item>
           </el-col>
         </el-row>
@@ -430,15 +453,18 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <div v-if="canCrossCompany && !costCompanyOptions.length" class="hint-inline" style="margin:-4px 0 10px 90px">
+          当前没有可用的跨公司成本主体：请确认至少维护了两家有效本司主体，且当前账号未被单独限制结算主体授权。
+        </div>
         <el-row :gutter="16">
           <el-col :span="12">
             <el-form-item label="订单/款号" prop="order_id">
               <!-- 远程搜索（B102）：原来只拉前 100 张当「全部」，订单超过 100 张后最老的从下拉里消失 -->
               <el-select
                 v-model="createForm.order_id" filterable remote reserve-keyword :remote-method="searchOrders" :loading="ordersLoading"
-                placeholder="输入款号或订单号搜索" style="width:100%"
+                placeholder="搜索款号、PO 号、BDS 或订单号" style="width:100%"
               >
-                <el-option v-for="o in orders" :key="o.id" :label="`${o.style_no || '无款号'} · ${o.order_no}`" :value="Number(o.id)" />
+                <el-option v-for="o in orders" :key="o.id" :label="[o.style_no?.trim() || '无款号', o.customer_po && 'PO ' + o.customer_po, o.bds_order_no && 'BDS ' + o.bds_order_no, o.order_no].filter(Boolean).join(' · ')" :value="Number(o.id)" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -448,6 +474,9 @@
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item v-if="canSyncInvoice" label="出口收汇">
+          <el-checkbox v-model="syncInvoice">首次整单结算，自动带入同币种发票金额、收汇份额和汇率</el-checkbox>
+        </el-form-item>
         <el-form-item v-if="orderShipments.length" label="出货批圈定">
           <div class="batch-scope">
             <el-checkbox
@@ -728,6 +757,15 @@ async function loadStats() {
     Object.assign(stats, res?.data ?? {});
   } catch { /* 非财务角色无徽标 */ }
 }
+import {downloadLedger} from '@/utils/financeLedger';
+const exportingList=ref(false);
+async function downloadList(){
+ if(exportingList.value)return;
+ exportingList.value=true;
+ try{await downloadLedger('settlement',settlementApi.list,{...query,...(onlyLoss.value?{loss:'1'}:{}),...(onlyRecalc.value?{needs_recalc:'1'}:{})});}
+ catch(e:any){errToast(e.message||'导出失败，请重试');}
+ finally{exportingList.value=false;}
+}
 const query = reactive({
   page: 1, size: 20, keyword: '',
   status: undefined as string | undefined,
@@ -792,6 +830,15 @@ onMounted(async () => {
 // Detail
 const detailVisible = ref(false);
 const detailData = ref<any>(null);
+const domestic = computed(()=>detailData.value?.cross_options?.domestic);
+const pureDomestic = computed(()=>!!domestic.value && !domestic.value.mixed);
+const domesticHint = computed(()=>{
+  const d=domestic.value;
+  if(!d)return '';
+  if(d.issue)return d.issue;
+  if(!d.complete)return '请在「出口发票 → 内销」核对分款金额并登记剩余人民币货款。';
+  return d.mixed ? '请同步自营出口合同的收汇并核实汇率。' : '请核对内销实收，清除重复登记的收汇。';
+});
 const isCrossDetail = computed(() => detailData.value?.settlement_scope === 'CROSS_COMPANY');
 const syncingCross = ref(false);
 const detailContracts = ref<number[]>([]);
@@ -838,7 +885,7 @@ async function afterFinanceChange() { await reloadDetail(); await load(); }
 async function reviewProfit() {
   const s = detailData.value;
   const noRefund = s.refund_status === 'ESTIMATED' && Number(s.estimated_refund) === 0;
-  try { await ElMessageBox.confirm('请核实本批收入及成本均已完整归集。最终净利按本批分摊的银行可用人民币、核实成本及实到退税计算。'+(noRefund?'本次同时确认本单无需退税。':''),'核定最终利润',{confirmButtonText:'财务确认'}); } catch { return; }
+  try { await ElMessageBox.confirm('请核实本批收入及成本均已完整归集。最终净利按实际可用人民币、内销实收、核实成本和自营出口退税计算。'+(noRefund?'本次同时确认本单无需退税。':''),'核定最终利润',{confirmButtonText:'财务确认'}); } catch { return; }
   try { await settlementApi.reviewProfit(s.id,noRefund); await afterFinanceChange(); ElMessage.success('财务已核定最终利润'); }
   catch(e:any) { errToast(e?.response?.data?.msg || '核定失败'); }
 }
@@ -1141,6 +1188,14 @@ watch(() => createForm.order_id, async (oid) => {
     const res: any = await orderApi.get(oid);
     if (mine !== previewSeq) return;
     const od = res?.data ?? res;
+    if (/(^|[^A-Z])RIACHUELO([^A-Z]|$)/i.test([od?.middleman_name,od?.buyer_name,od?.customer_name].join(' '))) {
+      const cost=costCompanyOptions.value.find(c=>c.name==='江苏滔远体育户外用品有限公司');
+      if (currentCompany.value?.name==='南京达泰服装有限公司' && cost) {
+        createForm.settlement_scope='CROSS_COMPANY';
+        createForm.cost_company_id=Number(cost.id);
+        createForm.cross_style_no=od.style_no||'';
+      } else ElMessage.warning('RIACHUELO 请在达泰办理跨公司结算，需具有滔远成本查看权限。');
+    }
     orderShipments.value = od?.shipments ?? [];
     if (od?.currency) createForm.currency = od.currency;   // #90：币种默认跟订单走
   } catch { if (mine === previewSeq) orderShipments.value = []; }
@@ -1199,6 +1254,10 @@ const periodFeeTotal = (d: any) =>
   (+(d?.freight_fee ?? 0)) + (+(d?.express_fee ?? 0)) + (+(d?.sample_fee ?? 0)) + (+(d?.other_fee ?? 0));
 function addCostLine() { createForm.costs.push({ cost_name: '', amount: undefined, has_invoice: 1, tax_rate: 13 }); }
 function removeCostLine(idx: number) { createForm.costs.splice(idx, 1); }
+const syncInvoice = ref(true);
+const canSyncInvoice = computed(() => canCrossCompany.value && createForm.settlement_scope === 'SINGLE'
+  && !createForm.shipment_ids?.length && createForm.invoice_amount_usd == null
+  && createForm.receipt_usd == null && createForm.exchange_rate == null);
 async function doCreate() {
   await createFormRef.value?.validate();
   if (createForm.settlement_scope === 'CROSS_COMPANY' && !createForm.cost_company_id) {
@@ -1220,6 +1279,7 @@ async function doCreate() {
       delete payload.manual_contract_ids;
     }
     if (createForm.settlement_scope !== 'CROSS_COMPANY' || !createForm.internal_factory_ids.length) delete payload.internal_factory_ids;
+    if (syncInvoice.value && canSyncInvoice.value) payload.sync_invoice = true;
     await settlementApi.create(payload);
     ElMessage.success('创建成功');
     createVisible.value = false;

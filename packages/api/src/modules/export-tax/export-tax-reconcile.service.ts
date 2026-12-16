@@ -746,9 +746,8 @@ export function allocateSettlementCandidates(items: CandidateInput[], amount: nu
   return items.map((item, index) => {
     const base = item.shareBase ?? item.orderAmount;
     const raw = totalBase > 0 ? amount * base / totalBase : amount / items.length;
-    const defaultAmount = index === items.length - 1
-      ? Math.max(0, r2(amount - allocated))
-      : r2(raw);
+    const remaining=Math.max(0,r2(amount-allocated));
+    const defaultAmount = index === items.length - 1 ? remaining : Math.min(remaining,r2(raw));
     allocated = r2(allocated + defaultAmount);
     return {
       settlementId: item.settlementId, settlementNo: item.settlementNo, orderId: item.orderId,
@@ -958,7 +957,9 @@ export class ExportTaxReconcileService {
     if (!invoice) return empty;
     const orderRows: Array<{ order_id: number | string; order_amount: number | string }> = await this.db.query(
       `SELECT order_id,SUM(amount) AS order_amount FROM export_invoice_item
-       WHERE invoice_id=? AND order_id IS NOT NULL GROUP BY order_id ORDER BY order_id`, [invoice.id]);
+       WHERE invoice_id=? GROUP BY order_id ORDER BY MIN(id)`, [invoice.id]);
+    // 未关联的款不能把份额全部压到已关联款，先保留核销，不自动回写。
+    if(orderRows.some(r=>!+r.order_id))return empty;
     const orderIds = orderRows.map(row => Number(row.order_id));
     if (!orderIds.length) return empty;
     const totalOrderAmount = r2(orderRows.reduce((n, row) => n + num(row.order_amount), 0));
@@ -968,7 +969,7 @@ export class ExportTaxReconcileService {
        FROM settlement WHERE company_id <=> ? AND deleted=0 AND order_id IN (?) ORDER BY id`, [companyId, orderIds]);
     if (!settlements.length) return { ...empty, totalOrderAmount };
     const orders: Array<{ id: number | string; order_no: string; style_no: string | null }> = await this.db.query(
-      'SELECT id,order_no,style_no FROM order_main WHERE id IN (?) AND deleted=0', [orderIds]);
+      'SELECT id,order_no,style_no FROM order_main WHERE id IN (?) AND deleted=0 AND company_id <=> ?', [orderIds,companyId]);
     const orderById = new Map(orders.map(order => [Number(order.id), order]));
     const amountByOrder = new Map(orderRows.map(row => [Number(row.order_id), num(row.order_amount)]));
     const countByOrder = new Map<number, number>();
@@ -976,6 +977,9 @@ export class ExportTaxReconcileService {
       const orderId = Number(row.order_id);
       countByOrder.set(orderId, (countByOrder.get(orderId) ?? 0) + 1);
     }
+    if (orderIds.some(id=>!countByOrder.has(id)||!orderById.has(id)))
+      return {...empty,totalOrderAmount};
+    settlements.sort((a,b)=>orderIds.indexOf(+a.order_id)-orderIds.indexOf(+b.order_id));
     const inputs: CandidateInput[] = settlements.map(row => {
       const orderId = Number(row.order_id);
       const orderAmount = amountByOrder.get(orderId) ?? 0;

@@ -15,6 +15,11 @@
   <el-dialog v-model="visible" append-to-body destroy-on-close :title="historical ? '补挂历史退税凭证' : '登记退税到账'" width="min(520px,95vw)">
     <p v-if="historical">可补凭证 {{ fmt(remainingProof) }} 元。保存后实到金额保持原值。</p>
     <el-form label-position="top" @submit.prevent>
+      <el-form-item v-if="contracts.length" label="自营出口合同号" required>
+        <el-select v-model="contract" placeholder="按自营 PO 核对退税">
+          <el-option v-for="n in contracts" :key="n" :value="n" :label="n" />
+        </el-select>
+      </el-form-item>
       <el-form-item label="本笔银行到账金额（元）" required><el-input-number v-model="form.amount" :controls="false" :min="0" :precision="4"/></el-form-item>
       <el-form-item label="实际到账日期" required><el-date-picker v-model="form.received_date" type="date" value-format="YYYY-MM-DD" /></el-form-item>
       <el-form-item label="银行流水号"><el-input v-model="form.bank_ref" maxlength="100" placeholder="银行流水号或到账回单须提供一项" /></el-form-item>
@@ -33,6 +38,8 @@ import { errToast } from '@/api';
 import FileUpload from '@/components/FileUpload.vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 const props=defineProps<{record:any; editable:boolean}>(), emit=defineEmits<{changed:[]}>();
+const contracts=computed<string[]>(()=>props.record.cross_options?.domestic?.direct_contracts || []);
+const contract=ref('');
 const historical=ref(false),visible=ref(false),saving=ref(false),uploading=ref(false);
 const preview=ref<InstanceType<typeof FilePreviewDialog>>();
 const fmt=(v:unknown)=>v==null?'—':Number(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:4});
@@ -41,12 +48,15 @@ const remainingProof=computed(()=>props.record.refund_status==='RECEIVED' ? Numb
 const blank=()=>({amount:undefined as number|undefined,received_date:'',bank_ref:'',proof_url:'',complete:false});
 const form=reactive(blank());
 let key='';
-function open(proof:boolean) { Object.assign(form,blank()); key=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''); historical.value=proof; uploading.value=false; visible.value=true; }
+function open(proof:boolean) { contract.value=contracts.value.length===1?contracts.value[0]!:''; Object.assign(form,blank()); key=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''); historical.value=proof; uploading.value=false; visible.value=true; }
 async function save() {
   if (saving.value || uploading.value) return;
   if (!(Number(form.amount)>0) || !form.received_date || (!form.bank_ref.trim() && !form.proof_url)) {ElMessage.warning('请填写实到金额、日期，并提供银行流水号或回单');return;}
+  if(contracts.value.length && !contract.value) {ElMessage.warning('请选择自营出口合同号');return;}
+  const bank_ref=contract.value ? form.bank_ref.trim()+' ['+contract.value+']' : form.bank_ref;
+  if(bank_ref.length>100){ElMessage.warning('银行流水号与合同号合计超过 100 字，请核实。');return;}
   saving.value=true;
-  try { await settlementApi.refundReceived(props.record.id,{...form,proof_url:form.proof_url || undefined,mode:historical.value?'PROOF':'ACTUAL',request_key:key});
+  try { await settlementApi.refundReceived(props.record.id,{...form,bank_ref,proof_url:form.proof_url || undefined,mode:historical.value?'PROOF':'ACTUAL',request_key:key});
     visible.value=false;emit('changed');ElMessage.success('已保存退税凭证'); }
   catch(e:any) {errToast(e?.response?.data?.msg || '退税凭证保存失败');} finally {saving.value=false;}
 }

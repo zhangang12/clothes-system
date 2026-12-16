@@ -175,12 +175,9 @@
         <el-table-column v-if="editable" type="selection" width="40" />
         <el-table-column type="index" label="#" width="44" />
         <template v-if="!isProcess">
+          <el-table-column label="款号" width="120"><template #default="{ row }"><el-input v-model="row.style_no" size="small" :disabled="!editable" /></template></el-table-column>
           <el-table-column label="品名" min-width="130"><template #default="{ row }"><el-input v-model="row.item_name" size="small" :disabled="!editable" /></template></el-table-column>
           <el-table-column label="规格" min-width="110"><template #default="{ row }"><el-input v-model="row.spec" size="small" :disabled="!editable" /></template></el-table-column>
-          <!-- 拉链三件套：订单带入的快照，供应商合同按真实版式要各自成列（2026-08-08）-->
-          <el-table-column label="拉头" width="88"><template #default="{ row }"><el-input v-model="row.puller" size="small" :disabled="!editable" /></template></el-table-column>
-          <el-table-column label="拉齿" width="88"><template #default="{ row }"><el-input v-model="row.zipper_teeth" size="small" :disabled="!editable" /></template></el-table-column>
-          <el-table-column label="码带" width="88"><template #default="{ row }"><el-input v-model="row.code_band" size="small" :disabled="!editable" /></template></el-table-column>
           <el-table-column label="颜色" width="90"><template #default="{ row }"><el-input v-model="row.color" size="small" :disabled="!editable" /></template></el-table-column>
           <el-table-column label="尺码/码" width="84"><template #default="{ row }"><el-input v-model="row.size" size="small" placeholder="—" :disabled="!editable" /></template></el-table-column>
         </template>
@@ -225,7 +222,10 @@
           <template #default="{ row }">{{ lineAmount(row) }}</template>
         </el-table-column>
         <template v-if="!isProcess">
-          <el-table-column label="款号" width="120"><template #default="{ row }"><el-input v-model="row.style_no" size="small" :disabled="!editable" /></template></el-table-column>
+          <!-- 拉链三件套：订单带入的快照，供应商合同按真实版式要各自成列（2026-08-08）-->
+          <el-table-column label="拉头" width="88"><template #default="{ row }"><el-input v-model="row.puller" size="small" :disabled="!editable" /></template></el-table-column>
+          <el-table-column label="拉齿" width="88"><template #default="{ row }"><el-input v-model="row.zipper_teeth" size="small" :disabled="!editable" /></template></el-table-column>
+          <el-table-column label="码带" width="88"><template #default="{ row }"><el-input v-model="row.code_band" size="small" :disabled="!editable" /></template></el-table-column>
         </template>
         <el-table-column :label="isProcess ? '交期' : '交货期限'" width="140">
           <template #default="{ row }"><el-date-picker v-model="row.delivery_date" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%" :disabled="!editable" /></template>
@@ -763,6 +763,12 @@ function openImportDialog() {
   importDialogVisible.value = true;
   loadImportMaterials();
 }
+// 订单上的加工厂 ID 可能是数字（API 归一）也可能是字符串（bigint）；按当前工厂下拉选项的类型落值，避免选中值回显成裸 ID
+function adoptFactoryFromOrder(od: any) {
+  if (form.factory_id != null || od?.factory_id == null) return;
+  const match = factories.value.find((f: any) => String(f.id) === String(od.factory_id));
+  form.factory_id = match ? match.id : od.factory_id;
+}
 // 选订单后列出材料候选：默认数量 = 单耗(net_usage) × 订单件数(qty_total)，默认不勾选（反馈：不要全部带出）
 async function loadImportMaterials() {
   importMaterials.value = []; importChecked.value = []; importOrderQty.value = 0;
@@ -827,6 +833,7 @@ async function doImport() {
     if (od.style_no && !styleNoList.value.includes(od.style_no)) form.style_nos = [...styleNoList.value, od.style_no].join(',');
     let lines: any[] = [];
     if (isProcess.value) {
+      adoptFactoryFromOrder(od);
       const dd = minusDays(od.delivery_date, 10);
       if (!form.delivery_deadline) form.delivery_deadline = dd;
       lines = [{ item_name: od.style_name || '加工费', style_no: od.style_no || '', unit: '件', qty: +od.qty_total || 0, unit_price: undefined, delivery_date: dd, qty_source: '大货数' }];
@@ -1191,6 +1198,18 @@ onMounted(async () => {
       const res: any = await contractApi.get(Number(route.query.copy_from));
       applyDetail(res.data ?? res, { asCopy: true, zeroQty: form.type === 'SUPPLEMENT' });
       if (form.type === 'SUPPLEMENT') ElMessage.info('补料合同：已复制原合同基础信息与材料清单，各行数量默认 0，请按实际补料量填写');
+    }
+    // 新建加工合同从订单生成时，沿用订单上已填的加工厂/款号/交期，避免再手填一遍
+    if (!contractId.value && !route.query.copy_from && form.order_id) {
+      try {
+        const orderRes: any = await orderApi.get(form.order_id);
+        const od = orderRes?.data ?? orderRes;
+        if (od) {
+          if (isProcess.value) adoptFactoryFromOrder(od);
+          if (!styleNoList.value.length && od.style_no) form.style_nos = od.style_no;
+          if (isProcess.value && !form.delivery_deadline && od.delivery_date) form.delivery_deadline = minusDays(od.delivery_date, 10);
+        }
+      } catch { /* 预填失败不挡手工填写 */ }
     }
     // 详情/复制落定后兜底:选中订单不在前 100 条选项里时单拉补入,防回显裸 ID
     await ensureOrderOption();

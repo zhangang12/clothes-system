@@ -259,6 +259,11 @@ describe('一票多单结算分摊（尾差归最后一项）', () => {
     expect(items.every(item => item.writable)).toBe(true);
   });
 
+  it('S26DTX0107 按两款实际开票货值分摊，最后一款补足余数',()=>{
+    const items=allocateSettlementCandidates([candidate(1,19800),candidate(2,6780.4)],20424.95);
+    expect(items.map(r=>r.defaultAmount)).toEqual([15214.75,5210.2]);
+  });
+
   it('不可覆写状态（RECEIVED / NOT_APPLICABLE）标记 writable=false', () => {
     const items = allocateSettlementCandidates([
       { ...candidate(1, 100), refundStatus: 'RECEIVED' }, { ...candidate(2, 100), refundStatus: 'NOT_APPLICABLE' },

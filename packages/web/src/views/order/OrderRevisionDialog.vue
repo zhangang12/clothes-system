@@ -121,7 +121,7 @@ import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { orderApi } from '@/api/order';
 import { fmtDateTime } from '@/utils/format';
-const props = defineProps<{ orderId: number; canReview: boolean }>();
+const props = defineProps<{ orderId: number; canReview: boolean; factories?: any[] }>();
 const emit = defineEmits<{ saved: [] }>();
 const visible = ref(false),
   historyMode = ref(false),
@@ -145,7 +145,8 @@ const label = (s: string) =>
   })[s] || s;
 const action = (c: any) => (c.status === 'PUSHED' ? '撤回推送并同步' : '同步草稿');
 const keys: Record<string, string> = {
-  customer_po: '客户 PO',
+  customer_po: 'PO号', bds_order_no: 'BDS订单号',
+  factory_id: '加工厂',
   currency: '币种',
   unit_price: '单品单价',
   qty_total: '大货总数量',
@@ -187,6 +188,7 @@ function show(k: string, v: any, row: any) {
       row.currency + ' ' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
     );
   if (k === 'qty_total') return Number(v).toLocaleString('en-US') + ' 件';
+  if (k === 'factory_id') return props.factories?.find((f: any) => Number(f.id) === Number(v))?.name || '#' + v;
   return v;
 }
 const differences = computed(() => {

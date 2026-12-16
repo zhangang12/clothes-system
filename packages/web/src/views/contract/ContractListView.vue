@@ -6,6 +6,8 @@
         <div class="tools-left">
           <el-button v-if="canEdit" type="primary" :icon="Plus" @click="$router.push('/contracts/new?type=MATERIAL')">新建材料合同</el-button>
           <el-button v-if="canEdit" type="primary" plain :icon="Plus" @click="$router.push('/contracts/new?type=PROCESS')">新建加工合同</el-button>
+          <el-button v-if="canEdit" type="primary" plain :disabled="!picked.length || !!acting || loading"
+            :loading="acting === 'batch'" @click="batchPush">批量推送门户（{{ picked.length }}）</el-button>
           <el-button plain :icon="Download" :loading="exporting" @click="exportCsv">导出</el-button>
         </div>
         <div class="tools-right">
@@ -28,7 +30,8 @@
       <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="合同"
         @retry="retry" @reset="reset" @first="search" />
       <TableColumnScroll v-if="!notice" :table="colTableRef" />
-      <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @row-dblclick="viewDetail">
+      <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @row-dblclick="viewDetail" @selection-change="setPicked">
+        <el-table-column v-if="canEdit" type="selection" :selectable="canPick" width="44" fixed="left" />
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
         <el-table-column prop="contract_no" label="合同编号" width="160" :sortable="sortableLocal" />
@@ -402,6 +405,38 @@ async function exportRow(row: any) {
     await exportContractExcel({ ...detail, factory_name: factoryName(detail.factory_id) });
   } catch (e: any) { errToast(e?.response?.data?.msg ?? e?.message ?? '导出失败'); }
 }
+const picked = ref<any[]>([]);
+const canPick = (row: any) => canEdit.value && row.portal_status === 'DRAFT'
+  && row.approval_status !== 'PENDING' && row.approval_status !== 'REJECTED' && !!Number(row.factory_id)
+  && !(row.factory_name || factoryName(row.factory_id)).includes('待定供应商');
+function setPicked(rows: any[]) { picked.value = rows.filter(canPick); }
+async function batchPush() {
+  const rows = picked.value.filter(row => list.value.includes(row) && canPick(row));
+  if (!rows.length || loading.value) return;
+  await runAction('batch', async () => {
+    const zero = rows.filter(row => !(Number(row.total_amount) > 0));
+    const summary = rows.map(row => row.contract_no + '　' + (row.factory_name || factoryName(row.factory_id)) + '　' + (row.currency || 'CNY') + ' ' + Number(row.total_amount || 0).toFixed(2)).join('\n');
+    try {
+      await ElMessageBox.confirm((zero.length ? '以下合同金额为零，请核实后再推送 ' +
+        zero.map(r => r.contract_no).join('、') + '\n' : '') + summary,
+        '确认向供应商推送 ' + rows.length + ' 份合同？',
+        { type: 'warning', customClass: 'batch-push-confirm', confirmButtonText: zero.length ? '仍要推送' : '确认推送', cancelButtonText: '取消' });
+    } catch { return; }
+    const failed: string[] = [];
+    for (const row of rows) {
+      try { await contractApi.push(row.id); }
+      catch (e: any) { failed.push(row.contract_no + '　' + (e?.response?.data?.msg || '请刷新核对推送状态')); }
+    }
+    colTableRef.value?.clearSelection?.();
+    picked.value = [];
+    await load();
+    if (failed.length) {
+      await ElMessageBox.alert(failed.join('\n'), '成功 ' + (rows.length - failed.length) + ' 份，待核实 ' + failed.length + ' 份',
+        { customClass: 'batch-push-confirm', type: 'warning' }).catch(() => {});
+    } else ElMessage.success('已推送 ' + rows.length + ' 份合同');
+  });
+}
+
 async function doPush(row: any) {
   await runAction(`push:${row.id}`, async () => {
     // B098：总价为 0 的合同推给供应商盖章前先确认——多半是货物明细单价没填
@@ -445,7 +480,7 @@ async function exportCsv() {
 
 // 供应商/加工厂列显示（factories 引用已在 loadRefs 装载）
 function factoryName(id: number): string {
-  return factories.value.find((f: any) => f.id === id)?.name ?? (id ? `工厂#${id}` : '—');
+  return factories.value.find((f: any) => Number(f.id) === Number(id))?.name ?? (id ? `工厂#${id}` : '—');
 }
 
 function contractActions(row: any): RowAction[] {
@@ -486,4 +521,5 @@ function contractActions(row: any): RowAction[] {
 .muted { font-size: 13px; color: var(--el-text-color-secondary); font-weight: 400; }
 .sec { margin: 16px 0 8px; color: #1E3A5F; }
 .log-remark { margin-top: 4px; font-size: 13px; color: var(--el-text-color-secondary); }
+:global(.batch-push-confirm .el-message-box__message) { white-space: pre-line; max-height: 48vh; overflow: auto; }
 </style>

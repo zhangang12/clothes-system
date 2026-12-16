@@ -2,6 +2,7 @@
 import 'reflect-metadata';
 import { ValidationPipe, BadRequestException } from '@nestjs/common';
 import { UpdateOrderDto, UpdateMatrixDto, UpdateOrderMaterialsDto, UpdateCustomerPoDto } from '../dto/update-order.dto';
+import { ReviseOrderDto } from '../order-revision';
 import { OrderController } from '../order.controller';
 import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
 import { UserRole } from '@i9/types';
@@ -54,6 +55,11 @@ describe('B006 订单更新类接口的 body 校验', () => {
   it('B006 局部更新可以只传一个字段（PartialType：customer_id/qty_total 不再必填）', async () => {
     await expect(pipe.transform({ unit_price: 5 }, bodyOf(UpdateOrderDto))).resolves.toMatchObject({ unit_price: 5 });
     await expect(pipe.transform({ materials: [] }, bodyOf(UpdateOrderDto))).resolves.toMatchObject({ materials: [] });
+  });
+
+  it('订单变更 DTO 接受 factory_id（已下单后修改加工厂），仍拒绝未知字段', async () => {
+    await expect(pipe.transform({ base: 'a'.repeat(64), factory_id: 7 }, bodyOf(ReviseOrderDto))).resolves.toMatchObject({ factory_id: 7 });
+    await expect(pipe.transform({ base: 'a'.repeat(64), factory_id: 7, hack: 1 }, bodyOf(ReviseOrderDto))).rejects.toThrow(BadRequestException);
   });
 
   it('B006 未知字段 / 字符串金额 / 非法枚举 / 超长文本 → 400（原来直接落到 MySQL）', async () => {

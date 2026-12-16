@@ -4,7 +4,7 @@ import { defer, lastValueFrom } from 'rxjs';
 
 const documentControllers = new Set([
   'samples', 'quotes', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements',
-  'export-invoices', 'customs-docs', 'portal/contracts', 'company-scope', 'company-profiles',
+  'export-invoices', 'domestic-invoices', 'customs-docs', 'portal/contracts', 'company-scope', 'company-profiles',
 ]);
 
 // Ordinary writes run concurrently. A transfer waits for in-flight document writes, including

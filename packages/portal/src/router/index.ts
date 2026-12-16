@@ -1,5 +1,6 @@
 import { showNotify } from 'vant';
 import { createRouter, createWebHistory, RouteRecordRaw } from 'vue-router';
+import { usePortalAuthStore } from '../stores/auth';
 
 const routes: RouteRecordRaw[] = [
   {
@@ -29,7 +30,7 @@ const router = createRouter({
 });
 
 router.beforeEach((to) => {
-  if (!to.meta.public && !localStorage.getItem('portal_token')) {
+  if (!to.meta.public && !usePortalAuthStore().currentToken()) {
     return { name: 'PortalLogin' };
   }
 });
@@ -44,14 +45,17 @@ router.onError((err, to) => {
   const msg = String((err as any)?.message ?? err);
   const isChunkMiss = /dynamically imported module|Importing a module script failed|Failed to fetch/i.test(msg);
   if (!isChunkMiss) return;
-  if (sessionStorage.getItem(RELOAD_FLAG)) {
-    // 已经重载过一次还是失败：别再刷了，免得陷入刷新循环
-    showNotify({ type: 'danger', message: '页面加载失败，请检查网络后重试' });
-    return;
-  }
-  sessionStorage.setItem(RELOAD_FLAG, '1');
-  window.location.assign(to.fullPath); // 用目标地址重载，用户停在他本来要去的页面
+  try {
+    if (!sessionStorage.getItem(RELOAD_FLAG)) {
+      sessionStorage.setItem(RELOAD_FLAG, '1');
+      window.location.assign(to.fullPath);
+      return;
+    }
+  } catch { /* 存储被禁用时不要反复刷新 */ }
+  showNotify({ type: 'danger', message: '页面加载失败，请检查网络或在浏览器中重新打开。' });
 });
-router.afterEach(() => { sessionStorage.removeItem(RELOAD_FLAG); });
+router.afterEach(() => {
+  try { sessionStorage.removeItem(RELOAD_FLAG); } catch { /* 存储被禁用 */ }
+});
 
 export default router;

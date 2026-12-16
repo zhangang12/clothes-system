@@ -937,7 +937,7 @@ describe('OrderService', () => {
     const created = manager.create.mock.calls.find((c) => c[0] === OrderMain)![1];
     expect(created.make_date).toBe(todayLocal());
     expect(created.external_no).toBeNull();
-    expect(created).toMatchObject({ quote_id: 7, customer_po: 'PO1', status: OrderStatus.DRAFT, created_by: 2 });
+    expect(created).toMatchObject({ quote_id: 7, customer_po: null, style_no:null, settled_at:null, status: OrderStatus.DRAFT, created_by: 2 });
   });
 
   it('B130 撤回下单把报价从「已成单」放回「已报价」；还有别的非草稿订单挂着时不动', async () => {
@@ -1075,12 +1075,16 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
   };
   const contracted = () => makeOrder({ status: OrderStatus.CONTRACTED, qty_total: 600 });
 
-  it('草稿/已下单/已完成走不了这里；订单不存在 404；锁订单行再判', async () => {
-    for (const st of [OrderStatus.DRAFT, OrderStatus.CONFIRMED, OrderStatus.DONE]) {
+  it('草稿/已完成走不了这里；已下单（还没生成合同）可以改未订用料；订单不存在 404；锁订单行再判', async () => {
+    for (const st of [OrderStatus.DRAFT, OrderStatus.DONE]) {
       tx(makeOrder({ status: st }));
       await expect(svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }] as any))
-        .rejects.toThrow(/只有已生成合同或生产中/);
+        .rejects.toThrow(/只有已下单、已生成合同或生产中/);
     }
+    // 推进到已下单但还没生成合同：材料仍需允许修改，否则「订单不要锁死」在已下单后立刻失效
+    const confirmed = tx(makeOrder({ status: OrderStatus.CONFIRMED, qty_total: 600 }), { query: jest.fn().mockResolvedValue([]) });
+    await svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }] as any);
+    expect(confirmed.save).toHaveBeenCalled();
     tx(null);
     await expect(svc.updateOpenMaterials(1, [])).rejects.toThrow(NotFoundException);
     const m = tx(makeOrder({ status: OrderStatus.PRODUCING, qty_total: 600 }));

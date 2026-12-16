@@ -70,10 +70,12 @@ import { useRoute } from 'vue-router';
 import { showToast } from 'vant';
 import { feedbackApi } from '../api/feedback';
 import { uploadApi } from '../api/upload';
+import { usePortalAuthStore } from '../stores/auth';
 
 const route = useRoute();
+const auth = usePortalAuthStore();
 // 未登录（登录页）时不显示：接口会 401，泡泡也没有意义
-const visible = computed(() => !!localStorage.getItem('portal_token') && route.path !== '/login');
+const visible = computed(() => !!route.meta.requiresAuth && !!auth.token);
 const pageUrl = computed(() => route.fullPath);
 
 const open = ref(false);

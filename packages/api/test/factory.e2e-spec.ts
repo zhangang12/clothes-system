@@ -6,6 +6,7 @@ import { initApp, getApp, adminAuth, financeAuth } from './e2e-helpers';
 import { FactoryType } from '@i9/types';
 
 const BASE = '/api/v1';
+const contacts = [{ name: '回归联系人', phone: '13800138000' }];
 
 describe('Factories (e2e)', () => {
   // IDs of resources created in this suite – cleaned up in afterAll.
@@ -62,7 +63,7 @@ describe('Factories (e2e)', () => {
       const createRes = await request(getApp().getHttpServer())
         .post(`${BASE}/factories`)
         .set(adminAuth())
-        .send({ name: `KeywordSearch-${tag}`, type: FactoryType.FABRIC });
+        .send({ contacts, name: `KeywordSearch-${tag}`, type: FactoryType.FABRIC });
 
       expect(createRes.status).toBe(201);
       const id = createRes.body.data.id;
@@ -84,7 +85,7 @@ describe('Factories (e2e)', () => {
       const res = await request(getApp().getHttpServer())
         .post(`${BASE}/factories`)
         .set(financeAuth())
-        .send({ name: `ShouldFail-${tag}`, type: FactoryType.FABRIC });
+        .send({ contacts, name: `ShouldFail-${tag}`, type: FactoryType.FABRIC });
 
       expect(res.status).toBe(403);
       expect(res.body.code).toBe(4003);
@@ -93,14 +94,13 @@ describe('Factories (e2e)', () => {
     it('creates a factory and returns 201 + entity (admin role)', async () => {
       const payload = {
         name: `Test Factory ${tag}`,
-        short_name: 'TF',
+        shortName: 'TF',
         type: FactoryType.OUTSOURCE,
-        contact_name: 'Zhang San',
-        contact_phone: '13800138000',
+        contacts: [{ name: 'Zhang San', phone: '13800138000' }],
         address: '上海市测试路1号',
-        bank_name: 'Test Bank',
-        bank_account: '1234567890',
-        tax_no: 'TX12345678',
+        bankName: 'Test Bank',
+        bankAccount: '1234567890',
+        taxNo: 'TX12345678',
         remark: 'e2e test factory',
       };
 
@@ -113,12 +113,18 @@ describe('Factories (e2e)', () => {
       expect(res.body.code).toBe(0);
       expect(res.body.data).toMatchObject({
         name: payload.name,
+        short_name: payload.shortName,
+        contact_name: payload.contacts[0].name,
+        contact_phone: payload.contacts[0].phone,
+        bank_name: payload.bankName,
+        bank_account: payload.bankAccount,
+        tax_no: payload.taxNo,
         type: FactoryType.OUTSOURCE,
         status: 1,
         deleted: 0,
       });
       expect(res.body.data.id).toBeDefined();
-      expect(res.body.data.factory_no).toMatch(/^CN\d+$/);
+      expect(res.body.data.factory_no).toMatch(/^S\d{3,}$/);
 
       createdIds.push(res.body.data.id);
     });
@@ -127,16 +133,22 @@ describe('Factories (e2e)', () => {
       const res = await request(getApp().getHttpServer())
         .post(`${BASE}/factories`)
         .set(adminAuth())
-        .send({ name: `Missing Type ${tag}` }); // `type` is required
+        .send({ contacts, name: `Missing Type ${tag}` }); // `type` is required
 
       expect(res.status).toBe(400);
+    });
+
+    it('requires at least one contact', async () => {
+      const res = await request(getApp().getHttpServer()).post(`${BASE}/factories`)
+        .set(adminAuth()).send({ name: `No-contact-${tag}`, type: FactoryType.FABRIC }).expect(400);
+      expect(res.body.msg).toContain('至少一个联系人');
     });
 
     it('returns 400 when type is not a valid enum value', async () => {
       const res = await request(getApp().getHttpServer())
         .post(`${BASE}/factories`)
         .set(adminAuth())
-        .send({ name: `Bad Type ${tag}`, type: 'INVALID_TYPE' });
+        .send({ contacts, name: `Bad Type ${tag}`, type: 'INVALID_TYPE' });
 
       expect(res.status).toBe(400);
     });
@@ -151,7 +163,7 @@ describe('Factories (e2e)', () => {
       const res = await request(getApp().getHttpServer())
         .post(`${BASE}/factories`)
         .set(adminAuth())
-        .send({ name: `GetById-${tag}`, type: FactoryType.FABRIC });
+        .send({ contacts, name: `GetById-${tag}`, type: FactoryType.FABRIC });
 
       expect(res.status).toBe(201);
       factoryId = res.body.data.id;
@@ -187,7 +199,7 @@ describe('Factories (e2e)', () => {
       const res = await request(getApp().getHttpServer())
         .post(`${BASE}/factories`)
         .set(adminAuth())
-        .send({ name: `ToUpdate-${tag}`, type: FactoryType.FABRIC });
+        .send({ contacts, name: `ToUpdate-${tag}`, type: FactoryType.FABRIC });
 
       expect(res.status).toBe(201);
       factoryId = res.body.data.id;
@@ -198,7 +210,7 @@ describe('Factories (e2e)', () => {
       const res = await request(getApp().getHttpServer())
         .put(`${BASE}/factories/${factoryId}`)
         .set(adminAuth())
-        .send({ name: `Updated-${tag}`, type: FactoryType.FABRIC });
+        .send({ contacts, name: `Updated-${tag}`, type: FactoryType.FABRIC });
 
       expect(res.status).toBe(200);
       expect(res.body.data.name).toBe(`Updated-${tag}`);
@@ -208,7 +220,7 @@ describe('Factories (e2e)', () => {
       const res = await request(getApp().getHttpServer())
         .put(`${BASE}/factories/${factoryId}`)
         .set(financeAuth())
-        .send({ name: `FinanceTryUpdate-${tag}`, type: FactoryType.FABRIC });
+        .send({ contacts, name: `FinanceTryUpdate-${tag}`, type: FactoryType.FABRIC });
 
       expect(res.status).toBe(403);
     });
@@ -223,7 +235,7 @@ describe('Factories (e2e)', () => {
       const res = await request(getApp().getHttpServer())
         .post(`${BASE}/factories`)
         .set(adminAuth())
-        .send({ name: `ToggleStatus-${tag}`, type: FactoryType.FABRIC });
+        .send({ contacts, name: `ToggleStatus-${tag}`, type: FactoryType.FABRIC });
 
       expect(res.status).toBe(201);
       factoryId = res.body.data.id;
@@ -265,7 +277,7 @@ describe('Factories (e2e)', () => {
       const createRes = await request(getApp().getHttpServer())
         .post(`${BASE}/factories`)
         .set(adminAuth())
-        .send({ name: `ToDelete-${tag}`, type: FactoryType.FABRIC });
+        .send({ contacts, name: `ToDelete-${tag}`, type: FactoryType.FABRIC });
 
       expect(createRes.status).toBe(201);
       const id = createRes.body.data.id;

@@ -1,3 +1,8 @@
+import {shareCents} from '../cross-company';
+it('按票分摊，尾差归最后一款，退税不多记一分',()=>{
+  expect([0,1,2].map(i=>shareCents(100,[1,1,1],i))).toEqual([33,33,34]);
+  expect([0,1].map(i=>shareCents(2042495,[1980000,678040],i))).toEqual([1521475,521020]);
+});
 import 'reflect-metadata';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -13,7 +18,7 @@ import {
   canAccessCrossCompany, loadCrossCompanySnapshot, matchInternalProfile, possibleInternalProfile, normalizeCompanyName,
 } from '../cross-company';
 
-import { financePair, settlementGrants, withSettlementAccess } from '../settlement-access';
+import { defaultGrantCompanies, financePair, settlementGrants, withSettlementAccess } from '../settlement-access';
 
 function withGrants<T>(action: () => T) {
   return withCompany(1, () => withSettlementAccess(new Set([1, 2, 3]), action));
@@ -32,6 +37,15 @@ describe('合并结算按账号授权', () => {
     expect(settlementGrants('BUSINESS', [1, 2], '[1,2]').size).toBe(0);
     expect([...settlementGrants('FINANCE', [1, 2], '[1,3]')]).toEqual([1]);
     expect([...settlementGrants('SUPERVISOR', [1, 2, 3], '[1,2]')]).toEqual([1, 2]);
+  });
+
+  it('未配置账号授权时：默认两公司全称优先；全称未匹配时不开放其他主体，业务角色仍无权限', () => {
+    expect(defaultGrantCompanies('ADMIN', PROFILES)).toEqual([1, 2]);
+    expect(defaultGrantCompanies('FINANCE', PROFILES)).toEqual([1, 2]);
+    expect(defaultGrantCompanies('SUPERVISOR', PROFILES)).toEqual([1, 2]);
+    expect(defaultGrantCompanies('FINANCE', [PROFILES[0], { id: 3, name: '其他公司' }])).toEqual([]);
+    expect(defaultGrantCompanies('ADMIN', [])).toEqual([]);
+    expect(defaultGrantCompanies('BUSINESS', PROFILES)).toEqual([]);
   });
   it('未进入授权上下文的调用不得跨主体查询', async () => {
     const { service } = makeService();
@@ -447,7 +461,7 @@ describe('跨公司合并结算：内部主体识别与双主体快照', () => {
         return Array.isArray(data) ? out : out[0];
       }),
       find: jest.fn(async () => []),
-      query: jest.fn(async () => []),
+      query: jest.fn(async (sql:string) => sql.includes('SELECT id FROM order_main') && sql.includes('FOR UPDATE') ? [{id:ORDER.id}] : []),
     };
     (dataSource as any).transaction = jest.fn(async (work: any) => work(manager));
     orderRepo.findOne.mockResolvedValue(ORDER);

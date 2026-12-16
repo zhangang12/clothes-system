@@ -17,6 +17,9 @@ export class OrderMain {
   @Column({ length: 50, nullable: true })
   customer_po: string;
 
+  @Column({ length: 100, nullable: true })
+  bds_order_no: string;
+
   @Column({ type: 'bigint' })
   customer_id: number;
 
