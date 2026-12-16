@@ -332,6 +332,16 @@ export class ContractService {
     return addrs.length === 1 && covered ? addrs[0] : null;
   }
 
+  // 两处入口都要按锁定后的订单复核。打开页面后，订单可能已提交变更或完成结算。
+  private assertOpenForContract(order: OrderMain) {
+    if (order.settled_at || order.status === OrderStatus.DONE) {
+      throw new BadRequestException('已结清或已完成的订单不能再生成合同');
+    }
+    if (order.approval_status === ApprovalStatus.PENDING) {
+      throw new BadRequestException('订单正在审批，暂不能生成合同');
+    }
+  }
+
   /**
    * 分批下合同（2026-09-07 daisy #128「面料批了辅料没批，只想先下面料」；老板 9-09 拍板按默认做）。
    * - `materialIds` 传了就只为这些行生成（订单页勾选生成）；不传 = 为**尚未下过合同**的材料行生成；
@@ -390,6 +400,7 @@ export class ContractService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!lockedOrder) throw new NotFoundException(`订单 #${orderId} 不存在`);
+      this.assertOpenForContract(lockedOrder);
       // 行级「已下过合同」：与 OrderService.findOne 打「已订」标记用同一条 SQL 口径（事务内用 manager 查）
       const contracted = await this.contractedOrderMaterialIds(manager, orderId);
       const skipped = chosen
@@ -584,6 +595,7 @@ export class ContractService {
       if (dto.order_id && !manager) {
         const sourceOrder = await m.findOne(OrderMain, { where: { ...companyWhere(), id: dto.order_id }, lock: { mode: 'pessimistic_write' } });
         if ((currentCompanyId() && !sourceOrder) || sourceOrder?.deleted) throw new BadRequestException('来源订单已删除，请重新选择订单');
+        if (sourceOrder && dto.type !== ContractType.SUPPLEMENT) this.assertOpenForContract(sourceOrder);
       }
       // 补料合同用「补料-原合同号-序号」独立标识，不占 HT 主序号（设计稿 合同 D1/Q23）。
       // count+1 必须移入事务内（2026-07-19 排查 L11）：配合 contract_no 唯一索引兜底 +

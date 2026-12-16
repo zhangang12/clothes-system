@@ -120,7 +120,13 @@ export class PortalService {
           att_filling: order.att_filling,
           // 工厂不见任何单价(总览走查P0#5/ORD D5-D6):剥离采购单价/预算,只同步工艺所需字段
           materials: orderMaterials.map(({ unit_price, budget, ...rest }) => rest),
-          size_matrix: matrix?.matrix_data ?? null,
+          // 尺码表的 PO 列还存有客户报价与收款方式。门户只需要生产搭配。
+          size_matrix: matrix?.matrix_data ? {
+            pos: Array.isArray(matrix.matrix_data.pos)
+              ? matrix.matrix_data.pos.map(p => ({ po_no: p?.po_no })) : [],
+            rows: Array.isArray(matrix.matrix_data.rows)
+              ? matrix.matrix_data.rows.map(r => ({ style_no: r?.style_no, color: r?.color, size: r?.size, qtys: r?.qtys })) : [],
+          } : null,
         };
       }
     }

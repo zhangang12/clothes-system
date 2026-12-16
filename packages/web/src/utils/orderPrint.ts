@@ -145,6 +145,11 @@ export function printOrder(detail: any, mode: OrderPrintMode): void {
   const showCustomer = mode !== 'factory';
   const showPrice = mode !== 'factory';
   const showMaterials = mode !== 'customer';
+  const prices = showPrice ? (detail.po_details ?? []).filter((p: any) => !p.unmatched) : [];
+  const split = prices.length > 1 && prices.some((p: any) => 'unit_price' in p);
+  const priceTable = split ? `<h3>按 PO 计价</h3>
+    <table><thead><tr><th>PO 号</th><th>下单数量</th><th>币种</th><th>单价</th><th>金额</th></tr></thead>
+    <tbody>${prices.map((p: any) => `<tr><td>${esc(p.po_no) || '—'}</td><td>${esc(p.order_qty) || '—'}</td><td>${esc(p.currency)}</td><td>${n4(p.unit_price)}</td><td>${n2(p.amount)}</td></tr>`).join('')}</tbody></table>` : '';
   const meta: string[] = [
     `<div><b>订单编号：</b>${esc(detail.order_no)}</div>`,
     `<div><b>客户PO：</b>${esc(detail.customer_po) || '—'}</div>`,
@@ -157,7 +162,7 @@ export function printOrder(detail: any, mode: OrderPrintMode): void {
     meta.push(`<div><b>中间商：</b>${esc(detail.middleman_name) || '—'}</div>`);
     meta.push(`<div><b>最终买家：</b>${esc(detail.buyer_name) || '—'}</div>`);
   }
-  if (showPrice) {
+  if (showPrice && !split) {
     meta.push(`<div><b>币种：</b>${esc(detail.currency) || '—'}</div>`);
     meta.push(`<div><b>单品单价：</b>${n4(detail.unit_price)}</div>`);
   }
@@ -185,8 +190,9 @@ export function printOrder(detail: any, mode: OrderPrintMode): void {
     ? `<h3>附件档案</h3><div class="photos">${attImgs.join('')}</div>${attFiles.length ? `<div class="tip">非图片附件（系统内查看）：${attFiles.join('；')}</div>` : ''}`
     : '';
 
+  const groups = detail.po_totals?.length ? detail.po_totals : [{currency: detail.currency, amount: detail.total_amount}];
   const totals = showPrice
-    ? `<div class="totals">订单总金额：<b>${esc(detail.currency) || ''} ${n2(detail.total_amount)}</b></div>`
+    ? `<div class="totals">订单总金额：<b>${groups.map((g: any) => esc(g.currency) + ' ' + n2(g.amount)).join('　/　')}</b></div>`
     : '';
   const tips: Record<OrderPrintMode, string> = {
     customer: '＊ 对客单据：不含用料成本与供应商信息。',
@@ -202,6 +208,7 @@ export function printOrder(detail: any, mode: OrderPrintMode): void {
   <div class="meta">${meta.join('')}</div>
   <h3>${mode === 'factory' ? '数量搭配（按 PO · 工厂裁剪/包装对照）' : '数量搭配（色/码/PO）'}</h3>
   ${mode === 'factory' ? matrixPivotTable(detail.matrix?.matrix_data) : matrixTable(detail.matrix?.matrix_data)}
+  ${priceTable}
   ${showMaterials ? `<h3>用料核算</h3>${materialTable(detail.materials ?? [], mode, detail.matrix?.matrix_data?.rows ?? [])}` : ''}
   ${attBlock}
   ${totals}

@@ -343,9 +343,9 @@ describe('OrderService', () => {
     const order = makeOrder({ status: OrderStatus.DRAFT, qty_total: 500, unit_price: 10, total_amount: 5000 });
     (order as any).content_updated_at = null;
     mockOrderRepo.findOne.mockResolvedValue(order);
-    mockMatrixRepo.findOne.mockResolvedValue({ id: 9, order_id: 1, matrix_data: md });
     const manager = {
-      findOne: draftLookup(),
+      findOne: jest.fn((entity: unknown) => Promise.resolve(entity === OrderMain ? order :
+        entity === OrderSizeMatrix ? { id: 9, order_id: 1, matrix_data: md } : null)),
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: 1 })),
       find: jest.fn().mockResolvedValue([]),
@@ -1075,6 +1075,17 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
   };
   const contracted = () => makeOrder({ status: OrderStatus.CONTRACTED, qty_total: 600 });
 
+  it.each([
+    [{ settled_at: new Date() }, /已结清/],
+    [{ approval_status: ApprovalStatus.PENDING }, /审批/],
+  ] as const)('已有合同但订单锁定时不能保存未订用料 %o', async (flags, reason) => {
+    const m = tx({ ...contracted(), ...flags });
+    await expect(svc.updateOpenMaterials(1, [{ id: 12, item_name: '修改里布' }] as any)).rejects.toThrow(reason);
+    expect(m.findOne).toHaveBeenCalledWith(OrderMain, expect.objectContaining({ lock: { mode: 'pessimistic_write' } }));
+    expect(m.save).not.toHaveBeenCalled();
+    expect(m.delete).not.toHaveBeenCalled();
+  });
+
   it('草稿/已完成走不了这里；已下单（还没生成合同）可以改未订用料；订单不存在 404；锁订单行再判', async () => {
     for (const st of [OrderStatus.DRAFT, OrderStatus.DONE]) {
       tx(makeOrder({ status: st }));
@@ -1202,7 +1213,11 @@ describe('OrderService.updateCustomerPo（#176）', () => {
         { provide: REDIS_CLIENT, useValue: {} },
         { provide: SysConfigService, useValue: { getNumber: jest.fn() } },
         { provide: CustomerService, useValue: {} },
-        { provide: DataSource, useValue: { transaction: jest.fn(), query: jest.fn() } },
+        { provide: DataSource, useValue: { transaction: (fn: any) => fn({
+          findOne: (entity: any, opts: any) => entity === OrderMain ? repo.findOne(opts) : null,
+          update: (_: any, where: any, patch: any) => repo.update(where,patch),
+          save: jest.fn(),
+        }), query: jest.fn() } },
         { provide: ChangeLogService, useValue: mockChangeLog },
       ],
     }).compile();

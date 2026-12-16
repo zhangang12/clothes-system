@@ -42,14 +42,15 @@ export async function linkedOrder(db: EntityManager, id: number, costId: number)
 // 订单已锁定，再用当前读检查发票与正在办理的结算，避免两个公司重复算同一笔收入。
 export async function checkInvoiceOwnership(db: EntityManager, orderId: number, linked: boolean) {
   const company = currentCompanyId()!;
-  const invoices = await db.query(`SELECT e.company_id FROM export_invoice_item i
+  const invoices: {company_id: number; currency: string}[] = await db.query(`SELECT e.company_id,e.currency FROM export_invoice_item i
     JOIN export_invoice e ON e.id=i.invoice_id WHERE i.order_id=? AND e.deleted=0 FOR SHARE`, [orderId]);
   if (invoices.some(r => Number(r.company_id) !== company))
     throw new ConflictException('该订单已有其他公司登记的出口发票，请在开票公司办理跨公司合并结算。');
-  if (!linked) return;
+  if (!linked) return invoices;
   if (!invoices.length) throw new BadRequestException('本公司的出口发票已变更，请重新选择订单。');
   const existing = await db.query('SELECT id FROM settlement WHERE order_id=? AND deleted=0 LIMIT 1 FOR SHARE',[orderId]);
   if (existing.length) throw new ConflictException('该订单已有结算单，请打开原结算单同步双主体数据。');
+  return invoices;
 }
 
 // 跨单补选可能让同一张已付对账进入两张结算。锁住对账再查实际计入行，撤销或删除后可重新选。

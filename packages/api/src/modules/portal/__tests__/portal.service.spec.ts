@@ -171,6 +171,19 @@ describe('PortalService', () => {
     expect(qb.andWhere).toHaveBeenCalledWith('c.portal_status = :ps', { ps: 'STAMPED' });
   });
 
+  it('加工厂收到 PO 号及尺码数量，不返回客户报价和币种', async () => {
+    contractRepo.findOne.mockResolvedValue(makeContract({type:'PROCESS'}));
+    orderRepo.findOne.mockResolvedValue({id:100,qty_total:2});
+    (service as any).matrixRepo.findOne.mockResolvedValue({matrix_data:{
+      pos:[{po_no:'P01',unit_price:17.25,currency:'USD'}],
+      rows:[{style_no:'K',size:'M',color:'red',qtys:[2]}],
+    }});
+    const data:any=await service.getContract(1,10);
+    expect(data.orderDetail.size_matrix).toEqual({
+      pos:[{po_no:'P01'}],rows:[{style_no:'K',size:'M',color:'red',qtys:[2]}],
+    });
+  });
+
   // UT-PORTAL-03: getContract returns contract with materials and logs
   it('UT-PORTAL-03 getContract returns contract with materials and logs', async () => {
     const contract = makeContract({ portal_status: ContractPortalStatus.PUSHED });

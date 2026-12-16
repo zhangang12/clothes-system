@@ -11,11 +11,13 @@ describe('财务清单工作簿',()=>{
   });
   it('真实写入再读取，同一票两款只算一次收汇，订单号保留前导零，筛选后可合计',async()=>{
     const b=await ledgerBook('invoice',[{invoice_no:'S26DTX0107',currency:'USD',total_amount:'26580.40',receipt_total:'25756.79',confirmed_fee:'823.61',
-    items:[{po_no:'001',quantity:3300,amount:19800},{po_no:'002',quantity:1012,amount:6780.4}]},
+    items:[{po_no:'001',issued_refs:{po_no:'000'},order_qty:4500,po_order_qty:3400,quantity:3300,amount:19800},{po_no:'002',quantity:1012,amount:6780.4}]},
     {invoice_no:'B',currency:'EUR',total_amount:87.9}]);
     const actual=new Workbook();await actual.xlsx.load(await b.xlsx.writeBuffer());
     const items=actual.getWorksheet('款项明细 USD')!;
     expect(items.getCell('C2').value).toBe('001');
+    expect(items.getCell('L2').value).toBe(3400);
+    expect(items.getCell('N2').value).toBe('000');
     expect(items.getCell('I4').result).toBe(4312);
     expect(items.getCell('K4').value).toEqual({formula:'SUBTOTAL(109,K2:K3)',result:26580.4});
     expect(actual.getWorksheet('发票汇总 USD')!.getCell('G3').result).toBe(25756.79);

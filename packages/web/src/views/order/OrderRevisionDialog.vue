@@ -121,6 +121,7 @@ import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { orderApi } from '@/api/order';
 import { fmtDateTime } from '@/utils/format';
+import { poAmounts, poPrice } from './customerPo';
 const props = defineProps<{ orderId: number; canReview: boolean; factories?: any[] }>();
 const emit = defineEmits<{ saved: [] }>();
 const visible = ref(false),
@@ -191,15 +192,40 @@ function show(k: string, v: any, row: any) {
   if (k === 'factory_id') return props.factories?.find((f: any) => Number(f.id) === Number(v))?.name || '#' + v;
   return v;
 }
+function priceSummary(order:any) {
+  const byPo = new Map<string, string>();
+  const prices = (order.matrix?.pos ?? []).map((p:any, i:number) => {
+    const price = poPrice(p.unit_price === undefined ? order.unit_price : p.unit_price, p.currency ?? order.currency);
+    byPo.set(p.po_no || '第 '+(i+1)+' 列', price.currency+' '+showPrice(price.unit_price));
+    return price;
+  });
+  const rows = order.matrix?.rows ?? [];
+  const totals = rows.every((r:any)=>Array.isArray(r.qtys) && r.qtys.length===prices.length)
+    ? poAmounts(prices,rows).map(v=>v.currency+' '+v.amount).join(' / ') : '';
+  return { byPo, total:totals || show('total_amount',order.total_amount,order) };
+}
+function showPrice(n:number|null) {
+  return n===null ? '待核对' : n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:4});
+}
 const differences = computed(() => {
   const { before: b, after: a } = view.value;
+  const byPo = b.matrix?.pos?.length>1 || a.matrix?.pos?.length>1;
   const list = Object.keys(keys)
+    .filter((k)=>!byPo || !['currency','unit_price','total_amount'].includes(k))
     .filter((k) =>
       ['unit_price', 'total_amount'].includes(k)
         ? Number(a[k]) !== Number(b[k]) || (a[k] == null) !== (b[k] == null)
         : a[k] !== b[k],
     )
     .map((k) => [keys[k], show(k, b[k], b), show(k, a[k], a)]);
+  if (byPo) {
+    const before = priceSummary(b), after = priceSummary(a);
+    for (const po of new Set([...before.byPo.keys(), ...after.byPo.keys()])) {
+      const prev = before.byPo.get(po), next = after.byPo.get(po);
+      if (prev!==next) list.push(['PO '+po+' 单价',prev ?? '—',next ?? '—']);
+    }
+    if (before.total!==after.total) list.push(['订单金额',before.total,after.total]);
+  }
   const old = cells(b.matrix),
     now = cells(a.matrix);
   for (const k of new Set([...old.keys(), ...now.keys()]))

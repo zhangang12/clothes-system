@@ -486,6 +486,22 @@ describe('SettlementListView', () => {
     expect(vm.previewMasked).toBe(false);
   });
 
+  it('人民币订单追加美元 PO，按唯一出口发票币种预填，切换预览不改手工收汇的币种', async () => {
+    mockOrderGet.mockResolvedValue({ data: { shipments: [], currency: 'CNY' } });
+    mockCostPreview.mockResolvedValue({ data: { rows: [], invoice_currency: 'USD' } });
+    const wrapper = mountView(UserRole.FINANCE);
+    const vm = wrapper.vm as any;
+    try {
+      vm.createForm.order_id = 12;
+      await vi.waitFor(() => expect(vm.costPreview?.invoice_currency).toBe('USD'));
+      expect(vm.createForm.currency).toBe('USD');
+      vm.createForm.receipt_usd = 100;
+      vm.costPreview = { rows: [], invoice_currency: 'EUR' };
+      await wrapper.vm.$nextTick();
+      expect(vm.createForm.currency).toBe('USD');
+    } finally { wrapper.unmount(); }
+  });
+
   it('B108 连切两个订单：先发的慢响应不能盖掉后发的成本预览', async () => {
     const wrapper = mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(mockList).toHaveBeenCalled());
@@ -662,6 +678,21 @@ describe('SettlementListView 跨公司合并结算', () => {
 
   const taoOrder = { id:220, order_no:'O-20261204-006', customer_po:'6800182950', style_no:'I27.105.00563',
     invoice_nos:'S26DTX0107', currency:'USD', company_id:2 };
+  it('滔远原单人民币，达泰按实际出口发票美元结算；有多种币种时禁止整单保存', async () => {
+    mockList.mockResolvedValue({ data: [], total: 0, allowed_cost_company_ids: [2] });
+    mockLinkedOrders.mockResolvedValue({ data: [{ ...taoOrder, currency: 'CNY' }] });
+    mockCrossPreview.mockResolvedValue({ data: { ...crossSnapshot(), order: taoOrder, invoice_currency: 'USD' } });
+    window.history.replaceState({ invoiceSettlementOrder: 220, invoiceSettlementCost: 2 }, '');
+    const w = mountWithCompanies(UserRole.FINANCE);
+    const vm = w.vm as any;
+    try {
+      await vi.waitFor(() => expect(vm.crossPreview?.invoice_currency).toBe('USD'));
+      expect(vm.createForm.currency).toBe('USD');
+      vm.crossPreview.currency_issue = 'USD 与 EUR 不能合计';
+      await vm.doCreate();
+      expect(mockCreate).not.toHaveBeenCalled();
+    } finally { w.unmount(); }
+  });
   it('从达泰单票核对进入，按原订单 ID 查滔远并保存，不发起本司订单详情请求', async () => {
     mockList.mockResolvedValue({ data: [], total: 0, allowed_cost_company_ids: [2] });
     mockLinkedOrders.mockResolvedValue({data:[taoOrder]});

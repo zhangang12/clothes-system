@@ -3,6 +3,7 @@ import type { EntityManager } from 'typeorm';
 import { balanceSql } from '../invoice/domestic-offset';
 import type { Settlement } from './settlement.entity';
 import { currentCompanyId } from '../../common/company-scope';
+import { checkInvoiceCurrency, invoiceCurrency } from './settlement-currency';
 
 type Reader=Pick<EntityManager,'query'>;
 // 只判断本单的客户和当前主体，不查询另一公司的业务数据。
@@ -28,13 +29,14 @@ export async function checkSettlementEvidence(db:Reader,s:Settlement) {
   await checkRia(db,s.order_id,s.settlement_scope,s.cost_company_id);
   if(+s.needs_recalc || !(+s.goods_amount_tax>0) || +s.unpaid_count>0)
     throw new BadRequestException('请先补齐已付款成本并重新同步，核清未付对账单后再确认。');
-  const docs=await db.query(`SELECT e.invoice_no,${balanceSql} remaining,
+  const docs=await db.query(`SELECT e.invoice_no,e.currency,${balanceSql} remaining,
     EXISTS(SELECT 1 FROM invoice_receipt r WHERE r.invoice_id=e.id AND
       (r.receipt_date IS NULL OR COALESCE(r.exchange_rate,0)<=0 OR
        (e.currency<>'CNY' AND (r.conversion_date IS NULL OR COALESCE(r.conversion_rate,0)<=0 OR
         COALESCE(r.conversion_amount,0)<r.amount OR r.available_cny IS NULL)))) missing
     FROM export_invoice e WHERE e.company_id=? AND e.deleted=0
     AND EXISTS(SELECT 1 FROM export_invoice_item i WHERE i.invoice_id=e.id AND i.order_id=?)`,[s.company_id,s.order_id]);
+  if (s.settlement_scope === 'CROSS_COMPANY') checkInvoiceCurrency(invoiceCurrency(docs), s.currency);
   const issue=docs.find(d=>+d.remaining>0.01||+d.missing);
   if(issue)throw new BadRequestException(issue.invoice_no+' 请先核清应收余额，补齐银行收款、结汇日期、金额、汇率和实际可用人民币。');
 }

@@ -206,7 +206,7 @@ describe('已登记的出口发票', () => {
     expect(mockUpdate).toHaveBeenCalledTimes(1);
     expect(mockUpdate).toHaveBeenCalledWith(88, expect.objectContaining({
       edit_version: saved.edit_version, etd: null, currency: 'EUR', customer_id: 91, customer_name: 'ACME SRL', remark: '已核对',
-      items: [{ order_id: 300, style_no: 'A', amount: 12.4321, po_no: null, bds_order_no: null, quantity: null, unit_price: null, freight: null }],
+      items: [{ source_item_id: 7, order_id: 300, style_no: 'A', amount: 12.4321, po_no: null, bds_order_no: null, quantity: null, unit_price: null, freight: null }],
     }));
     expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('source_url');
     expect(saved.items).toHaveLength(2);
@@ -413,6 +413,25 @@ describe('出口发票逐款、逐笔结汇列表', () => {
     expect(mockList).toHaveBeenCalledTimes(2);
     expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({page:1, keyword:'ACME'}));
   });
+  it('更正 PO 后展示现用号与开票原号，下单数量按批次显示，缺失时不重复展示整单总数', async () => {
+    mockList.mockResolvedValue({ data: [{
+      id: 16, invoice_no: 'S26DTX0106', total_amount: 19548.80, currency: 'USD',
+      items: [
+        { id: 1, style_no: 'I27.340.07736', po_no: 'NEW001', issued_refs: { style_no: 'I27.340.07736', po_no: '001' },
+          order_qty: 2400, po_order_qty: 1500, quantity: 1491, amount: 12226.2 },
+        { id: 2, style_no: 'I27.340.07736', po_no: '002', order_qty: 2400, po_order_qty: null, quantity: 893, amount: 7322.6 },
+      ],
+    }], total: 1 });
+    const w = mountAs(UserRole.FINANCE);
+    try {
+      await flushPromises();
+      const table = w.get('.invoice-register');
+      for (const text of ['NEW001', '开票时 001', '1500', '1491', '893']) expect(table.text()).toContain(text);
+      expect(table.text()).not.toContain('2400');
+      expect(table.findAll('.issued-ref')).toHaveLength(1);
+    } finally { w.unmount(); }
+  });
+
   it('保留发票分页，一票多款合并整票栏位，分别呈现各阶段真实结汇', async () => {
     const fx = (id: number, receipt_type: string, conversion_amount: number, conversion_rate: number, conversion_date: string) => ({
       id, receipt_type, conversion_amount, conversion_rate, conversion_date, conversion_cny: conversion_amount * conversion_rate,
@@ -670,6 +689,198 @@ describe('需求5 出口发票客户归类错位修复', () => {
   });
 });
 
+
+describe('发票登记按订单 PO 对应款项明细', () => {
+  const po_options = [
+    { po_no: '001', bds_order_no: 'BDS-01', order_qty: 1500 },
+    { po_no: '002', bds_order_no: 'BDS-02', order_qty: 900 },
+  ];
+  const order = { id: 81, style_no: 'ST', order_no: 'O-81', order_qty: 2400, po_options };
+  const quotes = [
+    { ...po_options[0], unit_price: 8.1234, currency: 'USD' },
+    { ...po_options[1], unit_price: 56, currency: 'CNY' },
+    { po_no: '003', bds_order_no: 'BDS-03', order_qty: 500, unit_price: 9, currency: 'USD' },
+  ];
+  const multiPriceOrder = { ...order, po_options: quotes, unit_price: 123, currency: 'USD' };
+
+  it('同款多价不沿用整单单价，按 PO 带出币种、价格和下单量，开票件数独立', async () => {
+    mockOrders.mockResolvedValue({ data: [multiPriceOrder] });
+    const w: any = mountAs(UserRole.FINANCE);
+    try {
+      await flushPromises();
+      w.vm.openCreate();
+      w.vm.form.invoice_no = 'EX-PO-CNY';
+      const line = w.vm.form.items[0];
+      Object.assign(line, { order_id: 81, quantity: 17 });
+      w.vm.onPickOrder(line, 81);
+      expect(line.unit_price).toBeUndefined();
+      w.vm.onPickPo(line, '001');
+      expect(line).toMatchObject({ unit_price: 8.1234, order_qty: 1500, quantity: 17, amount: 138.0978 });
+      w.vm.onPickPo(line, '003');
+      expect(line).toMatchObject({ unit_price: 9, order_qty: 500, quantity: 17, amount: 153 });
+      w.vm.onPickPo(line, '002');
+      expect(w.vm.form.currency).toBe('CNY');
+      expect(line).toMatchObject({ unit_price: 56, order_qty: 900, quantity: 17, amount: 952 });
+      await w.vm.doCreate();
+      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ currency: 'CNY', items: [
+        expect.objectContaining({ po_no: '002', unit_price: 56, quantity: 17, amount: 952 }),
+      ] }));
+    } finally { w.unmount(); }
+  });
+
+  it('不同币种不合计或保存，移除冲突行后可按剩余币种开票', async () => {
+    mockOrders.mockResolvedValue({ data: [{ ...multiPriceOrder, po_no: '002', bds_order_no: 'BDS-02' }] });
+    const w: any = mountAs(UserRole.FINANCE);
+    try {
+      await flushPromises();
+      w.vm.openCreate();
+      w.vm.form.invoice_no = 'EX-TWO';
+      const rows = w.vm.form.items;
+      rows.push(w.vm.newItem());
+      for (const line of rows) {
+        Object.assign(line, { order_id: 81, quantity: 3 });
+        w.vm.onPickOrder(line, 81);
+      }
+      expect(w.vm.form.currency).toBe('CNY');
+      expect(w.vm.itemsTotal).toBe(336);
+      w.vm.onPickPo(rows[1], '003');
+      expect(w.vm.currencyIssue).toContain('第 2 行');
+      expect(w.vm.itemsTotal).toBe(0);
+      await w.vm.doCreate();
+      expect(mockCreate).not.toHaveBeenCalled();
+      w.vm.removeItem(0);
+      expect(w.vm.form.currency).toBe('USD');
+      expect(w.vm.itemsTotal).toBe(27);
+      await w.vm.doCreate();
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+    } finally { w.unmount(); }
+  });
+
+  it('导入发票按原件优先，不用新报价覆盖票面单价或总额，缺价且无金额时才补价', async () => {
+    const item = { order_id: 81, order_label: 'O-81', style_no: 'ST', po_options: quotes, quantity: 2 };
+    mockImport.mockResolvedValueOnce({ data: { invoice_no: 'EX-SOURCE', currency: 'USD', source_url: '/a.pdf', items: [
+      { ...item, po_no: '001', unit_price: 8, amount: 16 },
+      { ...item, po_no: '003', amount: 20 },
+      { ...item, po_no: '003' },
+      { ...item, po_no: '002', amount: 120 },
+    ] } });
+    const w: any = mountAs(UserRole.FINANCE);
+    try {
+      await flushPromises();
+      w.vm.openCreate();
+      await w.vm.importSource({ target: { files: [new File(['data'], 'test.xlsx')], value: '' } });
+      const rows = w.vm.form.items;
+      expect(rows[0]).toMatchObject({ unit_price: 8, amount: 16 });
+      expect(rows[1]).toMatchObject({ unit_price: undefined, amount: 20 });
+      expect(rows[2]).toMatchObject({ unit_price: 9, amount: 18 });
+      expect(w.vm.currencyIssue).toContain('第 4 行');
+      expect(w.vm.form.currency).toBe('USD');
+    } finally { w.unmount(); }
+  });
+
+  it('整单搜索不代选第一个 PO，选择后带出该行 BDS 和下单数量，原开票件数不变', async () => {
+    mockOrders.mockResolvedValue({ data: [order] });
+    const w: any = mountAs(UserRole.FINANCE);
+    try {
+      await flushPromises();
+      w.vm.openCreate();
+      w.vm.form.invoice_no = 'TEST-01';
+      const line = w.vm.form.items[0];
+      Object.assign(line, { order_id: 81, quantity: 893, unit_price: 8.2 });
+      w.vm.onPickOrder(line, 81);
+      expect(line).toMatchObject({ po_no: '', bds_order_no: '', order_qty: undefined, amount: 7322.6 });
+      await w.vm.doCreate();
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(w.vm.formError).toContain('第 1 行请选择对应的 PO 号');
+      mockOrders.mockResolvedValueOnce({ data: [] });
+      await w.vm.searchOrders('下一张订单');
+      await w.get('select[aria-label="PO号"]').setValue('002');
+      expect(w.vm.formError).toBe('');
+      expect(line).toMatchObject({ po_no: '002', bds_order_no: 'BDS-02', order_qty: 900, quantity: 893, amount: 7322.6 });
+      await w.vm.doCreate();
+      const saved = mockCreate.mock.calls[0][0].items[0];
+      expect(saved).toMatchObject({ order_id: 81, po_no: '002', bds_order_no: 'BDS-02', quantity: 893, amount: 7322.6 });
+      expect(saved).not.toHaveProperty('source_item_id');
+      expect(saved).not.toHaveProperty('po_options');
+    } finally { w.unmount(); }
+  });
+
+  it('多个 PO 共用同一个 BDS，或旧单只补齐了部分 PO 时，不自动分配开票件数', async () => {
+    const w: any = mountAs(UserRole.FINANCE);
+    try {
+      await flushPromises();
+      const shared = w.vm.newItem({
+        order_id: 81, bds_order_no: 'BDS-01', quantity: 893,
+        po_options: po_options.map(po => ({ ...po, bds_order_no: 'BDS-01' })),
+      });
+      const incomplete = w.vm.newItem({
+        order_id: 81, quantity: 893,
+        po_options: [po_options[0], { po_no: null, bds_order_no: null, order_qty: 900 }],
+      });
+      for (const line of [shared, incomplete]) {
+        expect(line).toMatchObject({ po_no: '', order_qty: undefined, quantity: 893 });
+        expect(w.vm.needsPo(line)).toBe(true);
+      }
+    } finally { w.unmount(); }
+  });
+
+  it('按 PO 精确搜索自动选中。手填 BDS 唯一匹配时优先采用，切换公司清除旧订单选项', async () => {
+    mockOrders.mockResolvedValue({ data: [{ ...order, po_no: '001', bds_order_no: 'BDS-01' }] });
+    mockOrderSource.mockResolvedValue({ data: { id: 2 } });
+    const w: any = mountAs(UserRole.FINANCE);
+    try {
+      await flushPromises();
+      w.vm.openCreate();
+      const line = w.vm.form.items[0];
+      w.vm.onPickOrder(line, 81);
+      expect(line).toMatchObject({ po_no: '001', bds_order_no: 'BDS-01', order_qty: 1500, quantity: undefined });
+      const manual = w.vm.newItem({ bds_order_no: ' bds-02 ', quantity: 893 });
+      w.vm.onPickOrder(manual, 81);
+      expect(manual).toMatchObject({ po_no: '002', bds_order_no: 'BDS-02', order_qty: 900, quantity: 893 });
+      w.vm.changeOrderSource(2);
+      expect(line).toMatchObject({ po_options: [], order_qty: undefined });
+    } finally { w.unmount(); }
+  });
+
+  it('导入同一订单的两行按各自 PO 带入 BDS，旧单未拆分的 PO 不显示整张订单数量', async () => {
+    const choices = [po_options[0], { ...po_options[1], order_qty: null }];
+    const item = { order_id: 81, order_label: 'O-81', order_qty: 2400, po_options: choices, style_no: 'ST' };
+    mockImport.mockResolvedValueOnce({ data: { invoice_no: 'TEST-02', items: [
+      { ...item, po_no: '001', quantity: 1491 }, { ...item, po_no: '002', quantity: 893 },
+    ] } });
+    const w: any = mountAs(UserRole.FINANCE);
+    try {
+      await flushPromises();
+      w.vm.openCreate();
+      await w.vm.importSource({ target: { files: [new File(['data'], 'test.xlsx')], value: '' } });
+      expect(w.vm.form.items[0]).toMatchObject({ po_no: '001', bds_order_no: 'BDS-01', order_qty: 1500, quantity: 1491 });
+      expect(w.vm.form.items[1]).toMatchObject({ po_no: '002', bds_order_no: 'BDS-02', order_qty: undefined, quantity: 893 });
+      const extra = w.vm.newItem();
+      w.vm.onPickOrder(extra, 81);
+      expect(extra).toMatchObject({ po_no: '', bds_order_no: '', order_qty: undefined });
+    } finally { w.unmount(); }
+  });
+
+  it('编辑后仅保留的原始行提交来源编号，新增行不携带编号', async () => {
+    const invoice = { id: 17, invoice_no: 'TEST-03', edit_version: 'v1', items: [
+      { id: '73', order_id: '81', style_no: 'ST', po_no: '002', po_options, order_qty: 2400, quantity: 893, amount: '7322.60' },
+    ] };
+    mockGet.mockResolvedValue({ data: invoice });
+    const w: any = mountAs(UserRole.FINANCE);
+    try {
+      await flushPromises();
+      await w.vm.openEdit(invoice);
+      const line = w.vm.form.items[0];
+      expect(line).toMatchObject({ po_no: '002', bds_order_no: 'BDS-02', order_qty: 900, quantity: 893 });
+      w.vm.onPickPo(line, '001');
+      w.vm.form.items.push(w.vm.newItem({ style_no: '手工补款', amount: 20 }));
+      await w.vm.doCreate();
+      const saved = mockUpdate.mock.calls[0][1].items;
+      expect(saved[0]).toMatchObject({ source_item_id: 73, order_id: 81, po_no: '001', bds_order_no: 'BDS-01', quantity: 893 });
+      expect(saved[1]).not.toHaveProperty('source_item_id');
+    } finally { w.unmount(); }
+  });
+});
 
 describe('达泰发票关联滔远订单', () => {
   const order = { order_id: 55, order_label: 'O-55', style_no: 'I27.105.00563', amount: 19800, po_no: 'PO-1' };

@@ -203,3 +203,17 @@ describe('订单导出 · 文件名', () => {
     expect(exportDocXlsx.mock.calls.at(-1)![0].filename).toContain('export');
   });
 });
+
+it('多币种订单导出按 PO 分行，数值可合计，工厂版不含客户报价', async () => {
+  const bill = {...DETAIL, po_details:[
+    {po_no:'0001',order_qty:10,currency:'USD',unit_price:8.2,amount:82},
+    {po_no:'0002',order_qty:20,currency:'CNY',unit_price:55.25,amount:1105},
+  ],po_totals:[{currency:'USD',amount:82},{currency:'CNY',amount:1105}]};
+  await exportOrderExcel(bill,'customer');
+  expect(tableTitled('按 PO 计价').rows.map((r:any[])=>r.map(numOf)))
+    .toEqual([['0001',10,'USD',8.2,82],['0002',20,'CNY',55.25,1105]]);
+  expect(flat()).toContain('CNY 合计');
+  expect(flat()).not.toContain('6250');
+  await exportOrderExcel(bill,'factory');
+  expect(flat()).not.toMatch(/按 PO 计价|55\.25|USD|CNY/);
+});

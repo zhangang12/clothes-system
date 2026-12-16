@@ -36,6 +36,14 @@ export function maskOrder(payload: any, role: string): any {
   if (!MAKER_ROLES.includes(role)) return payload;
   return eachRecord(payload, (o) => {
     strip(o, ['unit_price', 'total_amount']);
+    (o.po_details ?? []).forEach((line: any) => strip(line, ['unit_price', 'amount']));
+    (o.po_totals ?? []).forEach((group: any) => strip(group, ['amount']));
+    if (typeof o.matrix?.matrix_data === 'string') {
+      try { o.matrix.matrix_data = JSON.parse(o.matrix.matrix_data); }
+      catch { o.matrix.matrix_data = null; }
+    }
+    const pos = o.matrix?.matrix_data?.pos;
+    if (Array.isArray(pos)) pos.forEach(line => strip(line, ['unit_price', 'amount']));
     (o.materials ?? []).forEach((m: any) => strip(m, ['unit_price', 'budget']));
   });
 }

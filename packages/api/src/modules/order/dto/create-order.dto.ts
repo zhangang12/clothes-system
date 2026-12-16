@@ -1,7 +1,8 @@
+import { ValidPoPricing } from '../order-po-pricing';
 import { ORDER_SPLIT_MODES } from '@i9/types';
 import {
   IsString, IsOptional, IsInt, IsNumber, IsArray, IsDateString,
-  MaxLength, Min, ValidateNested, IsIn, IsObject,
+  MaxLength, Min, ValidateNested, IsIn, IsObject, Validate,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { IsIdLike } from '../../../common/validators/is-id-like';
@@ -152,6 +153,8 @@ export class CreateOrderDto {
 
   @ApiPropertyOptional({ description: '尺码矩阵 JSON' })
   @IsOptional()
+  @IsObject()
+  @Validate(ValidPoPricing)
   matrix_data?: Record<string, unknown>;
 }
 

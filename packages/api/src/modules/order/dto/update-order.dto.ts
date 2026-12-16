@@ -1,5 +1,6 @@
+import { ValidPoPricing } from '../order-po-pricing';
 import { PartialType } from '@nestjs/swagger';
-import { IsArray, IsNotEmpty, IsObject, IsString, MaxLength, ValidateNested } from 'class-validator';
+import { IsArray, IsNotEmpty, IsObject, Validate, IsString, MaxLength, ValidateNested } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 import { CreateOrderDto, CreateOrderMaterialDto } from './create-order.dto';
@@ -15,6 +16,7 @@ export class UpdateOrderDto extends PartialType(CreateOrderDto) {}
 export class UpdateMatrixDto {
   @ApiProperty({ description: '尺码数量搭配矩阵 JSON（{pos:[…], rows:[…]}）' })
   @IsObject()
+  @Validate(ValidPoPricing)
   matrix_data: Record<string, unknown>;
 }
 

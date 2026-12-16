@@ -7,7 +7,8 @@
             <span class="company-badge export">[{{ exportLabel }}]</span>
             <span>出口主体 · 收入/收汇/退税</span>
           </div>
-          <div class="metric-grid">
+          <el-alert v-if="data.currency_issue" :title="data.currency_issue" type="warning" :closable="false" />
+          <div v-else class="metric-grid">
             <div><small>订单发票金额（{{ data.order?.currency || 'USD' }}）</small><b>{{ fmt(data.revenue?.invoice_order_amount_usd) }}</b></div>
             <div><small>订单收汇（{{ data.order?.currency || 'USD' }}）</small><b>{{ fmt(data.revenue?.receipt_order_amount_usd) }}</b></div>
             <div><small>结汇可用人民币</small><b>{{ missingAvailable ? '待补录' : money(data.revenue?.available_cny_allocated) }}</b></div>

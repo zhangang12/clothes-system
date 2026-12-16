@@ -6,6 +6,7 @@ import OrderListView from '../OrderListView.vue';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
 import { commonStubs } from '@/test-utils/el-stubs';
+import { exportToXlsx } from '@/utils/__tests__/xlsxTestKit';
 
 const mockPush = vi.fn();
 vi.mock('vue-router', () => ({
@@ -36,7 +37,7 @@ vi.mock('element-plus', async () => {
   };
 });
 
-async function mountView(role: UserRole = UserRole.ADMIN) {
+async function mountView(role: UserRole = UserRole.ADMIN, realTable = false) {
   setActivePinia(createPinia());
   useAuthStore().setAuth({ access_token: 'tok', role, real_name: '测试用户' });
   mockList.mockResolvedValue({ data: [{ id: 7, order_no: 'O-20260805-001', currency: 'CNY', unit_price: 12 }], total: 1 });
@@ -44,12 +45,120 @@ async function mountView(role: UserRole = UserRole.ADMIN) {
     global: {
       plugins: [ElementPlus],
       // ElDropdown 在 jsdom 里会递归更新（打印/生成合同两个下拉），本用例只关心 doCopy，直接 stub 掉
-      stubs: { ...commonStubs, ElDropdown: true, ElDropdownMenu: true, ElDropdownItem: true },
+      stubs: { ...commonStubs, ...(realTable && { ElTable: false, ElTableColumn: false }),
+        ElDropdown: true, ElDropdownMenu: true, ElDropdownItem: true, RuleHint: true },
     },
   });
   await new Promise((r) => setTimeout(r, 0));
   return w;
 }
+
+describe('订单列表 · 同一订单按 PO 对照开票数量', () => {
+  const order = {
+    id: 7, order_no: 'O-20260812-004', status: 'CONTRACTED', style_no: 'I27.340.07736',
+    customer_po: 'Q-20260812-004', qty_total: 2400, currency: 'USD', unit_price: '8.2000', total_amount: '19680.00',
+    po_details: [
+      { po_no: '6800183718', bds_order_no: null, order_qty: 1500, invoice_qty: 1491 },
+      { po_no: '6800183719', bds_order_no: null, order_qty: 900, invoice_qty: 893 },
+    ],
+  };
+  const poCells = (w: any) => w.findAll('td.order-po-cell').map((cell: any) =>
+    cell.findAll('.po-value').map((v: any) => v.text()));
+
+  it('按 PO 或 BDS 订单号搜索后保留整单，两行明细只用一个复选框，合计区分 2400 件与 2384 件', async () => {
+    const w: any = await mountView(UserRole.ADMIN, true);
+    try {
+      mockList.mockResolvedValueOnce({ data: [order], total: 1 });
+      w.vm.query.page = 3;
+      w.vm.query.keyword = '6800183719';
+      w.vm.search();
+      await vi.waitFor(() => expect(w.text()).toContain(order.order_no));
+      expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, keyword: '6800183719' }));
+      expect(w.findAll('.el-table__row')).toHaveLength(1);
+      expect(w.findAll('.el-table__row .el-checkbox')).toHaveLength(1);
+      expect(poCells(w)).toEqual([
+        [order.style_no, order.style_no, '合计'], ['6800183718', '6800183719', ''], ['—', '—', ''],
+        ['1500', '900', '2400'], ['1491', '893', '2384'],
+      ]);
+      expect(w.text()).not.toContain(order.customer_po);
+      expect(w.text().match(/19680\.00/g)).toHaveLength(1);
+      expect(w.vm.sortableLocal).toBe(true);
+      await w.get('.el-table__row input[type=checkbox]').setValue(true);
+      expect(w.vm.selected.map((r: any) => r.id)).toEqual([7]);
+    } finally { w.unmount(); }
+  });
+
+  it('无法定位 PO 的发票单独标记待核对，0 与缺失分开，旧单下单合计沿用订单总数', async () => {
+    const w: any = await mountView(UserRole.ADMIN, true);
+    try {
+      const po_details = [
+        { po_no: 'P1', bds_order_no: '001', order_qty: null, invoice_qty: 0 },
+        { po_no: 'P2', bds_order_no: '002', order_qty: null, invoice_qty: 20 },
+        { po_no: null, bds_order_no: null, order_qty: null, invoice_qty: 4, unmatched: true },
+      ];
+      w.vm.query.keyword = '002';
+      mockList.mockResolvedValueOnce({ data: [{ ...order, po_details }], total: 21 });
+      await w.vm.load();
+      await vi.waitFor(() => expect(w.text()).toContain('待核对'));
+      expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '002' }));
+      expect(w.vm.sortableLocal).toBe(false);
+      expect(w.get('.po-warning').text()).toBe('待核对');
+      expect(poCells(w).slice(2)).toEqual([
+        ['001', '002', '—', ''], ['—', '—', '—', '2400'], ['0', '20', '4', '24'],
+      ]);
+      mockList.mockResolvedValueOnce({ data: [{ ...order, po_details: [
+        po_details[0], { ...po_details[1], invoice_qty: null },
+      ] }], total: 1 });
+      await w.vm.load();
+      await vi.waitFor(() => expect(poCells(w)[4]).toEqual(['0', '—', '—']));
+    } finally { w.unmount(); }
+  });
+
+  it('不同单价、币种对齐各自 PO，金额分币种合计，Excel 不重复导出合计行', async () => {
+    const w: any = await mountView(UserRole.ADMIN, true);
+    try {
+      URL.createObjectURL = vi.fn(() => 'blob:x');
+      URL.revokeObjectURL = vi.fn();
+      const record = { ...order, total_amount: null, po_details: [
+        {...order.po_details[0], currency:'USD', unit_price:8.2, amount:12300},
+        {...order.po_details[1], currency:'CNY', unit_price:56.75, amount:51075},
+      ], po_totals:[{currency:'USD',amount:12300},{currency:'CNY',amount:51075}] };
+      mockList.mockResolvedValue({data:[record],total:1});
+      await w.vm.load();
+      const cells = w.findAll('td.order-price-cell').map((c:any) => c.findAll('.po-value').map((v:any) => v.text()));
+      expect(cells).toEqual([['USD 8.2000','CNY 56.7500','',''], ['USD 12300.00','CNY 51075.00','USD 12300.00','CNY 51075.00']]);
+      const {ws} = await exportToXlsx(() => w.vm.exportOrders());
+      expect(ws.rowCount).toBe(4);
+      expect([3,4].map(i => ['J','K','L'].map(key=>ws.getCell(key+i).value)))
+        .toEqual([[8.2,'USD',12300],[56.75,'CNY',51075]]);
+    } finally { w.unmount(); }
+  });
+
+  it('Excel 读取全部筛选页，款号与订单号保留前导零，PO 数量可求和，单价和金额只写一次', async () => {
+    const w: any = await mountView();
+    try {
+      URL.createObjectURL = vi.fn(() => 'blob:x');
+      URL.revokeObjectURL = vi.fn();
+      w.vm.query.keyword = '07736';
+      mockList.mockResolvedValueOnce({ data: [order], total: 2 })
+        .mockResolvedValueOnce({ data: [{ ...order, id: 8, order_no: 'O-8', style_no: '007736',
+          po_details: [{ po_no: '0001', bds_order_no: '002', order_qty: 2400, invoice_qty: 0 }] }], total: 2 });
+      const { name, ws } = await exportToXlsx(() => w.vm.exportOrders());
+      expect(mockList).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: '07736', page: 2, size: 100 }));
+      expect(name).toBe('订单.xlsx');
+      expect(ws.rowCount).toBe(5);
+      const col = (key: string) => [3, 4, 5].map(r => ws.getCell(key + r).value);
+      expect(col('B')).toEqual([order.style_no, order.style_no, '007736']);
+      expect(col('C')).toEqual(['6800183718', '6800183719', '0001']);
+      expect(col('D')[2]).toBe('002');
+      expect(col('E')).toEqual([1500, 900, 2400]);
+      expect(col('F')).toEqual([1491, 893, 0]);
+      expect(col('I')).toEqual([2400, '', 2400]);
+      expect(col('J')).toEqual([8.2, '', 8.2]);
+      expect(col('L')).toEqual([19680, '', 19680]);
+    } finally { w.unmount(); }
+  });
+});
 
 describe('OrderListView · 复制防连点（2026-08-04 反馈 #09 同型）', () => {
   beforeEach(() => { vi.clearAllMocks(); });
@@ -113,12 +222,17 @@ describe('OrderListView · 2026-09-20 审查', () => {
     expect(mockPush).not.toHaveBeenCalledWith({ name: 'OrderEdit', params: { id: 7 } });
   });
 
-  it('B026 有权限且是草稿时双击照常进编辑；非草稿进查看', async () => {
+  it('B026 双击与编辑按钮一致，可编辑的在办订单直接编辑，其余只查看', async () => {
     const w: any = await mountView();
-    w.vm.onRowDblclick({ id: 7, status: 'DRAFT' });
-    expect(mockPush).toHaveBeenLastCalledWith({ name: 'OrderEdit', params: { id: 7 } });
-    w.vm.onRowDblclick({ id: 8, status: 'CONFIRMED' });
-    expect(mockPush).toHaveBeenLastCalledWith({ name: 'OrderView', params: { id: 8 } });
+    for (const status of ['DRAFT', 'CONFIRMED', 'CONTRACTED', 'PRODUCING']) {
+      w.vm.onRowDblclick({ id: 7, status });
+      expect(mockPush).toHaveBeenLastCalledWith({ name: 'OrderEdit', params: { id: 7 } });
+    }
+    for (const row of [{ status: 'DONE' }, { status: 'CONFIRMED', approval_status: 'PENDING' },
+      { status: 'CONTRACTED', settled_at: '2026-12-15' }]) {
+      w.vm.onRowDblclick({ id: 8, ...row });
+      expect(mockPush).toHaveBeenLastCalledWith({ name: 'OrderView', params: { id: 8 } });
+    }
   });
 
   it('原单编辑适用于未结清的在办订单，待审、完成和结清时不可改',async()=>{
@@ -128,6 +242,23 @@ describe('OrderListView · 2026-09-20 审查', () => {
     expect(editable({status:'DONE'})).toBe(false);
     expect(editable({status:'CONTRACTED',settled_at:'2026-12-15'})).toBe(false);
     expect(editable({status:'PRODUCING',approval_status:'PENDING'})).toBe(false);
+  });
+
+  it('材料合同和加工合同仅在已下单、已生成合同或生产中开放，待审批或已结清时隐藏', async () => {
+    const w: any = await mountView(UserRole.BUSINESS);
+    try {
+      const generate = (row: any) => w.vm.orderActions(row)
+        .filter((action: any) => !action.hidden && action.label.startsWith('生成')).map((action: any) => action.label);
+      for (const status of ['CONFIRMED', 'CONTRACTED', 'PRODUCING']) {
+        expect(generate({ status })).toEqual(['生成材料合同', '生成加工合同']);
+        expect(generate({ status, approval_status: 'PENDING' })).toEqual([]);
+        expect(generate({ status, settled_at: '2026-12-15' })).toEqual([]);
+      }
+      expect(generate({ status: 'DRAFT' })).toEqual([]);
+      expect(generate({ status: 'DONE' })).toEqual([]);
+      useAuthStore().setAuth({ access_token: 'tok', role: UserRole.BUSINESS, real_name: '测试', menu_keys: ['orders'] });
+      expect(generate({ status: 'CONFIRMED' })).toEqual([]);
+    } finally { w.unmount(); }
   });
 
   it('B026 无编辑权限时操作列不出现「编辑」按钮（留「查看」）', async () => {

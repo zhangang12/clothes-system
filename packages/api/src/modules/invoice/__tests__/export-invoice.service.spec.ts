@@ -79,6 +79,67 @@ describe('ExportInvoiceService', () => {
   });
 
   describe('出口发票货值、预尾款及银行结汇', () => {
+    const pos = [
+      { po_no: '001', currency: 'USD', unit_price: 8.1234 },
+      { po_no: '002', currency: 'CNY', unit_price: 56 },
+      { po_no: '003', currency: 'USD', unit_price: 9 },
+    ];
+    const quotedOrder = {
+      id: '41', order_no: 'O-41', style_no: 'ST', customer_po: '001,002,003', matrix_pos: pos.map(p => p.po_no),
+      order_qty: 2900, currency: 'USD', unit_price: 123,
+      matrix_data: { pos, rows: [{ qtys: [1500,900,500] }] },
+    };
+
+    it('整单搜索仅提供各 PO 的分项价币，精确搜索和导入按匹配 PO 取数，票面价格独立', async () => {
+      mockDataSource.query.mockResolvedValueOnce([quotedOrder]).mockResolvedValueOnce([quotedOrder]).mockResolvedValueOnce([quotedOrder]);
+      const [whole] = await service.orderOptions('ST');
+      expect(whole).toMatchObject({ unit_price: null, currency: null, order_qty: null });
+      expect(whole.po_options).toMatchObject(pos);
+      const [selected] = await service.orderOptions('002');
+      expect(selected).toMatchObject({ currency: 'CNY', unit_price: 56, order_qty: 900 });
+      const input = [{ order_no: 'O-41', style_no: 'ST', po_no: '001', unit_price: 8, amount: 16 }];
+      const [imported] = await service.matchImportOrders(input);
+      expect(imported).toMatchObject({ ...input[0], order_currency: 'USD', order_unit_price: 8.1234, order_qty: 1500 });
+    });
+
+    it('新票可按 PO 确定币种，允许同币种不同价，拒绝跨币种相加和错填币种', async () => {
+      mockRepo.findOne.mockResolvedValue(null);
+      mockManager.query.mockImplementation(async (sql: string) => sql.includes('FROM order_main o LEFT JOIN order_size_matrix') ? [quotedOrder] : []);
+      const create = (indexes: number[], currency?: string) => withCompany(2, () => service.create({
+        invoice_no: 'TEST-PO', currency,
+        items: indexes.map(i => ({ order_id: 41, style_no: 'ST', po_no: pos[i].po_no, amount: 0, quantity: 2, unit_price: pos[i].unit_price })),
+      }, 1));
+      await expect(create([0,1])).rejects.toThrow('第 2 行订单币种为 CNY');
+      await expect(create([1],'USD')).rejects.toThrow('第 1 行订单币种为 CNY');
+      expect(mockManager.save).not.toHaveBeenCalled();
+      await expect(create([1])).resolves.toMatchObject({ currency: 'CNY', total_amount: 112 });
+      await expect(create([0,2])).resolves.toMatchObject({ currency: 'USD', total_amount: 34.2468 });
+    });
+
+    it('原订单改币种和单价后仅修改备注，仍按开票日币种、价格和数量保存', async () => {
+      const line = { order_id: 41, style_no: 'ST', po_no: '002', unit_price: 8, quantity: 2, amount: 16 };
+      const invoice = { id: 8, company_id: 2, invoice_no: 'ORIGINAL', currency: 'USD', total_amount: 16, created_by: 5 };
+      const rows = [{ id: 61, invoice_id: 8, ...line }];
+      const query = async (sql: string) => sql.includes('FROM order_main o LEFT JOIN order_size_matrix') ? [quotedOrder] : [];
+      mockDataSource.query.mockImplementation(query);
+      mockManager.query.mockImplementation(query);
+      mockRepo.findOne.mockResolvedValue(invoice);
+      mockManager.findOne.mockResolvedValue(invoice);
+      mockItemRepo.find.mockResolvedValue(rows);
+      mockManager.find.mockResolvedValue(rows);
+      const snapshot = await withCompany(2, () => service.findOne(8));
+      expect(snapshot.items[0]).toMatchObject(line);
+      expect(snapshot.items[0].po_options[1]).toMatchObject({ currency: 'CNY', unit_price: 56 });
+      const edit = (amount: number) => withCompany(2, () => service.update(8, {
+        edit_version: snapshot.edit_version, invoice_no: invoice.invoice_no, remark: '补充备注',
+        items: [{ ...line, source_item_id: 61, amount, unit_price: amount / 2 }],
+      }, { role: UserRole.BUSINESS, id: 5 }));
+      await expect(edit(18)).rejects.toThrow('币种为 CNY');
+      await expect(edit(16)).resolves.toMatchObject({ currency: 'USD', total_amount: 16, remark: '补充备注' });
+      expect(mockManager.save.mock.calls[1][1][0]).toMatchObject(line);
+      mockDataSource.query.mockResolvedValue([]);
+    });
+
     it('可关联订单回传真实订单数量，单据件数独立，失效或其他主体的订单不带数量', async () => {
       mockRepo.findOne.mockResolvedValue({ id: 7, company_id: 2, total_amount: 80 });
       mockItemRepo.find.mockResolvedValue([{ id: 1, order_id: 51, quantity: 4 }, { id: 2, order_id: 60 }, { id: 3 }]);
@@ -87,7 +148,7 @@ describe('ExportInvoiceService', () => {
       expect(result.items.map(item => item.order_qty)).toEqual([200, null, null]);
       expect(result.items[0].quantity).toBe(4);
       const [query, params] = mockDataSource.query.mock.calls.find(([q]) => q.includes('qty_total'));
-      expect(query).toContain('deleted=0 AND company_id <=> ? AND company_id = 2');
+      expect(query).toContain('o.deleted=0 AND o.company_id <=> ? AND o.company_id = 2');
       expect(params).toEqual([[51,60], 2]);
     });
 
@@ -346,7 +407,7 @@ describe('ExportInvoiceService', () => {
 
     it('保留发票ID、登记人、原件与币种，替换款项、重算新旧订单，并允许保留已停用的原客户', async () => {
       const version = await currentVersion();
-      mockManager.query.mockImplementation(async (sql: string) => sql.includes('FROM order_main WHERE id IN') ? [{id: 41}] : []);
+      mockManager.query.mockImplementation(async (sql: string) => sql.includes('FROM order_main o LEFT JOIN order_size_matrix') && sql.includes('o.company_id = 2') ? [{id: 41}] : []);
       await withCompany(2, () => service.update(8, { ...data, edit_version: version }, owner));
       expect(mockManager.findOne).toHaveBeenCalledWith(ExportInvoice, expect.objectContaining({where: {id:8, company_id:2, deleted:0},lock:{mode:'pessimistic_write'}}));
       expect(mockManager.save.mock.calls[0][1]).toMatchObject({...invoice, invoice_no: 'EX091', total_amount:80});

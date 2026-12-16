@@ -130,3 +130,16 @@ describe('生产通知单 · 按 PO 转置（#118）', () => {
     });
   });
 });
+
+it('对客及内部打印按 PO 列价分币种汇总，生产通知单绝不带出价格', () => {
+  const detail = { order_no:'T', currency:'USD', unit_price:41, po_details:[
+    {po_no:'P1', currency:'USD', unit_price:8.21, order_qty:10, amount:82.1},
+    {po_no:'P2', currency:'CNY', unit_price:54.12, order_qty:20, amount:1082.4},
+  ], po_totals:[{currency:'USD', amount:82.1},{currency:'CNY', amount:1082.4}] };
+  for(const mode of ['customer','internal'] as const) {
+    const html = captureHtml(() => printOrder(detail, mode));
+    for(const text of ['USD 82.10','CNY 1082.40','8.2100','54.1200']) expect(html).toContain(text);
+    expect(html).not.toContain('41.0000');
+  }
+  expect(captureHtml(() => printOrder(detail, 'factory'))).not.toMatch(/8\.2100|54\.1200|USD|CNY|按 PO 计价/);
+});

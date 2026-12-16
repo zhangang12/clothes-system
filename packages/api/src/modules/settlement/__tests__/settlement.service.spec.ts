@@ -169,6 +169,32 @@ describe('SettlementService', () => {
     service = module.get<SettlementService>(SettlementService);
   });
 
+  it('首个 PO 为人民币，后续 PO 自营出口美元，预览及整单同步按实际发票币种带入', async () => {
+    mockOrderRepo.findOne.mockResolvedValue({ id: 10, style_no: 'PO', currency: 'CNY', deleted: 0 });
+    const manager = makeManager();
+    const invoices = [{ currency: 'USD', company_id: 1 }];
+    const query = async (sql: string) => {
+      if (sql.includes('SELECT id FROM order_main') && sql.includes('FOR UPDATE')) return [{ id: 10 }];
+      if (sql.includes('SELECT e.company_id,e.currency') || sql.includes('SELECT DISTINCT e.currency')) return invoices;
+      if (sql.includes('SUM(i.amount) AS total')) return [{ total: 100 }];
+      return [];
+    };
+    manager.query.mockImplementation(query);
+    mockDataSource.query.mockImplementation(query);
+    mockDataSource.transaction.mockImplementation(cb => cb(manager));
+    mockExportInvoiceDep.allocatedReceiptsForOrder.mockResolvedValueOnce([
+      { currency: 'USD', invoice_no: 'USD-A', source_receipt_id: 1, amount: 100, exchange_rate: 7 },
+    ]);
+    const save = () => withCompany(1, () => service.create({ order_id: 10, currency: 'CNY',
+      goods_amount_tax: 113, sync_invoice: true }, 1, 'FINANCE'));
+    try {
+      expect(await withCompany(1, () => service.previewCosts(10))).toMatchObject({ currency: 'USD', invoice_currency: 'USD' });
+      expect(await save()).toMatchObject({ currency: 'USD', invoice_amount_usd: 100, receipt_usd: 100, settle_amount: 700 });
+      invoices.push({ currency: 'EUR', company_id: 1 });
+      await expect(save()).rejects.toThrow('不能合计');
+    } finally { mockDataSource.query.mockResolvedValue([]); }
+  });
+
   // UT-SLT-01: full 毛利对比链 —— 结算金额=收汇×汇率, 毛利=结算金额−不含税货款, 财务费7%, 净利=毛利−期间费用−财务费, 保本汇率
   it('UT-SLT-01 computes settle_amount/gross_profit/finance_fee(7%)/net_profit/break-even rates', async () => {
     mockShipmentRepo.find.mockResolvedValueOnce([{ qty: 300 }, { qty: 200 }]); // 出货件数 500

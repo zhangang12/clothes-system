@@ -78,15 +78,15 @@
           <template #default="{ row }">{{ row.invoice.invoice_no }}</template>
         </el-table-column>
         <el-table-column prop="item.style_no" label="款号" min-width="122" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.item?.style_no || '—' }}
+          <template #default="{ row }">{{ row.item?.style_no || '—' }} <small class="issued-ref" v-if="row.item?.issued_refs && row.item.issued_refs.style_no !== row.item.style_no">开票时 {{ row.item.issued_refs.style_no || '未填' }}</small>
             <el-tag v-if="row.item?.order_company_name" type="warning" size="small">{{ row.item.order_company_name }}订单</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="item.po_no" label="PO号" min-width="99" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.item?.po_no || '—' }}</template>
+          <template #default="{ row }">{{ row.item?.po_no || '—' }} <small class="issued-ref" v-if="row.item?.issued_refs && row.item.issued_refs.po_no !== row.item.po_no">开票时 {{ row.item.issued_refs.po_no || '未填' }}</small></template>
         </el-table-column>
         <el-table-column prop="item.bds_order_no" label="BDS订单号" min-width="120" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.item?.bds_order_no || '—' }}</template>
+          <template #default="{ row }">{{ row.item?.bds_order_no || '—' }} <small class="issued-ref" v-if="row.item?.issued_refs && row.item.issued_refs.bds_order_no !== row.item.bds_order_no">开票时 {{ row.item.issued_refs.bds_order_no || '未填' }}</small></template>
         </el-table-column>
         <el-table-column prop="invoice.etd" label="船期（ETD）" width="113">
           <template #default="{ row }">{{ row.invoice.etd || '—' }}</template>
@@ -94,7 +94,10 @@
         <el-table-column prop="item.freight" label="运费" width="88" align="right">
           <template #default="{ row }">{{ optionalAmount(row.item?.freight) }}</template>
         </el-table-column>
-        <el-table-column prop="item.quantity" label="件数" width="74" align="right">
+        <el-table-column prop="item.po_order_qty" label="下单数量" width="92" align="right">
+          <template #default="{ row }">{{ invoiceOrderQty(row.item) ?? '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="item.quantity" label="开票数量" width="92" align="right">
           <template #default="{ row }">{{ row.item?.quantity ?? '—' }}</template>
         </el-table-column>
         <el-table-column prop="item.unit_price" label="客人单价" width="94" align="right">
@@ -195,7 +198,7 @@
           <el-checkbox v-model="checkedImport">已按原件核对以上项目</el-checkbox>
         </div>
       </div>
-      <el-alert v-if="formError" type="error" :title="formError" :closable="false" show-icon class="form-error" />
+      <el-alert v-if="currencyIssue || formError" type="error" :title="currencyIssue || formError" :closable="false" show-icon class="form-error" />
       <!-- 需求5：抬头客户与「按客户应收」归属客户错位、或上传识别未匹配到客户时醒目提示（不阻断保存，保存前再确认） -->
       <el-alert v-if="customerAlertText" type="warning" :title="customerAlertText" :closable="false" show-icon class="customer-warning" />
       <el-form :model="form" label-width="132px" :disabled="importing || saving">
@@ -248,24 +251,36 @@
               aria-label="关联订单" placeholder="搜索款号、PO、BDS 或订单号" @change="(v: any) => onPickOrder(it, v)">
               <el-option v-if="it.order_id && !orders.some(o => Number(o.id) === Number(it.order_id))"
                 :value="it.order_id" :label="it.order_label || '已关联订单'" />
-              <el-option v-for="o in orders" :key="o.id" :label="[o.style_no || '无款号', o.po_no && 'PO ' + o.po_no, o.bds_order_no && 'BDS ' + o.bds_order_no, o.order_no].filter(Boolean).join(' · ')" :value="o.id" />
+              <el-option v-for="o in orders" :key="o.id" :label="[o.style_no || '无款号', o.po_no ? 'PO ' + o.po_no : o.po_options?.length > 1 && o.po_options.length + ' 个 PO', o.bds_order_no && 'BDS ' + o.bds_order_no, o.order_no].filter(Boolean).join(' · ')" :value="o.id" />
             </el-select>
-            <small class="order-qty">订单数量　{{ it.order_qty ?? '—' }}</small>
+            <small class="order-qty">{{ it.po_options?.length > 1 ? '该 PO 下单数量' : '订单数量' }}　{{ it.order_qty ?? '—' }}</small>
+            <small v-if="needsPo(it)" class="order-qty po-required">{{ it.po_no ? '请核对 PO ' + it.po_no + ' 和 BDS 订单号' : '请选择本行对应的 PO 号' }}</small>
           </div>
           <div class="item-refs"><label class="mobile-label">款号 / PO号 / BDS订单号</label>
             <el-input v-model="it.style_no" aria-label="款号" placeholder="款号" />
-            <el-input v-model="it.po_no" aria-label="PO号" placeholder="PO号" />
-            <el-input v-model="it.bds_order_no" aria-label="BDS订单号" placeholder="BDS订单号" maxlength="100" />
+            <el-select v-if="it.po_options?.length > 1" :model-value="needsPo(it) ? '' : it.po_no" filterable clearable
+              aria-label="PO号" placeholder="选择 PO 号" @change="onPickPo(it, $event)">
+              <el-option v-for="po in it.po_options" :key="po.po_no" :label="po.po_no" :value="po.po_no" :disabled="!po.po_no">
+                {{ po.po_no || '请先在订单中补全 PO 号' }}{{ po.bds_order_no ? ' · BDS ' + po.bds_order_no : '' }}{{ po.order_qty != null ? ' · ' + po.order_qty + ' 件' : '' }}
+                {{ po.currency ? ' · ' + po.currency + ' ' + optionalAmount(po.unit_price) : '' }}
+              </el-option>
+            </el-select>
+            <el-input v-else v-model="it.po_no" aria-label="PO号" placeholder="PO号" />
+            <el-input v-model="it.bds_order_no" aria-label="BDS订单号" placeholder="BDS订单号" maxlength="100"
+              :readonly="it.po_options?.length > 1 && !needsPo(it)" />
           </div>
           <div><label class="mobile-label">开票件数</label><el-input-number v-model="it.quantity" aria-label="开票件数" placeholder="本票件数" :min="1" :precision="0" :controls="false" @change="suggestAmount(it)" /></div>
-          <div><label class="mobile-label">客人单价</label><el-input-number v-model="it.unit_price" aria-label="客人单价" placeholder="单价" :min="0.0001" :precision="4" :controls="false" @change="suggestAmount(it)" /></div>
+          <div><label class="mobile-label">客人单价</label><el-input-number v-model="it.unit_price" aria-label="客人单价" placeholder="单价" :min="0.0001" :precision="4" :controls="false" @change="suggestAmount(it)" />
+            <small v-if="it.po_currency && it.po_currency !== form.currency" class="order-qty po-required">PO 币种 {{ it.po_currency }}</small>
+          </div>
           <div><label class="mobile-label">货值总价</label><el-input-number v-model="it.amount" aria-label="货值总价" :disabled="Number(it.quantity) > 0 && Number(it.unit_price) > 0" :placeholder="'金额 ' + form.currency" :min="0.0001" :precision="4" :controls="false" /></div>
           <div><label class="mobile-label">运费</label><el-input-number v-model="it.freight" aria-label="运费" placeholder="选填" :min="0" :precision="4" :controls="false" /></div>
-          <div class="line-action"><el-button link type="danger" :aria-label="'删除第 ' + (idx + 1) + ' 行'" @click="form.items.splice(idx, 1)">删除行</el-button></div>
+          <div class="line-action"><el-button link type="danger" :aria-label="'删除第 ' + (idx + 1) + ' 行'" @click="removeItem(idx)">删除行</el-button></div>
         </div>
         <p class="entry-note">货值按本票件数和客人单价计算，运费单列。仅有开票金额时，可直接填写货值总价。</p>
         <div class="invoice-total"><el-button @click="form.items.push(newItem())">+ 加款项行</el-button>
-          <span>发票总额（{{ form.currency }}） <b>{{ amountText(itemsTotal) }}</b></span>
+          <span v-if="currencyIssue" class="po-required">不同币种请分开登记</span>
+          <span v-else>发票总额（{{ form.currency }}） <b>{{ amountText(itemsTotal) }}</b></span>
         </div>
         <h3 class="section-title">收款约定</h3>
         <el-radio-group :model-value="splitPayment ? 'split' : 'regular'" aria-label="收款约定" @change="setPaymentTerms">
@@ -275,12 +290,12 @@
           <el-form-item label="预付比例" label-width="80px">
             <el-input-number v-model="form.deposit_rate" aria-label="预付比例" :min="0.01" :max="99.99" :precision="2" :controls="false" /><span class="percent-unit">%</span>
           </el-form-item>
-          <span>应收预付款 <b>{{ amountText(plannedDeposit) }}</b></span><span>应收尾款 <b>{{ amountText(plannedBalance) }}</b></span>
+          <template v-if="!currencyIssue"><span>应收预付款 <b>{{ amountText(plannedDeposit) }}</b></span><span>应收尾款 <b>{{ amountText(plannedBalance) }}</b></span></template>
         </div>
       </el-form>
       <template #footer>
         <el-button :disabled="saving" @click="createVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" :disabled="importing" @click="doCreate">保存</el-button>
+        <el-button type="primary" :loading="saving" :disabled="importing || !!currencyIssue" @click="doCreate">保存</el-button>
       </template>
     </el-dialog>
 
@@ -313,15 +328,15 @@
         <h3 id="invoice-check-items" class="section-title">款项明细 <small>{{ detail.currency || 'USD' }}</small></h3>
         <TableColumnScroll :table="detailItemTable" />
         <el-table ref="detailItemTable" :data="detail.items" border size="small" empty-text="暂无款项">
-          <el-table-column prop="style_no" label="款号" min-width="133" />
+          <el-table-column prop="style_no" label="款号" min-width="133"><template #default="{ row }">{{ row.style_no || '—' }} <small class="issued-ref" v-if="row?.issued_refs && row.issued_refs.style_no !== row.style_no">开票时 {{ row.issued_refs.style_no || '未填' }}</small></template></el-table-column>
           <el-table-column label="订单号" min-width="135"><template #default="{ row }">
             <el-tag v-if="row.order_company_name" type="warning" size="small">{{ row.order_company_name }}</el-tag>
             {{ row.order_restricted ? '需双主体权限' : row.order_no || (row.order_id ? '原订单失效，请核对' : '—') }}
           </template></el-table-column>
-          <el-table-column label="订单数量" width="94" align="right"><template #default="{ row }">{{ row.order_qty ?? '—' }}</template></el-table-column>
-          <el-table-column label="PO号" min-width="102"><template #default="{ row }">{{ row.po_no || '—' }}</template></el-table-column>
-          <el-table-column label="BDS订单号" min-width="121"><template #default="{ row }">{{ row.bds_order_no || '—' }}</template></el-table-column>
-          <el-table-column label="开票件数" width="84" align="right"><template #default="{ row }">{{ row.quantity ?? '—' }}</template></el-table-column>
+          <el-table-column label="下单数量" width="94" align="right"><template #default="{ row }">{{ invoiceOrderQty(row) ?? '—' }}</template></el-table-column>
+          <el-table-column label="PO号" min-width="102"><template #default="{ row }">{{ row.po_no || '—' }} <small class="issued-ref" v-if="row?.issued_refs && row.issued_refs.po_no !== row.po_no">开票时 {{ row.issued_refs.po_no || '未填' }}</small></template></el-table-column>
+          <el-table-column label="BDS订单号" min-width="121"><template #default="{ row }">{{ row.bds_order_no || '—' }} <small class="issued-ref" v-if="row?.issued_refs && row.issued_refs.bds_order_no !== row.bds_order_no">开票时 {{ row.issued_refs.bds_order_no || '未填' }}</small></template></el-table-column>
+          <el-table-column label="开票数量" width="94" align="right"><template #default="{ row }">{{ row.quantity ?? '—' }}</template></el-table-column>
           <el-table-column label="客人单价" width="90" align="right"><template #default="{ row }">{{ optionalAmount(row.unit_price) }}</template></el-table-column>
           <el-table-column label="货值总价" width="110" align="right"><template #default="{ row }">{{ amountText(Number(row.amount)) }}</template></el-table-column>
           <el-table-column label="运费" width="88" align="right"><template #default="{ row }">{{ optionalAmount(row.freight) }}</template></el-table-column>
@@ -565,7 +580,7 @@ const view = ref<'list' | 'receivables' | 'domestic'>('list');
 const receivables = ref<any[]>([]);
 const recLoading = ref(false);
 const exportingRec = ref(false);
-import {downloadLedger} from '@/utils/financeLedger';
+import {downloadLedger, invoiceOrderQty} from '@/utils/financeLedger';
 const exportingList=ref(false);
 async function downloadList(){
  if(exportingList.value)return;
@@ -676,6 +691,8 @@ function changeOrderSource(value: string | number | boolean | undefined) {
     item.order_id = undefined;
     item.order_label = '';
     item.order_qty = undefined;
+    item.po_options = [];
+    item.po_currency = '';
   }
 }
 const { options: orders, loading: ordersLoading, search: searchOrders } = useRemoteOptions<any>({
@@ -683,18 +700,76 @@ const { options: orders, loading: ordersLoading, search: searchOrders } = useRem
 });
 const loadOrders = () => searchOrders('');
 const loadCustomers = () => searchCustomers('');
+function poKey(value?: string | null) { return String(value ?? '').trim().toUpperCase(); }
+
+// 每行保留自己的 PO 选项。搜索下一张订单时，不依赖已被刷新的远程下拉列表。
+function poFields(order?: InvoiceItemData, enteredPo = '', enteredBds = '') {
+  const options = (order?.po_options ?? []).map(po => ({ ...po, po_no: po.po_no?.trim() || '' }));
+  if (!options.length) return {
+    po_options: options, po_no: enteredPo || order?.po_no || '', bds_order_no: enteredBds || order?.bds_order_no || '',
+    order_qty: optionalNumber(order?.order_qty),
+  };
+  // 票面已有编号优先。只有唯一对应时才带入该 PO 的数量，不以整单数量代替。
+  const po = poKey(enteredPo || (!enteredBds ? order?.po_no : ''));
+  const bds = poKey(enteredBds || (!enteredPo ? order?.bds_order_no : ''));
+  const matches = options.filter(p => (!po || poKey(p.po_no) === po) && (!bds || poKey(p.bds_order_no) === bds));
+  const match = matches.length === 1 ? matches[0] : undefined;
+  return {
+    po_options: options, po_no: match?.po_no || enteredPo, bds_order_no: match?.bds_order_no || enteredBds,
+    order_qty: optionalNumber(match?.order_qty),
+  };
+}
+function onPickPo(it: InvoiceItemForm, value?: string) {
+  const po = it.po_options.find(p => p.po_no === value);
+  it.po_no = it.suggested.po_no = po?.po_no || '';
+  it.bds_order_no = it.suggested.bds_order_no = po?.bds_order_no || '';
+  it.order_qty = optionalNumber(po?.order_qty);
+  applyPoTerms(it, po);
+  if (formError.value === poError(form.items.indexOf(it))) formError.value = '';
+}
+const poError = (index: number) => '第 ' + (index + 1) + ' 行请选择对应的 PO 号，每个 PO 单独填写一行。';
+function needsPo(it: InvoiceItemForm) {
+  return it.po_options?.length > 1 && !it.po_options.some(p => p.po_no && p.po_no === it.po_no &&
+    poKey(p.bds_order_no) === poKey(it.bds_order_no));
+}
 function onPickOrder(it: InvoiceItemForm, id?: number) {
-  const order = orders.value.find(o => o.id === id);
+  const order = orders.value.find(o => o.id === Number(id));
   const from = it.suggested;
   if (!it.style_no || it.style_no === from.style_no) it.style_no = order?.style_no || '';
-  if (!it.bds_order_no || it.bds_order_no === from.bds_order_no) it.bds_order_no = order?.bds_order_no || '';
-  if (!it.po_no || it.po_no === from.po_no) it.po_no = order?.po_no || '';
-  const price = order?.currency === form.currency ? optionalNumber(order?.unit_price) : undefined;
-  if (it.unit_price == null || it.unit_price === from.unit_price) it.unit_price = price;
-  it.suggested = { style_no: order?.style_no || '', po_no: order?.po_no || '', bds_order_no: order?.bds_order_no || '', unit_price: price };
+  const enteredPo = it.po_no === from.po_no ? '' : it.po_no;
+  const enteredBds = it.bds_order_no === from.bds_order_no ? '' : it.bds_order_no;
+  Object.assign(it, poFields(order, enteredPo, enteredBds));
+  Object.assign(from, { style_no: order?.style_no || '', po_no: enteredPo ? '' : it.po_no, bds_order_no: enteredBds ? '' : it.bds_order_no });
   it.order_label = order?.order_no || '';
-  it.order_qty = optionalNumber(order?.order_qty);
+  applyPoTerms(it, it.po_options.length ? selectedPo(it) : order);
   suggestAmount(it);
+}
+function selectedPo(it: InvoiceItemForm) {
+  if (needsPo(it)) return undefined;
+  return it.po_options.find(p => poKey(p.po_no) === poKey(it.po_no));
+}
+// 只替换上一次自动带出的单价。手填金额、发票原件及已保存的票面价格保持原值。
+function applyPoTerms(it: InvoiceItemForm, po?: { currency?: string | null; unit_price?: NumericInput }) {
+  it.po_currency = poKey(po?.currency);
+  if (hasEnteredPrice(it)) return;
+  if (it.suggested.unit_price != null) it.amount = undefined;
+  const price = optionalNumber(po?.unit_price);
+  it.unit_price = it.suggested.unit_price = price && price > 0 ? price : undefined;
+  if (!importing.value) syncCurrency();
+  suggestAmount(it);
+}
+function hasEnteredPrice(it: InvoiceItemForm) {
+  return it.unit_price != null ? it.unit_price !== it.suggested.unit_price : it.amount != null;
+}
+function syncCurrency() {
+  // 空白新票按第一个 PO 确定币种，已有手工金额、原件或修改原票时不自动换币。
+  if (editing.value || form.source_url || form.items.some(it => it.freight != null || hasEnteredPrice(it))) return;
+  const currencies = new Set(form.items.map(it => it.po_currency).filter(Boolean));
+  if (currencies.size === 1) form.currency = [...currencies][0];
+}
+function removeItem(index: number) {
+  form.items.splice(index, 1);
+  syncCurrency();
 }
 function suggestAmount(it: InvoiceItemForm) {
   if (Number(it.quantity) > 0 && Number(it.unit_price) > 0) {
@@ -722,17 +797,22 @@ let lineKey = 0;
 let mounted = true;
 type NumericInput = string | number | null;
 interface InvoiceItemData {
+  po_order_qty?: NumericInput;
+  issued_refs?: { style_no?: string | null; po_no?: string | null; bds_order_no?: string | null };
   order_id?: NumericInput; order_no?: string; order_qty?: NumericInput; style_no?: string;
+  po_options?: Array<{ po_no: string | null; bds_order_no: string | null; order_qty: number | null;
+    unit_price?: NumericInput; currency?: string | null }>;
   po_no?: string; bds_order_no?: string; quantity?: NumericInput; unit_price?: NumericInput; freight?: NumericInput; amount?: NumericInput;
 }
 function optionalNumber(value?: NumericInput): number | undefined {
   return value == null || value === '' ? undefined : Number(value);
 }
-function newItem(item: InvoiceItemData = {}) {
+function newItem(item: InvoiceItemData & { id?: NumericInput } = {}) {
   return {
     key: ++lineKey, suggested: { style_no: '', po_no: '', bds_order_no: '', unit_price: undefined as number | undefined },
-    order_id: optionalNumber(item.order_id), order_label: item.order_no || '', order_qty: optionalNumber(item.order_qty),
-    style_no: item.style_no || '', po_no: item.po_no || '', bds_order_no: item.bds_order_no || '', quantity: optionalNumber(item.quantity),
+    source_item_id: optionalNumber(item.id), order_id: optionalNumber(item.order_id), order_label: item.order_no || '', po_currency: '',
+    ...poFields(item, item.po_no || '', item.bds_order_no || ''),
+    style_no: item.style_no || '', quantity: optionalNumber(item.quantity),
     unit_price: optionalNumber(item.unit_price), freight: optionalNumber(item.freight), amount: optionalNumber(item.amount),
   };
 }
@@ -869,7 +949,11 @@ async function applyImportedCustomer(name: unknown, version: number) {
   }
 }
 
-const itemsTotal = computed(() => form.items.reduce((sum, it) => sum + Math.round((Number(it.amount) || 0) * 10000), 0) / 10000);
+const currencyIssue = computed(() => {
+  const index = form.items.findIndex(it => it.po_currency && it.po_currency !== form.currency);
+  return index < 0 ? '' : `第 ${index + 1} 行订单币种为 ${form.items[index].po_currency}，与本票 ${form.currency} 不同，请按币种分开登记。`;
+});
+const itemsTotal = computed(() => currencyIssue.value ? 0 : form.items.reduce((sum, it) => sum + Math.round((Number(it.amount) || 0) * 10000), 0) / 10000);
 const splitPayment = ref(false);
 const plannedDeposit = computed(() => Math.min(itemsTotal.value, invoiceMoneyProduct(itemsTotal.value, form.deposit_rate || 0, true)));
 const plannedBalance = computed(() => Math.round((itemsTotal.value - plannedDeposit.value) * 10000) / 10000);
@@ -974,9 +1058,15 @@ async function importSource(event:Event) {
     importNotes.value=[...new Set<string>(data.error ? [data.error] : (data.warnings || []))];
     Object.assign(form,{invoice_no:data.invoice_no || '',invoice_date:data.invoice_date || '',etd:data.etd || '',deposit_rate:optionalNumber(data.deposit_rate) ?? null,customer_name:data.customer_name || '',customer_id:undefined,remark:data.remark || ''});
     const rows=(data.items || []).map((r:any,i:number)=>{
-      if (r.order_id && !orders.value.some(o=>Number(o.id)===Number(r.order_id))) orders.value.push({id:Number(r.order_id),order_no:r.order_label,style_no:r.style_no,order_qty:r.order_qty,po_no:r.po_no,unit_price:r.unit_price,currency:r.currency});
+      const known = orders.value.find(o => Number(o.id) === Number(r.order_id));
+      if (r.order_id && !known) orders.value.push({
+        id: Number(r.order_id), order_no: r.order_label, style_no: r.style_no, order_qty: r.order_qty,
+        po_no: r.po_options?.length > 1 ? null : r.po_no, po_options: r.po_options, unit_price: r.order_unit_price, currency: r.order_currency,
+      });
       if (!r.order_id) importNotes.value.push('第 '+(i+1)+' 行未关联订单'+(r.order_no||r.style_no?'（'+[r.order_no,r.style_no].filter(Boolean).join(' / ')+'）':'')+'，请核对。');
-      return newItem({ ...r, order_no: r.order_label });
+      const item = newItem({ ...r, id: undefined, order_no: r.order_label, po_options: r.po_options ?? known?.po_options });
+      if (r.order_id) applyPoTerms(item, item.po_options.length ? selectedPo(item) : known);
+      return item;
     });
     form.items=rows.length ? rows : [newItem()];
     // 需求5：抬头客户先照常填好，再按客户 name/legal_name 自动匹配「客户（应收归类）」；未命中高亮提示、不静默留空
@@ -989,6 +1079,7 @@ async function importSource(event:Event) {
 
 async function doCreate() {
   if (importing.value || saving.value || !canEdit.value) return;
+  if (currencyIssue.value) return;
   if (importNotes.value.length && !checkedImport.value) {ElMessage.warning('请先核对附件提示的项目');return;}
   if (!form.invoice_no.trim()) { ElMessage.warning('请填写出口合同号'); return; }
   // 金额 ≤ 0 的行会被下面这句丢掉。全空的行丢掉是对的，但「选了订单/填了款号却没填金额」
@@ -1003,6 +1094,11 @@ async function doCreate() {
   }
   const items = form.items.filter((it) => Number(it.amount) > 0);
   if (!items.length) { ElMessage.warning('请至少填写一行款项(金额>0)'); return; }
+  const missingPo = form.items.findIndex(needsPo);
+  if (missingPo >= 0) {
+    formError.value = poError(missingPo);
+    return;
+  }
   if (orderSourceId.value) {
     const missing = items.findIndex(item => !item.order_id || !item.style_no.trim() || !item.po_no.trim() || /[,，、;；\n]/.test(item.po_no));
     if (missing >= 0) {
@@ -1024,7 +1120,14 @@ async function doCreate() {
     const current = editing.value;
     formError.value = '';
     const { source_url, ...header } = form;
-    const dto = { ...header, ...(orderSourceId.value ? { order_company_id: orderSourceId.value } : {}), deposit_rate: splitPayment.value ? form.deposit_rate : null, etd: form.etd || null, items: items.map(({ order_id, style_no, po_no, bds_order_no, quantity, unit_price, freight, amount }) => ({ order_id, style_no, amount, po_no: po_no || null, bds_order_no: bds_order_no?.trim() || null, quantity: quantity ?? null, unit_price: unit_price ?? null, freight: freight ?? null })) };
+    const dto = { ...header, ...(orderSourceId.value ? { order_company_id: orderSourceId.value } : {}),
+      deposit_rate: splitPayment.value ? form.deposit_rate : null, etd: form.etd || null,
+      items: items.map(({ source_item_id, order_id, style_no, po_no, bds_order_no, quantity, unit_price, freight, amount }) => ({
+        ...(current && source_item_id != null ? { source_item_id } : {}),
+        order_id, style_no, amount, po_no: po_no || null, bds_order_no: bds_order_no?.trim() || null,
+        quantity: quantity ?? null, unit_price: unit_price ?? null, freight: freight ?? null,
+      })),
+    };
     if (current) {
       await exportInvoiceApi.update(current.id, { ...dto, edit_version: current.version, ...(source_url !== current.source && { source_url }) });
     } else {
@@ -1340,6 +1443,7 @@ function receiptRowActions(row: any): RowAction[] {
 .item-refs { display: grid; gap: 4px; }
 .item-row :deep(.el-input-number), .item-row :deep(.el-select), .item-row :deep(.el-input) { width: 100%; }
 .order-qty { display: block; margin-top: 5px; }
+.po-required { color: var(--el-color-warning-dark-2); }
 .mobile-label { display: none; }
 .invoice-total, .section-toolbar, .terms-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; }
 .invoice-total, .section-toolbar { justify-content: space-between; }
@@ -1368,4 +1472,5 @@ function receiptRowActions(row: any): RowAction[] {
 .customer-owner-mismatch :deep(.el-form-item__label) { color: var(--el-color-warning); font-weight: 600; }
 .assign-context { margin: 0 0 16px; color: var(--el-text-color-regular); }
 .assign-note { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; }
+.issued-ref { display: block; line-height: 1.5; font-size: 12px; color: var(--el-text-color-secondary); white-space: normal; overflow-wrap: anywhere; }
 </style>

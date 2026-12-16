@@ -1,5 +1,9 @@
+import { orderLines, poTotals } from './order-po-lines';
+import { orderPricing, approvalAmounts, hasPoPrices, poPricingChanged } from './order-po-pricing';
+import { alignOrderRefs } from './order-po-refs';
 import { checkPoMeta, poMeta, revisionKey } from './order-revision';
 import { calcPurchase } from './purchase';
+import { addOrderPoDetails, matrixPoSearch, OrderListActor } from './order-list-po';
 export { calcPurchase } from './purchase';
 import { sampleCompanyWhere, companyWhere, currentCompanyId, companySql, sharedCompanyWhere } from '../../common/company-scope';
 import {
@@ -134,6 +138,9 @@ export class OrderService {
       throw new BadRequestException('请选择当前公司的报价单');
     }
     checkPoMeta(dto.matrix_data);
+    dto = { ...dto };
+    dto.matrix_data = alignOrderRefs(null, dto, null, dto.matrix_data);
+    const pricing = orderPricing(dto, dto.matrix_data);
     const order_no = await this.numbering.next(NUM_PREFIX.ORDER);
     const today = todayLocal(); // B061：toISOString 是 UTC 日期，北京时间 0–8 点建单会写成昨天（单号却是今天）
     // 中间商默认佣金率带出(P3#36/ORD B8):未显式给佣金时取客户档案默认值
@@ -151,9 +158,7 @@ export class OrderService {
         ...companyWhere(),
         order_no, customer_id: dto.customer_id, customer_po: dto.customer_po, bds_order_no: dto.bds_order_no?.trim() || null, quote_id: dto.quote_id,
         style_name: dto.style_name, style_no: dto.style_no, buyer_id: dto.buyer_id,
-        delivery_date: dto.delivery_date as any, qty_total: dto.qty_total, currency: dto.currency ?? 'USD',
-        unit_price: dto.unit_price,
-        total_amount: dto.unit_price && dto.qty_total ? +(dto.unit_price * dto.qty_total).toFixed(4) : null,
+        delivery_date: dto.delivery_date as any, qty_total: dto.qty_total, ...pricing,
         commission_rate: commissionRate ?? 0, factory_id: dto.factory_id, salesperson: dto.salesperson,
         make_date: today, split_mode: dto.split_mode ?? 'NONE', remark: dto.remark,
         att_artwork: dto.att_artwork, att_sizechart: dto.att_sizechart, att_board: dto.att_board,
@@ -185,7 +190,7 @@ export class OrderService {
     }
   }
 
-  async findAll(query: QueryOrderDto, user?: { id: number; role?: string }) {
+  async findAll(query: QueryOrderDto, user?: OrderListActor) {
     const { page = 1, size = 20, keyword, status, customer_id, quote_id } = query;
     const base: FindOptionsWhere<OrderMain> = {
       ...companyWhere(),
@@ -196,7 +201,7 @@ export class OrderService {
     };
     const searchable = ['order_no', 'customer_po', 'bds_order_no', 'style_no', 'style_name', 'middleman_name', 'buyer_name'];
     const where: FindOptionsWhere<OrderMain> | FindOptionsWhere<OrderMain>[] = keyword
-      ? searchable.map((f) => ({ ...base, [f]: Like(`%${keyword}%`) }))
+      ? [...searchable.map((f) => ({ ...base, [f]: Like(`%${keyword}%`) })), { ...base, id: matrixPoSearch(keyword) }]
       : base;
 
     const [items, total] = await this.orderRepo.findAndCount({
@@ -230,7 +235,7 @@ export class OrderService {
       for (const order of deletableDrafts) Object.assign(order, { delete_blocked_by: blocked.get(Number(order.id)) ?? [] });
     }
     await this.maskConfidentialNames(items, user);
-    return { items, total, page, size };
+    return { items: await addOrderPoDetails(this.dataSource, items, user), total, page, size };
   }
 
   // 报价被哪些订单引用(P2#20/#23):报价详情显示关联订单号/状态,草稿引用=「占用中」软标记
@@ -315,8 +320,10 @@ export class OrderService {
       return { ...m, shipped_qty: units == null ? null : units / 10000, contracted: contracts.length > 0, contracts };
     });
 
+    const po_details = orderLines(order, matrix?.matrix_data).map(line => ({ ...line, invoice_qty: null }));
     return {
       ...order, revision_key:revisionKey(order,matrix?.matrix_data), matrix, materials: materialsWithFlag, shipments,
+      po_details, po_totals: poTotals(po_details, order),
       source_quote_changed, usage_estimated, quote_no,
     };
   }
@@ -328,6 +335,7 @@ export class OrderService {
       throw new BadRequestException('只有草稿状态的订单可以编辑');
     }
     checkPoMeta(dto.matrix_data);
+    const before = { ...order };
     const changedStyle = dto.style_no!=null && dto.style_no.trim().toUpperCase() !== order.style_no?.trim().toUpperCase();
     const map: Array<[keyof CreateOrderDto, keyof OrderMain]> = [
       ['customer_po', 'customer_po'], ['bds_order_no', 'bds_order_no'], ['style_name', 'style_name'], ['style_no', 'style_no'],
@@ -351,8 +359,6 @@ export class OrderService {
         order.buyer_name = null;
       }
     }
-    // 金额与单价/数量始终一致(L5):单价或数量任一被清空(如单价改 null)时同步清空总金额,避免下单审批阈值校验基于陈旧金额
-    order.total_amount = order.unit_price && order.qty_total ? +(order.unit_price * order.qty_total).toFixed(4) : null;
     // 编辑会重算金额:清除已有审批状态,避免「审批通过后改高金额再下单」绕过阈值校验
     // B128：审批人/时间一起清，否则显示「未审批」却仍挂着审批人和时间（与 revertToDraft 同口径）
     order.approval_status = ApprovalStatus.NONE;
@@ -362,7 +368,19 @@ export class OrderService {
 
     return this.dataSource.transaction(async (manager) => {
       if(changedStyle)await this.checkStyle(manager,dto.style_no,id);
-      await this.lockLiveDraft(manager, id);
+      const live = await this.lockLiveDraft(manager, id);
+      const editRefs = dto.matrix_data !== undefined || ['style_no','customer_po','bds_order_no','currency','unit_price'].some(k => order[k] !== before[k]);
+      if (live.updated_at && before.updated_at && +live.updated_at !== +before.updated_at)
+        throw new BadRequestException('订单已被修改，请刷新后再保存');
+      const mx = await manager.findOne(OrderSizeMatrix, { where: { order_id: id }, lock: { mode: 'pessimistic_write' } });
+      const matrix = editRefs ? alignOrderRefs(before, order, mx?.matrix_data, dto.matrix_data) : mx?.matrix_data;
+      // 即使只改备注也须按保存的 PO 计算，不能套用表头价格覆盖多币种订单。
+      Object.assign(order, orderPricing(order, matrix, { order: before, matrix: mx?.matrix_data, input: dto.matrix_data }));
+      if (editRefs && matrix) {
+        const record = mx ?? manager.create(OrderSizeMatrix, { order_id: id });
+        record.matrix_data = matrix;
+        await manager.save(OrderSizeMatrix, record);
+      }
       await manager.save(OrderMain, order);
       if (dto.materials !== undefined) {
         // 只删「本次提交里已不存在的行」，其余带 id 原地更新——必须保住 order_material.id：
@@ -373,8 +391,7 @@ export class OrderService {
         // 越权守卫：只认属于本订单的行 ID，其余一律当新增行，杜绝把别单的材料行改绑过来
         const incoming = dto.materials.map((m) => (m.id && own.has(String(m.id)) ? m : { ...m, id: undefined }));
         // 按色单行要按矩阵算该色件数：本次没带矩阵就用库里现有的
-        const mxRows: any[] = (dto.matrix_data as any)?.rows
-          ?? ((await manager.findOne(OrderSizeMatrix, { where: { order_id: id } }))?.matrix_data as any)?.rows ?? [];
+        const mxRows: any[] = matrix?.rows ?? [];
         const rows = this.buildMaterials(id, order.qty_total, incoming, mxRows, new Map(existing.map((r) => [String(r.id), r])));
         const keep = rows.map((r) => r.id).filter((v): v is number => v != null);
         // B007：本次没回传的行会被删——先查它们有没有进过未删除的合同。删了合同行的 order_material_id 就悬空
@@ -400,16 +417,6 @@ export class OrderService {
         await manager.delete(OrderMaterial, keep.length ? { order_id: id, id: Not(In(keep)) } : { order_id: id });
         await manager.save(OrderMaterial, rows);
       }
-      // 尺码数量搭配矩阵（修复：此前编辑从不落库——只有 create 存，编辑改矩阵会静默丢失）
-      if (dto.matrix_data !== undefined) {
-        const existing = await manager.findOne(OrderSizeMatrix, { where: { order_id: id } });
-        if (existing) {
-          existing.matrix_data = dto.matrix_data;
-          await manager.save(OrderSizeMatrix, existing);
-        } else {
-          await manager.save(OrderSizeMatrix, manager.create(OrderSizeMatrix, { order_id: id, matrix_data: dto.matrix_data }));
-        }
-      }
       return order;
     });
   }
@@ -434,6 +441,8 @@ export class OrderService {
       if (![OrderStatus.CONFIRMED, OrderStatus.CONTRACTED, OrderStatus.PRODUCING].includes(order.status)) {
         throw new BadRequestException('只有已下单、已生成合同或生产中的订单在这里改材料；草稿订单请直接编辑保存');
       }
+      if (order.settled_at) throw new BadRequestException('已结清订单不可修改用料');
+      if (order.approval_status === ApprovalStatus.PENDING) throw new BadRequestException('请先处理订单变更审批');
       const existing = await manager.find(OrderMaterial, { where: { order_id: id } });
       const byId = new Map(existing.map((r) => [String(r.id), r]));
       const linked: Array<{ omid: string | number; contract_no: string }> = existing.length
@@ -497,22 +506,26 @@ export class OrderService {
    *
    * 【为什么要有】报价转订单时客户 PO 先用报价单号占位（quote.service 自动建单），没改就生成了合同，
    * 订单抬头随之锁死，占位号一直挂在订单列表、检索和打印上。
-   * 【只改这一列】客户 PO 不进合同/对账快照（合同检索、按 PO 统计、订单打印都是现查订单），所以：
-   * 不动其它抬头、不清审批、不刷 content_updated_at（刷了合同侧会误报「源订单已变更」）；改值留痕到 change_log
+   * 仅更正订单 PO 和对应批次编号。合同和对账快照保持原样。
+   * 不动其它抬头、不清审批、不刷 content_updated_at，避免合同侧误报「源订单已变更」。
    */
   async updateCustomerPo(id: number, customerPo: string, operatorId?: number): Promise<{ customer_po: string }> {
-    const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id, deleted: 0 } });
-    if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
-    if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
-      throw new BadRequestException('只有已生成合同或生产中的订单在这里单独改客户PO；草稿订单请直接编辑保存');
-    }
-    if (order.approval_status===ApprovalStatus.PENDING) throw new BadRequestException('请先处理订单变更审批');
     const next = String(customerPo ?? '').trim();
-    if (!next) throw new BadRequestException('客户PO号不能为空');
-    const old = order.customer_po ?? null;
-    if (old === next) return { customer_po: next };
-    await this.orderRepo.update({ ...companyWhere(), id: order.id }, { customer_po: next });
-    await this.changeLog.record('ORDER', Number(order.id), [{ field: 'customer_po', old, new: next }], operatorId);
+    const old = await this.dataSource.transaction(async manager => {
+      const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
+      if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
+      if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING || order.settled_at)
+        throw new BadRequestException('只有已生成合同或生产中的订单在这里单独改客户PO；草稿订单请直接编辑保存');
+      if (order.approval_status===ApprovalStatus.PENDING) throw new BadRequestException('请先处理订单变更审批');
+      if (!next) throw new BadRequestException('客户PO号不能为空');
+      if (order.customer_po === next) return next;
+      const mx = await manager.findOne(OrderSizeMatrix, { where: { order_id: id }, lock: { mode: 'pessimistic_write' } });
+      const data = alignOrderRefs(order, { ...order, customer_po: next }, mx?.matrix_data, undefined);
+      if (data) await manager.save(OrderSizeMatrix, { ...mx, order_id: order.id, matrix_data: data });
+      await manager.update(OrderMain, { ...companyWhere(), id: order.id }, { customer_po: next });
+      return order.customer_po ?? null;
+    });
+    if (old !== next) await this.changeLog.record('ORDER', id, [{ field: 'customer_po', old, new: next }], operatorId);
     return { customer_po: next };
   }
 
@@ -524,7 +537,7 @@ export class OrderService {
    * 客人连件数也改了，这里不够用，要另议（会牵涉已签合同的差额）。
    */
   async updatePoAllocation(id: number, matrixData: any, operatorId?: number): Promise<{ matrix_data: any }> {
-    return this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
       if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
@@ -536,6 +549,7 @@ export class OrderService {
       const pos = Array.isArray(matrixData?.pos) ? matrixData.pos : null;
       const rows = Array.isArray(matrixData?.rows) ? matrixData.rows : null;
       if (!pos?.length || !rows) throw new BadRequestException('尺码数量表格式不对：至少要有一个 PO 列');
+      if (order.settled_at) throw new BadRequestException('已结清订单不可调整 PO 分配');
       if (order.approval_status===ApprovalStatus.PENDING) throw new BadRequestException('请先处理订单变更审批');
       const cleanPos = pos.map((p: any, i: number) => {
         const po_no = txt(p?.po_no);
@@ -569,7 +583,15 @@ export class OrderService {
           `调整 PO 分配不能改每个款·色·码的合计：${diffs.slice(0, 3).join('；')}${diffs.length > 3 ? ` 等 ${diffs.length} 处` : ''}`,
         );
       }
-      const next = { ...oldMx, pos: cleanPos, rows: cleanRows };
+      const header = { ...order };
+      const next = alignOrderRefs(order, header, oldMx, { ...oldMx, pos: cleanPos, rows: cleanRows }, matrixData);
+      orderPricing(header, next, { order, matrix: oldMx, input: matrixData });
+      // 调整分配不会走金额审批，跨价、跨币种挪数量或修改报价须使用常规的「保存变更」。
+      if ((hasPoPrices(oldMx) || hasPoPrices(next)) && poPricingChanged(order, oldMx, header, next))
+        throw new BadRequestException('本次调整涉及 PO 单价、币种或金额，请在订单编辑中保存变更');
+      if (order.customer_po !== header.customer_po || order.bds_order_no !== header.bds_order_no) {
+        await manager.update(OrderMain, id, { customer_po: header.customer_po, bds_order_no: header.bds_order_no });
+      }
       if (existing) {
         existing.matrix_data = next;
         await manager.save(OrderSizeMatrix, existing);
@@ -580,9 +602,10 @@ export class OrderService {
         const q = (mx?.rows ?? []).reduce((s: number, r: any) => s + (Number(r?.qtys?.[i]) || 0), 0);
         return `${txt(p?.po_no) || '（空）'}${txt(p?.destination) ? `·${txt(p.destination)}` : ''} ${q}件`;
       }).join('；');
-      await this.changeLog.record('ORDER', Number(order.id), [{ field: 'po_allocation', old: brief(oldMx), new: brief(next) }], operatorId);
-      return { matrix_data: next };
+      return { matrix_data: next, change: { field: 'po_allocation', old: brief(oldMx), new: brief(next) } };
     });
+    await this.changeLog.record('ORDER', id, [result.change], operatorId);
+    return { matrix_data: result.matrix_data };
   }
 
   // 从报价一键导入：带出基础字段 + 复制报价明细到材料明细（单件耗用=报价耗用），快照
@@ -625,19 +648,22 @@ export class OrderService {
     return this.dataSource.transaction(async (manager) => {
       if (!order.style_no) await this.checkStyle(manager,quote.style_no,id);
       await this.lockQuoteSource(manager,quoteId,scope);
-      await this.lockLiveDraft(manager, id);
+      const live = await this.lockLiveDraft(manager, id);
+      if (live.updated_at && order.updated_at && +live.updated_at !== +order.updated_at)
+        throw new BadRequestException('订单已被修改，请刷新后再导入报价');
       order.quote_id = quoteId;
       order.customer_id = quote.customer_id;
       order.middleman_name = quote.middleman_name;
       order.buyer_id = quote.buyer_id;
       order.buyer_name = quote.buyer_name;
       if (!order.style_no) order.style_no = quote.style_no;
-      // 导入默认币种 RMB、报价人民币价→订单单品单价（设计稿 订单 A3/Q3，可改）
-      order.currency = 'CNY';
-      if (quote.rmb_total != null) order.unit_price = +(+quote.rmb_total).toFixed(4);
-      // B053：单价变了总额必须跟着重算（update/updateMatrix 都重算，这里原来漏了）——否则草稿单
-      // 导入报价后不再保存、直接从列表「下单」，阈值校验拿到的是陈旧/空的 total_amount，大单免审批
-      order.total_amount = order.unit_price && order.qty_total ? +(order.unit_price * order.qty_total).toFixed(4) : null;
+      // 已有分列 PO 报价时，刷新用料不得将客户确认的单价改为人民币报价。
+      const mx = await manager.findOne(OrderSizeMatrix, { where: { order_id: id } });
+      if (!hasPoPrices(mx?.matrix_data)) {
+        order.currency = 'CNY';
+        if (quote.rmb_total != null) order.unit_price = +(+quote.rmb_total).toFixed(4);
+      }
+      Object.assign(order, orderPricing(order, mx?.matrix_data));
       // 图片随单继承(P3#33/ORD C3):报价款图(源自样衣)作订单彩稿候选,已有不覆盖
       if (!order.att_artwork && (quote.image1 || quote.image2)) order.att_artwork = quote.image1 || quote.image2;
       order.approval_status = ApprovalStatus.NONE; // 导入改金额:清审批,避免绕过阈值
@@ -664,7 +690,7 @@ export class OrderService {
           carry.set(n, { split_mode: r.split_mode!, size_specs: r.size_specs ?? null });
         }
       }
-      const quoteMx: any[] = ((await manager.findOne(OrderSizeMatrix, { where: { order_id: id } }))?.matrix_data as any)?.rows ?? [];
+      const quoteMx: any[] = (mx?.matrix_data as any)?.rows ?? [];
       await manager.delete(OrderMaterial, { order_id: id });
       const materials = this.buildMaterials(id, order.qty_total, items.map((it) => ({
         item_name: it.item_name, part: it.part, width: it.width, color: it.color, supplier: it.supplier,
@@ -742,6 +768,13 @@ export class OrderService {
       // B129：制单日期是新单的今天、外部单号（迁移导入的原系统单号）不能重复带出；quote_id 保留（报价→订单是 1:N 关系，
       // 报价详情靠它列出关联订单，清掉属于口径变化，未拍板不动）
       const { id: _id, created_at, updated_at, external_no: _ext, make_date: _md, ...rest } = src as any;
+      const matrix = await manager.findOne(OrderSizeMatrix, { where: { order_id: id } });
+      // 复制会清除原 PO 号。不同 PO 使用不同报价时，新草稿不能将旧表头价套在全部件数上。
+      if (hasPoPrices(matrix?.matrix_data)
+          && new Set(orderLines(src, matrix.matrix_data).map(l => l.currency + '/' + l.unit_price)).size > 1) {
+        rest.unit_price = null;
+        rest.total_amount = null;
+      }
       const copy = manager.create(OrderMain, {
         ...companyWhere(),
         ...rest,
@@ -762,10 +795,14 @@ export class OrderService {
         await manager.save(OrderMaterial, materials.map(({ id: _mid, ...m }: any) =>
           manager.create(OrderMaterial, { ...m, order_id: saved.id })));
       }
-      const matrix = await manager.findOne(OrderSizeMatrix, { where: { order_id: id } });
       if (matrix) {
-        const data:any=matrix.matrix_data;
-        const snapshot=data?.pos&&data?.rows ? {...data,pos:data.pos.map((p:any)=>({...p,po_no:'',bds_order_no:'',payment_route:''})),rows:data.rows.map((r:any)=>({...r,style_no:''}))}:data;
+        const data: any = matrix.matrix_data;
+        const snapshot = data?.pos && data?.rows ? {
+          ...data,
+          pos: data.pos.map(({ unit_price, currency, ...p }: any) => ({ ...p, po_no:'', bds_order_no:'', payment_route:'' })),
+          rows: data.rows.map((r:any) => ({ ...r, style_no:'' })),
+        } : data;
+        delete snapshot?.po_corrections;
         await manager.save(OrderSizeMatrix, manager.create(OrderSizeMatrix, { order_id: saved.id, matrix_data:snapshot }));
       }
       return saved;
@@ -787,11 +824,14 @@ export class OrderService {
       const commissionThreshold = await this.config.getNumber('approval.order.commission_threshold', 0);
       const usdRequired = await this.config.getNumber('approval.order.usd_required', 0);
       const reasons: string[] = [];
-      if (threshold > 0 && +order.total_amount > threshold) reasons.push(`订单金额 ${order.total_amount} 超过审批阈值 ${threshold}`);
+      const matrix = threshold > 0 || usdRequired > 0 ? await this.matrixRepo.findOne({ where: { order_id: id } }) : null;
+      const amounts = approvalAmounts(order, matrix?.matrix_data);
+      for (const t of amounts) if (threshold > 0 && t.amount > threshold)
+        reasons.push(`订单金额 ${t.currency} ${t.amount} 超过审批阈值 ${threshold}`);
       if (commissionThreshold > 0 && +(order.commission_rate ?? 0) > commissionThreshold) {
         reasons.push(`佣金率 ${order.commission_rate}% 超过阈值 ${commissionThreshold}%`);
       }
-      if (usdRequired > 0 && order.currency === 'USD') reasons.push('美金订单须审批');
+      if (usdRequired > 0 && amounts.some(t => t.currency === 'USD')) reasons.push('美金订单须审批');
       if (reasons.length) {
         if (order.approval_status !== ApprovalStatus.PENDING) {
           const updated = await this.orderRepo.update({ ...companyWhere(), id, deleted: 0, status: OrderStatus.DRAFT, approval_status: ApprovalStatus.NONE },
@@ -889,24 +929,30 @@ export class OrderService {
     if (order.status !== OrderStatus.DRAFT) {
       throw new BadRequestException('只有草稿订单可以修改尺码数量矩阵；已下单的请先撤回下单');
     }
-    const existing = await this.matrixRepo.findOne({ where: { order_id: id } });
     // 矩阵→大货总数:新结构 qtys=各PO数量数组;旧平铺行 qty 单值(口径同合同材料拆行 expandMaterialLines)
     const rows = Array.isArray((matrix_data as any)?.rows) ? ((matrix_data as any).rows as any[]) : null;
     const qtyTotal = rows == null ? null : rows.reduce((s: number, r: any) =>
       s + (Array.isArray(r?.qtys) ? r.qtys.reduce((x: number, n: any) => x + (+n || 0), 0) : (+r?.qty || 0)), 0);
-    const matrixChanged = JSON.stringify(existing?.matrix_data ?? null) !== JSON.stringify(matrix_data ?? null);
+
     const qtyChanged = qtyTotal != null && qtyTotal !== +order.qty_total;
 
     return this.dataSource.transaction(async (manager) => {
-      await this.lockLiveDraft(manager, id);
+      const live = await this.lockLiveDraft(manager, id);
+      const existing = await manager.findOne(OrderSizeMatrix, { where: { order_id: id }, lock: { mode: 'pessimistic_write' } });
+      if (live.updated_at && order.updated_at && +live.updated_at !== +order.updated_at)
+        throw new BadRequestException('订单已被修改，请刷新后再保存');
+      const before = { ...order };
+      const raw = matrix_data;
+      matrix_data = alignOrderRefs(before, order, existing?.matrix_data, matrix_data);
+      if (qtyChanged) order.qty_total = qtyTotal;
+      Object.assign(order, orderPricing(order, matrix_data, { order: before, matrix: existing?.matrix_data, input: raw }));
+      const matrixChanged = JSON.stringify(existing?.matrix_data ?? null) !== JSON.stringify(matrix_data ?? null);
       if (matrixChanged || qtyChanged) {
         // 矩阵内容确有变化才 bump——合同材料拆行直接读矩阵行,属合同侧需感知的内容级修改;
         // 无变化重复提交不 bump,防合同侧「源订单已变更」误报(P2#20)
         if (matrixChanged) order.content_updated_at = new Date();
-        if (qtyTotal != null && qtyChanged) {
-          order.qty_total = qtyTotal;
-          // 金额与单价/数量始终一致(同 L5 口径);数量变动→清审批,避免「审批通过后改高金额再下单」绕过阈值校验
-          order.total_amount = order.unit_price && qtyTotal ? +(order.unit_price * qtyTotal).toFixed(4) : null;
+        if (qtyChanged || poPricingChanged(before, existing?.matrix_data, order, matrix_data)) {
+          // 同件数但改价格、币种或在不同价格间调配同样会改变审批依据。
           order.approval_status = ApprovalStatus.NONE;
           order.approved_by = null; // B128：审批人/时间一起清
           order.approved_at = null;
@@ -956,11 +1002,12 @@ export class OrderService {
 
   // 页面打开后可能已有同事删单或下单。保存内容、矩阵、导入材料前锁定当前草稿，
   // 防止携带旧 deleted/status 的实体在后一次保存中恢复已删除的单据。
-  private async lockLiveDraft(manager: EntityManager, id: number): Promise<void> {
+  private async lockLiveDraft(manager: EntityManager, id: number): Promise<OrderMain> {
     const draft = await manager.findOne(OrderMain, {
-      where: { ...companyWhere(), id, deleted: 0, status: OrderStatus.DRAFT }, select: ['id'], lock: { mode: 'pessimistic_write' },
+      where: { ...companyWhere(), id, deleted: 0, status: OrderStatus.DRAFT }, select: ['id','updated_at'], lock: { mode: 'pessimistic_write' },
     });
     if (!draft) throw new BadRequestException('订单草稿已删除或状态已变更，请刷新后重试');
+    return draft;
   }
 
   async remove(id: number, user: { id: number; role: string }): Promise<void> {

@@ -1,5 +1,5 @@
 <template>
-  <div class="edit-page">
+  <div class="edit-page" :inert="generating || advancing || reverting">
     <div class="toolbar">
       <div class="title-wrap">
         <el-button link :icon="Back" @click="goBack">返回</el-button>
@@ -24,7 +24,7 @@
         <el-button v-if="!readonly" :icon="Download" :loading="importing" @click="importDialog = true">从报价导入</el-button>
         <!-- 状态流转按钮带 loading（B110 同类）：网络慢时用户会再点一次，后端多数流转没有锁 -->
         <el-button v-if="!readonly && editId && form.status !== 'DONE'" type="success" :icon="Promotion" :loading="advancing" @click="advance">推进状态</el-button>
-        <el-button v-if="editId && !revising && !pendingRevision && form.status === 'CONFIRMED'" type="warning" :icon="RefreshLeft" :loading="reverting" @click="revert">撤回下单</el-button>
+        <el-button v-if="matOpen && !revising && form.status === 'CONFIRMED'" type="warning" :icon="RefreshLeft" :loading="reverting" @click="revert">撤回下单</el-button>
         <el-dropdown v-if="editId" trigger="click" @command="onPrintOrder">
           <el-button :icon="Printer">打印<el-icon><ArrowDown /></el-icon></el-button>
           <template #dropdown>
@@ -48,11 +48,11 @@
           </template>
         </el-dropdown>
         <el-dropdown v-if="canGenContract" trigger="click" @command="onGenContract">
-          <el-button type="primary" plain>生成合同<el-icon><ArrowDown /></el-icon></el-button>
+          <el-button type="primary" plain :disabled="saving" :loading="generating">生成合同<el-icon><ArrowDown /></el-icon></el-button>
           <template #dropdown>
             <el-dropdown-menu>
               <!-- #128 分批下：勾了材料行就只为勾选的行生成；没勾 = 为还没下过合同的行生成（已订的行后端跳过） -->
-              <el-dropdown-item v-if="selMats.length" command="material-selected">材料合同 · 为勾选的 {{ selMats.length }} 行生成</el-dropdown-item>
+              <el-dropdown-item v-if="selectedOpenMats.length" command="material-selected">材料合同 · 为勾选的 {{ selectedOpenMats.length }} 行生成</el-dropdown-item>
               <el-dropdown-item command="material">材料合同 · 为未下单的材料生成（按供应商拆单）</el-dropdown-item>
               <el-dropdown-item command="process">加工合同（带入订单明细）</el-dropdown-item>
             </el-dropdown-menu>
@@ -78,7 +78,7 @@
       title="单耗为预估——关联样衣未填实测耗用，用料核算基于预估值，请在实测后复核"
     />
 
-    <el-alert v-if="revising" type="info" :closable="false" title="可修改客户 PO、单价、币种、交期、尺码数量、附件和备注。点击「保存变更」核对用料和合同差异。"/>
+    <el-alert v-if="revising" type="info" :closable="false" title="订单仍可编辑。修改订单信息或尺码数量后，点击「保存变更」。修改未订材料后，点击「保存用料」。"/>
     <RuleHint v-else><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;只有草稿状态可保存整单;<b>已生成合同后,还没下合同的材料行仍可改</b>(点「保存用料」),绿色「已订」的行锁定;客户PO号可点「修改」单独改。</RuleHint>
     <div class="form-stack">
     <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="104px" :disabled="headerLocked" class="form-body">
@@ -97,10 +97,12 @@
               </el-select>
             </el-form-item>
           </el-col>
+          <el-col :span="8"><el-form-item label="制单日期"><el-input v-model="form.makeDate" readonly /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="款号" prop="styleNo" :required="!revising"><el-input v-model="form.styleNo" :disabled="readonly" /></el-form-item></el-col>
           <el-col :span="8">
             <el-form-item label="PO号" prop="customerPo" required>
-              <el-input v-model="form.customerPo" :maxlength="255" placeholder="多个 PO 用逗号分隔">
-                <template v-if="!headerLocked" #append>
+              <el-input v-model="form.customerPo" :maxlength="255" placeholder="PO号" :readonly="multiplePos" @input="syncSinglePo('po_no', $event)">
+                <template v-if="!headerLocked && !multiplePos" #append>
                   <el-tooltip placement="top" :content="matrixPoNos.length ? `从下方矩阵带入：${matrixPoNos.join('、')}` : '下方「尺码数量搭配」里填/导入 PO 号后可一键带入'">
                     <el-button :disabled="!matrixPoNos.length" @click="fillPoFromMatrix()">从 PO 列带入</el-button>
                   </el-tooltip>
@@ -113,14 +115,22 @@
               </el-input>
             </el-form-item>
           </el-col>
-          <el-col :span="8"><el-form-item label="BDS订单号"><el-input v-model="form.bdsOrderNo" maxlength="100" placeholder="如有，请按客户订单填写" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="款号" prop="styleNo" :required="!revising"><el-input v-model="form.styleNo" :disabled="readonly" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="单品单价"><el-input v-model="form.unitPrice" type="number" /></el-form-item></el-col>
-          <el-col :span="8">
-            <el-form-item label="币种">
-              <DictSelect v-model="form.currency" type="currency" :disabled="headerLocked" />
+          <el-col :span="8"><el-form-item label="BDS订单号"><el-input v-model="form.bdsOrderNo" maxlength="100" placeholder="如有，请按客户订单填写" :readonly="multiplePos" @input="syncSinglePo('bds_order_no', $event)" /></el-form-item></el-col>
+          <el-col v-if="multiplePos" :span="16">
+            <el-form-item label="订单金额">
+              <div class="po-totals">
+                <strong v-for="t in orderTotals" :key="t.currency">{{ t.currency }} {{ t.amount }}</strong>
+                <span v-if="!orderTotals.length">—</span>
+                <span v-if="!headerLocked" class="hint">在「尺码数量搭配」中按 PO 修改编号、单价和币种。</span>
+              </div>
             </el-form-item>
           </el-col>
+          <template v-else>
+            <el-col :span="8"><el-form-item label="单品单价"><el-input v-model="form.unitPrice" type="number" min="0" step="0.0001" /></el-form-item></el-col>
+            <el-col :span="8"><el-form-item label="币种">
+              <DictSelect v-model="form.currency" type="currency" :disabled="headerLocked" />
+            </el-form-item></el-col>
+          </template>
           <el-col :span="8"><el-form-item label="约定交期" prop="deliveryDate" required><el-date-picker v-model="form.deliveryDate" type="date" value-format="YYYY-MM-DD" style="width:100%" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="佣金(%)"><el-input v-model="form.commissionRate" :disabled="readonly" type="number" /></el-form-item></el-col>
           <el-col :span="8">
@@ -130,11 +140,10 @@
               </el-select>
             </el-form-item>
           </el-col>
+          <el-col :span="8"><el-form-item label="外销员"><el-input v-model="form.salesperson" :disabled="readonly" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="中间商"><el-input v-model="form.middlemanName" readonly placeholder="报价带入" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="最终买家"><el-input v-model="form.buyerName" readonly placeholder="报价带入" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="外销员"><el-input v-model="form.salesperson" :disabled="readonly" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="大货总数量"><el-input :model-value="displayTotal" readonly class="total-input" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="制单日期"><el-input v-model="form.makeDate" readonly /></el-form-item></el-col>
         </el-row>
         <el-form-item label="订单备注"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item>
       </section-block>
@@ -153,7 +162,7 @@
           <!-- #76 qiao：直接读客人发来的 PO 原件（每家格式不同，第一次核对列对应后按客户记住） -->
           <el-button size="small" type="primary" plain @click="customerPoOpen=true">导入客人 PO</el-button>
           <el-button size="small" link @click="poDialog=true">手动选列</el-button>
-          <span class="hint">一个 PO = 一列（目的地/收货人作列头）；TOTAL QTY = 该款·色·码跨 PO 合计</span>
+          <span class="hint">追加 PO 可导入原件，也可手动加列，按列填写单价和币种。</span>
         </div>
         <!-- #177（11-04 老板拍板）：已生成合同/生产中，客人拆 PO 时调整 PO 分配；款号/颜色/尺码照旧锁，合计不能变 -->
         <div v-if="poEditable && !poAllocEditing" class="subtable-ops">
@@ -180,15 +189,20 @@
               <template #default="{ row }"><el-input v-model="row.article" size="small" placeholder="洗标号" :disabled="mxLocked" /></template>
             </el-table-column>
             <el-table-column label="尺码" width="100"><template #default="{ row }"><DictSelect v-model="row.size" type="size" size="small" placeholder="选或填" :disabled="headerLocked" /></template></el-table-column>
-            <el-table-column v-for="(_p, pi) in form.matrix.pos" :key="pi" :min-width="178" align="center">
+            <el-table-column v-for="(_p, pi) in form.matrix.pos" :key="pi" :min-width="multiplePos ? 218 : 178" align="center">
               <!-- 表头必须经 form.matrix.pos[pi] 取值，别用 v-for 的 p（2026-11-03 Nina 截图：查看页 PO 列头全是空的）。
                    el-table 的表头只在自己读到的响应式数据变化时重画；查看页一开始 readonly=true，下面「删列」那句
                    短路没读 form.matrix，load() 整个换掉 form.matrix 后表头不重画、还绑着最初的空 PO 对象——
                    只有一个 PO 列时尤其（不触发列重排）。经 form.matrix 取值，换矩阵时表头一定跟着重画 -->
               <template #header>
                 <div class="po-head">
-                  <el-input v-model="form.matrix.pos[pi].po_no" size="small" placeholder="PO号" :disabled="mxLocked" />
-                  <el-input v-model="form.matrix.pos[pi].bds_order_no" maxlength="100" size="small" placeholder="BDS 订单号（如有）" :disabled="headerLocked" />
+                  <el-input v-model="form.matrix.pos[pi].po_no" size="small" placeholder="PO号" :disabled="mxLocked" @input="syncPoHeader('po_no')" />
+                  <el-input v-model="form.matrix.pos[pi].bds_order_no" maxlength="100" size="small" placeholder="BDS订单号（如有）" :disabled="mxLocked" @input="syncPoHeader('bds_order_no')" />
+                  <div v-if="multiplePos" class="po-pricing">
+                    <el-input v-model="form.matrix.pos[pi].unit_price" size="small" type="number" placeholder="单价"
+                      min="0" step="0.0001" :aria-label="(form.matrix.pos[pi].po_no || '本列')+' 单价'" :disabled="headerLocked" />
+                    <DictSelect v-model="form.matrix.pos[pi].currency" type="currency" size="small" placeholder="币种" :disabled="headerLocked" />
+                  </div>
                   <el-select v-model="form.matrix.pos[pi].payment_route" size="small" clearable placeholder="收款方式" :disabled="headerLocked">
                     <el-option v-for="(label,k) in paymentRoutes" :key="k" :label="label" :value="k"/>
                   </el-select>
@@ -241,11 +255,11 @@
         <!-- #131 daisy：分批下合同的入口放在材料表正上方——勾选要先下的行、点生成。
              非草稿订单从列表只能进「查看」，所以这一栏不受 readonly 控制；顶部「生成合同」下拉保留 -->
         <div v-if="canGenContract" class="subtable-ops gen-ops">
-          <el-button size="small" type="primary" :disabled="!selMats.length" @click="onGenContract('material-selected')">
-            为勾选的 {{ selMats.length || '…' }} 行生成材料合同
+          <el-button size="small" type="primary" :disabled="!selectedOpenMats.length || saving" :loading="generating" @click="onGenContract('material-selected')">
+            为勾选的 {{ selectedOpenMats.length || '…' }} 行生成材料合同
           </el-button>
-          <el-button size="small" plain @click="onGenContract('material')">为未下单的材料生成</el-button>
-          <el-button size="small" type="success" plain @click="onGenContract('process')">生成加工合同</el-button>
+          <el-button size="small" plain :disabled="saving || generating" @click="onGenContract('material')">为未下单的材料生成</el-button>
+          <el-button size="small" type="success" plain :disabled="saving || generating" @click="onGenContract('process')">生成加工合同</el-button>
           <span class="hint">勾选要先下的材料行再点生成；绿色「已订」的行会自动跳过；同一供应商分批下会得到多张合同</span>
         </div>
         <el-alert v-if="matOpen" type="info" :closable="false" show-icon class="mat-open-tip"
@@ -476,7 +490,7 @@ import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { FormInstance, FormRules } from 'element-plus';
 import { Back, Check, Plus, Minus, Download, Promotion, ArrowDown, Printer, RefreshLeft, CopyDocument } from '@element-plus/icons-vue';
-import {mergePo, paymentRoutes, type CustomerPo} from './customerPo';
+import {checkPoPrices, mergePo, paymentRoutes, poAmounts, poPrice, type CustomerPo, type PoPrice} from './customerPo';
 import CustomerPoDialog from './CustomerPoDialog.vue';
 import { orderApi } from '@/api/order';
 import DictSelect from '@/components/DictSelect.vue';
@@ -530,8 +544,14 @@ async function onPrintOrder(mode: string) {
 
 // 生成合同入口（设计稿 合同 A1 主流程:订单侧拆单）。已下单/已生成合同/生产中都可以继续下（#128 分批）
 // 修订模式（已下单/已生成合同/生产中）同样保留生成合同入口和分批勾选，不再只留在订单列表菜单里
-const canGenContract = computed(() => !pendingRevision.value && !!editId.value && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(form.status));
+const generating = ref(false);
+const selectedOpenMats = computed(() => selMats.value.filter((r: any) => !r.contracted));
 async function onGenContract(cmd: string) {
+  if (!canGenContract.value || saving.value || generating.value) return;
+  if (draft.isDirty()) {
+    ElMessage.warning('请先保存订单变更和用料，再生成合同。');
+    return;
+  }
   if (cmd === 'process') {
     router.push({ path: '/contracts/new', query: { type: 'PROCESS', order_id: editId.value } });
     return;
@@ -539,17 +559,20 @@ async function onGenContract(cmd: string) {
   // #128 分批下合同：勾了行就只为勾选的行生成；没勾 = 为还没下过合同的行生成。
   // 已下过合同的行（绿色「已订」）后端会跳过并报回来，这里提前算个数让人心里有数；同一供应商分批会得到多张合同。
   const bySelection = cmd === 'material-selected';
-  const selected = bySelection ? selMats.value.map((r: any) => Number(r.id)).filter((n: number) => n > 0) : [];
-  if (bySelection && (!selected.length || selected.length !== selMats.value.length)) { ElMessage.warning('勾选的行还没保存过，请先保存订单再生成'); return; }
-  const already = (bySelection ? selMats.value : form.materials).filter((r: any) => r.contracted).length;
+  const selected = bySelection ? selectedOpenMats.value.map((r: any) => Number(r.id)) : [];
+  // 接口将空数组解释为「全部未订」，勾选模式必须保证有可生成的真实材料行。
+  if (bySelection && !selected.length) { ElMessage.warning('请勾选未订材料。'); return; }
+  if (selected.some((id: number) => !Number.isSafeInteger(id) || id < 1)) { ElMessage.warning('请先保存用料，再生成材料合同。'); return; }
+  const already = form.materials.filter((r: any) => r.contracted).length;
+  generating.value = true;
   try {
     await ElMessageBox.confirm(
       bySelection
-        ? `将为勾选的 ${selected.length} 行材料按供应商分组生成材料合同草稿${already ? `（其中 ${already} 行已生成过合同，会跳过）` : ''}。同一供应商分批生成会得到多张合同；分色/分码材料按尺码矩阵拆行。`
+        ? `仅为勾选的 ${selected.length} 行未订材料按供应商生成合同草稿。其余材料可分批生成。`
         : `将为订单里还没生成过合同的材料行按供应商分组，每个供应商各生成一张材料合同草稿${already ? `（已下单的 ${already} 行不再重复）` : ''}；分色/分码材料按尺码矩阵拆行。`,
       '生成材料合同', { type: 'info', confirmButtonText: '生成', cancelButtonText: '取消' },
     );
-  } catch { return; }
+  } catch { generating.value = false; return; }
   try {
     const res: any = await contractApi.generateFromOrder(Number(editId.value), selected);
     const d = res?.data ?? res;
@@ -562,10 +585,19 @@ async function onGenContract(cmd: string) {
     if (unmatched.length) notes.push(`以下供应商未在工厂库中登记，对应材料先挂在「待定供应商」占位合同上：${unmatched.join('、')}。请在基础资料·工厂库补录后到合同草稿里改绑。`);
     if (notes.length) ElMessageBox.alert(notes.join('；'), '生成结果', { type: 'warning' });
     else if (!d?.created) ElMessage.warning('没有可生成的材料行');
-    if (d?.created) router.push({ path: '/contracts', query: { order_id: editId.value } });
+    if (d?.created || skipped.length) {
+      selMats.value = [];
+      try {
+        await load();
+        void loadDocLinks();
+      } catch {
+        loadFailed.value = true;
+        errToast('合同处理完成，订单刷新失败。请刷新后核对已订材料，避免重复生成。');
+      }
+    }
   } catch (e: any) {
     errToast(e?.response?.data?.msg ?? '生成失败');
-  }
+  } finally { generating.value = false; }
 }
 // 只读=查看路由,或订单非草稿(非草稿仅可看不可改,与后端"只有草稿可编辑"一致,防误操作),
 // 或本单没装载成功（B106：空白表单可编辑 + 可保存 = 一存就把矩阵和材料清空）
@@ -580,10 +612,11 @@ const pendingRevision=ref(false);
 const reviewer=computed(()=>authStore.hasRole(UserRole.ADMIN)||authStore.hasRole(UserRole.SUPERVISOR));
 const editor=computed(()=>authStore.hasRole(UserRole.ADMIN)||authStore.hasRole(UserRole.BUSINESS));
 const showHistory=computed(()=>!!editId.value && !!form.status && form.status!=='DRAFT' && (editor.value||reviewer.value));
-const revising=computed(()=>route.name==='OrderEdit'&&!loadFailed.value&&editor.value&&!settledAt.value&&!pendingRevision.value&&['CONFIRMED','CONTRACTED','PRODUCING'].includes(form.status));
+const matOpen = computed(() => !!editId.value && !loadFailed.value && editor.value && !settledAt.value
+  && !pendingRevision.value && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(form.status));
+const canGenContract = computed(() => matOpen.value && authStore.canMenu('contracts'));
+const revising=computed(()=>route.name==='OrderEdit' && matOpen.value);
 const headerLocked=computed(()=>readonly.value&&!revising.value);
-const matOpen = computed(() => !pendingRevision.value && !!editId.value && !loadFailed.value && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(form.status)
-  && (authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS)));
 const matReadonly = computed(() => readonly.value && !matOpen.value);
 // #176（10-28 老板拍板 A）：已生成合同/生产中、管理员/业务客户 PO 可单独改；已下单（未生成合同）走订单变更一起保存
 const poEditable = computed(() => !revising.value && matOpen.value && ['CONTRACTED', 'PRODUCING'].includes(form.status));
@@ -645,7 +678,7 @@ const supplierFactories = ref<any[]>([]);
 
 
 // 尺码数量搭配矩阵（设计稿 03：行=款·色·尺码，列=各 PO（PO号/目的地/收货人），格=数量）
-const emptyPo = () => ({ po_no: '', destination: '', consignee: '' });
+const emptyPo = () => ({ po_no: '', bds_order_no: '', destination: '', consignee: '' });
 const emptyMatrixRow = (poCount: number) => ({ style_no: '', color: '', article: '', size: '', qtys: Array(poCount).fill('') });
 const emptyMat = () => ({ id: undefined as number | undefined, itemName: '', part: '', width: '', color: '', composition: '', puller: '', zipperTeeth: '', codeBand: '', supplier: '', unit: '', unitPrice: '', netUsage: '', lossRate: 3, splitMode: 'NONE', finalPurchase: '', roundUp: null, remark: '', sizeSpecs: {} as Record<string, string>, contracted: false, contracts: [] as Array<{ id: number; contract_no: string }> });
 const form = reactive<any>({
@@ -872,6 +905,7 @@ function startPoAlloc() { poAllocBase.value = mxTotals(form.matrix.rows); poAllo
 async function cancelPoAlloc() { poAllocEditing.value = false; await load(); }
 async function savePoAlloc() {
   if (saving.value || !editId.value) return;
+  if (!validPoColumns()) return;
   if (poAllocDiffs.value.length) { ElMessage.error('每个款·色·码的合计不能变，请先调平'); return; }
   if (form.matrix.pos.some((p: any) => !String(p.po_no ?? '').trim())) { ElMessage.error('每个 PO 列都要填 PO 号'); return; }
   saving.value = true;
@@ -889,13 +923,61 @@ function delMatrixRows() {
   form.matrix.rows = form.matrix.rows.filter((r: any) => !selSizes.value.includes(r));
   if (!form.matrix.rows.length) form.matrix.rows.push(emptyMatrixRow(form.matrix.pos.length));
 }
+// 旧订单仅有表头价格。进入多 PO 模式前先把原价格固定在原列，之后按列编辑。
+function columnPrice(p: any): PoPrice {
+  if (!multiplePos.value) return poPrice(form.unitPrice, form.currency);
+  return poPrice(p.unit_price === undefined ? form.unitPrice : p.unit_price, p.currency ?? form.currency);
+}
+const orderTotals = computed(() => poAmounts(form.matrix.pos.map(columnPrice), form.matrix.rows));
+function showSinglePrice() {
+  const p = form.matrix.pos[0];
+  if (multiplePos.value || !p) return;
+  if (p.unit_price !== undefined) form.unitPrice = p.unit_price ?? '';
+  if (p.currency) form.currency = p.currency;
+}
+// 老订单可能只在表头记录一个 BDS 号，追加前将已知编号保留在原列。
+function existingColumn(p:any) {
+  const column={...p,...columnPrice(p)};
+  if (!multiplePos.value) {
+    if (!column.po_no && (qtyTotal.value || originalQty) && !codeSeparator.test(form.customerPo)) column.po_no=form.customerPo.trim();
+    if (column.po_no && !column.original_po_no && column.headerOriginalPo) column.original_po_no=column.headerOriginalPo;
+  }
+  if (!column.bds_order_no && form.bdsOrderNo && !codeSeparator.test(form.bdsOrderNo)
+    && !form.matrix.pos.some((v:any)=>v.bds_order_no)) column.bds_order_no=form.bdsOrderNo.trim();
+  return column;
+}
+// 历史订单若只有总数，仅当原 PO 唯一时才能把原数量放回该列。未知颜色和尺码留空。
+function matrixForAppend() {
+  const pos=form.matrix.pos.map(existingColumn), rows=form.matrix.rows;
+  if (codeSeparator.test(form.bdsOrderNo) && !pos.some((p:any)=>p.bds_order_no))
+    throw new Error('请先核对原订单各列的 BDS 订单号。');
+  if (!editId.value || !originalQty) return {pos,rows};
+  const unallocated='请先在「尺码数量搭配」中核对原 PO 和数量，避免覆盖原订单。';
+  if (qtyTotal.value) {
+    if (qtyTotal.value!==originalQty && JSON.stringify(form.matrix)===originalMatrix) throw new Error(unallocated);
+    return {pos,rows};
+  }
+  const po=String(pos[0]?.po_no||'').trim();
+  const header=form.customerPo.trim();
+  if (pos.length!==1 || !po || po===PO_PLACEHOLDER || codeSeparator.test(po) || codeSeparator.test(header)
+    || (header && header.toUpperCase()!==po.toUpperCase()) || rows.length!==1
+    || !Number.isSafeInteger(originalQty) || originalQty<=0) throw new Error(unallocated);
+  return {pos,rows:[{...rows[0],style_no:rows[0].style_no||form.styleNo,qtys:[originalQty]}]};
+}
 function addPoCol() {
-  form.matrix.pos.push(emptyPo());
+  if (!poAllocEditing.value && !qtyTotal.value && originalQty && !multiplePos.value && !codeSeparator.test(form.customerPo)) {
+    try { form.matrix=matrixForAppend(); }
+    catch(e) { errToast((e as Error).message); return; }
+  } else form.matrix.pos=form.matrix.pos.map(existingColumn);
+  form.matrix.pos.push({ ...emptyPo(), ...poPrice(form.unitPrice, form.currency) });
   for (const r of form.matrix.rows) r.qtys.push('');
 }
 function delPoCol(pi: number) {
   form.matrix.pos.splice(pi, 1);
+  showSinglePrice();
   for (const r of form.matrix.rows) r.qtys.splice(pi, 1);
+  syncPoHeader('po_no');
+  syncPoHeader('bds_order_no');
 }
 function addMat() { form.materials.push(emptyMat()); }
 // 已生成合同的材料行上浅绿底（未标 = 还没订）；标签在品名列，色弱用户不靠底色也能分辨
@@ -979,7 +1061,9 @@ async function refreshShipped() {
     const res: any = await orderApi.get(id);
     if (id !== editId.value) return;
     const qty = new Map((res.data ?? res).materials.map((r:any) => [String(r.id), r.shipped_qty]));
+    const dirty = draft.isDirty();
     for (const m of form.materials) if (m.id) m.shippedQty = qty.get(String(m.id));
+    if (!dirty) draft.markClean();
   } catch { ElMessage.warning('实际发货数量刷新失败，请重试'); }
   finally { refreshingShipped.value = false; }
 }
@@ -1082,10 +1166,28 @@ async function loadDocLinks() {
   }
 }
 
-async function load() {
+function materialSnapshot() {
+  // 实发数刷新不是人工修改。只有手填用料待保存时，才阻止订单变更覆盖这些输入。
+  return JSON.stringify(form.materials, (key, val) => key === 'shippedQty' ? undefined : val);
+}
+let originalMaterials = '';
+async function load(materialsOnly = false) {
   if (!editId.value) return;
   const res: any = await orderApi.get(editId.value);
   const d = res.data ?? res;
+  form.materials = d.materials?.length ? d.materials.map((m: any) => ({
+    // id 必须原样带回（保存时回传），否则已订标记与合同关联会丢失。
+    id: m.id, shippedQty: m.shipped_qty,
+    itemName: m.item_name, part: m.part, width: m.width, color: m.color, composition: m.composition,
+    puller: m.puller ?? '', zipperTeeth: m.zipper_teeth ?? '', codeBand: m.code_band ?? '',
+    supplier: m.supplier, unit: m.unit, unitPrice: m.unit_price ?? '', netUsage: m.net_usage, lossRate: m.loss_rate, splitMode: m.split_mode ?? 'NONE',
+    finalPurchase: m.final_purchase ?? '', roundUp: m.round_up ?? null, remark: m.remark,
+    sizeSpecs: m.size_specs ?? {},
+    contracted: !!m.contracted, contracts: m.contracts ?? [],
+  })) : [emptyMat()];
+  originalMaterials = materialSnapshot();
+  // 保存用料时如果同时改过订单信息，保留输入与原变更版本，避免覆盖待核对的变更。
+  if (materialsOnly) return;
   transferSource.value = d;
   pendingRevision.value=d.approval_status==='PENDING'&&d.status!=='DRAFT';
   revisionBase=d.revision_key;
@@ -1100,14 +1202,14 @@ async function load() {
   let matrix = { pos: [emptyPo()], rows: [emptyMatrixRow(1)] };
   if (Array.isArray(md?.pos) && Array.isArray(md?.rows)) {
     matrix = {
-      pos: md.pos.length ? md.pos : [emptyPo()],
+      pos: md.pos.length ? md.pos.map((p: any) => ({ ...p })) : [emptyPo()],
       rows: md.rows.length
         ? md.rows.map((r: any) => ({ style_no: r.style_no ?? '', color: r.color ?? '', article: r.article ?? '', size: r.size ?? '', qtys: [...(r.qtys ?? [])].concat(Array(Math.max(0, (md.pos.length || 1) - (r.qtys?.length ?? 0))).fill('')) }))
         : [emptyMatrixRow(md.pos.length || 1)],
     };
   } else if (Array.isArray(md?.rows) && md.rows.length) {
     const poNames: string[] = [...new Set(md.rows.map((r: any) => String(r.po || '').trim()))] as string[];
-    const pos = poNames.map((p) => ({ po_no: p || '（未填PO）', destination: md.rows.find((r: any) => (r.po || '') === p)?.dest ?? '', consignee: '' }));
+    const pos = poNames.map((p) => ({ ...emptyPo(), po_no: p || '（未填PO）', destination: md.rows.find((r: any) => (r.po || '') === p)?.dest ?? '' }));
     matrix = {
       pos: pos.length ? pos : [emptyPo()],
       rows: md.rows.map((r: any) => {
@@ -1126,34 +1228,35 @@ async function load() {
     att1: d.att_artwork ?? '', att2: d.att_sizechart ?? '', att3: d.att_board ?? '', att4: d.att_packing ?? '', att5: d.att_filling ?? '',
     att6: d.att_po ?? '',
     matrix,
-    materials: d.materials?.length ? d.materials.map((m: any) => ({
-      // id 必须原样带回（保存时回传）：后端据此原地更新而非重建行，
-      // 合同侧 contract_material.order_material_id 才不会悬空、「已订」标记才不会丢
-      id: m.id, shippedQty: m.shipped_qty,
-      itemName: m.item_name, part: m.part, width: m.width, color: m.color, composition: m.composition,
-      puller: m.puller ?? '', zipperTeeth: m.zipper_teeth ?? '', codeBand: m.code_band ?? '',
-      supplier: m.supplier, unit: m.unit, unitPrice: m.unit_price ?? '', netUsage: m.net_usage, lossRate: m.loss_rate, splitMode: m.split_mode ?? 'NONE',
-      finalPurchase: m.final_purchase ?? '', roundUp: m.round_up ?? null, remark: m.remark,
-      sizeSpecs: m.size_specs ?? {},
-      contracted: !!m.contracted, contracts: m.contracts ?? [],
-    })) : [emptyMat()],
   });
+  showSinglePrice();
+  for (const p of form.matrix.pos) {
+    if (multiplePos.value) Object.assign(p, columnPrice(p));
+    rememberPo(p);
+    // 仅表头有编号时，将原号绑定到装载时的列。删除该列后，不得把新列视作原号更正。
+    if (!multiplePos.value && !p.po_no && !codeSeparator.test(form.customerPo)) p.headerOriginalPo=form.customerPo.trim();
+  }
   originalValues=revisionFields();
   originalMatrix=JSON.stringify(form.matrix);
+  draft.markClean();
 }
 
 let revisionBase='',originalMatrix='',originalQty=0;
 const displayTotal=computed(()=>revising.value&&JSON.stringify(form.matrix)===originalMatrix?originalQty:qtyTotal.value);
 let originalValues:Record<string,any>={};
 function revisionFields(){
- return {customer_po:form.customerPo.trim(),bds_order_no:(form.bdsOrderNo || '').trim(),unit_price:num(form.unitPrice)??null,currency:form.currency,delivery_date:form.deliveryDate||null,
+ return {customer_po:form.customerPo.trim(),bds_order_no:(form.bdsOrderNo || '').trim(),unit_price:num(form.unitPrice)??null,currency:form.currency.trim().toUpperCase(),delivery_date:form.deliveryDate||null,
  factory_id:form.factoryId??null,remark:form.remark,att_artwork:form.att1,att_sizechart:form.att2,att_board:form.att3,att_packing:form.att4,att_filling:form.att5,att_po:form.att6};
 }
 async function previewRevision(){
  if(!editId.value||!revising.value||saving.value)return;
+ if(!validPoColumns()) return;
+ if(materialSnapshot() !== originalMaterials) return errToast('请先点击「保存用料」。订单信息和尺码数量将保留，再点击「保存变更」。');
  const body:Record<string,any>={base:revisionBase};
  for(const [key,val] of Object.entries(revisionFields()))if(val!==originalValues[key])body[key]=val;
- if(JSON.stringify(form.matrix)!==originalMatrix){
+ const singlePriceChanged = !multiplePos.value && qtyTotal.value > 0 && qtyTotal.value === originalQty
+   && ('unit_price' in body || 'currency' in body);
+ if(singlePriceChanged || JSON.stringify(form.matrix)!==originalMatrix){
    if(form.matrix.rows.some((r:any)=>r.qtys.some((n:any)=>!Number.isSafeInteger(Number(n))||Number(n)<0)))return errToast('尺码数量须为非负整数');
    body.matrix=buildDto().matrix_data;
  }
@@ -1166,7 +1269,6 @@ async function previewRevision(){
  finally{saving.value=false;}
 }
 async function afterRevision(){
- draft.clear();
  await load();   // 保存变更后留在原订单页，随时继续修改/推进，不退出到列表
 }
 
@@ -1202,14 +1304,21 @@ function buildDto() {
     remark: form.remark, customer_po: form.customerPo, bds_order_no: form.bdsOrderNo?.trim() || '', style_no: form.styleNo?.trim(),
     // 清空要发 null 才清得掉（B024）：后端 `dto[k] !== undefined` 才写，发 undefined = 不改。
     // 两列都是 nullable（order_main.unit_price / factory_id），DTO 上 @IsOptional 对 null 同样放行
-    unit_price: num(form.unitPrice) ?? null, currency: form.currency, delivery_date: dateOrNull(form.deliveryDate),
+    unit_price: num(form.unitPrice) ?? null, currency: form.currency.trim().toUpperCase(), delivery_date: dateOrNull(form.deliveryDate),
     commission_rate: num(form.commissionRate) ?? 0, factory_id: form.factoryId ?? null, salesperson: txt(form.salesperson),
     split_mode: form.splitMode, qty_total: qtyTotal.value,
     att_artwork: txt(form.att1), att_sizechart: txt(form.att2), att_board: txt(form.att3),
     att_packing: txt(form.att4), att_filling: txt(form.att5), att_po: txt(form.att6),
     matrix_data: {
-      pos: form.matrix.pos.map((p: any) => ({ po_no: p.po_no, destination: p.destination, consignee: p.consignee,
-        ...(p.payment_route?{payment_route:p.payment_route}:{}),...(p.bds_order_no?{bds_order_no:p.bds_order_no}:{}) })),
+      pos: form.matrix.pos.map((p: any) => {
+        const po = String(p.po_no ?? '').trim();
+        return {
+          po_no: po, bds_order_no: String(p.bds_order_no ?? '').trim(), destination: p.destination, consignee: p.consignee,
+          ...columnPrice(p),
+          ...(p.payment_route ? { payment_route: p.payment_route } : {}),
+          ...(editId.value && po && p.original_po_no && p.original_po_no !== po ? { original_po_no: p.original_po_no } : {}),
+        };
+      }),
       rows: form.matrix.rows
         .filter((r: any) => rowTotal(r) > 0 || r.style_no || r.color || r.size || r.article)
         .map((r: any) => ({ style_no: r.style_no, color: r.color, article: r.article, size: r.size, qtys: r.qtys.map((q: any) => Number(q) || 0) })),
@@ -1248,7 +1357,7 @@ async function confirmStyle(style: string | undefined) {
 }
 async function save() {
   // 防连点：必须在任何 await 之前早退（saving 原本置位在 validate() 之后，有窗口）
-  if (saving.value) return;
+  if (saving.value || !validPoColumns()) return;
   saving.value = true;
   try { await formRef.value?.validate(); } catch { saving.value = false; return; }
   // 数值列自检：非数字会变 NaN → 序列化成 null → 静默丢值（采购量按 0 算），必须拦在提交前
@@ -1265,7 +1374,6 @@ async function save() {
     if (editId.value) {
       await orderApi.update(editId.value, dto);
       ElMessage.success('更新成功');
-      draft.clear();
       await load();          // 保存后留在当前订单页，不退出，方便直接推进状态/继续修改
     } else {
       // 原来这里写「建议先关联报价…已按当前信息创建」，两句都是错的：订单的客户来自报价，
@@ -1280,7 +1388,8 @@ async function save() {
         // 新建保存后同样留在订单编辑页（换成已有单地址），不用回列表再重新进入才能点推进
         await router.replace({ name: 'OrderEdit', params: { id } });
       } else {
-        router.push({ name: 'Orders' });
+        loadFailed.value = true;
+        errToast('订单已创建，但未返回订单编号。请返回订单列表查看，避免重复创建。');
       }
     }
   } catch (e: any) {
@@ -1300,8 +1409,10 @@ async function saveMaterials() {
   try {
     await orderApi.updateMaterials(editId.value, buildDto().materials);
     ElMessage.success('用料已保存');
-    await load();
-    draft.markClean();
+    const hasOrderEdits = (revising.value || poAllocEditing.value) && (
+      JSON.stringify(form.matrix) !== originalMatrix || Object.entries(revisionFields()).some(([k, v]) => v !== originalValues[k])
+    );
+    await load(hasOrderEdits);
   } catch (e: any) {
     errToast(e?.response?.data?.msg ?? '保存失败');
   } finally { saving.value = false; }
@@ -1316,16 +1427,27 @@ async function applyCustomerPo(po:CustomerPo){
  const first=po.lines[0];
  if(!first||headerLocked.value||(form.styleNo && form.styleNo.trim().toUpperCase()!==first.style.toUpperCase()))return errToast('请在可编辑的同款订单中上传 PO。');
  try{
-   const next=mergePo(form.matrix,po);
-   if(next.kept && (form.currency!==po.currency || (+form.unitPrice>0&& +form.unitPrice!==first.price))){
-     return errToast('同一订单只有一个报价币种和单价。新 PO 与原单不同，请核对后调整。');
-   }
-   if((+form.unitPrice>0 && +form.unitPrice!==first.price) || (form.deliveryDate&&first.date&&form.deliveryDate!==first.date)){
-     try{await ElMessageBox.confirm('单价或交期与原订单不同。按本次原件更新为 '+po.currency+' '+first.price+'，交期 '+(first.date||form.deliveryDate)+'？','核对 PO 变更',{confirmButtonText:'更新订单',cancelButtonText:'取消'});}catch{return;}
+   // 不改原表，确认后再一次换入。原单仅有表头编号时，单个 PO 可准确对应原数量。
+   const next=mergePo(matrixForAppend(),po);
+   const dates=new Set(po.lines.map(l=>l.date));
+   const importDate=dates.size===1 ? first.date : '';
+   // 交期仍为整单字段。追加 PO 不把旧单交期改成本次交期。
+   const updateDate=importDate && (!next.kept || !form.deliveryDate);
+   const changes=next.changed.slice(0,3);
+   if(next.changed.length>3)changes.push('等 '+next.changed.length+' 个 PO');
+   if(updateDate && form.deliveryDate && form.deliveryDate!==importDate)
+     changes.push('交期 '+form.deliveryDate+' → '+importDate);
+   if(changes.length){
+     try{await ElMessageBox.confirm('请核对以下变更。'+changes.join('，'),'核对 PO 变更',{confirmButtonText:'确认更新',cancelButtonText:'取消'});}catch{return;}
    }
    form.matrix=next.matrix;form.styleNo=first.style;form.customerPo=next.numbers;
-   form.bdsOrderNo=next.bds||form.bdsOrderNo;form.currency=po.currency;form.unitPrice=String(first.price);
-   if(first.date)form.deliveryDate=first.date;
+   form.bdsOrderNo=next.bds||form.bdsOrderNo;
+   if(!next.kept){
+     form.currency=next.matrix.pos[0].currency;
+     form.unitPrice=String(next.matrix.pos[0].unit_price);
+   }
+   if(updateDate)form.deliveryDate=importDate;
+   else if(dates.size>1 || (importDate && form.deliveryDate!==importDate))ElMessage.warning('本次交期与原单不同或有多个交期，请核对订单的约定交期。');
    form.att6=[form.att6,po.url].filter(Boolean).join(',');
    if(!editId.value&&!form.quoteId){
      await searchQuotes(first.style);
@@ -1334,7 +1456,7 @@ async function applyCustomerPo(po:CustomerPo){
        form.quoteId=matches[0].id;rememberQuoteCustomer(matches[0]);
      }else if(!form.quoteId) ElMessage.warning('未找到唯一的同款报价，请选择关联报价单。');
    }
-   ElMessage.success('已填入 '+first.style+' 的 PO 和数量，请核对后保存。');
+   ElMessage.success('已填入 '+first.style+' 的 PO、数量、单价和币种，请核对后保存。');
  }catch(e:any){errToast(e.message||'PO 填写失败');}
 }
 /** 列对应按订单的客户记：已存订单用它自己的客户，新建页用所选报价带出的客户 */
@@ -1346,8 +1468,17 @@ const poCustomerId = computed<number | null>(() => {
 /** 现在尺码表里真有内容的行（空白占位行不算）：有内容时导入前要确认替换 */
 const filledMatrixRows = computed(() =>
   (form.matrix?.rows ?? []).filter((r: any) => rowTotal(r) > 0 || String(r?.style_no ?? '').trim()).length);
+// 手动选列及尺码模板仅提供数量。按编号保留价格、收款方式和原号，不能按列序号套用。
+function replaceQuantityColumns(columns:any[]) {
+  const old = new Map<string,any>(form.matrix.pos.map(existingColumn).map((p:any)=>[String(p.po_no||'').trim().toUpperCase(), p]));
+  form.matrix.pos = columns.map(p=>{
+    const previous=old.get(String(p.po_no||'').trim().toUpperCase());
+    return {...(previous || poPrice(form.unitPrice,form.currency)), ...p};
+  });
+  showSinglePrice();
+}
 function onPoImported(v: { pos: any[]; rows: any[]; total: number; fileUrl: string; fileName: string }) {
-  form.matrix.pos = v.pos;
+  replaceQuantityColumns(v.pos);
   form.matrix.rows = v.rows;
   if (v.fileUrl) form.att6 = [String(form.att6 ?? '').trim(), v.fileUrl].filter(Boolean).join(',');
   fillPoFromMatrix({ silent: true });
@@ -1452,7 +1583,7 @@ async function onCsvPicked(e: Event) {
 }
 function confirmExcel() {
   if (!excelPreview.value || excelErrors.value.length) return;
-  form.matrix.pos = excelPreview.value.pos;
+  replaceQuantityColumns(excelPreview.value.pos);
   form.matrix.rows = excelPreview.value.rows.map((r) => ({ ...r, qtys: [...r.qtys] }));
   excelDialog.value = false; excelPreview.value = null;
   fillPoFromMatrix({ silent: true }); // 导入后顺手把客户PO号带上（用户反馈 2026-08-07 King：「太多了」）
@@ -1465,6 +1596,41 @@ function confirmExcel() {
 // 正是 CLAUDE.md 里「组合值超列宽」那类事故。
 const CUSTOMER_PO_MAX = 255;
 const PO_PLACEHOLDER = '（未填PO）';
+const multiplePos = computed(() => form.matrix.pos.length > 1);
+const codeSeparator = /[,，、;；\n]/;
+type PoField = 'po_no' | 'bds_order_no';
+function validPoColumns() {
+  const priceError=checkPoPrices(form.matrix.pos.map((p:any)=>({ po_no:p.po_no, ...columnPrice(p) })));
+  if(priceError){ errToast(priceError); return false; }
+  // 旧订单可能仅在表头合写多个编号。未改动这些编号时允许按原样保存。
+  const changedHeader = !multiplePos.value && (
+    (form.customerPo !== originalValues.customer_po && codeSeparator.test(form.customerPo))
+    || (form.bdsOrderNo !== originalValues.bds_order_no && codeSeparator.test(form.bdsOrderNo))
+  );
+  const changedColumn = form.matrix.pos.some((p: any) => p.po_no !== p.original_po_no && codeSeparator.test(p.po_no));
+  if (!changedHeader && !changedColumn) return true;
+  errToast('每个 PO 需单独填写。请在「尺码数量搭配」中点击「＋ 加 PO 列」，分别填写 PO号和 BDS订单号。');
+  return false;
+}
+// 原号跟随列，避免删列、追加 PO 或调换顺序时错用相邻列的历史编号。
+function rememberPo(p: any) {
+  const po = String(p.po_no ?? '').trim();
+  if (po && po !== PO_PLACEHOLDER) p.original_po_no = po;
+  else delete p.original_po_no;
+}
+function syncSinglePo(key: PoField, value: string) {
+  if (form.matrix.pos.length !== 1 || codeSeparator.test(value)) return;
+  // 历史单可能没有尺码表。只改表头时不凭空创建一张零件数的尺码表。
+  if (revising.value && !qtyTotal.value && !form.matrix.pos[0].original_po_no) return;
+  form.matrix.pos[0][key] = value;
+}
+function syncPoHeader(key: PoField) {
+  const values = form.matrix.pos.map((p: any) => String(p[key] ?? '').trim())
+    .filter((v: string) => v && v !== PO_PLACEHOLDER);
+  const text = [...new Set(values)].join(', ');
+  if (key === 'po_no') form.customerPo = text;
+  else form.bdsOrderNo = text;
+}
 /** 矩阵里真实填了的 PO 号，去重保序 */
 const matrixPoNos = computed<string[]>(() => [...new Set(
   (form.matrix?.pos ?? [])
@@ -1519,6 +1685,12 @@ async function savePoEdit() {
     // 只把这一栏换成已存的值；别的格子若有没保存的改动（如用料），草稿照旧留着，没有才把基线校准过来
     const wasDirty = draft.isDirty();
     form.customerPo = res?.data?.customer_po ?? v;
+    if (!poAllocEditing.value && !multiplePos.value && !codeSeparator.test(form.customerPo)) {
+      syncSinglePo('po_no', form.customerPo);
+      rememberPo(form.matrix.pos[0]);
+      originalMatrix = JSON.stringify(form.matrix);
+      originalValues.customer_po = form.customerPo;
+    }
     if (!wasDirty) draft.markClean();
     poEditVisible.value = false;
     ElMessage.success('客户PO已修改');
@@ -1570,7 +1742,8 @@ async function doImport() {
 const advancing = ref(false);
 const reverting = ref(false);
 async function advance() {
-  if (!editId.value || advancing.value) return;
+  if (!editId.value || advancing.value || saving.value || readonly.value) return;
+  if (draft.isDirty()) { ElMessage.warning('订单有未保存的修改，请先保存再推进。'); return; }
   advancing.value = true;
   try { await orderApi.advance(editId.value); ElMessage.success('状态已推进'); await load(); }
   catch (e: any) { errToast(e?.response?.data?.msg ?? '推进失败'); }
@@ -1579,6 +1752,7 @@ async function advance() {
 // 撤回下单（已下单→草稿，可再编辑；已生成合同起不可撤回——后端拦截）
 async function revert() {
   if (!editId.value || reverting.value) return;
+  if (draft.isDirty()) { ElMessage.warning('订单有未保存的修改，请先保存再撤回。'); return; }
   try {
     await ElMessageBox.confirm('撤回后订单回到草稿可修改，重新下单需重走审批校验。确认撤回？', '撤回下单', { type: 'warning' });
   } catch { return; }
@@ -1650,6 +1824,9 @@ onMounted(async () => {
 :deep(.section-body) { padding: 14px; }
 .subtable-ops { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .po-head { display: flex; flex-direction: column; gap: 3px; padding: 4px 0; }
+.po-totals { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; }
+.po-totals strong { font-variant-numeric: tabular-nums; color: var(--el-color-primary); }
+.po-pricing { display: grid; grid-template-columns: minmax(96px, 1fr) minmax(80px, .85fr); gap: 4px; }
 .matrix-summary { margin-top: 12px; }
 .summary-title { font-size: 14px; font-weight: 600; color: #1E3A5F; margin-bottom: 6px; }
 .split-preview { padding: 8px 12px; }

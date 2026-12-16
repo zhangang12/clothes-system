@@ -1,3 +1,5 @@
+import { orderLines, readMatrix, key as refKey, OrderHeader, InvoicePoRow } from '../order/order-po-lines';
+import { currentInvoiceRefs } from '../order/order-po-refs';
 import { InvoiceActor, checkIncomeOwner, invoiceCostCompany, linkedCostCompany, selectedCostCompany } from './invoice-order-scope';
 import { unlink } from 'node:fs/promises';
 import { orderReceiptShare } from './receipt-share';
@@ -39,14 +41,34 @@ function lineDetails(line: { po_no?: string; quantity?: number; unit_price?: num
 
 type InvoiceOrderOption = {
   id: string; order_no: string; style_no: string; customer_po: string; bds_order_no?: string;
-  matrix_pos: unknown; po_pairs?: unknown; order_qty: number; unit_price: number; currency: string;
+  matrix_pos: unknown; po_pairs?: unknown; matrix_data?: unknown; order_qty: number; unit_price: number; currency: string;
   customer_id: string | number | null; customer_name: string | null;
 };
 
-// PO 可登记在订单头，也可分别登记在尺码矩阵的各批次列。仅取 PO 号，不读取尺码行。
+type RefOrder = OrderHeader & { id: number | string; order_no: string; order_qty: number; matrix_data?: unknown };
+const refsSelect = `SELECT o.id,o.order_no,o.qty_total AS order_qty,o.style_no,o.customer_po,o.bds_order_no,o.unit_price,o.currency,mx.matrix_data
+    FROM order_main o LEFT JOIN order_size_matrix mx ON mx.order_id=o.id`;
+
+// 备选 PO 带的是订单约定的价格和件数。已开票的单价、开票数量和金额仍取自发票本身。
+function references(o: RefOrder) {
+  const matrix = readMatrix(o.matrix_data);
+  const lines = orderLines({ ...o, qty_total: o.order_qty }, matrix);
+  const options = lines.map(({po_no,bds_order_no,order_qty,unit_price,currency}) =>
+    ({po_no,bds_order_no,order_qty,unit_price,currency}));
+  const project = <T extends InvoicePoRow>(row:T) => currentInvoiceRefs(o, matrix, row, lines);
+  const select = (po?:string, bds?:string) => {
+    const matched = options.filter(l => (!po || refKey(po) === refKey(l.po_no))
+      && (!bds || refKey(bds) === refKey(l.bds_order_no)));
+    return matched.length === 1 ? matched[0] : undefined;
+  };
+  return { options, project, select };
+}
+
+// PO 可登记在订单头，也可在不同批次列中登记。
+
 const orderOptionSelect = `SELECT o.id,o.order_no,o.style_no,o.customer_po,o.bds_order_no,o.qty_total AS order_qty,o.unit_price,o.currency,
   o.customer_id, COALESCE(c.name,c.legal_name) AS customer_name,
-  JSON_EXTRACT(mx.matrix_data, '$.pos[*].po_no') AS matrix_pos, JSON_EXTRACT(mx.matrix_data, '$.pos') AS po_pairs
+  mx.matrix_data, JSON_EXTRACT(mx.matrix_data, '$.pos[*].po_no') AS matrix_pos, JSON_EXTRACT(mx.matrix_data, '$.pos') AS po_pairs
   FROM order_main o LEFT JOIN order_size_matrix mx ON mx.order_id=o.id
   LEFT JOIN customer c ON c.id=o.customer_id`;
 const matrixPoTable = "JSON_TABLE(mx.matrix_data, '$.pos[*]' COLUMNS(po_no VARCHAR(255) PATH '$.po_no',bds_no VARCHAR(100) PATH '$.bds_order_no')) AS batch";
@@ -184,11 +206,11 @@ export class ExportInvoiceService {
       [...(costId ? [costId] : []), ...Array(search ? 6 : 4).fill(term)],
     );
     return rows.map(order => {
-      const pos = orderPoNumbers(order);
-      const exact = pos.find(po => po.toUpperCase() === search.toUpperCase());
-      const bds=bdsForPo(order,exact);
-      return { id: order.id, order_no: order.order_no, style_no: order.style_no?.trim(), bds_order_no: bds.length===1?bds[0]:undefined, order_qty: order.order_qty,
-        unit_price: order.unit_price, currency: order.currency, po_no: exact || order.customer_po || (pos.length === 1 ? pos[0] : null),
+      const { options, select } = references(order);
+      const exact = select(search) || select('',search) || select();
+      return { id: order.id, order_no: order.order_no, style_no: order.style_no?.trim(), bds_order_no: exact?.bds_order_no,
+        po_options: options, order_qty: exact?.order_qty ?? null,
+        unit_price: exact?.unit_price ?? null, currency: exact?.currency ?? null, po_no: exact?.po_no || null,
         customer_id: order.customer_id == null ? null : Number(order.customer_id), customer_name: order.customer_name ?? null };
     });
   }
@@ -222,7 +244,11 @@ export class ExportInvoiceService {
         (!po || poById.get(order.id).includes(po)) && (!bds || bdsForPo(order,po).map(norm).includes(bds)) && (!style || norm(order.style_no) === style));
       const order = candidates.length === 1 && (!costId || (style && !costPoError(candidates[0], po))) ? candidates[0] : null;
       const codes=order?bdsForPo(order,po):[];
-      return {...row, order_id: order ? Number(order.id) : null, order_label: order?.order_no, order_qty: order?.order_qty ?? null, style_no: row.style_no || order?.style_no?.trim() || '',
+      const available = order && references(order);
+      const batch = available?.select(po,bds) || available?.select(number) || available?.select();
+      return {...row, order_id: order ? Number(order.id) : null, order_label: order?.order_no, order_qty: batch?.order_qty ?? null,
+        order_unit_price: batch?.unit_price ?? null, order_currency: batch?.currency ?? null,
+        po_options: available?.options, po_no: row.po_no || batch?.po_no || '', style_no: row.style_no || order?.style_no?.trim() || '',
         ...(codes.length===1 && !row.bds_order_no ? { bds_order_no: codes[0] } : {})};
     });
   }
@@ -278,11 +304,13 @@ export class ExportInvoiceService {
     if (totalAmount > 99999999999.9999) throw new BadRequestException('发票总额超出有效范围');
     const ids = [...new Set(dto.items.map(item => Number(item.order_id)).filter(Boolean))];
     const costId = await selectedCostCompany(manager, actor, dto.order_company_id);
+    const linked = new Map<number, RefOrder>();
     if (costId) {
       if (lines.some(line => !line.order_id)) throw new BadRequestException('每一款都需关联滔远订单');
       const orders: InvoiceOrderOption[] = await manager.query(
         `${orderOptionSelect} WHERE o.deleted=0 AND o.company_id=? AND o.id IN (?) ORDER BY o.id FOR UPDATE OF o FOR SHARE OF mx`, [costId, ids]);
       const byId = new Map(orders.map(order => [Number(order.id), order]));
+      for (const order of orders) linked.set(+order.id, order);
       const norm = (s: string) => String(s ?? '').trim().toUpperCase();
       for (const [index, line] of lines.entries()) {
         const order = byId.get(Number(line.order_id));
@@ -300,7 +328,9 @@ export class ExportInvoiceService {
       }
       await checkIncomeOwner(manager, ids, true);
     } else if (currentCompanyId() && ids.length) {
-      const orders: { id: number }[] = await manager.query(`SELECT id FROM order_main WHERE id IN (?) AND deleted=0${companySql()} ORDER BY id FOR UPDATE`, [ids]);
+      const orders: RefOrder[] = await manager.query(
+        `${refsSelect} WHERE o.id IN (?) AND o.deleted=0${companySql('o')} ORDER BY o.id FOR UPDATE OF o FOR SHARE OF mx`, [ids]);
+      for (const order of orders) linked.set(+order.id, order);
       await checkIncomeOwner(manager, orders.map(order => +order.id), false);
       if (orders.length !== ids.length) {
         const available = new Set(orders.map(order => +order.id));
@@ -315,6 +345,43 @@ export class ExportInvoiceService {
         }
       }
     }
+    // 校验现用号码；仅在修改同一原行、号码仍与订单相符时保留开票时的原号。
+    const sources = new Map(previousLines.map(line => [+line.id, line]));
+    let currency = refKey(dto.currency) || refKey(previous?.currency);
+    for (const [index, line] of lines.entries()) {
+      const sourceId = dto.items[index].source_item_id;
+      const original = sources.get(sourceId);
+      if (sourceId != null && !original) throw new ConflictException('原发票明细已变化，请刷新后再修改');
+      if (original) sources.delete(sourceId);
+      const order = linked.get(+line.order_id);
+      if (!order) continue;
+      const { options, select, project } = references(order);
+      const issued = original && +original.order_id === +order.id ? project(original) : null;
+      const same = issued && ['po_no','bds_order_no','style_no'].every(k => refKey(issued[k]) === refKey(line[k]));
+      const batch = select(line.po_no, line.bds_order_no);
+      // 修改备注等非金额信息时，订单后续改价或改币种不能影响开票时的原始金额。
+      const unchanged = same && currency === refKey(previous?.currency) && +original.amount === line.amount &&
+        ['quantity', 'unit_price', 'freight'].every(field => Number(original[field] ?? 0) === Number(line[field] ?? 0));
+      const poCurrency = refKey(batch?.currency);
+      if (poCurrency && !unchanged) {
+        if (currency && poCurrency !== currency)
+          throw new BadRequestException(`第 ${index+1} 行订单币种为 ${poCurrency}，与本票 ${currency} 不同，请按币种分开登记`);
+        currency = poCurrency;
+      }
+      if (same) {
+        line.po_no = original.po_no;
+        line.bds_order_no = original.bds_order_no;
+        line.style_no = original.style_no;
+        continue;
+      }
+      if (line.style_no && order.style_no && refKey(line.style_no) !== refKey(order.style_no))
+        throw new BadRequestException(`第 ${index+1} 行款号与所选订单不一致`);
+      if (options.some(p => p.po_no) && (!batch || !batch.po_no))
+        throw new BadRequestException(`第 ${index+1} 行请核对订单的 PO 号和 BDS 订单号`);
+      if (batch?.po_no) line.po_no = batch.po_no;
+      if (batch?.bds_order_no) line.bds_order_no = batch.bds_order_no;
+      if (order.style_no) line.style_no = order.style_no;
+    }
     const oldIds = new Set(previousLines.map(line => Number(line.order_id)).filter(Boolean));
     if (previous) await this.protectOrderLinks(manager, previous, [...oldIds].filter(id=>!ids.includes(id)));
     const sameOrders = ids.length === oldIds.size && ids.every(orderId => oldIds.has(orderId));
@@ -323,7 +390,7 @@ export class ExportInvoiceService {
       ...previous, ...companyWhere(), invoice_no: dto.invoice_no,
       source_url: dto.source_url === undefined ? previous?.source_url ?? null : dto.source_url || null,
       etd: dto.etd === undefined ? previous?.etd ?? null : dto.etd || null,
-      invoice_date: dto.invoice_date || null, currency: dto.currency ?? previous?.currency ?? 'USD',
+      invoice_date: dto.invoice_date || null, currency: currency || 'USD',
       total_amount: totalAmount, deposit_rate: depositRate,
       customer_name: customerName, customer_id: customerId, remark: dto.remark ?? null,
       created_by: createdBy, deleted: 0,
@@ -475,6 +542,25 @@ export class ExportInvoiceService {
       where: [{ style_no: Like(like) }, { po_no: Like(like) }, { bds_order_no: Like(like) }],
       select: ['invoice_id'],
     });
+    // 原编号仍可查。新号只匹配有权看的订单及该票实际关联的 PO，不能带出同单其他批次。
+    const owner = currentCompanyId();
+    if (owner) {
+      const cost = await invoiceCostCompany(this.dataSource, actor);
+      const candidates = await this.dataSource.query(
+        `SELECT o.id,o.style_no,o.customer_po,o.bds_order_no,mx.matrix_data,
+            i.invoice_id,i.style_no AS billed_style,i.po_no,i.bds_order_no AS billed_bds
+           FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
+           JOIN order_main o ON i.order_id=o.id LEFT JOIN order_size_matrix mx ON mx.order_id=o.id
+          WHERE e.company_id=? AND e.deleted=0 AND o.deleted=0 AND o.company_id IN (?)
+            AND (o.style_no LIKE ? OR o.customer_po LIKE ? OR o.bds_order_no LIKE ?
+              OR EXISTS (SELECT 1 FROM ${matrixPoTable} WHERE batch.po_no LIKE ? OR batch.bds_no LIKE ?))`,
+        [owner, cost ? [owner, cost] : [owner], ...Array(5).fill(like)]);
+      for (const match of candidates) {
+        const current = references(match).project({style_no:match.billed_style,po_no:match.po_no,bds_order_no:match.billed_bds});
+        if ([current.style_no,current.po_no,current.bds_order_no].some(s => refKey(s).includes(refKey(kw))))
+          lineHits.push({invoice_id:match.invoice_id} as ExportInvoiceItem);
+      }
+    }
     const lineIds = [...new Set(lineHits.map((l) => +l.invoice_id))]
       .filter((id) => scopedInvIds === undefined || scopedInvIds.includes(id));
     const where: any[] = [
@@ -539,10 +625,8 @@ export class ExportInvoiceService {
   // 只补充当前发票已挂的订单资料。无双主体权限时仍可查本司票面，不返回对方订单的 ID、单号和数量。
   private async orderView(items: ExportInvoiceItem[], company: number, actor?: InvoiceActor, detail = true) {
     const ids = [...new Set(items.map(item => Number(item.order_id)).filter(Boolean))];
-    type Order = { id: number; order_no: string; order_qty: number };
-    const same: Order[] = detail && ids.length ? await this.dataSource.query(
-      `SELECT id,order_no,qty_total AS order_qty FROM order_main
-        WHERE id IN (?) AND deleted=0 AND company_id <=> ?${companySql()}`, [ids, company ?? null],
+    const same: RefOrder[] = ids.length ? await this.dataSource.query(
+      `${refsSelect} WHERE o.id IN (?) AND o.deleted=0 AND o.company_id <=> ?${companySql('o')}`, [ids, company ?? null],
     ) : [];
     const orders = new Map(same.map(row => [+row.id, row]));
     const outside = new Set<number>();
@@ -553,17 +637,22 @@ export class ExportInvoiceService {
     }
     const costId = outside.size ? await invoiceCostCompany(this.dataSource, actor) : null;
     if (costId) {
-      const rows: Order[] = await this.dataSource.query(
-        'SELECT id,order_no,qty_total AS order_qty FROM order_main WHERE id IN (?) AND deleted=0 AND company_id=?', [[...outside], costId]);
+      const rows: RefOrder[] = await this.dataSource.query(
+        `${refsSelect} WHERE o.id IN (?) AND o.deleted=0 AND o.company_id=?`, [[...outside], costId]);
       for (const row of rows) orders.set(+row.id, row);
     }
+    const batches = new Map([...orders].map(([id,o]) => [id,references(o)]));
     return (line: ExportInvoiceItem) => {
       const cross = outside.has(+line.order_id);
       const order = orders.get(+line.order_id);
       const restricted = cross && !order;
-      return { ...line, ...(restricted ? { order_id: null, order_restricted: true } : {}),
+      const refs = batches.get(+line.order_id);
+      const current = refs?.project(line) ?? line;
+      const batch = refs?.select(current.po_no,current.bds_order_no);
+      return { ...current, ...(detail && refs ? { po_options: refs.options } : {}), ...(restricted ? { order_id: null, order_restricted: true } : {}),
         ...(cross && order ? { order_company_id: costId, order_company_name: '滔远' } : {}),
-        order_no: order?.order_no, order_qty: order?.order_qty ?? null };
+        // 保留旧接口的整单数量。对应批次缺少分配数据时，不把整单数量重复计到每个 PO。
+        order_no: order?.order_no, order_qty: order?.order_qty ?? null, po_order_qty: batch?.order_qty ?? null };
     };
   }
 

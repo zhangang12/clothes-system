@@ -124,6 +124,7 @@
       </template>
       <el-table :data="orderRows" border stripe size="small">
         <el-table-column prop="key" :label="({ customer: '客户', po: 'PO号', factory: '加工厂', currency: '币种' } as any)[orderDim]" />
+        <el-table-column v-if="orderDim !== 'currency'" prop="currency" label="币种" width="88" />
         <el-table-column prop="count" label="订单数" width="100" align="right" />
         <el-table-column prop="qtyTotal" label="数量合计" width="120" align="right" />
         <el-table-column prop="amountTotal" label="金额合计" width="140" align="right">

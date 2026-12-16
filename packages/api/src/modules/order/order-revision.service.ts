@@ -1,3 +1,6 @@
+import { approvalAmounts, hasPoPrices, orderPricing, poPricingChanged } from './order-po-pricing';
+import { key, orderLines } from './order-po-lines';
+import { alignOrderRefs } from './order-po-refs';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { APPROVAL_THRESHOLD_KEYS, ApprovalStatus } from '@i9/types';
@@ -102,18 +105,22 @@ export class OrderRevisionService {
     if (dto.unit_price === null && o.unit_price != null) throw new BadRequestException('请填写单品单价');
     const mx = dto.matrix ? normalizeMatrix(dto.matrix) : null;
     if (mx) next.qty_total = mx.total;
-    const matrix = mx ? { ...data, ...mx.matrix } : data;
+    const matrix = alignOrderRefs(o, next, data, mx ? { ...data, ...mx.matrix } : undefined, dto.matrix);
     const mixChanged =
       !!mx && (mx.total !== +o.qty_total || digest(mix(data?.rows)) !== digest(mix(mx.matrix.rows)));
-    const priceChanged =
-      (next.unit_price == null) != (o.unit_price == null) ||
-      Number(next.unit_price) !== Number(o.unit_price) ||
-      next.currency !== o.currency ||
-      +next.qty_total !== +o.qty_total;
-    if (priceChanged)
-      next.total_amount =
-        next.unit_price != null && next.qty_total ? +(Number(next.unit_price) * next.qty_total).toFixed(4) : null;
-    if (Number(next.total_amount) >= 1e11) throw new BadRequestException('订单金额超出范围');
+    const pricing = orderPricing(next, matrix, { order: o, matrix: data, input: dto.matrix });
+    const priceChanged = +next.qty_total !== +o.qty_total ||
+      poPricingChanged(o, data, next, matrix);
+    if (priceChanged) {
+      if (hasPoPrices(matrix)) {
+        // 历史订单的未定价 PO 可原样保留，不允许借追加 PO 清掉已确认的单价。
+        const prior = new Map(orderLines(o, data).map(p => [key(p.po_no), p]));
+        if (orderLines(next, matrix).some(p => p.order_qty && p.unit_price == null
+            && (!prior.has(key(p.po_no)) || prior.get(key(p.po_no))?.unit_price != null)))
+          throw new BadRequestException('请为有订货数量的 PO 填写单价');
+      }
+      Object.assign(next, pricing);
+    }
     const after = snapshot(next, matrix);
     if (digest(before) === digest(after)) throw new BadRequestException('订单没有变化');
     const rows = mixChanged
@@ -190,10 +197,11 @@ export class OrderRevisionService {
     const threshold = await this.config.getNumber(APPROVAL_THRESHOLD_KEYS.ORDER);
     const usd = await this.config.getNumber('approval.order.usd_required', 0);
     const commission = await this.config.getNumber('approval.order.commission_threshold', 0);
+    const amounts = approvalAmounts(next, matrix);
     const approval =
       priceChanged &&
-      ((threshold > 0 && Number(next.total_amount) > threshold) ||
-        (usd > 0 && next.currency === 'USD') ||
+      ((threshold > 0 && amounts.some(t => t.amount > threshold)) ||
+        (usd > 0 && amounts.some(t => t.currency === 'USD')) ||
         (commission > 0 && Number(o.commission_rate) > commission));
     const view = { before, after, progress, usage, effects, approval };
     // 不把客户端勾选作为权限依据。提交与审批都重读订单、合同、用料和签章状态。
@@ -227,7 +235,7 @@ export class OrderRevisionService {
         approved_at: approving ? new Date() : null,
       });
     await m.save(OrderMain, next);
-    if (mx) await m.save(OrderSizeMatrix, { ...oldMx, order_id: o.id, matrix_data: matrix });
+    if (matrix && (mx || digest(matrix) !== digest(data ?? null))) await m.save(OrderSizeMatrix, { ...oldMx, order_id: o.id, matrix_data: matrix });
     for (const { id: mid, ...values } of updates) await m.update(OrderMaterial, mid, values);
     for (const c of effects)
       if (sync.includes(c.id)) {
@@ -262,8 +270,12 @@ export class OrderRevisionService {
         "UPDATE settlement SET needs_recalc=1 WHERE order_id=? AND company_id <=> ? AND deleted=0 AND status='CONFIRMED'",
         [id, o.company_id],
       );
-    const summary = (x: typeof before) =>
-      [x.customer_po, x.qty_total + ' 件', x.currency, x.unit_price, x.delivery_date].join(' ').slice(0, 500);
+    const summary = (x: typeof before) => {
+      const prices = hasPoPrices(x.matrix)
+        ? orderLines(x, x.matrix).map(l => [l.po_no, l.order_qty + '件', l.currency, l.unit_price].join(' ')).join('；')
+        : [x.customer_po, x.qty_total + ' 件', x.currency, x.unit_price].join(' ');
+      return [prices, x.delivery_date].join(' ').slice(0, 500);
+    };
     await m.query(
       "INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value,operator_id) VALUES ('ORDER',?,'订单变更',?,?,?)",
       [id, summary(before), summary(after), user.id],

@@ -1,3 +1,4 @@
+import { orderLines, priceUnits } from '../order/order-po-lines';
 import { sampleCompanyWhere, companyWhere, companySql } from '../../common/company-scope';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -25,19 +26,37 @@ export class StatsService {
   // 转化漏斗：样衣建档 → 客户报价 → 销售订单（成单）
   // 订单维度统计(P3#34/ORD D8):按 PO/客户/工厂/币种 聚合 单数/数量/金额
   async orderStats(dimension: 'po' | 'customer' | 'factory' | 'currency' = 'customer') {
-    const col = { po: 'o.customer_po', customer: 'o.middleman_name', factory: 'o.factory_id', currency: 'o.currency' }[dimension];
-    const rows = await this.orderRepo.createQueryBuilder('o')
-      .select(`${col}`, 'k')
-      .addSelect('COUNT(*)', 'cnt')
-      .addSelect('COALESCE(SUM(o.qty_total),0)', 'qty')
-      .addSelect('COALESCE(SUM(o.total_amount),0)', 'amount')
-      .where(`o.deleted = 0${companySql('o')}`)
-      .groupBy(col)
-      .orderBy('amount', 'DESC')
-      .getRawMany();
+    // 按币种分别汇总，同单同币种出现多个 PO 时只计一张订单。
+    // 只为拆价或按 PO 查询的订单取尺码表。旧单分列数量不完整时仍计一次整单。
+    const orders = await this.orderRepo.query(
+      `SELECT o.id,o.customer_po,o.middleman_name,o.factory_id,o.currency,o.unit_price,o.total_amount,o.qty_total,
+         IF(? OR JSON_CONTAINS_PATH(mx.matrix_data,'one','$.pos[0].unit_price'),mx.matrix_data,NULL) AS matrix_data
+       FROM order_main o LEFT JOIN order_size_matrix mx ON mx.order_id=o.id
+       WHERE o.deleted=0${companySql('o')}`, [dimension === 'po']);
+    const grouped = new Map<string, {k:string; currency:string; cnt:number; qty:number; units:number}>();
+    for (const order of orders) {
+      const lines = order.matrix_data ? orderLines(order, order.matrix_data) : [];
+      const priced = lines.length && lines.every(line => line.order_qty != null);
+      const parts = priced ? lines : [{
+        po_no:order.customer_po, order_qty:order.qty_total, currency:order.currency, amount:order.total_amount,
+      }];
+      const counted = new Set<string>();
+      for (const part of parts) {
+        const currency = part.currency || '—';
+        const k = { po:part.po_no, customer:order.middleman_name, factory:order.factory_id, currency }[dimension];
+        const key = JSON.stringify([k,currency]);
+        const row = grouped.get(key) ?? {k, currency, cnt:0, qty:0, units:0};
+        if (!counted.has(key)) row.cnt++;
+        counted.add(key);
+        row.qty += Number(part.order_qty ?? 0);
+        row.units += priceUnits(part.amount ?? 0);
+        grouped.set(key, row);
+      }
+    }
+    const rows = [...grouped.values()].sort((a,b) => b.units - a.units);
     let nameOf: (k: any) => string = (k) => (k == null || k === '' ? '未指定' : String(k));
     if (dimension === 'factory') {
-      const ids = rows.map((r) => +r.k).filter(Boolean);
+      const ids = [...new Set(rows.map((r) => +r.k).filter(Boolean))];
       const fs = ids.length ? await this.orderRepo.manager.getRepository('factory').find({ where: ids.map((id) => ({ id })) as any }) : [];
       const byId = new Map((fs as any[]).map((f) => [+f.id, f.short_name || f.name]));
       nameOf = (k) => (k ? byId.get(+k) ?? `工厂#${k}` : '未指定');
@@ -46,7 +65,8 @@ export class StatsService {
       key: nameOf(r.k),
       count: +r.cnt,
       qtyTotal: +r.qty,
-      amountTotal: +(+r.amount).toFixed(2),
+      currency: r.currency,
+      amountTotal: Math.round(r.units / 100) / 100,
     }));
   }
 

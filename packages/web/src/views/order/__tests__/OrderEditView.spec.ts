@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import ElementPlus, { ElMessage } from 'element-plus';
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus';
 import { h, defineComponent, Fragment, Comment } from 'vue';
 import type { VNode } from 'vue';
 import OrderEditView from '../OrderEditView.vue';
@@ -22,6 +22,9 @@ vi.mock('vue-router', () => ({
 const mockGet = vi.fn();
 const mockUpdate = vi.fn().mockResolvedValue({ data: { id: 1 } });
 const mockOrderCreate = vi.fn();
+const mockAdvance = vi.fn();
+const mockRevise = vi.fn();
+const mockGenerate = vi.fn();
 const mockImportFromQuote = vi.fn();
 const mockUpdateMaterials = vi.fn().mockResolvedValue({ data: { saved: 1 } }); // #172
 const mockUpdateCustomerPo = vi.fn(); // #176
@@ -35,7 +38,8 @@ vi.mock('@/api/order', () => ({
     create: (...a: any[]) => mockOrderCreate(...a),
     update: (...a: any[]) => mockUpdate(...a),
     importFromQuote: (...a: any[]) => mockImportFromQuote(...a),
-    advance: vi.fn(),
+    advance: (...a: any[]) => mockAdvance(...a),
+    revise: (...a: any[]) => mockRevise(...a),
     updateMaterials: (...a: any[]) => mockUpdateMaterials(...a),
     updateCustomerPo: (...a: any[]) => mockUpdateCustomerPo(...a),
     updatePoAllocation: (...a: any[]) => mockUpdatePoAllocation(...a),
@@ -45,7 +49,10 @@ const mockQuoteGet = vi.fn().mockResolvedValue({ data: {} });
 vi.mock('@/api/quote', () => ({ quoteApi: { list: vi.fn().mockResolvedValue({ data: [] }), get: (...a: any[]) => mockQuoteGet(...a) } }));
 const mockFactorySelect = vi.fn().mockResolvedValue({ data: [] });
 vi.mock('@/api/factory', () => ({ factoryApi: { select: (...a: any[]) => mockFactorySelect(...a) } }));
-vi.mock('@/api/contract', () => ({ contractApi: { list: vi.fn().mockResolvedValue({ data: [] }) } }));
+vi.mock('@/api/contract', () => ({ contractApi: {
+  list: vi.fn().mockResolvedValue({ data: [] }),
+  generateFromOrder: (...a: any[]) => mockGenerate(...a),
+} }));
 vi.mock('@/api/settlement', () => ({ settlementApi: { list: vi.fn().mockResolvedValue({ data: [] }) } }));
 vi.mock('@/api/exportInvoice', () => ({ exportInvoiceApi: { list: vi.fn().mockResolvedValue({ data: [] }) } }));
 const mockCustomsDocList = vi.fn().mockResolvedValue({ data: [] });
@@ -845,6 +852,33 @@ describe('查看页尺码数量表的 PO 列头', () => {
     w.unmount();
   });
 
+  it('多 PO 表头按列显示价格和币种，手工改价只更新对应列及该币种合计', async () => {
+    mockRoute.meta = {};
+    mockGet.mockResolvedValue({ data: { ...detail('DRAFT', [
+      { po_no: 'PO-A', unit_price: 8.2, currency: 'USD' },
+      { po_no: 'PO-B', unit_price: 30, currency: 'CNY' },
+    ]), customer_po:'PO-A,PO-B',qty_total:120,unit_price:8.2,currency:'USD' } });
+    const w: any = mountReal();
+    await vi.waitFor(() => expect(w.findAll('.po-pricing input[placeholder="单价"]')).toHaveLength(2),{timeout:5000});
+    const prices = w.findAll('.po-pricing input[placeholder="单价"]');
+    expect(prices.map((v:any)=>v.element.value)).toEqual(['8.2','30']);
+    expect(w.find('.po-totals').text()).toContain('USD 492.00');
+    expect(w.find('.po-totals').text()).toContain('CNY 1,800.00');
+    await prices[1].setValue('31.50');
+    const currency=w.findAll('.po-pricing')[1].findComponent({name:'DictSelect'});
+    expect(currency.props('modelValue')).toBe('CNY');
+    currency.vm.$emit('update:modelValue','EUR');
+    await flushPromises();
+    expect(w.find('.po-totals').text()).toContain('EUR 1,890.00');
+    expect(w.find('.po-totals').text()).not.toContain('CNY');
+    expect(w.vm.buildDto().matrix_data.pos).toMatchObject([
+      {po_no:'PO-A',unit_price:8.2,currency:'USD'}, {po_no:'PO-B',unit_price:31.5,currency:'EUR'},
+    ]);
+    w.vm.delPoCol(0);
+    expect(w.vm.buildDto()).toMatchObject({unit_price:31.5,currency:'EUR'});
+    w.unmount();
+  });
+
   it('草稿编辑页照常：改列头写回表单（保存时带上）', async () => {
     mockRoute.meta = {};
     mockGet.mockResolvedValue({ data: detail('DRAFT', [{ po_no: 'PO-A', destination: '意大利', consignee: '' }]) });
@@ -854,7 +888,11 @@ describe('查看页尺码数量表的 PO 列头', () => {
     await vi.waitFor(() => expect(headerValues(w)[0].po).toBe('PO-A'), { timeout: 5000 });
     await w.find('.po-head input').setValue('4200549853');
     expect(w.vm.form.matrix.pos[0].po_no).toBe('4200549853');
-    expect(w.vm.$.setupState.buildDto().matrix_data.pos[0].po_no).toBe('4200549853');
+    await w.findAll('.po-head input')[1].setValue('APP-SS27-052');
+    const dto = w.vm.$.setupState.buildDto();
+    expect(dto.customer_po).toBe('4200549853');
+    expect(dto.bds_order_no).toBe('APP-SS27-052');
+    expect(dto.matrix_data.pos[0]).toMatchObject({po_no:'4200549853', bds_order_no:'APP-SS27-052', original_po_no:'PO-A'});
     w.unmount();
   });
 });
@@ -968,6 +1006,119 @@ describe('OrderEditView · 保存不退出 / 推进后仍可编辑与分批生�
   });
   afterEach(() => { vi.clearAllMocks(); mockRoute.name = undefined; mockRoute.params = { id: '1' }; mockRoute.meta = {}; });
 
+  const appendPo = {
+    customer:'BDS',currency:'CNY',route:'JINJIANG',bds:'APP-SS27-052',url:'po-2.xlsx',
+    lines:[{poNo:'PO-2',qty:25,style:'ST-1',size:'S',color:'黑',date:'2026-10-05',article:'',price:50}],
+  };
+  it('旧单追加人民币 PO 后保存，原美元单价和交期保留，再次导入原 PO 只改本列',async()=>{
+    const original={...detail(),att_po:'po-1.xlsx',currency:'USD',bds_order_no:'APP-SS26-033'};
+    mockGet.mockResolvedValue({data:original});
+    const w:any=mountView();
+    await flushPromises();
+    const st=w.vm.$.setupState;
+    await st.applyCustomerPo(appendPo);
+    expect(st.buildDto()).toMatchObject({customer_po:'PO-1,PO-2',qty_total:125,delivery_date:'2026-10-01',unit_price:12.5,currency:'USD',att_po:'po-1.xlsx,po-2.xlsx',
+      matrix_data:{pos:[{po_no:'PO-1',unit_price:12.5,currency:'USD',bds_order_no:'APP-SS26-033'},{po_no:'PO-2',unit_price:50,currency:'CNY',payment_route:'JINJIANG',bds_order_no:'APP-SS27-052'}],
+        rows:[{qtys:[100,25]}]}});
+    const saved=st.buildDto();
+    mockGet.mockResolvedValue({data:{...original,...saved,matrix:{matrix_data:saved.matrix_data}}});
+    await st.save();
+    expect(mockUpdate).toHaveBeenCalledWith(1,saved);
+    expect(st.orderTotals).toEqual([{currency:'USD',amount:'1,250.00'},{currency:'CNY',amount:'1,250.00'}]);
+    const confirm=vi.spyOn(ElMessageBox,'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);
+    const revised={...appendPo,lines:[{...appendPo.lines[0],qty:15,price:45}]};
+    await st.applyCustomerPo(revised);
+    expect(st.form.matrix.rows[0].qtys).toEqual([100,25]);
+    await st.applyCustomerPo(revised);
+    expect(st.form.matrix.rows[0].qtys).toEqual([100,15]);
+    expect(st.buildDto().matrix_data.pos).toMatchObject([{unit_price:12.5,currency:'USD'},{unit_price:45,currency:'CNY'}]);
+    confirm.mockRestore();
+    w.unmount();
+  });
+  it('历史订单只有一个 PO 和总件数时保留原数和原价，不虚填颜色尺码',async()=>{
+    mockGet.mockResolvedValue({data:{...detail(),currency:'USD',matrix:null}});
+    const w:any=mountView();
+    await flushPromises();
+    const st=w.vm.$.setupState;
+    await st.applyCustomerPo(appendPo);
+    expect(st.buildDto()).toMatchObject({qty_total:125,matrix_data:{
+      pos:[{po_no:'PO-1',unit_price:12.5,currency:'USD'},{po_no:'PO-2',unit_price:50,currency:'CNY'}],
+      rows:[{style_no:'ST-1',color:'',size:'',qtys:[100,0]},{style_no:'ST-1',color:'黑',size:'S',qtys:[0,25]}],
+    }});
+    w.unmount();
+  });
+  it('仅有表头的旧单更正原 PO 和 BDS 后追加，不丢原号对应关系',async()=>{
+    mockGet.mockResolvedValue({data:{...detail('CONFIRMED'),bds_order_no:'B-OLD',currency:'USD',matrix:null}});
+    const w:any=mountView();
+    await flushPromises();
+    const st=w.vm.$.setupState;
+    await w.find('input[placeholder="PO号"]').setValue('PO-NEW');
+    await w.find('input[placeholder="如有，请按客户订单填写"]').setValue('B-NEW');
+    await st.applyCustomerPo(appendPo);
+    expect(st.buildDto().matrix_data.pos).toMatchObject([
+      {po_no:'PO-NEW',original_po_no:'PO-1',unit_price:12.5,currency:'USD',bds_order_no:'B-NEW'},
+      {po_no:'PO-2',unit_price:50,currency:'CNY',bds_order_no:'APP-SS27-052'},
+    ]);
+    expect(st.form.orderNo).toBe('O-1');
+    w.unmount();
+  });
+  it('删除原 PO 后再追加，保留列和新列均不得冒用已删除列的原号',async()=>{
+    mockGet.mockResolvedValue({data:detail()});
+    const w:any=mountView();
+    await flushPromises();
+    const st=w.vm.$.setupState;
+    await st.applyCustomerPo(appendPo);
+    st.delPoCol(0);
+    st.addPoCol();
+    st.form.matrix.pos[1].po_no='PO-3';
+    expect(st.buildDto().matrix_data.pos.map((p:any)=>p.original_po_no)).toEqual([undefined,undefined]);
+    w.unmount();
+  });
+  it('旧单多个 PO 共用表头 BDS 时，新 PO 的 BDS 不覆盖原列',async()=>{
+    mockGet.mockResolvedValue({data:{...detail(),bds_order_no:'B-OLD',currency:'USD',customer_po:'A,B',matrix:{matrix_data:{
+      pos:[{po_no:'A'},{po_no:'B'}],rows:[{style_no:'ST-1',qtys:[60,40]}],
+    }}}});
+    const w:any=mountView();
+    await flushPromises();
+    const st=w.vm.$.setupState;
+    await st.applyCustomerPo(appendPo);
+    expect(st.buildDto().matrix_data.pos.map((p:any)=>p.bds_order_no)).toEqual(['B-OLD','B-OLD','APP-SS27-052']);
+    w.unmount();
+  });
+  it('历史订单只有多个表头 PO 和总件数时，先核对原数量，原单不变',async()=>{
+    mockGet.mockResolvedValue({data:{...detail('CONFIRMED'),customer_po:'A,B',matrix:null}});
+    const w:any=mountView();
+    await flushPromises();
+    const st=w.vm.$.setupState;
+    await st.applyCustomerPo(appendPo);
+    expect(mockErrToast).toHaveBeenCalledWith(expect.stringContaining('核对原 PO 和数量'));
+    expect(st.form.customerPo).toBe('A,B');
+    expect(st.displayTotal).toBe(100);
+    expect(st.draft.isDirty()).toBe(false);
+    w.unmount();
+  });
+
+  it('已下单后追加不同单价和币种的 PO，提交变更按列携带价格，预览分币种核对',async()=>{
+    const original={...detail('CONFIRMED'),currency:'USD'};
+    mockGet.mockResolvedValue({data:original});
+    const w:any=mountView();
+    await flushPromises();
+    const st=w.vm.$.setupState;
+    await st.applyCustomerPo(appendPo);
+    const before={...original,total_amount:1250,matrix:original.matrix.matrix_data};
+    const after={...before,...st.buildDto(),matrix:st.buildDto().matrix_data,total_amount:null};
+    mockRevise.mockResolvedValueOnce({data:{before,after,progress:{},usage:[],effects:[]}});
+    await st.previewRevision();
+    expect(mockRevise).toHaveBeenCalledWith(1,expect.objectContaining({matrix:expect.objectContaining({pos:[
+      expect.objectContaining({po_no:'PO-1',unit_price:12.5,currency:'USD'}),
+      expect.objectContaining({po_no:'PO-2',unit_price:50,currency:'CNY'}),
+    ]})}));
+    const changes=st.revisionDialog.$.setupState.differences;
+    expect(changes).toContainEqual(['PO PO-2 单价','—','CNY 50.00']);
+    expect(changes).toContainEqual(['订单金额','USD 1,250.00','USD 1,250.00 / CNY 1,250.00']);
+    w.unmount();
+  });
+
   it('编辑已存在订单点保存：留在当前编辑页并重新装载，不再跳回订单列表', async () => {
     mockGet.mockResolvedValue({ data: detail('DRAFT') });
     const w: any = mountView();
@@ -1017,5 +1168,152 @@ describe('OrderEditView · 保存不退出 / 推进后仍可编辑与分批生�
     expect(btn(w, '生成加工合同')).toHaveLength(1);
     expect((btn(w, '为未下单的材料生成')[0].element as HTMLButtonElement).disabled).toBe(false);
     expect((btn(w, '生成加工合同')[0].element as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('草稿保存后直接推进，继续在原页修改 PO、BDS 订单号和单价，变更核对后仍可生成加工合同', async () => {
+    mockGet.mockResolvedValue({ data: detail('DRAFT') });
+    const w: any = mountView();
+    await flushPromises();
+    await btn(w, '保存')[0].trigger('click');
+    await flushPromises();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    mockGet.mockResolvedValue({ data: detail('CONFIRMED') });
+    await btn(w, '推进状态')[0].trigger('click');
+    await flushPromises();
+    expect(mockAdvance).toHaveBeenCalledWith(1);
+    const st = w.vm.$.setupState;
+    expect(st.draft.isDirty()).toBe(false);
+    const po = w.find('input[placeholder="PO号"]');
+    expect(po.element.disabled).toBe(false);
+    await po.setValue('4200549704');
+    await w.find('input[placeholder="如有，请按客户订单填写"]').setValue('APP-SS27-052');
+    const price = w.findAll('input').find((x: any) => x.element.value === '12.5');
+    expect(price.element.disabled).toBe(false);
+    await price.setValue('13.5');
+    st.form.factoryId = 15;
+    await btn(w, '生成加工合同')[0].trigger('click');
+    expect(mockPush).not.toHaveBeenCalled(); // 不把上次保存的工厂带到新合同
+    const preview = vi.spyOn(st.revisionDialog, 'open').mockImplementation(() => {});
+    mockRevise.mockResolvedValueOnce({ data: { token: 'test' } });
+    await btn(w, '保存变更')[0].trigger('click');
+    await flushPromises();
+    expect(mockRevise).toHaveBeenCalledWith(1, expect.objectContaining({
+      customer_po: '4200549704', bds_order_no: 'APP-SS27-052', unit_price: 13.5, factory_id: 15,
+      matrix: expect.objectContaining({ pos: [expect.objectContaining({
+        po_no: '4200549704', bds_order_no: 'APP-SS27-052', original_po_no: 'PO-1',
+      })] }),
+    }));
+    expect(preview).toHaveBeenCalledTimes(1);
+    mockGet.mockResolvedValue({ data: { ...detail('CONFIRMED'), factory_id: 15 } });
+    st.revisionDialog.$emit('saved');
+    await flushPromises();
+    expect(st.draft.isDirty()).toBe(false);
+    expect(st.form.factoryId).toBe(15);
+    expect(mockPush).not.toHaveBeenCalled();
+    await btn(w, '生成加工合同')[0].trigger('click');
+    expect(mockPush).toHaveBeenCalledWith({ path: '/contracts/new', query: { type: 'PROCESS', order_id: 1 } });
+    w.unmount();
+  });
+
+  it('多 PO 每列保留自己的原号。删列、换号、追加 PO 后不把原号按序号错配', async () => {
+    const d = detail('CONTRACTED');
+    d.matrix.matrix_data.pos = ['A', 'B', 'C'].map(po_no => ({ po_no }));
+    d.matrix.matrix_data.rows[0].qtys = [30, 40, 30];
+    mockGet.mockResolvedValue({ data: d });
+    const w: any = mountView();
+    await flushPromises();
+    const st = w.vm.$.setupState;
+    expect(w.find('input[placeholder="PO号"]').element.readOnly).toBe(true);
+    expect(st.buildDto().matrix_data.pos.every((p: any) => !('original_po_no' in p))).toBe(true);
+    st.delPoCol(0);
+    st.form.matrix.pos[0].po_no = 'B2';
+    st.form.matrix.pos[1].po_no = 'C2';
+    st.addPoCol();
+    st.form.matrix.pos[2].po_no = 'D';
+    st.form.matrix.pos[2].bds_order_no = 'NEW';
+    st.syncPoHeader('po_no');
+    st.syncPoHeader('bds_order_no');
+    const dto = st.buildDto();
+    expect(dto.customer_po).toBe('B2, C2, D');
+    expect(dto.bds_order_no).toBe('NEW');
+    expect(dto.matrix_data.pos.map((p: any) => [p.po_no, p.original_po_no])).toEqual([
+      ['B2', 'B'], ['C2', 'C'], ['D', undefined],
+    ]);
+    w.unmount();
+  });
+
+  it('单列误填多个编号时提示逐列填写，未修改历史表头时不阻止保存', async () => {
+    mockGet.mockResolvedValue({ data: { ...detail('DRAFT'), customer_po: 'A, B' } });
+    const w: any = mountView();
+    await flushPromises();
+    expect(w.vm.validPoColumns()).toBe(true);
+    await w.find('input[placeholder="PO号"]').setValue('A, C');
+    await w.vm.save();
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(mockErrToast).toHaveBeenCalledWith(expect.stringContaining('加 PO 列'));
+    w.unmount();
+  });
+
+  it('同一供应商分两批生成材料合同，保留订单页，已订行不重复提交', async () => {
+    const materials = [11, 12].map(id => ({ id, item_name: '材料' + id, supplier: '供应商甲' }));
+    const saved = (n: number) => ({ data: detail(n ? 'CONTRACTED' : 'CONFIRMED',
+      materials.map((m, i) => ({ ...m, contracted: i < n }))) });
+    mockGet.mockResolvedValueOnce(saved(0)).mockResolvedValueOnce(saved(1)).mockResolvedValue(saved(2));
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);
+    mockGenerate.mockResolvedValue({ data: { created: 1 } });
+    const w: any = mountView();
+    try {
+      await flushPromises();
+      const st = w.vm.$.setupState;
+      st.selMats = [st.form.materials[0]];
+      await w.vm.$nextTick();
+      await btn(w, '为勾选的 1 行生成材料合同')[0].trigger('click');
+      await flushPromises();
+      expect(mockGenerate).toHaveBeenCalledWith(1, [11]);
+      expect(st.selMats).toHaveLength(0);
+      expect(st.rowLocked(st.form.materials[0])).toBe(true);
+      expect(st.rowLocked(st.form.materials[1])).toBe(false);
+      st.selMats = [st.form.materials[0]];
+      await st.onGenContract('material-selected');
+      expect(mockGenerate).toHaveBeenCalledTimes(1);
+      st.selMats = [...st.form.materials];
+      await w.vm.$nextTick();
+      await btn(w, '为勾选的 1 行生成材料合同')[0].trigger('click');
+      await flushPromises();
+      expect(mockGenerate).toHaveBeenNthCalledWith(2, 1, [12]);
+      expect(st.form.materials.every(st.rowLocked)).toBe(true);
+      expect(mockPush).not.toHaveBeenCalled();
+      expect(st.revising).toBe(true);
+    } finally { confirm.mockRestore(); w.unmount(); }
+  });
+
+  it('同时修改抬头与用料，先保存用料不丢失未保存的加工厂', async () => {
+    const d = detail('PRODUCING', [{ id: 11, item_name: '面料', supplier: '甲' }]);
+    mockGet.mockResolvedValue({ data: d });
+    const w: any = mountView();
+    await flushPromises();
+    const st = w.vm.$.setupState;
+    st.form.factoryId = 15;
+    st.form.materials[0].supplier = '乙';
+    await st.previewRevision();
+    expect(mockRevise).not.toHaveBeenCalled();
+    expect(mockErrToast).toHaveBeenCalledWith(expect.stringContaining('保存用料'));
+    mockGet.mockResolvedValue({ data: detail('PRODUCING', [{ id: 11, item_name: '面料', supplier: '乙' }]) });
+    await btn(w, '保存用料')[0].trigger('click');
+    await flushPromises();
+    expect(mockUpdateMaterials).toHaveBeenCalledTimes(1);
+    expect(st.form.factoryId).toBe(15);
+    expect(st.form.materials[0].supplier).toBe('乙');
+    expect(st.draft.isDirty()).toBe(true);
+    w.unmount();
+  });
+
+  it.each([{ settled_at: '2026-12-08' }, { approval_status: 'PENDING' }])('已结清或待审批时不能修改订单、用料或生成合同 %o', async flags => {
+    mockGet.mockResolvedValue({ data: { ...detail('CONTRACTED'), ...flags } });
+    const w: any = mountView();
+    await flushPromises();
+    for (const label of ['保存变更', '保存用料', '生成合同', '生成加工合同']) expect(btn(w, label)).toHaveLength(0);
+    expect(w.vm.matReadonly).toBe(true);
+    w.unmount();
   });
 });

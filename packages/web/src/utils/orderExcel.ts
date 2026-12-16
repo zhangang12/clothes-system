@@ -86,7 +86,11 @@ export async function exportOrderExcel(detail: any, mode: OrderExportMode): Prom
     pairs.push(['最终买家', detail.buyer_name ?? '—']);
     pairs.push(['客户PO', detail.customer_po ?? '—']);
   }
-  if (showPrice) {
+  const prices = showPrice ? (detail.po_details ?? []).filter((p: any) => !p.unmatched) : [];
+  const split = prices.length > 1 && prices.some((p: any) => 'unit_price' in p);
+  if (split) {
+    for (const g of detail.po_totals ?? []) pairs.push([g.currency + ' 合计', money2(g.amount)]);
+  } else if (showPrice) {
     pairs.push(['币种', detail.currency ?? '—']);
     pairs.push(['单价', money4(detail.unit_price)]);
     pairs.push(['金额', money2(detail.total_amount)]);
@@ -94,6 +98,11 @@ export async function exportOrderExcel(detail: any, mode: OrderExportMode): Prom
 
   const blocks: Block[] = [
     { kind: 'kv', pairs },
+    ...(split ? [{
+      kind: 'table' as const, title: '按 PO 计价',
+      head: ['PO 号','下单数量','币种','单价','金额'],
+      rows: prices.map((p: any) => [p.po_no,qty(p.order_qty),p.currency,money4(p.unit_price),money2(p.amount)]),
+    }] : []),
     // 【要多剥一层 matrix_data】接口回的是 OrderSizeMatrix 实体，搭配数据在 matrix.matrix_data 里，
     // 直接读 detail.matrix 永远是 undefined → 导出来一张空表还不报错（#109/#110 YSM 实测）。
     // 打印那边一直是对的（orderPrint 里写的就是 detail.matrix?.matrix_data），是我加导出时抄漏了。

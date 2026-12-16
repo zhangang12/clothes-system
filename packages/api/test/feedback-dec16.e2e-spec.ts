@@ -268,6 +268,94 @@ describe('订单、出口发票、内销和结算联查（MySQL）', () => {
     await web().post('/api/v1/orders').set(auth()).send({customer_id:1,style_no:'i27.340.07736',qty_total:2384}).expect(400);
 
   });
+  it('同款 PO 追加不同报价，分币种查询、开票及改价均按原订单办理', async () => {
+    const style_no = tag + 'P';
+    const old = { po_no:tag+'A0', payment_route:'JINJIANG', unit_price:56.75, currency:'CNY' };
+    const newer = { po_no:tag+'B1', payment_route:'DIRECT', unit_price:8.2, currency:'USD' };
+    const third = { ...newer, po_no:tag+'C2', unit_price:8.55 };
+    const matrix = (pos:any[], qtys:number[]) => ({pos, rows:[{style_no,color:'蓝',size:'M',qtys}]});
+    const created = (await web().post('/api/v1/orders').set(auth(other)).send({
+      style_no, customer_id:1, customer_po:old.po_no, qty_total:10, currency:'CNY', unit_price:56.75,
+      matrix_data:matrix([{po_no:old.po_no,payment_route:old.payment_route}],[10]),
+    }).expect(201)).body.data;
+    const id = Number(created.id), path='/api/v1/orders/'+id;
+    const getOrder = async () => (await web().get(path).set(auth(other)).expect(200)).body.data;
+    const all = [old,newer,third];
+    const data = matrix(all,[10,100,50]);
+    const customer_po = all.map(p=>p.po_no).join(',');
+    try {
+      await web().put(path).set(auth(other)).send({qty_total:160, customer_po, matrix_data:data}).expect(200);
+      const saved = await getOrder();
+      expect(saved).toMatchObject({order_no:created.order_no, qty_total:160,total_amount:null});
+      expect(saved.po_details).toMatchObject([
+        {po_no:old.po_no,currency:'CNY',unit_price:56.75,amount:567.5},
+        {po_no:newer.po_no,currency:'USD',unit_price:8.2,amount:820},
+        {po_no:third.po_no,currency:'USD',unit_price:8.55,amount:427.5},
+      ]);
+      expect(saved.po_totals).toEqual([{currency:'CNY',amount:567.5},{currency:'USD',amount:1247.5}]);
+      const list = (await web().get('/api/v1/orders').query({keyword:third.po_no}).set(auth(other)).expect(200)).body.data;
+      expect(list).toHaveLength(1);
+      expect(list[0].po_totals).toEqual(saved.po_totals);
+      const stats = async (dimension:string) =>
+        (await web().get('/api/v1/stats/orders').query({dimension}).set(auth(other)).expect(200)).body.data;
+      expect(await stats('po')).toContainEqual(expect.objectContaining({key:third.po_no,currency:'USD',qtyTotal:50,amountTotal:427.5}));
+      expect(await stats('currency')).toContainEqual(expect.objectContaining({key:'CNY',qtyTotal:10,amountTotal:567.5}));
+      const opts = (await web().get('/api/v1/export-invoices/order-options').query({keyword:newer.po_no}).set(auth(other)).expect(200)).body.data;
+      expect(opts.find(i=>+i.id===id)).toMatchObject({po_no:newer.po_no,unit_price:8.2,currency:'USD',order_qty:100});
+      const items = all.map(p => ({order_id:id,style_no,po_no:p.po_no,quantity:1,unit_price:p.unit_price,amount:p.unit_price}));
+      const mixed = await web().post('/api/v1/export-invoices').set(auth(other)).send({
+        invoice_no:tag+'MIX',items,
+      }).expect(400);
+      expect(JSON.stringify(mixed.body)).toContain('币种');
+      await web().put(path).set(auth(other)).send({matrix_data:matrix([old,{...newer,currency:'12X'},third],[10,100,50])}).expect(400);
+      await db.query("UPDATE order_main SET status='CONTRACTED' WHERE id=?", [id]);
+      const dto = {base:(await getOrder()).revision_key,customer_po,
+        matrix:matrix([old,{...newer,unit_price:8.35},third],[10,100,50])};
+      const preview = await web().post(path+'/revisions').set(auth(other)).send(dto).expect(201);
+      expect((await getOrder()).po_totals).toEqual(saved.po_totals);
+      await web().post(path+'/revisions').set(auth(other)).send({...dto,token:preview.body.data.token}).expect(201);
+      const result = await getOrder();
+      expect(result.order_no).toBe(created.order_no);
+      expect(result.po_totals).toEqual([{currency:'CNY',amount:567.5},{currency:'USD',amount:1262.5}]);
+      expect(result.po_details.map(r=>r.unit_price)).toEqual([56.75,8.35,8.55]);
+    } finally {
+      await db.query("DELETE FROM change_log WHERE biz_type='ORDER' AND biz_id=?",[id]);
+      await db.query('DELETE FROM order_revision WHERE order_id=?',[id]);
+      await db.query('DELETE FROM order_size_matrix WHERE order_id=?',[id]);
+      await db.query('DELETE FROM order_main WHERE id=?',[id]);
+    }
+  });
+
+  it('人民币 PO 在前，美元 PO 开票后按美元同步，不按订单的默认币种丢掉收汇', async () => {
+    const style_no=tag+'FX';
+    const order_id=await add('order_main',{company_id:other,customer_id:1,created_by:1,order_no:tag+'FX',style_no,
+      customer_po:'001,002',qty_total:30,currency:'CNY',unit_price:55});
+    await add('order_size_matrix',{order_id,matrix_data:JSON.stringify({
+      pos:[{po_no:'001',payment_route:'JINJIANG',unit_price:55,currency:'CNY'},
+        {po_no:'002',payment_route:'DIRECT',unit_price:8.2,currency:'USD'}],
+      rows:[{style_no,qtys:[10,20]}],
+    })});
+    const invoice_id=await add('export_invoice',{company_id:other,invoice_no:tag+'FX',total_amount:164,currency:'USD',created_by:1});
+    await add('export_invoice_item',{invoice_id,order_id,style_no,po_no:'002',quantity:20,unit_price:8.2,amount:164});
+    await add('invoice_receipt',{invoice_id,receipt_date:'2026-11-18',amount:164,exchange_rate:6.88});
+    try {
+      const preview=await web().get(url+'/cost-preview').query({order_id}).set(auth(other)).expect(200);
+      expect(preview.body.data.currency).toBe('USD');
+      const created=await web().post(url).set(auth(other)).send({order_id,sync_invoice:true}).expect(201);
+      const result=created.body.data;
+      expect(result.currency).toBe('USD');
+      expect(+result.invoice_amount_usd).toBe(164);
+      expect(+result.receipt_usd).toBe(164);
+    } finally {
+      const [s]=await db.query('SELECT id FROM settlement WHERE order_id=?',[order_id]);
+      if (s) {
+        await db.query("DELETE FROM change_log WHERE biz_type='SETTLEMENT' AND biz_id=?",[s.id]);
+        await db.query('DELETE FROM settlement_receipt WHERE settlement_id=?',[s.id]);
+        await db.query('DELETE FROM settlement WHERE id=?',[s.id]);
+      }
+    }
+  });
+
   it('S26DTX0106 两批实发共 2384 件关联同一原订单，订货 2400 件保留',async()=>{
     const style_no='I27.340.07736';
     const order_id=await add('order_main',{order_no:tag+'OR',style_no,company_id:other,customer_id:1,
@@ -286,9 +374,93 @@ describe('订单、出口发票、内销和结算联查（MySQL）', () => {
       await add('export_invoice_item',{invoice_id:eid,order_id,style_no,po_no,amount,quantity,unit_price});
     }
     const bill=await withCompany(other,()=>service.findOne(eid));
+    // 旧资料只有总数，不能把 2400 重复写到两行。
     expect(bill.items.map(i=>Number(i.order_qty))).toEqual([2400,2400]);
+    expect(bill.items.map(i=>i.po_order_qty)).toEqual([null,null]);
     expect(bill.items.reduce((s,r)=>s+Number(r.quantity),0)).toBe(2384);
     expect(+bill.total_amount).toBe(19548.8);
+    const pos = lines.map((l,i) => ({ po_no:l.po_no,bds_order_no:'00'+(i+1),payment_route:'DIRECT' }));
+    const matrix = { pos, rows:[{style_no,color:'red',size:'M',qtys:[1500,900]}] };
+    await add('order_size_matrix',{order_id,matrix_data:JSON.stringify(matrix)});
+    const get = async(route:string,keyword:string) =>
+      (await web().get('/api/v1/'+route).query({keyword}).set(auth(other)).expect(200)).body.data;
+    const order = (await get('orders','001')).find(i=>+i.id===order_id);
+    expect(order.po_details.map(p=>[p.po_no,p.order_qty,p.invoice_qty])).toEqual([
+      ['6800183718',1500,1491],['6800183719',900,893],
+    ]);
+    const opts = (await get('export-invoices/order-options','6800183719')).find(i=>+i.id===order_id);
+    expect(opts).toMatchObject({po_no:'6800183719',bds_order_no:'002',order_qty:900});
+    const revised = { ...matrix, pos:[{ ...pos[0],original_po_no:pos[0].po_no,po_no:tag+'001',bds_order_no:'0003' },pos[1]] };
+    await web().put('/api/v1/orders/'+order_id).set(auth(other)).send({matrix_data:revised}).expect(200);
+    const current = (await get('orders',tag+'001')).find(i=>+i.id===order_id);
+    expect(current.order_no).toBe(tag+'OR');
+    expect(current.po_details.map(p=>[p.po_no,p.bds_order_no,p.order_qty,p.invoice_qty])).toEqual([
+      [tag+'001','0003',1500,1491],['6800183719','002',900,893],
+    ]);
+    for (const key of [tag+'001','6800183718','0003']) {
+      const invoice = (await get('export-invoices',key)).find(i=>+i.id===eid);
+      expect(invoice.items[0]).toMatchObject({po_no:tag+'001',bds_order_no:'0003',issued_refs:{po_no:'6800183718'},order_qty:2400,po_order_qty:1500,quantity:1491});
+      expect(invoice.items[1]).toMatchObject({po_no:'6800183719',bds_order_no:'002',order_qty:2400,po_order_qty:900,quantity:893});
+      expect(+invoice.total_amount).toBe(19548.8);
+    }
+    await web().put('/api/v1/orders/'+order_id).set(auth(other)).send({unit_price:8.3}).expect(200);
+    const latest = await withCompany(other,()=>service.findOne(eid));
+    expect(latest.items[0]).toMatchObject({po_no:tag+'001',issued_refs:{po_no:'6800183718'},order_no:tag+'OR'});
+    expect(+latest.total_amount).toBe(19548.8);
+    const stored = await db.query('SELECT po_no,quantity FROM export_invoice_item WHERE invoice_id=? ORDER BY id',[eid]);
+    expect(stored).toEqual([{po_no:'6800183718',quantity:1491},{po_no:'6800183719',quantity:893}]);
+    expect((await web().get('/api/v1/export-invoices').query({keyword:tag+'001'}).set(auth(company)).expect(200)).body.total).toBe(0);
+
+  });
+  it('已生成合同后更正 PO，预览不改原票，已收汇的发票保留原号和收款记录',async()=>{
+    const order_no=tag+'REV',style_no=tag+'S';
+    const before=tag+'A',after=tag+'B';
+    const order_id=await add('order_main',{order_no,style_no,status:'CONTRACTED',company_id:other,
+      customer_id:1,customer_po:before,qty_total:12,currency:'USD',unit_price:10,created_by:1});
+    await add('order_size_matrix',{order_id,matrix_data:JSON.stringify({pos:[{po_no:before,payment_route:'DIRECT'}],
+      rows:[{style_no,color:'蓝',size:'M',qtys:[12]}]})});
+    const invoice_id=await add('export_invoice',{company_id:other,invoice_no:tag+'REV',currency:'USD',total_amount:120});
+    await add('export_invoice_item',{invoice_id,order_id,style_no,po_no:before,amount:120,quantity:12});
+    const rid=await add('invoice_receipt',{invoice_id,receipt_date:'2026-11-18',amount:120,exchange_rate:6.6622});
+    const path='/api/v1/orders/'+order_id;
+    const getBill=async()=> (await web().get('/api/v1/export-invoices/'+invoice_id).set(auth(other)).expect(200)).body.data;
+    try {
+      const {body}=await web().get(path).set(auth(other)).expect(200);
+      const dto={base:body.data.revision_key,customer_po:after};
+      const preview=await web().post(path+'/revisions').set(auth(other)).send(dto).expect(201);
+      expect((await getBill()).items[0].po_no).toBe(before);
+      await web().post(path+'/revisions').set(auth(other)).send({...dto,token:preview.body.data.token}).expect(201);
+      const result=await getBill();
+      expect(result.items[0]).toMatchObject({po_no:after,issued_refs:{po_no:before},order_no,quantity:12});
+      expect(Number(result.receipt_total)).toBe(120);
+      expect(result.mutation_block_reason).toBeTruthy();
+      expect((await db.query('SELECT amount FROM invoice_receipt WHERE id=?',[rid])).map(r=>+r.amount)).toEqual([120]);
+      expect((await db.query('SELECT po_no FROM export_invoice_item WHERE invoice_id=?',[invoice_id]))[0].po_no).toBe(before);
+      await web().post(path+'/revisions').set(auth(other)).send({...dto,token:preview.body.data.token}).expect(409);
+    } finally {
+      await db.query("DELETE FROM change_log WHERE biz_type='ORDER' AND biz_id=?",[order_id]);
+      await db.query('DELETE FROM order_revision WHERE order_id=?',[order_id]);
+    }
+  });
+  it('修改未收汇发票备注时保留原 PO，防止跨发票借用原始明细',async()=>{
+    const order_no=tag+'EM',style_no=tag+'M',invoice_no=tag+'EDIT';
+    const order_id=await add('order_main',{order_no,style_no,company_id:other,customer_id:1,customer_po:'0001',qty_total:4,created_by:1});
+    const invoice_id=await add('export_invoice',{company_id:other,invoice_no,currency:'USD',total_amount:40,created_by:1});
+    const source_item_id=await add('export_invoice_item',{invoice_id,order_id,style_no,po_no:'0001',amount:40,quantity:4});
+    const path='/api/v1/export-invoices/'+invoice_id;
+    try {
+      await web().put('/api/v1/orders/'+order_id).set(auth(other)).send({customer_po:'0002'}).expect(200);
+      const getBill=async()=> (await web().get(path).set(auth(other)).expect(200)).body.data;
+      const first=await getBill();
+      const item={order_id,style_no,po_no:'0002',quantity:4,amount:40};
+      const payload={invoice_no,remark:'订单数量保持原值',edit_version:first.edit_version};
+      await web().put(path).set(auth(other)).send({...payload,items:[{...item,source_item_id:source_item_id+1}]}).expect(409);
+      await web().put(path).set(auth(other)).send({...payload,items:[{...item,source_item_id}]}).expect(200);
+      expect((await getBill()).items[0]).toMatchObject({po_no:'0002',issued_refs:{po_no:'0001'},order_no,quantity:4});
+    } finally {
+      await db.query('DELETE FROM order_size_matrix WHERE order_id=?',[order_id]);
+      await db.query('DELETE FROM export_invoice_item WHERE invoice_id=?',[invoice_id]);
+    }
   });
   if (process.env.DATEX_PO_FIXTURES) it('客户原始六份 PO 上传，逐份核对收款路径、款数、总数和货值',async()=>{
     const files:string[]=JSON.parse(readFileSync(process.env.DATEX_PO_FIXTURES!, 'utf8'));

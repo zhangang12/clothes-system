@@ -26,7 +26,7 @@ const r4 = (x: number) => Math.round(x * 10000) / 10000;
  * 订单 → 每款件数/金额。
  *  - 订单头只有一个款号、一个单价；但尺码表里一张单可以有好几款（生产里 6 张单是这样），
  *    所以有尺码表的按尺码表里每行的款号拆件数，没有尺码表的按订单头的款号和大货总数；
- *  - 单价一律用订单单价（系统里没有分款单价），没有单价但有总金额的按 总金额 ÷ 件数；
+ *  - 有分列报价时逐 PO 统计；旧单使用订单单价，缺单价时按总金额 ÷ 件数。
  *  - 不同币种分开统计，不相加。
  */
 export function aggregateCustomerStyles(orders: StyleOrderRow[]) {
@@ -40,16 +40,7 @@ export function aggregateCustomerStyles(orders: StyleOrderRow[]) {
     const currency = String(o.currency ?? '').trim() || '—';
     const md = typeof o.matrix_data === 'string' ? safeJson(o.matrix_data) : o.matrix_data;
     const rows: any[] = Array.isArray(md?.rows) ? md.rows : [];
-    const split = new Map<string, number>();
-    for (const r of rows) {
-      const q = matrixRowPieces(r);
-      if (!(q > 0)) continue;
-      // 老的平铺行是 {style,color,size,po,dest,qty}（订单页打开时才升级成新结构，库里可能还躺着）
-      const st = String(r?.style_no ?? r?.style ?? '').trim() || head;
-      split.set(st, (split.get(st) ?? 0) + q);
-    }
-    if (![...split.values()].some((q) => q > 0)) split.set(head, qtyTotal);
-    for (const [style, qty] of split) {
+    function add(style: string, qty: number, currency: string, price: number) {
       const key = `${style}\u0001${currency}`;
       let a = acc.get(key);
       if (!a) {
@@ -65,6 +56,22 @@ export function aggregateCustomerStyles(orders: StyleOrderRow[]) {
       a.amount += qty * price;
       if (qty > 0) a._prices.add(price);
     }
+    const pos = Array.isArray(md?.pos) ? md.pos : [];
+    let hasQuantity = false;
+    for (const r of rows) {
+      const q = matrixRowPieces(r);
+      if (!(q > 0)) continue;
+      hasQuantity = true;
+      const style = String(r?.style_no ?? r?.style ?? '').trim() || head;
+      if (Array.isArray(r.qtys) && r.qtys.length === pos.length) {
+        // 同一行可以同时出现美元和人民币，必须先逐列计价再分币种汇总。
+        pos.forEach((po: any, i: number) => {
+          const units = Number(r.qtys[i]);
+          if (units > 0) add(style, units, po?.currency || currency, po?.unit_price === undefined ? price : Number(po.unit_price));
+        });
+      } else add(style, q, currency, price);
+    }
+    if (!hasQuantity) add(head, qtyTotal, currency, price);
   }
   const rows: CustomerStyleRow[] = [...acc.values()].map(({ _orders, _prices, ...a }) => {
     const prices = [..._prices];

@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
+import { invoiceCurrency } from './settlement-currency';
 
 export type SettlementScope = 'SINGLE' | 'CROSS_COMPANY';
 export const CROSS_COMPANY_ROLES = ['ADMIN', 'FINANCE', 'SUPERVISOR'];
@@ -533,6 +534,8 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
       GROUP BY e.id ORDER BY e.id`,
     [exportCompanyId, orderId],
   );
+  const sourceCurrency = invoiceCurrency(invoiceRows);
+  const mixed = !!sourceCurrency.currency_issue;
   let invoiceOrderAmountUsd = 0;
   let receiptOrderAmountUsd = 0;
   let availableCnyAllocated = 0;
@@ -550,10 +553,12 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
     const availableCnyAllocatedRow = r2(availableCny * share);
     const confirmedFee = r2(num(row.confirmed_fee));
     const confirmedFeeAllocatedRow = r2(confirmedFee * share);
-    invoiceOrderAmountUsd += orderAmount;
-    receiptOrderAmountUsd += receiptAllocated;
+    if (!mixed) {
+      invoiceOrderAmountUsd += orderAmount;
+      receiptOrderAmountUsd += receiptAllocated;
+      confirmedFeeAllocated += confirmedFeeAllocatedRow;
+    }
     availableCnyAllocated += availableCnyAllocatedRow;
-    confirmedFeeAllocated += confirmedFeeAllocatedRow;
     return {
       id: Number(row.id),
       invoice_no: String(row.invoice_no ?? ''),
@@ -600,7 +605,7 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
     source_company_name: exportProfile.name,
     source_company_short_name: profileLabel(exportProfile),
   }));
-  const receiptAmountSum = r4(receipts.reduce((sum, row) => sum + row.allocated_amount, 0));
+  const receiptAmountSum = mixed ? 0 : r4(receipts.reduce((sum, row) => sum + row.allocated_amount, 0));
   if (receipts.length) receiptOrderAmountUsd = receiptAmountSum;
   const allRated = receipts.length > 0 && receiptAmountSum > 0 && receipts.every(row => row.exchange_rate != null && row.exchange_rate > 0);
   const allocatedCny = allRated
@@ -769,7 +774,17 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
     })),
   ];
 
+  // 保留历史单据和每张发票的票面信息，异币时不提供误导性的外币合计和加权汇率。
+  const revenueTotals = {
+    invoice_order_amount_usd: mixed ? null : r2(invoiceOrderAmountUsd),
+    receipt_order_amount_usd: mixed ? null : r4(receiptOrderAmountUsd),
+    receipt_order_amount_cny: allocatedCny,
+    available_cny_allocated: r2(availableCnyAllocated),
+    confirmed_fee_allocated: mixed ? null : r2(confirmedFeeAllocated),
+    weighted_receipt_rate: weightedReceiptRate,
+  };
   return {
+    ...sourceCurrency,
     settlement_scope: 'CROSS_COMPANY' as SettlementScope,
     export_company: profileInfo(exportProfile),
     cost_company: profileInfo(costProfile),
@@ -777,7 +792,7 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
       id: orderId,
       order_no: params.order.order_no ?? null,
       style_no: params.order.style_no ?? null,
-      currency: params.order.currency ?? null,
+      currency: sourceCurrency.invoice_currency ?? params.order.currency ?? null,
       company_id: Number(params.order.company_id ?? exportCompanyId),
     },
     contracts,
@@ -795,12 +810,7 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
       invoices: exportInvoices,
       receipts,
       fees: receiptFees,
-      invoice_order_amount_usd: r2(invoiceOrderAmountUsd),
-      receipt_order_amount_usd: r4(receiptOrderAmountUsd),
-      receipt_order_amount_cny: allocatedCny,
-      available_cny_allocated: r2(availableCnyAllocated),
-      confirmed_fee_allocated: r2(confirmedFeeAllocated),
-      weighted_receipt_rate: weightedReceiptRate,
+      ...revenueTotals,
     },
     refunds: {
       matches: refunds,
@@ -819,12 +829,7 @@ export async function loadCrossCompanySnapshot(manager: EntityManager, params: C
       period_fees: periodBuckets,
       refund_matched_total: refundTotal,
       refund_estimated_total: estimatedRefund,
-      invoice_order_amount_usd: r2(invoiceOrderAmountUsd),
-      receipt_order_amount_usd: r4(receiptOrderAmountUsd),
-      receipt_order_amount_cny: allocatedCny,
-      available_cny_allocated: r2(availableCnyAllocated),
-      confirmed_fee_allocated: r2(confirmedFeeAllocated),
-      weighted_receipt_rate: weightedReceiptRate,
+      ...revenueTotals,
     },
   };
 }

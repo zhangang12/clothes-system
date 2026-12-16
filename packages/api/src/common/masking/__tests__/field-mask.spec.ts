@@ -2,6 +2,16 @@ import { maskQuote, maskOrder, maskContract, maskSettlement, maskFactory } from 
 import { UserRole } from '@i9/types';
 
 describe('field-mask 字段级角色脱敏', () => {
+  it.each([UserRole.PATTERNMAKER, UserRole.SAMPLE_MAKER])('%s 看不到 PO 单价、小计或分币种合计', role => {
+    const row = {po_no:'01',unit_price:12.34,currency:'CNY',amount:24.68};
+    const detail = {id:1,po_details:[{...row}],po_totals:[{amount:24.68}],matrix:{matrix_data:JSON.stringify({pos:[row]})}};
+    const masked = maskOrder({items:[detail]}, role).items[0];
+    expect(masked.po_details[0]).toMatchObject({po_no:'01',unit_price:null,amount:null});
+    expect(masked.matrix.matrix_data.pos[0].unit_price).toBeNull();
+    expect(masked.po_totals[0].amount).toBeNull();
+    expect(maskOrder({po_details:[row]}, UserRole.BUSINESS).po_details[0].unit_price).toBe(12.34);
+  });
+
   const quote = () => ({
     id: 1, rmb_total: 1000, usd_total: 140,
     items: [{ item_name: '面料', rmb_price: 8, usd_price: 1.1, loss_amount: 12 }],

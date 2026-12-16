@@ -229,6 +229,26 @@ function makeService() {
 }
 
 describe('跨公司合并结算：内部主体识别与双主体快照', () => {
+  it('跨公司按实际发票币种显示，出现多种出口币种时保留各票但不汇总外币', async () => {
+    const { service, manager, orderRepo } = makeService();
+    orderRepo.findOne.mockResolvedValue({ ...ORDER, currency: 'CNY' });
+    const load = () => withGrants(() => service.crossCompanyPreview(100, 2, UserRole.FINANCE));
+    expect(await load()).toMatchObject({ invoice_currency: 'USD', order: { currency: 'USD' },
+      revenue: { invoice_order_amount_usd: 61856.75, receipt_order_amount_usd: 59940.09 } });
+    manager.query.mockImplementation(async sql => sql.includes('FROM export_invoice e') && sql.includes('GROUP BY e.id')
+      ? [...INVOICES, { ...INVOICES[0], id: 8, invoice_no: 'X-EUR', currency: 'EUR' }] : snapshotQuery(sql));
+    const preview = await load();
+    expect(preview.currency_issue).toContain('EUR、USD');
+    expect(preview.revenue.invoices).toHaveLength(2);
+    for (const totals of [preview.totals, preview.revenue]) {
+      expect(totals).toMatchObject({ invoice_order_amount_usd: null, receipt_order_amount_usd: null,
+        weighted_receipt_rate: null, confirmed_fee_allocated: null });
+    }
+    await expect(withGrants(() => service.create({
+      order_id: 100, settlement_scope: 'CROSS_COMPANY', cost_company_id: 2,
+    }, 7, UserRole.FINANCE))).rejects.toThrow('不能合计');
+  });
+
   it('缺税号的名称不再自动抵消；角色仅 ADMIN/FINANCE/SUPERVISOR 可跨主体', () => {
     expect(normalizeCompanyName('江苏滔远体育户外用品有限公司')).toBe(normalizeCompanyName(' 江苏滔远体育户外用品有限公司 '));
     expect(matchInternalProfile({ name: '南京达泰服装有限公司' }, PROFILES)).toBeNull();

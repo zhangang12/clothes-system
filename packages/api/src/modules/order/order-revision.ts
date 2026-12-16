@@ -1,6 +1,7 @@
+import { ValidPoPricing, poPriceFields } from './order-po-pricing';
 import { BadRequestException } from '@nestjs/common';
 import { PickType } from '@nestjs/swagger';
-import { IsArray, IsInt, IsObject, IsOptional, IsString, Length, ArrayUnique } from 'class-validator';
+import { IsArray, IsInt, IsObject, Validate, IsOptional, IsString, Length, ArrayUnique } from 'class-validator';
 import { createHash } from 'node:crypto';
 import { OrderMain } from './order-main.entity';
 import { OrderMaterial } from './order-material.entity';
@@ -26,7 +27,7 @@ export const fields = [
 ] as const;
 export class ReviseOrderDto extends PickType(UpdateOrderDto, [...fields] as const) {
   @IsString() @Length(64, 64) base: string;
-  @IsOptional() @IsObject() matrix?: Record<string, unknown>;
+  @IsOptional() @IsObject() @Validate(ValidPoPricing) matrix?: Record<string, unknown>;
   @IsOptional() @IsString() @Length(64, 64) token?: string;
   @IsOptional() @IsArray() @ArrayUnique() @IsInt({ each: true }) sync?: number[];
 }
@@ -68,7 +69,7 @@ export function poMeta(p:any) {
     throw new BadRequestException('请选择有效的 PO 收款方式');
   const bds=text(p?.bds_order_no);
   if (bds.length>100) throw new BadRequestException('BDS 订单号不能超过 100 字');
-  return {...(route?{payment_route:route}:{}),...(bds?{bds_order_no:bds}:{})};
+  return {...poPriceFields(p),...(route?{payment_route:route}:{}),...(bds?{bds_order_no:bds}:{})};
 }
 export function checkPoMeta(mx:any) {
   if(!Array.isArray(mx?.pos)) return;
@@ -76,7 +77,7 @@ export function checkPoMeta(mx:any) {
   for (const p of mx.pos) {
     const k=text(p?.po_no).toUpperCase();
     const meta=JSON.stringify(poMeta(p));
-    if(k && seen.has(k) && seen.get(k)!==meta) throw new BadRequestException('同一 PO 的收款方式及 BDS 订单号须一致');
+    if(k && seen.has(k) && seen.get(k)!==meta) throw new BadRequestException('同一 PO 的收款方式及 BDS 订单号须一致，单价、币种也须一致');
     if(k) seen.set(k,meta);
   }
 }

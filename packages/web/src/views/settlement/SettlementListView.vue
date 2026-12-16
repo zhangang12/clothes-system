@@ -510,11 +510,12 @@
           />
         </template>
         <OrderCostPreview v-if="createForm.settlement_scope !== 'CROSS_COMPANY' && createVisible && createForm.order_id" :key="createForm.order_id" v-model="createForm.material_estimates" v-model:sheet-edits="createForm.cost_sheet" :sheet-editable="canCreate" :order-id="createForm.order_id" :finance="canEdit" :editable="canEdit" :form="createForm" :auto-period="costPreview?.period" />
+        <el-alert v-if="costPreview?.currency_issue && autoRevenue" :title="costPreview.currency_issue" type="warning" :closable="false" />
         <el-form-item v-if="!linkedSelection" label="币种">
-          <el-select v-model="createForm.currency" style="width:160px">
+          <el-select v-model="createForm.currency" :disabled="autoRevenue && !!invoiceCurrency" style="width:160px">
             <el-option v-for="c in CURRENCIES" :key="c.code" :label="`${c.code}（${c.symbol}）`" :value="c.code" />
           </el-select>
-          <span class="hint-inline" style="margin-left:10px">默认取订单币种；下面的发票金额/收汇金额都按这个币种记</span>
+          <span class="hint-inline" style="margin-left:10px">{{ invoiceCurrency ? '出口发票币种为 ' + invoiceCurrency : '默认取订单币种' }}，发票金额和收汇金额按所选币种登记。</span>
         </el-form-item>
         <el-row v-if="!linkedSelection" :gutter="16">
           <el-col :span="12">
@@ -1328,8 +1329,19 @@ const syncInvoice = ref(true);
 const canSyncInvoice = computed(() => canCrossCompany.value && createForm.settlement_scope === 'SINGLE'
   && !createForm.shipment_ids?.length && createForm.invoice_amount_usd == null
   && createForm.receipt_usd == null && createForm.exchange_rate == null);
+const autoRevenue = computed(() => createForm.settlement_scope === 'CROSS_COMPANY' || (syncInvoice.value && canSyncInvoice.value));
+const invoiceSource = computed(() => createForm.settlement_scope === 'CROSS_COMPANY' ? crossPreview.value : costPreview.value);
+const invoiceCurrency = computed(() => invoiceSource.value?.invoice_currency);
+watch([invoiceCurrency, autoRevenue], ([currency]) => {
+  if (currency && createForm.invoice_amount_usd == null && createForm.receipt_usd == null && createForm.exchange_rate == null)
+    createForm.currency = currency;
+});
 async function doCreate() {
   await createFormRef.value?.validate();
+  if (autoRevenue.value && invoiceSource.value?.currency_issue) {
+    ElMessage.warning(invoiceSource.value.currency_issue);
+    return;
+  }
   if (linkedSelection.value && (crossLoading.value || !crossPreview.value ||
       Number(crossPreview.value.order?.id) !== createForm.order_id ||
       Number(crossPreview.value.order?.company_id) !== Number(linkedCostId.value))) {

@@ -4,6 +4,7 @@ import { cents } from './domestic-invoice';
 import {companySql} from '../../common/company-scope';
 import type {EntityManager} from 'typeorm';
 import {confirmedFeeSql} from './receipt-fees';
+import { receiptOrderColumns, receiptRoute } from './receipt-po';
 
 // 抵减仅影响应收。不得增加银行收汇、可用人民币、结汇金额或退税额。
 export const offsetSql = '(SELECT COALESCE(SUM(dr.offset_usd),0) FROM domestic_receipt dr WHERE dr.company_id=e.company_id AND dr.export_invoice_id=e.id AND dr.voided_at IS NULL)';
@@ -18,18 +19,16 @@ export const balanceSql = '(e.total_amount-COALESCE((SELECT SUM(ir.amount) FROM 
 
 // 先按 PO 识别本公司的收款方式，客人付给代理出口方的美元不能登记成本公司收汇。
 export async function checkReceiptRoute(m:EntityManager,id:number,company:number,domestic:boolean) {
-  const rows=await m.query(`SELECT i.id,i.po_no,pm.po,pm.route FROM export_invoice_item i
+  const rows=await m.query(`SELECT i.style_no,i.po_no,i.bds_order_no,${receiptOrderColumns} FROM export_invoice_item i
     JOIN order_main o ON o.id=i.order_id AND o.company_id=? AND o.deleted=0
     JOIN order_size_matrix mx ON mx.order_id=o.id
-    JOIN JSON_TABLE(mx.matrix_data,'$.pos[*]' COLUMNS(po VARCHAR(255) PATH '$.po_no',route VARCHAR(20) PATH '$.payment_route')) pm
-    WHERE i.invoice_id=? AND pm.route IN ('FEIWU','DIRECT','JINJIANG','HAIQI','DOMESTIC')`,[company,id]);
-  const norm=(x:unknown)=>String(x??'').trim().toUpperCase();
-  const matches=rows.filter(r=>!norm(r.po_no)||norm(r.po)===norm(r.po_no));
-  if(rows.some(r=>!matches.some(x=>x.id===r.id)))
+    WHERE i.invoice_id=?`,[company,id]);
+  const matches=rows.map(receiptRoute);
+  if(matches.some(r=>r.missing))
     throw new BadRequestException('出口合同的 PO 与订单收款方式不符，请核对 PO 后再登记。');
-  if(domestic&&matches.some(r=>r.route==='DIRECT'))
+  if(domestic&&matches.some(r=>r.direct))
     throw new BadRequestException('本票含达泰自营美元 PO，请核对后分别登记。');
-  if(!domestic&&matches.some(r=>r.route!=='DIRECT'))
+  if(!domestic&&matches.some(r=>r.domestic))
     throw new BadRequestException('本票含人民币收款 PO，请在出口发票的内销页登记人民币到账及对应美元抵减。');
 }
 

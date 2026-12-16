@@ -1,5 +1,10 @@
 import {currentCompany} from './companyScope';
 
+// 旧接口没有 po_order_qty；新接口返回 null 表示没有分配依据，不能用整单数替代。
+export function invoiceOrderQty(line?: {po_order_qty?: string | number | null; order_qty?: string | number | null} | null) {
+  return line?.po_order_qty === undefined ? line?.order_qty : line.po_order_qty;
+}
+
 type Kind='invoice'|'settlement';
 const n=(v:any)=>v===null||v===undefined||v===''||!Number.isFinite(+v)?null:Number(v);
 const day=(v:any)=>v?String(v).slice(0,10):'';
@@ -59,8 +64,9 @@ export async function ledgerBook(kind:Kind, source:any[]){
     if(kind==='invoice'){
       tab('发票汇总',['出口合同号','开票日期','船期','抬头客户','币种','发票总额','银行实收','已核实扣费','内销抵减','客户待收余额','收款状态'],
         items.map(r=>[r.invoice_no,day(r.invoice_date),day(r.etd),r.customer_name||r.customer_label,currency,n(r.total_amount),n(r.receipt_total),n(r.confirmed_fee),n(r.domestic_offset),n(r.receipt_balance),r.collection_status]),[6,7,8,9,10]);
-      tab('款项明细',['出口合同号','款号','PO号','BDS订单号','船期','抬头客户','币种','运费','件数','客人单价','货值'],
-        items.flatMap(r=>(r.items||[]).map((x:any)=>[r.invoice_no,x.style_no,x.po_no,x.bds_order_no,day(r.etd),r.customer_name||r.customer_label,currency,n(x.freight),n(x.quantity),n(x.unit_price),n(x.amount)])),[8,9,11],[9]);
+      tab('款项明细',['出口合同号','款号','PO号','BDS订单号','船期','抬头客户','币种','运费','开票数量','客人单价','货值','下单数量（按 PO）','开票时款号','开票时PO号','开票时BDS订单号'],
+        items.flatMap(r=>(r.items||[]).map((x:any)=>[r.invoice_no,x.style_no,x.po_no,x.bds_order_no,day(r.etd),r.customer_name||r.customer_label,currency,n(x.freight),n(x.quantity),n(x.unit_price),n(x.amount),
+          n(invoiceOrderQty(x)),...(x.issued_refs ? [x.issued_refs.style_no,x.issued_refs.po_no,x.issued_refs.bds_order_no] : [x.style_no,x.po_no,x.bds_order_no])])),[8,9,11],[9,12]);
       tab('逐笔结汇',['出口合同号','款项','币种','结汇金额','结汇汇率','结汇时间','折合人民币','可用人民币'],
         items.flatMap(r=>(r.conversions||[]).map((x:any)=>[r.invoice_no,x.receipt_type==='DEPOSIT'?'预付款':x.receipt_type==='BALANCE'?'尾款':'普通收款',currency,n(x.conversion_amount),n(x.conversion_rate),day(x.conversion_date),n(x.conversion_cny),n(x.available_cny)])),[4,7,8]);
     }else{

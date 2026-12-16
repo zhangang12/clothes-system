@@ -1683,6 +1683,46 @@ describe('ContractService', () => {
   const savedLineNames = (manager: any) => manager.save.mock.calls
     .filter((c: any[]) => Array.isArray(c[1])).flatMap((c: any[]) => c[1]).map((l: any) => l.item_name);
 
+  it.each([
+    [{ settled_at: new Date() }, /已结清/],
+    [{ approval_status: ApprovalStatus.PENDING }, /审批/],
+    [{ status: OrderStatus.DONE }, /已完成/],
+  ] as const)('分批生成时以锁定后的订单状态为准 %o', async (flags, reason) => {
+    mockOrderRepo.findOne.mockResolvedValueOnce({ ...LOCKED_ORDER });
+    mockOrderMaterialRepo.find.mockResolvedValueOnce(batchMaterials());
+    const manager = batchManager();
+    manager.findOne.mockResolvedValueOnce({ ...LOCKED_ORDER, ...flags });
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    await expect(service.generateFromOrder(10, 1, [101])).rejects.toThrow(reason);
+    expect(manager.findOne).toHaveBeenCalledWith(OrderMain, expect.objectContaining({ lock: { mode: 'pessimistic_write' } }));
+    expect(manager.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [ContractType.PROCESS, { settled_at: new Date() }, /已结清/],
+    [ContractType.MATERIAL, { approval_status: ApprovalStatus.PENDING }, /审批/],
+  ] as const)('直接新建 %s 合同也校验来源订单', async (type, flags, reason) => {
+    mockOrderRepo.findOne.mockResolvedValueOnce({ ...LOCKED_ORDER });
+    const manager = batchManager();
+    manager.findOne.mockResolvedValueOnce({ ...LOCKED_ORDER, ...flags });
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    const dto = { type, order_id: 10, factory_id: 7, materials: [{ item_name: '制衣', unit_price: 10, qty: 100 }] };
+    await expect(service.create(dto as any, 1)).rejects.toThrow(reason);
+    expect(manager.save).not.toHaveBeenCalled();
+  });
+
+  it('已保存的草稿订单仍可按供应商拆分材料合同', async () => {
+    const order = { ...LOCKED_ORDER, status: OrderStatus.DRAFT };
+    mockOrderRepo.findOne.mockResolvedValueOnce(order);
+    mockOrderMaterialRepo.find.mockResolvedValueOnce(batchMaterials());
+    const manager = batchManager();
+    manager.findOne.mockResolvedValueOnce(order);
+    mockDataSource.transaction.mockImplementationOnce((cb: any) => cb(manager));
+    const result = await service.generateFromOrder(10, 1);
+    expect(result.created).toBe(2);
+    expect(savedLineNames(manager)).toHaveLength(3);
+  });
+
   it('UT-CON-46 generateFromOrder 只为还没下过合同的行生成，已下过的行跳过并报回；同一供应商第二批照样成单', async () => {
     mockOrderRepo.findOne.mockResolvedValueOnce({ id: 10, currency: 'CNY', deleted: 0 });
     mockOrderMaterialRepo.find.mockResolvedValueOnce(batchMaterials());

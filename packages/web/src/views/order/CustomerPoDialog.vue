@@ -9,7 +9,7 @@
   <el-alert v-if="error" :title="error" type="warning" :closable="false"/>
   <template v-if="data">
     <div class="row"><strong>{{data.customer}} · {{groups.length}} 款</strong>
-      <span>PO 币种 {{data.currency||'待核对'}}</span>
+      <span>PO 币种 {{currencies}}</span>
       <el-select v-model="data.route" placeholder="请选择我司收款方式" style="width:210px">
         <el-option v-for="(val,k) in paymentRoutes" :key="k" :label="val" :value="k"/>
       </el-select>
@@ -22,14 +22,19 @@
     <el-table :data="shown" border stripe max-height="345" highlight-current-row @row-click="select">
       <el-table-column width="54" label="选择"><template #default="{row}"><el-radio v-model="selected" :value="row.style" :aria-label="row.style" @change="select(row)"><span/></el-radio></template></el-table-column>
       <el-table-column prop="style" label="款号" min-width="170"/>
-      <el-table-column prop="numbers" label="PO 号" min-width="135"/>
+      <el-table-column label="PO 号 · 币种 · 单价" min-width="240">
+        <template #default="{row}">
+          <div v-for="price in row.prices" :key="price.po_no" class="po-price"><span>{{price.po_no}}</span><strong>{{price.currency}} {{price.unit_price}}</strong></div>
+          <span v-if="row.error">{{row.numbers}} · 请核对</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="total" label="件数" align="right" width="76"/>
-      <el-table-column prop="price" label="PO 单价" align="right" width="94"/>
       <el-table-column prop="date" label="交期" width="112"/>
     </el-table>
     <p v-if="conflict" class="warn">{{conflict}}</p>
-    <p v-else-if="active">本次带入 {{active.style}}，共 {{active.total}} 件。{{repeat?'已有同号 PO，将替换该 PO 的尺码数量，保留其他 PO。':'保留其他 PO 和原有附件。'}}</p>
+    <p v-else-if="active">本次带入 {{active.style}}，共 {{active.total}} 件。{{repeat?'更新同号 PO 的数量、币种和单价，保留其他 PO。':'保留其他 PO 和原有附件。'}}</p>
     <p v-else>每张订单对应一款，请选择本次办理的款号。</p>
+    <p v-if="active?.date==='多个交期'" class="warn">原件有多个交期，请在订单中核对约定交期。</p>
   </template>
   <template #footer><el-button @click="visible=false" :disabled="busy">取消</el-button>
    <el-button v-if="existing" type="primary" @click="openExisting">在原订单中填写</el-button>
@@ -43,18 +48,22 @@ import {useRouter} from 'vue-router';
 import {ElMessageBox} from 'element-plus';
 import {orderApi} from '@/api/order';
 import {uploadApi} from '@/api/upload';
-import {bdsNumber,paymentRoutes,type CustomerPo} from './customerPo';
+import {bdsNumber,paymentRoutes,importedPoPrices,type CustomerPo} from './customerPo';
 const props=defineProps<{styleNo:string;id?:number;pos:any[]}>();
 const emit=defineEmits<{apply:[v:CustomerPo];manual:[]}>();
 const visible=defineModel<boolean>({default:false});
 const input=ref<HTMLInputElement>(),file=ref<File>(),busy=ref(false),error=ref(''),filter=ref(''),data=ref<CustomerPo>(),selected=ref(''),bds=ref(''),existing=ref<any>(),conflict=ref('');
 const router=useRouter();
 const norm=(s:string)=>String(s||'').trim().toUpperCase();
+const currencies=computed(()=>[...new Set(data.value?.lines.map(l=>l.currency || data.value?.currency || '待核对'))].join('、'));
 const groups=computed(()=>[...new Set(data.value?.lines.map(l=>l.style))].map(style=>{
  const lines=data.value!.lines.filter(l=>l.style===style);
- const prices=[...new Set(lines.map(l=>l.price))],dates=[...new Set(lines.map(l=>l.date))];
+ const dates=[...new Set(lines.map(l=>l.date))];
+ let prices:Array<{po_no:string;unit_price:number|null;currency:string}>=[],error='';
+ try{prices=[...importedPoPrices(lines,data.value!.currency).values()];}
+ catch(e){error=(e as Error).message;}
  return {style,lines,total:lines.reduce((a,r)=>a+r.qty,0),numbers:[...new Set(lines.map(l=>l.poNo))].join('、'),
-  price:prices.length===1?prices[0]:'多种价格',date:dates.length===1?dates[0]:'多个交期'};
+  prices,error,date:dates.length===1?dates[0]:'多个交期'};
 }));
 const shown=computed(()=>groups.value.filter(g=>norm(g.style+' '+g.numbers).includes(norm(filter.value))));
 const active=computed(()=>shown.value.find(g=>g.style===selected.value));
@@ -78,7 +87,7 @@ async function choose(){
 async function select(g:any){
  const n=++seq;existing.value=undefined;selected.value=g.style;conflict.value='';
  if(props.styleNo && norm(g.style)!==norm(props.styleNo)){conflict.value='所选款号与当前订单不一致，请选择相同款号。';return;}
- if(g.price==='多种价格'||g.date==='多个交期'||!data.value?.currency){conflict.value='单价、币种或交期不唯一，请核对原件后手动填写。';return;}
+ if(g.error){conflict.value=g.error;return;}
  if(props.id)return;
  conflict.value='正在核对已有订单…';
  try{
@@ -115,6 +124,7 @@ async function apply(){
 </script>
 <style scoped>
 .upload-bar,.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.po-price{display:flex;justify-content:space-between;gap:8px}.po-price strong{white-space:nowrap;font-variant-numeric:tabular-nums}
 .upload-bar span{flex:1;overflow-wrap:anywhere}
 .row{margin:16px 0 8px}
 p{font-size:13px;margin:8px 0 12px;color:#50647b}.warn{color:#ac5622}

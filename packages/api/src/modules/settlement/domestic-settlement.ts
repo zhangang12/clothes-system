@@ -3,6 +3,7 @@ import { EntityManager, In } from 'typeorm';
 import { currentCompanyId } from '../../common/company-scope';
 import { cents } from '../invoice/domestic-invoice';
 import { domesticShares } from '../invoice/domestic-allocations';
+import { receiptOrder, receiptOrderColumns } from '../invoice/receipt-po';
 import { Settlement } from './settlement.entity';
 import { SettlementReceipt } from './settlement-receipt.entity';
 import { checkRefundAccess } from './settlement-access';
@@ -24,11 +25,10 @@ export interface DomesticSource {
 export async function readLocal(db:Reader,s:Settlement,sources?:DomesticSource[]): Promise<Local> {
   const company=currentCompanyId(), order=Number(s.order_id);
   if (!company || !order || company !== Number(s.company_id)) return;
-  const pos:any[] = await db.query(`SELECT p.po_no,p.route
+  const [header] = await db.query(`SELECT ${receiptOrderColumns}
     FROM order_main o JOIN order_size_matrix mx ON mx.order_id=o.id
-    JOIN JSON_TABLE(mx.matrix_data,'$.pos[*]' COLUMNS(po_no VARCHAR(255) PATH '$.po_no',
-      route VARCHAR(20) PATH '$.payment_route')) p
-    WHERE o.id=? AND o.company_id=? AND o.deleted=0 AND p.route IS NOT NULL`,[order,company]) ?? [];
+    WHERE o.id=? AND o.company_id=? AND o.deleted=0`,[order,company]) ?? [];
+  const { routes: pos, current } = receiptOrder(header);
   const bills:any[] = await db.query(`SELECT b.id,b.amount,b.invoice_no,
     (SELECT JSON_ARRAYAGG(l.order_id) FROM domestic_invoice_order l WHERE l.invoice_id=b.id) ids
     FROM domestic_invoice_order x JOIN domestic_invoice b ON b.id=x.invoice_id
@@ -39,14 +39,14 @@ export async function readLocal(db:Reader,s:Settlement,sources?:DomesticSource[]
   const snapshot:Local={amount_cny:0,complete:!!bills.length,mixed:!!direct.length,invoice_count:bills.length,direct_contracts:[]};
   if(!bills.length) snapshot.issue='请先在内销页关联本款发票并登记人民币收款。';
   if(direct.length && !domestic.length) snapshot.issue='请先在订单中区分内销和自营出口 PO。';
-  const lines:any[]=await db.query(`SELECT e.invoice_no,i.po_no,
+  const lines:any[]=await db.query(`SELECT e.invoice_no,i.po_no,i.style_no,i.bds_order_no,
     EXISTS(SELECT 1 FROM invoice_receipt r WHERE r.invoice_id=e.id) bank,
     EXISTS(SELECT 1 FROM domestic_receipt d WHERE d.export_invoice_id=e.id AND d.company_id=e.company_id AND d.voided_at IS NULL) reduced
     FROM export_invoice_item i JOIN export_invoice e ON e.id=i.invoice_id
     WHERE e.company_id=? AND e.deleted=0 AND i.order_id=? ORDER BY e.invoice_no,i.id`,[company,order]);
   const matched=new Set<string>(), localContracts=new Set<string>();
   for (const r of lines) {
-    const po=norm(r.po_no);
+    const po=norm(current(r).po_no);
     const self=!!po && direct.some(p=>norm(p.po_no)===po);
     const agent=!!po && domestic.some(p=>norm(p.po_no)===po);
     if (snapshot.mixed && self===agent) snapshot.issue='请按客户 PO 区分自营和内销出口合同，避免重复计入。';

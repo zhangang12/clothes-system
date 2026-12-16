@@ -19,6 +19,7 @@ import { SysConfigService } from '../../common/config/sys-config.service';
 import { refreshDomesticDrafts } from '../settlement/domestic-settlement';
 import { domesticShares } from './domestic-allocations';
 import { balanceSql,guardOffset } from './domestic-offset';
+import { receiptOrderColumns, receiptRoute } from './receipt-po';
 import {recomputeOrderSettled} from '../order/order-settled';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { DataSource, EntityManager } from 'typeorm';
@@ -96,15 +97,13 @@ function companyId() {
 }
 
 const upload = FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024 } });
-const sourcesSql = `SELECT DISTINCT o.id AS order_id,o.order_no,e.id AS export_invoice_id,e.invoice_no,e.currency,${balanceSql} AS outstanding,COALESCE(NULLIF(i.style_no,''),o.style_no) style_no,
-  COALESCE(NULLIF(i.po_no,''),o.customer_po) po_no,COALESCE(NULLIF(i.bds_order_no,''),o.bds_order_no) bds_order_no
+const sourcesSql = `SELECT o.id AS order_id,o.order_no,e.id AS export_invoice_id,e.invoice_no,e.currency,${balanceSql} AS outstanding,
+  i.style_no,i.po_no,i.bds_order_no,${receiptOrderColumns}
   FROM export_invoice e JOIN export_invoice_item i ON i.invoice_id=e.id
   JOIN order_main o ON o.id=i.order_id AND o.company_id=e.company_id AND o.deleted=0
   LEFT JOIN order_size_matrix mx ON mx.order_id=o.id
   WHERE e.company_id=? AND e.deleted=0
-  AND NOT EXISTS (SELECT 1 FROM JSON_TABLE(mx.matrix_data,'$.pos[*]' COLUMNS(po VARCHAR(255) PATH '$.po_no',route VARCHAR(20) PATH '$.payment_route')) p
-    WHERE p.route='DIRECT' AND (p.po COLLATE utf8mb4_unicode_ci=COALESCE(NULLIF(i.po_no,''),o.customer_po) OR i.po_no IS NULL))
-  ORDER BY o.id,e.invoice_no,style_no,po_no,bds_order_no`;
+  ORDER BY o.id,e.invoice_no,i.style_no,i.po_no,i.bds_order_no`;
 
 @Controller('domestic-invoices')
 @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
@@ -128,10 +127,20 @@ export class DomesticInvoiceController {
     const id=companyId();
     const rows=await m.query(sourcesSql+(lock?' FOR SHARE':''),[id]);
     const local=await m.query(`SELECT o.id AS order_id,o.order_no,NULL AS export_invoice_id,'' invoice_no,'CNY' currency,0 outstanding,o.style_no,
-       p.po_no,COALESCE(p.bds_order_no COLLATE utf8mb4_unicode_ci,o.bds_order_no) bds_order_no FROM order_main o JOIN order_size_matrix mx ON mx.order_id=o.id
+       p.po_no,p.bds_order_no,${receiptOrderColumns} FROM order_main o JOIN order_size_matrix mx ON mx.order_id=o.id
        JOIN JSON_TABLE(mx.matrix_data,'$.pos[*]' COLUMNS(po_no VARCHAR(255) PATH '$.po_no',route VARCHAR(20) PATH '$.payment_route',bds_order_no VARCHAR(100) PATH '$.bds_order_no')) p
        WHERE o.company_id=? AND o.deleted=0 AND p.route IN ('JINJIANG','FEIWU','HAIQI','DOMESTIC') ORDER BY o.id,p.po_no`+(lock?' FOR SHARE OF o,mx':''),[id]);
-    return rows.concat(local);
+    // 不同历史开票行可能已更正到同一 PO，按当前编号去重。
+    const seen = new Set<string>();
+    return rows.concat(local).flatMap(row => {
+      const { direct, missing, refs } = receiptRoute(row);
+      if (direct || missing) return [];
+      const { order_id, order_no, export_invoice_id, invoice_no, currency, outstanding } = row;
+      const key = JSON.stringify([order_id, export_invoice_id, refs]);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ order_id, order_no, export_invoice_id, invoice_no, currency, outstanding, ...refs }];
+    });
   }
 
   @Get()

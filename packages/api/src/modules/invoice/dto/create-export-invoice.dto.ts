@@ -10,6 +10,10 @@ export const DATE_STR_RE = /^\d{4}-\d{2}-\d{2}$/;
 // 出口发票款项行（一票多款）。字段对齐前端 ExportInvoiceView.form.items：
 // order_id 由下拉选择，未选/清空时前端不发或发空串——空串归 undefined，别让 @IsNumber 把整单打成 400
 export class ExportInvoiceItemDto {
+  // 仅可引用正在修改的这张票中的原行，不能由客户端提供原始号码。
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(Number.MAX_SAFE_INTEGER)
+  source_item_id?: number;
+
   @Transform(({ value }) => (value === '' || value == null ? undefined : Number(value)))
   @IsOptional()
   @IsInt() @Min(1) @Max(Number.MAX_SAFE_INTEGER)

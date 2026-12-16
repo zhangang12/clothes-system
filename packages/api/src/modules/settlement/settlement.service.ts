@@ -1,6 +1,7 @@
 import { applyDerived } from './settlement-amounts';
 import { syncDomestic, validateDomestic, checkDomesticRefund, readLocal, type DomesticSource } from './domestic-settlement';
 import {checkRia,checkSettlementEvidence} from './settlement-checks';
+import { checkInvoiceCurrency, invoiceCurrency, orderInvoiceCurrency } from './settlement-currency';
 import { Optional } from '@nestjs/common';
 import { FileService } from '../../common/services/file.service';
 import { createHash } from 'crypto';
@@ -175,9 +176,11 @@ export class SettlementService {
     if (!order) throw new NotFoundException(`订单 #${orderId} 不存在`);
     const vatRate = await this.config.getNumber('vat_rate', 13);
     const agg = await this.aggregateGoods(order, vatRate);
+    const source = await orderInvoiceCurrency(this.dataSource, orderId);
     return {
       style_no: order.style_no ?? null,
-      currency: order.currency ?? 'CNY',
+      ...source,
+      currency: source.invoice_currency ?? order.currency ?? 'CNY',
       rows: agg.autoRows,
       paid_tax: r4(agg.paidTax),
       unpaid_tax: r4(agg.unpaidTax),
@@ -441,7 +444,7 @@ export class SettlementService {
     const linked = !!costCompanyId && Number(order.company_id) === costCompanyId;
     if (linked && (dto.shipment_ids?.length || dto.costs?.length || dto.goods_amount_tax != null ||
       dto.material_estimates?.length || dto.cost_sheet || dto.invoice_amount_usd != null || dto.receipt_usd != null ||
-      dto.exchange_rate != null || (dto.currency && dto.currency !== order.currency))) {
+      dto.exchange_rate != null)) {
       throw new BadRequestException('滔远原订单按整单同步出货、成本和达泰收汇，请在来源单据中核对。');
     }
     let crossSnapshot: Awaited<ReturnType<SettlementService['loadCrossSnapshot']>> | null = null;
@@ -449,8 +452,7 @@ export class SettlementService {
       crossSnapshot = await this.loadCrossSnapshot(order, costCompanyId, {
         styleNo: dto.cross_style_no, contractIds: dto.manual_contract_ids, internalFactoryIds: dto.internal_factory_ids,
       });
-      if (linked && crossSnapshot.revenue.invoices.some(inv => inv.currency !== order.currency))
-        throw new BadRequestException('出口发票与订单币种不一致，请核实后再合并结算。');
+      checkInvoiceCurrency(crossSnapshot);
     }
 
     await checkRia(this.dataSource,dto.order_id,scope,costCompanyId);
@@ -484,11 +486,12 @@ export class SettlementService {
 
     const pendingLogs: Array<{ field: string; new: any }> = [];
     const settlement = await this.dataSource.transaction(async (manager) => {
+      let source = invoiceCurrency([]);
       if(currentCompanyId()) {
         const locked = await manager.query('SELECT id FROM order_main WHERE id=? AND company_id=? AND deleted=0 FOR UPDATE',
           [dto.order_id,linked ? costCompanyId : currentCompanyId()]);
         if (!locked.length) throw new BadRequestException('订单已变更，请刷新');
-        await checkInvoiceOwnership(manager, dto.order_id, linked);
+        source = invoiceCurrency(await checkInvoiceOwnership(manager, dto.order_id, linked));
         if (linked) await guardLinkedCosts(manager, costCompanyId!, crossSnapshot!.cost_rows);
       }
       if (dto.sync_invoice) {
@@ -496,6 +499,18 @@ export class SettlementService {
         if (crossSnapshot || scopeIds.length || dto.receipt_usd != null || dto.exchange_rate != null || dto.invoice_amount_usd != null)
           throw new BadRequestException('分批、跨公司或手工录入时请单独核对收汇');
       }
+      // 同一张订单可先有人民币内销 PO，再追加美元自营 PO。整单自动取数以出口票币种为准。
+      // 手录的金额不自动换币。分批手工结算仍由经办人指定币种。
+      const autoRevenue = !!crossSnapshot || dto.sync_invoice;
+      const manualIncome = dto.invoice_amount_usd != null || dto.receipt_usd != null || dto.exchange_rate != null;
+      const selectedCurrency = dto.currency?.trim().toUpperCase();
+      if (autoRevenue) {
+        checkInvoiceCurrency(source, crossSnapshot?.invoice_currency);
+        if (selectedCurrency && (manualIncome || selectedCurrency !== order.currency))
+          checkInvoiceCurrency(crossSnapshot ?? source, selectedCurrency);
+      }
+      const billedCurrency = source.invoice_currency || crossSnapshot?.invoice_currency;
+      const currency = (autoRevenue && billedCurrency) || selectedCurrency || billedCurrency || order.currency || 'CNY';
       const manualCosts = dto.costs ?? [];
       let goodsAmountTax: number;
       let goodsAmountExtax: number;
@@ -555,7 +570,7 @@ export class SettlementService {
         customer_name: order.middleman_name ?? null,
         shipped_qty: shippedQty,
         shipment_ids: scopeIds.length ? scopeIds.join(',') : null,
-        currency: dto.currency || order.currency || 'CNY',   // #90：允许建单时指定，不传沿用订单币种
+        currency,
         exchange_rate: exchangeRate,
         status: SettlementStatus.DRAFT,
         invoice_amount_usd: invoiceAmountUsd,
@@ -1140,6 +1155,7 @@ export class SettlementService {
     snapshot: any,
     options: { syncRevenue?: boolean; preserveManualPeriodFees?: boolean } = {},
   ): Promise<Settlement> {
+    checkInvoiceCurrency(snapshot, settlement.currency);
     const vatRate = await this.config.getNumber('vat_rate', 13);
     const refundRate = await this.config.getNumber('export_refund_rate', 13);
     const financeFeeRate = await this.config.getNumber('finance_fee_rate', 7);
@@ -1466,6 +1482,7 @@ export class SettlementService {
 
   private async allocationPreview(manager: EntityManager, s: Settlement) {
     if (await this.isLinked(manager, s)) throw new BadRequestException('该单按滔远原订单分摊收汇，请使用「同步双主体数据」。');
+    if (!s.shipment_ids) checkInvoiceCurrency(await orderInvoiceCurrency(manager, s.order_id), s.currency);
     const available = (await this.exportInvoice.allocatedReceiptsForOrder(s.order_id,manager)).filter(row => row.currency === s.currency);
     const used = await manager.query(`SELECT a.settlement_id,a.invoice_no,a.source_receipt_id,a.amount,b.settlement_no
       FROM settlement_receipt a JOIN settlement b ON b.id=a.settlement_id

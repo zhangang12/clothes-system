@@ -1,19 +1,19 @@
 <template>
   <div class="list-page">
-    <RuleHint>下单后可点「编辑」修改客户 PO、单价、交期、附件及尺码数量。保存前核对用料和合同差异。已盖章、已发货或已付款的合同保留原记录。修改未订材料请进入「查看」并点「保存用料」。</RuleHint>
+    <RuleHint>下单后点击「编辑」可修改 PO 号、单价、交期和尺码数量。修改未订材料后点击「保存用料」，勾选本批材料可分批生成合同。已盖章、已发货或已付款的合同保留原记录。</RuleHint>
     <div class="toolbar-card">
       <div class="toolbar">
         <div class="tools-left">
           <el-button v-if="canEdit" type="primary" :icon="Plus" @click="goCreate">新建</el-button>
           <el-button v-if="canEdit" plain :icon="Upload" @click="router.push({name:'OrderCreate',query:{po:'upload'}})">上传客户 PO</el-button>
-          <el-button plain :icon="Download" :loading="exporting" @click="exportCsv">导出</el-button>
+          <el-button plain :icon="Download" :loading="exporting" @click="exportOrders">导出Excel</el-button>
           <el-button v-if="isAdmin" plain :icon="Upload" @click="importDialog = true">历史导入</el-button>
           <el-button v-if="isAdmin" type="danger" plain :icon="Delete" :disabled="!selected.length" @click="batchRemove">
             删除{{ selected.length ? `(${selected.length})` : '' }}
           </el-button>
         </div>
         <div class="tools-right">
-          <el-input v-model="query.keyword" placeholder="订单编号/款号/PO/中间商/买家" clearable style="width:280px"
+          <el-input v-model="query.keyword" placeholder="订单编号/款号/PO号/BDS订单号/中间商/买家" clearable style="width:340px;max-width:100%"
             @keyup.enter="search" @clear="search">
             <template #prefix><el-icon><Search /></el-icon></template>
           </el-input>
@@ -47,21 +47,27 @@
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
         <el-table-column prop="order_no" label="订单编号" width="150" :sortable="sortableLocal" />
-        <el-table-column prop="style_no" label="款号" min-width="120"><template #default="{ row }">{{ row.style_no || row.style_name || '-' }}</template></el-table-column>
-        <el-table-column prop="customer_po" label="PO号" min-width="130"><template #default="{ row }">{{ row.customer_po || '-' }}</template></el-table-column>
-        <el-table-column prop="bds_order_no" label="BDS订单号" min-width="130" show-overflow-tooltip><template #default="{ row }">{{ row.bds_order_no || '—' }}</template></el-table-column>
-        <el-table-column label="中间商/买家" min-width="150"><template #default="{ row }">{{ [row.middleman_name, row.buyer_name].filter(Boolean).join(' / ') || '-' }}</template></el-table-column>
-        <el-table-column label="大货总数" width="90" align="right"><template #default="{ row }">{{ row.qty_total ?? 0 }}</template></el-table-column>
-        <!-- 别写回 `currency === 'RMB' ? '¥' : '$'`：币种字典发的是 **CNY**，'RMB' 永远不命中，
-             人民币订单会一律显示成 $（2026-08-04 反馈 #13 的同类回归）。统一走 currencySymbol()。 -->
-        <el-table-column label="单品单价" width="100" align="right"><template #default="{ row }">{{ row.unit_price != null ? `${currencySymbol(row.currency)}${row.unit_price}` : '-' }}</template></el-table-column>
-        <el-table-column prop="delivery_date" label="约定交期" width="110"><template #default="{ row }">{{ row.delivery_date || '-' }}</template></el-table-column>
-        <el-table-column label="总金额" width="120" align="right">
+        <!-- 同一订单的 PO 仅在单元格内分行，勾选、排序和单据操作始终按订单进行。 -->
+        <el-table-column v-for="col in poColumns" :key="col.key" :prop="col.key" :label="col.label"
+          :min-width="col.width" :align="col.align" class-name="order-po-cell">
           <template #default="{ row }">
-            <span v-if="row.total_amount != null">{{ row.currency || '' }} {{ (+row.total_amount).toFixed(2) }}</span>
-            <span v-else>—</span>
+            <div v-for="(line, i) in linesByOrder.get(row.id)" :key="i" class="po-line" :class="{ 'po-total': line.total }">
+              <span v-if="line.unmatched && col.key === 'po_no'" class="po-warning"
+                title="开票记录无法对应到具体 PO，件数计入本单开票合计。">待核对</span>
+              <span class="po-value" :title="String(line[col.key] ?? (line.total && !line.style_no ? '' : '—'))">{{ line[col.key] ?? (line.total && !line.style_no ? '' : '—') }}</span>
+            </div>
           </template>
         </el-table-column>
+        <el-table-column v-for="col in priceColumns" :key="col.key" :label="col.label"
+          :min-width="col.width" align="right" class-name="order-price-cell">
+          <template #default="{ row }">
+            <div v-for="(line, i) in linesByOrder.get(row.id)" :key="i" class="po-line" :class="{ 'po-total': line.total }">
+              <span class="po-value" :title="priceText(line, col.key)">{{ priceText(line, col.key) }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="中间商/买家" min-width="150"><template #default="{ row }">{{ [row.middleman_name, row.buyer_name].filter(Boolean).join(' / ') || '-' }}</template></el-table-column>
+        <el-table-column prop="delivery_date" label="约定交期" width="110"><template #default="{ row }">{{ row.delivery_date || '-' }}</template></el-table-column>
         <el-table-column label="状态" width="130" fixed="right">
           <template #default="{ row }">
             <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
@@ -83,7 +89,7 @@
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
           :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" @change="load" />
       </div>
-      <div class="tip">大货总数量 = 尺码数量搭配表所有格子之和；采购量 = 大货总数 × 单件耗用 × (1+损耗%)。</div>
+      <div class="tip">下单数量按尺码汇总，开票数量取自出口发票。数量显示「—」表示暂无可核对的数量。采购量 = 下单总数 × 单件耗用 × (1+损耗%)。</div>
     </div>
 
     <!-- 在产订单迁移导入(P3#43/ORD D10):CSV/Excel 粘贴行,外部单号留档 -->
@@ -121,10 +127,11 @@ import { parseTableText, rowsPositional } from '@/utils/parseTable';
 import { orderApi } from '@/api/order';
 import { contractApi } from '@/api/contract';
 import { printOrder } from '@/utils/orderPrint';
-import { exportAll } from '@/utils/exportAll';
+import { EXPORT_ALL_MAX_PAGES } from '@/utils/exportAll';
+import { readLedger } from '@/utils/financeLedger';
+import { exportDocXlsx, numCell } from '@/utils/docExcel';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole, ORDER_STATUS_LABEL } from '@i9/types';
-import { currencySymbol } from '@/utils/currency';
 
 const router = useRouter();
 const authStore = useAuthStore();
@@ -148,6 +155,65 @@ const { list, total, loading, notice, load, retry } = useBusinessList(
   (params) => orderApi.list(params),
   () => { selected.value = []; },
 );
+const poColumns = [
+  { key: 'style_no', label: '款号', width: 134, align: 'left' },
+  { key: 'po_no', label: 'PO号', width: 136, align: 'left' },
+  { key: 'bds_order_no', label: 'BDS订单号', width: 140, align: 'left' },
+  { key: 'order_qty', label: '下单数量', width: 90, align: 'right' },
+  { key: 'invoice_qty', label: '开票数量', width: 90, align: 'right' },
+] as const;
+
+const priceColumns = [
+  { key: 'unit_price', label: '单品单价', width: 130 },
+  { key: 'amount', label: '下单金额', width: 153 },
+] as const;
+
+type PoLine = {
+  unit_price?: number | null;
+  currency?: string | null;
+  amount?: number | null;
+  po_no: string | null;
+  bds_order_no: string | null;
+  order_qty: number | null;
+  invoice_qty: number | null;
+  unmatched?: boolean;
+};
+type DisplayLine = PoLine & { style_no: string; total?: boolean };
+function priceText(line: DisplayLine, field: 'unit_price' | 'amount') {
+  if (line.unmatched || (line.total && field === 'unit_price')) return '';
+  const value = line[field];
+  return value == null ? '—' : ((line.currency || '') + ' ' + Number(value).toFixed(field === 'unit_price' ? 4 : 2)).trim();
+}
+function orderLines(row: any): DisplayLine[] {
+  // 兼容旧接口。没有开票数量时保留空值，避免误报为已核实的 0 件。
+  const details: PoLine[] = row.po_details?.length ? row.po_details : [{
+    po_no: row.customer_po || null, bds_order_no: row.bds_order_no || null,
+    order_qty: row.qty_total ?? null, invoice_qty: null,
+  }];
+  return details.map(line => ({
+    ...line, style_no: row.style_no || row.style_name || '—',
+    ...(!line.unmatched && !('unit_price' in line) ? {
+      currency: row.currency, unit_price: row.unit_price, amount: details.length === 1 ? row.total_amount : null,
+    } : {}),
+  }));
+}
+const linesByOrder = computed(() => new Map(list.value.map(row => {
+  const lines = orderLines(row);
+  if (lines.length > 1) {
+    // 旧单可能只登记了订单总数；开票数量缺失时也不能把部分合计当成开票总数。
+    const invoiceQty = lines.some(line => line.invoice_qty == null) ? null
+      : lines.reduce((sum, line) => sum + Number(line.invoice_qty), 0);
+    const totals = row.po_totals?.length ? row.po_totals : [{currency: row.currency, amount: row.total_amount}];
+    for (const [i, sum] of totals.entries()) {
+      lines.push({
+        total: true, style_no: i === 0 ? '合计' : '', po_no: '', bds_order_no: '',
+        order_qty: i === 0 ? row.qty_total ?? null : null, invoice_qty: i === 0 ? invoiceQty : null,
+        currency: sum.currency, amount: sum.amount,
+      });
+    }
+  }
+  return [row.id, lines] as const;
+})));
 // 改了搜索条件要回第 1 页（B107 同类）：翻到第 3 页再搜，结果不足 3 页就是一张空表
 function search() { query.page = 1; load(); }
 function reset() { query.keyword = ''; query.status = undefined; query.page = 1; load(); }
@@ -155,9 +221,13 @@ function reset() { query.keyword = ''; query.status = undefined; query.page = 1;
 const sortableLocal = computed(() => (total.value <= list.value.length ? true : false));
 function goCreate() { router.push({ name: 'OrderCreate' }); }
 function goEdit(row: any) { router.push({ name: 'OrderEdit', params: { id: row.id } }); }
-// 双击行：有权限且是草稿才进编辑，否则进查看（B026）
+// 双击与行内编辑按钮使用同一权限和状态判断（B026）。
+function canEditRow(row: any) {
+  return canEdit.value && !row.settled_at && (row.status === 'DRAFT' ||
+    (row.approval_status !== 'PENDING' && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(row.status)));
+}
 function onRowDblclick(row: any) {
-  if (canEdit.value && row.status === 'DRAFT') goEdit(row);
+  if (canEditRow(row)) goEdit(row);
   else goView(row);
 }
 // 行内状态动作的进行中标志（B110 同类）：同一时刻只跑一个
@@ -221,7 +291,11 @@ async function doCopy(row: any) {
 }
 
 // 生成合同入口（设计稿 合同 A1 主流程:订单侧拆单,而非只能从合同侧反向带入）
+function canGenerateContracts(row: any) {
+  return canEditRow(row) && row.status !== 'DRAFT' && authStore.canMenu('contracts');
+}
 async function onGenContract(cmd: string, row: any) {
+  if (!canGenerateContracts(row)) return;
   if (cmd === 'process') {
     router.push({ path: '/contracts/new', query: { type: 'PROCESS', order_id: row.id } });
     return;
@@ -304,28 +378,49 @@ async function batchRemove() {
 }
 // 导出：当前筛选下全量、逐页拉取（B152）。原来只导当前一页 20 行，文件却叫「订单.csv」
 const exporting = ref(false);
-const EXPORT_COLS = [
-  { key: 'order_no', title: '订单编号' }, { key: 'style_no', title: '款号' }, { key: 'customer_po', title: 'PO号' }, { key: 'bds_order_no', title: 'BDS订单号' },
-  { key: 'middleman_name', title: '中间商' }, { key: 'buyer_name', title: '最终买家' }, { key: 'qty_total', title: '大货总数' },
-  { key: 'unit_price', title: '单品单价' }, { key: 'currency', title: '币种' }, { key: 'delivery_date', title: '约定交期' },
-  { key: 'status', title: '状态', format: (r: any) => statusLabel(r.status) },
-];
-async function exportCsv() {
+async function exportOrders() {
   if (exporting.value) return;
   exporting.value = true;
   try {
-    const n = await exportAll((p, sz) => orderApi.list({ ...query, page: p, size: sz }) as any, EXPORT_COLS, '订单');
-    ElMessage.success(`已导出全部 ${n} 条`);
+    const orders = await readLedger(params => {
+      if (params.page > EXPORT_ALL_MAX_PAGES) throw new Error('订单过多，请缩小筛选范围后分次导出。');
+      return orderApi.list(params);
+    }, { ...query });
+    const rows = orders.flatMap(row => {
+      const lines = orderLines(row);
+      // 订单级数据只写在首个有效 PO 上，直接求和不会重复计入同一张订单。
+      const first = lines.findIndex(line => !line.unmatched);
+      // 缺少分行数量的历史订单只列一次整单金额，不能按件数猜分配。
+      const headerOnly = !row.po_details?.some((p: PoLine) => 'amount' in p)
+        || (lines.every(l => l.amount == null) && row.total_amount != null);
+      return lines.map((line, i) => [
+        row.order_no, line.style_no, line.po_no, line.bds_order_no,
+        numCell(line.order_qty, '#,##0'), numCell(line.invoice_qty, '#,##0'),
+        row.middleman_name, row.buyer_name, i === first ? numCell(row.qty_total, '#,##0') : '',
+        !headerOnly || i === first ? numCell(line.unit_price, '#,##0.0000') : '', line.currency ?? '',
+        headerOnly ? (i === first ? numCell(row.total_amount) : '') : numCell(line.amount),
+        row.delivery_date, statusLabel(row.status),
+        line.unmatched ? '开票记录对应的 PO 待核对' : (headerOnly && lines.length > 1 && i === first ? '历史整单金额' : ''),
+      ]);
+    });
+    await exportDocXlsx({
+      sheetName: '订单', title: '订单明细', filename: '订单.xlsx',
+      blocks: [{ kind: 'table', rows, head: [
+        '订单编号', ...poColumns.map(col => col.label), '中间商', '最终买家', '订单总件数',
+        '单品单价', '币种', '下单金额', '约定交期', '状态', '备注',
+      ] }],
+    });
+    ElMessage.success(`已导出全部 ${orders.length} 张订单`);
   } catch (e: any) { errToast(e?.response?.data?.msg ?? e?.message ?? '导出失败'); }
   finally { exporting.value = false; }
 }
 onMounted(load);
 
 function orderActions(row: any): RowAction[] {
-  const canGenerate = canEdit.value && row.approval_status!=='PENDING' && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(row.status);
+  const canGenerate = canGenerateContracts(row);
   const referenced = !!row.delete_blocked_by?.length;
   return [
-    { label: '编辑', hidden: !canEdit.value || !!row.settled_at || row.approval_status==='PENDING' && row.status!=='DRAFT' || !['DRAFT','CONFIRMED','CONTRACTED','PRODUCING'].includes(row.status), run: () => goEdit(row) },
+    { label: '编辑', hidden: !canEditRow(row), run: () => goEdit(row) },
     { label: '查看', run: () => goView(row) },
     { label: row.status==='DRAFT'?'审批':'审批变更', hidden: row.approval_status !== 'PENDING' || !canReview.value, disabled: !!acting.value, run: () => row.status==='DRAFT'?doApprove(row):goView(row) },
     { label: '生成材料合同', hidden: !canGenerate, hint: '未下单的材料按供应商拆单', run: () => onGenContract('material', row) },
@@ -349,5 +444,11 @@ function orderActions(row: any): RowAction[] {
 .footer { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .sel-info { font-size: 14px; color: var(--el-text-color-secondary); }
 .tip { margin-top: 8px; font-size: 13px; color: var(--el-text-color-secondary); }
+:deep(.el-table__body .order-po-cell .cell), :deep(.el-table__body .order-price-cell .cell) { padding-inline: 0; }
+.po-line { display: flex; align-items: center; gap: 4px; padding: 0 10px; height: 30px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.po-line + .po-line { border-top: 1px solid var(--el-border-color-lighter); }
+.po-value { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.po-total { font-weight: 600; background: var(--el-fill-color-light); }
+.po-warning { color: var(--el-color-warning-dark-2); font-size: 12px; white-space: nowrap; }
 :deep(.done-row) { background: #F0F7F4 !important; }
 </style>
