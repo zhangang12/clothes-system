@@ -1307,10 +1307,10 @@ describe('ContractService', () => {
       expect(m.find).not.toHaveBeenCalled();
     });
 
-    it('UT-LINK-06 顺带回填最终采购量，同一条订单料被拆成多行时按合计', async () => {
+    it('UT-LINK-06 回填手建合同的合计数量，同时标记手填防止继续自动重算', async () => {
       const rows = [{ item_name: '面料A', qty: 30 }, { item_name: '面料A', qty: 20 }];
       const { b } = await run(43, rows, [{ id: 11, item_name: '面料A' }, { id: 11, item_name: '面料A' }]);
-      expect(b.set).toHaveBeenCalledWith({ final_purchase: 50 });
+      expect(b.set).toHaveBeenCalledWith({ final_purchase: 50, final_purchase_manual: 1 });
     });
 
     it('UT-LINK-07 只补空的最终采购量，不覆盖人工填过的数', async () => {

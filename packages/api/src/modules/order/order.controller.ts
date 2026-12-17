@@ -147,7 +147,7 @@ export class OrderController {
   @Roles(UserRole.ADMIN, UserRole.BUSINESS)
   @ApiOperation({ summary: '改订单里还没下合同的材料行（已生成合同/生产中）' })
   updateOpenMaterials(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateOrderMaterialsDto) {
-    return this.service.updateOpenMaterials(id, dto.materials);
+    return this.service.updateOpenMaterials(id, dto.materials, dto.expect_empty_materials);
   }
 
   // 11-04 #177（老板拍板）：已生成合同/生产中的订单调整 PO 分配（每个款·色·码合计不变）；角色同编辑订单

@@ -610,7 +610,7 @@ describe('#172 已生成合同的订单改未下合同的材料行', () => {
     ok.mockRestore();
   });
 
-  it('生产中同样放开；财务/已完成/草稿不走这条：财务与已完成全锁，草稿照旧整单编辑、已订行不锁', async () => {
+  it('生产中同样放开；财务/已完成/草稿不走这条：财务与已完成全锁，草稿可整单编辑、已订材料保持锁定', async () => {
     mockGet.mockResolvedValue({ data: detail('PRODUCING') });
     const p: any = mountAs(UserRole.BUSINESS);
     await vi.waitFor(() => expect(p.vm.form.materials.length).toBe(2));
@@ -635,7 +635,8 @@ describe('#172 已生成合同的订单改未下合同的材料行', () => {
     await flushPromises();
     expect(btn(dr, '保存')).toHaveLength(1);
     expect(btn(dr, '保存用料')).toHaveLength(0);
-    expect((inputByValue(dr, '面料A').element as HTMLInputElement).disabled).toBe(false);
+    expect((inputByValue(dr, '面料A').element as HTMLInputElement).disabled).toBe(true);
+    expect((inputByValue(dr, '里布B').element as HTMLInputElement).disabled).toBe(false);
   });
 });
 
@@ -1005,6 +1006,75 @@ describe('OrderEditView · 保存不退出 / 推进后仍可编辑与分批生�
     mockGet.mockReset();
   });
   afterEach(() => { vi.clearAllMocks(); mockRoute.name = undefined; mockRoute.params = { id: '1' }; mockRoute.meta = {}; });
+
+
+  it('已下单从报价仅补入空表，按原件数预填，保留原客户PO和单价，保存前不写入', async () => {
+    mockGet.mockResolvedValue({ data:{...detail('CONFIRMED'), quote_id:null, currency:'USD'} });
+    const w:any = mountView();
+    const st=w.vm.$.setupState;
+    await vi.waitFor(()=>expect(st.canFillMaterials).toBe(true));
+    const source={quoteNo:'Q-1',items:[{id:8,item_name:'织带',unit:'米',quote_usage:'0.1230',loss_rate:0,rmb_price:'0.0000',zipper_teeth:'细齿'}]};
+    const before=JSON.stringify(st.form.matrix);
+    st.fillMaterials(source);
+    expect(mockUpdateMaterials).not.toHaveBeenCalled();
+    expect(mockImportFromQuote).not.toHaveBeenCalled();
+    expect(st.form).toMatchObject({customerPo:'PO-1',unitPrice:12.5,currency:'USD'});
+    expect(JSON.stringify(st.form.matrix)).toBe(before);
+    expect(st.canFillMaterials).toBe(false);
+    st.fillMaterials({quoteNo:'Q-2',items:[{item_name:'不应覆盖'}]});
+    expect(st.sysPurchase(st.form.materials[0])).toBe(12.3);
+    expect(st.finalValue(st.form.materials[0])).toBe(13);
+    await st.saveMaterials();
+    expect(mockUpdateMaterials).toHaveBeenCalledWith(1, [expect.objectContaining({
+      item_name:'织带',unit_price:0,quote_item_id:8,net_usage:0.123,loss_rate:0,zipper_teeth:'细齿',final_purchase_manual:0
+    })],true);
+    w.unmount();
+  });
+
+  it('默认量动态向上取整，不取整可保留小数，改价或修改单耗不覆盖手填，清空恢复自动', async () => {
+    mockGet.mockResolvedValue({data:detail('DRAFT',[{id:8,item_name:'里布',net_usage:0.123,loss_rate:0,unit:'米'}])});
+    const w:any=mountView();
+    const st=w.vm.$.setupState;
+    await vi.waitFor(()=>expect(st.form.materials[0].itemName).toBe('里布'));
+    const row=st.form.materials[0];
+    expect(st.finalValue(row)).toBe(13);
+    row.roundUp=0;
+    expect(st.finalValue(row)).toBe(12.3);
+    row.roundUp=null;
+    st.editFinal(row,'13');
+    await st.checkDeviation(row);
+    row.netUsage=0.157;
+    expect(st.finalValue(row)).toBe('13');
+    expect(st.buildDto().materials[0]).toMatchObject({final_purchase:13,final_purchase_manual:1});
+    st.editFinal(row,'');
+    await st.checkDeviation(row);
+    expect(st.finalValue(row)).toBe(16);
+    expect(st.buildDto().materials[0].final_purchase_manual).toBe(0);
+    row.unit='个';
+    row.netUsage=0.07;
+    st.form.matrix.rows[0].qtys[0]=300;
+    expect(st.sysPurchase(row)).toBe(21);
+    expect(st.finalValue(row)).toBe(21);
+    st.editFinal(row,'-1');
+    expect(st.checkOrderNumbers()).toContain('最终采购量');
+    w.unmount();
+  });
+
+  it('保留历史手调、已订数量，自动值与旧值有差异时先保存再生成合同', async () => {
+    const ms=[{id:1,final_purchase:'12.3000'}, {id:2,final_purchase:'12.8000'},
+      {id:3,final_purchase:'12.3000',contracted:true},{id:4,final_purchase:'12.3000',final_purchase_manual:1}];
+    mockGet.mockResolvedValue({data:detail('CONFIRMED',ms.map(m=>({...m,total_purchase:'12.3000',item_name:'料'+m.id,unit:'米',net_usage:0.123,loss_rate:0})))});
+    const w:any=mountView();
+    const st=w.vm.$.setupState;
+    await vi.waitFor(()=>expect(st.form.materials.length).toBe(4));
+    expect(st.form.materials.map((r:any)=>Number(st.finalValue(r)))).toEqual([13,12.8,12.3,12.3]);
+    expect(st.hasAutoChanges).toBe(true);
+    await st.onGenContract('material');
+    expect(mockGenerate).not.toHaveBeenCalled();
+    st.copyMatLine(2);
+    expect(st.finalValue(st.form.materials[3])).toBe(13);
+    w.unmount();
+  });
 
   const appendPo = {
     customer:'BDS',currency:'CNY',route:'JINJIANG',bds:'APP-SS27-052',url:'po-2.xlsx',

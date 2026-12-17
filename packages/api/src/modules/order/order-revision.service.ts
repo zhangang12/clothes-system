@@ -17,6 +17,7 @@ import {
   normalizeMatrix,
   recalcMaterials,
   revisionKey,
+  revisionToken,
   ReviseOrderDto,
   snapshot,
 } from './order-revision';
@@ -205,7 +206,7 @@ export class OrderRevisionService {
         (commission > 0 && Number(o.commission_rate) > commission));
     const view = { before, after, progress, usage, effects, approval };
     // 不把客户端勾选作为权限依据。提交与审批都重读订单、合同、用料和签章状态。
-    const token = digest([view, contracts, lines, rows]);
+    const token = revisionToken(view, contracts, lines, rows);
     if (!dto.token) return { ...view, token };
     if (dto.token !== token) throw stale();
     const sync = dto.sync ?? [];

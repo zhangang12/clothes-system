@@ -70,6 +70,9 @@ export class OrderMaterial {
   final_purchase: number; // 最终采购量（业务微调，超±10%需确认）
 
   @Column({ type: 'tinyint', nullable: true })
+  final_purchase_manual: number | null; // 0 自动，1 人工，NULL 沿用历史判定
+
+  @Column({ type: 'tinyint', nullable: true })
   round_up: number; // 行内取整覆盖：1=强制取整/0=不取整/null=按单位自动（Q43）
 
   @Column({ type: 'decimal', precision: 15, scale: 4, nullable: true })

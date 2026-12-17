@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { OrderMain } from './order-main.entity';
 import { OrderMaterial } from './order-material.entity';
 import { expandMaterialLines } from '../contract/material-lines';
-import { calcPurchase } from './purchase';
+import { calcPurchase, recalcFinalPurchase } from './purchase';
 import { colorPiecesOf, matrixColorsOf, perColorRowErrors } from '@i9/types';
 import { UpdateOrderDto } from './dto/update-order.dto';
 
@@ -56,6 +56,12 @@ export function snapshot(o: OrderMain, matrix: any) {
 }
 export const revisionKey = (o: OrderMain, matrix: any) =>
   digest([o.id, o.company_id, o.status, o.settled_at, snapshot(o, matrix)]);
+
+// 旧待审单未记录采购量来源。新增的 NULL 不算材料变化，明确改成自动/人工或重新算出的金额变化仍需复核。
+export function revisionToken(view: unknown, contracts: unknown[], lines: unknown[], rows: OrderMaterial[]) {
+  return digest([view, contracts, lines, rows.map(({ final_purchase_manual, ...rest }) =>
+    final_purchase_manual == null ? rest : { ...rest, final_purchase_manual })]);
+}
 
 function text(value: any) {
   if (value == null) return '';
@@ -129,15 +135,22 @@ export function recalcMaterials(rows: OrderMaterial[], qty: number, matrix: any[
       m.unit,
       m.round_up == null ? undefined : +m.round_up === 1,
     );
-    const manual =
-      Number(m.final_purchase) > 0 && Math.abs(Number(m.final_purchase) - Number(m.total_purchase)) >= 0.0001;
-    const final = manual ? Number(m.final_purchase) : calc.total;
+    // 只变尺码配比或别的颜色时，不能把本行已保存的历史小数重算为整数。
+    // 旧材料缺少件数时，比较当前与原系统采购量。
+    const unchanged = m.qty == null ? +m.total_purchase === calc.total : +m.qty === pieces;
+    if (unchanged && m.total_purchase != null && +m.final_purchase > 0) {
+      return {
+        id: m.id, qty: pieces, total_purchase: +m.total_purchase, final_purchase: +m.final_purchase,
+        final_purchase_manual: m.final_purchase_manual, budget: m.budget,
+      };
+    }
+    const final = recalcFinalPurchase(m, calc.total);
     return {
       id: m.id,
       qty: pieces,
       total_purchase: calc.total,
-      final_purchase: final,
-      budget: +m.unit_price ? +(final * Number(m.unit_price)).toFixed(4) : null,
+      ...final,
+      budget: +m.unit_price ? +(final.final_purchase * Number(m.unit_price)).toFixed(4) : null,
     };
   });
 }

@@ -18,8 +18,8 @@ export const orderApi = {
   update: (id: number, dto: Record<string, unknown>) =>
     http.put<unknown, { data: any }>(`/orders/${id}`, dto),
   // #172：已生成合同/生产中的订单只改还没下合同的材料行（已订行后端原样保留）
-  updateMaterials: (id: number, materials: Array<Record<string, unknown>>) =>
-    http.put<unknown, { data: { saved: number } }>(`/orders/${id}/materials`, { materials }),
+  updateMaterials: (id: number, materials: Array<Record<string, unknown>>, expectEmpty = false) =>
+    http.put<unknown, { data: { saved: number } }>(`/orders/${id}/materials`, { materials, ...(expectEmpty && { expect_empty_materials: true }) }),
   // #176：已生成合同/生产中的订单单独改客户 PO（其余抬头仍锁）
   updateCustomerPo: (id: number, customerPo: string) =>
     http.patch<unknown, { data: { customer_po: string } }>(`/orders/${id}/customer-po`, { customer_po: customerPo }),

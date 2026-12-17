@@ -266,11 +266,11 @@ export class ContractService {
     if (!linked.length) return;
     await m.save(ContractMaterial, linked as any);
 
-    // 最终采购量：只补空值，不覆盖人工填过的
+    // 手建合同只补空值。标明数量来自合同，避免后续改订单件数时按单耗覆盖。
     for (const [omId, qty] of qtyByOm) {
       if (!(qty > 0)) continue;
       await m.createQueryBuilder().update(OrderMaterial)
-        .set({ final_purchase: +qty.toFixed(4) as any })
+        .set({ final_purchase: +qty.toFixed(4), final_purchase_manual: 1 })
         .where('id = :id AND (final_purchase IS NULL OR final_purchase = 0)', { id: omId })
         .execute();
     }

@@ -96,6 +96,16 @@ describe('#172 PUT /orders/:id/materials 的 body 与权限', () => {
     expect(out.materials[0].id).toBe('1712');
   });
 
+  it('新旧用料请求兼容，自动量不必带数字，手填不能漏值，来源只收 0/1', async () => {
+    for (const metatype of [UpdateOrderMaterialsDto, UpdateOrderDto]) {
+      const validate = (fields: any) => pipe.transform({ materials: [{ item_name: '面料', ...fields }] }, { ...body, metatype });
+      for (const fields of [{ final_purchase_manual: 0 }, { final_purchase_manual: 1, final_purchase: 2.3456 }, { final_purchase: 0 }])
+        await expect(validate(fields)).resolves.toMatchObject({ materials: [fields] });
+      for (const fields of [{ final_purchase_manual: 2 }, { final_purchase_manual: 1 }, { final_purchase_manual: 1, final_purchase: -2 }])
+        await expect(validate(fields)).rejects.toThrow(BadRequestException);
+    }
+  });
+
   it('不带 materials、行里夹别的字段、抬头字段混进来 → 400', async () => {
     await expect(pipe.transform({}, body)).rejects.toThrow(BadRequestException);
     await expect(pipe.transform({ materials: [{ ...row(), contracted: true }] }, body)).rejects.toThrow(BadRequestException);

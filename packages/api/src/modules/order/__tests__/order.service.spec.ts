@@ -322,6 +322,7 @@ describe('OrderService', () => {
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: v.id ?? 1 })),
       find: jest.fn().mockResolvedValue([material]),
+      query: jest.fn().mockResolvedValue([]),
     };
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
     await service.updateMatrix(1, { pos: [], rows: [{ style_no: 'A', qtys: [100, 200] }, { style_no: 'A', qtys: [300] }] });
@@ -512,6 +513,39 @@ describe('OrderService', () => {
       expect(row.final_purchase).toBe(1300);
     });
 
+    it('自动进一只改最终采购量和预算，可改为不取整，也能改回自动', async () => {
+      const sub = { net_usage: 0.3333, loss_rate: 0, unit_price: 10, final_purchase_manual: 0, final_purchase: undefined };
+      const row = await saveWith(prevRow(), sub, { qty_total: 7 });
+      expect(row).toMatchObject({ total_purchase: 2.3331, final_purchase: 3, final_purchase_manual: 0, budget: 30 });
+      const unrounded = await saveWith(row, { ...sub, round_up: 0 }, { qty_total: 7 });
+      expect(unrounded).toMatchObject({ total_purchase: 2.3331, final_purchase: 2.3331, final_purchase_manual: 0, budget: 23.331 });
+      const reset = await saveWith({ ...unrounded, final_purchase: 2.8, final_purchase_manual: 1 }, sub, { qty_total: 7 });
+      expect(reset).toMatchObject({ total_purchase: 2.3331, final_purchase: 3, final_purchase_manual: 0 });
+    });
+
+    it('新客户端确认自动后，实时按最新用量计算，不信任联同提交的旧值', async () => {
+      const row = await saveWith(prevRow(), { net_usage: 0.2345, loss_rate: 0, final_purchase_manual: 0 }, { qty_total: 50 });
+      expect(row).toMatchObject({ total_purchase: 11.725, final_purchase: 12, final_purchase_manual: 0 });
+      const next = await saveWith(row, { net_usage: 0.2345, loss_rate: 0 }, { qty_total: 100 });
+      expect(next).toMatchObject({ total_purchase: 23.45, final_purchase: 24, final_purchase_manual: 0 });
+    });
+
+    it('手填值与当前系统量相同也保留来源，旧客户端重传也不丢失', async () => {
+      const row = await saveWith(prevRow(), { final_purchase_manual: 1, final_purchase: 2472 });
+      expect(row).toMatchObject({ total_purchase: 2472, final_purchase: 2472, final_purchase_manual: 1 });
+      const next = await saveWith(row, {}, { qty_total: 1000 });
+      expect(next).toMatchObject({ total_purchase: 1236, final_purchase: 2472, final_purchase_manual: 1 });
+      await expect(saveWith(prevRow(), { final_purchase_manual: 1, final_purchase: 0 })).rejects.toThrow('须大于 0');
+    });
+
+    it('旧客户端原样重传历史小数不进一，新客户端明确选择自动才进一', async () => {
+      const before = prevRow({ total_purchase: '741.6000', final_purchase: '741.6000' });
+      const legacy = await saveWith(before, {}, { qty_total: 600 });
+      expect(legacy).toMatchObject({ total_purchase: 741.6, final_purchase: 741.6, final_purchase_manual: null });
+      const auto = await saveWith(before, { final_purchase_manual: 0 }, { qty_total: 600 });
+      expect(auto).toMatchObject({ total_purchase: 741.6, final_purchase: 742, final_purchase_manual: 0 });
+    });
+
     it('这次手改了最终采购量：用改的值', async () => {
       const row = await saveWith(prevRow(), { final_purchase: 2500 });
       expect(row.final_purchase).toBe(2500);
@@ -522,7 +556,8 @@ describe('OrderService', () => {
         qty_total: 1000, matrix_data: { pos: [{ po_no: 'P1' }], rows: [{ color: '白', size: 'S', qtys: [400] }, { color: '黑', size: 'S', qtys: [600] }] },
       });
       expect(row.total_purchase).toBeCloseTo(494.4);
-      expect(row.final_purchase).toBeCloseTo(494.4);
+      expect(row.final_purchase).toBe(495);
+      expect(row.final_purchase_manual).toBe(0);
     });
 
     it('库里是 0（老数据没填过）：跟系统量走', async () => {
@@ -740,6 +775,7 @@ describe('OrderService', () => {
       create: jest.fn().mockImplementation((_, v) => v),
       save: jest.fn().mockImplementation((_, v) => Promise.resolve(Array.isArray(v) ? v : { ...v, id: v.id ?? 1 })),
       find: jest.fn().mockResolvedValue([perColor, whole]),
+      query: jest.fn().mockResolvedValue([]),
     };
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
     // 米白挪成 3000、浅棕 1528，总数仍 4528
@@ -772,18 +808,22 @@ describe('OrderService', () => {
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
     await expect(service.update(1, { materials: [{ id: 11, item_name: '面料A' }] } as any))
       .rejects.toThrow(/金属丝底PU.*HT-20260910-003/);
-    // 查的就是被删的那一行，且事务内用 manager（不用 this.xxxRepo）
-    expect(manager.query.mock.calls[0][1]).toEqual([[12]]);
+    // 在同一事务内同时保护已订行不被删、不被重算。
+    expect(manager.query.mock.calls[0][1]).toEqual([[11, 12]]);
     expect(manager.delete).not.toHaveBeenCalled();
     expect(manager.save.mock.calls.some((c) => Array.isArray(c[1]))).toBe(false);
   });
 
-  it('B007 没删任何行时不查合同（只回传全部旧行 + 新增行）', async () => {
+  it('B007 草稿没删行也要查合同，避免自动进一覆盖已订行', async () => {
     mockOrderRepo.findOne.mockResolvedValue(makeOrder({ status: OrderStatus.DRAFT }));
-    const manager = txManager({ find: jest.fn().mockResolvedValue([{ id: 11, item_name: '面料A' }]) });
+    const manager = txManager({
+      find: jest.fn().mockResolvedValue([{ id: 11, item_name: '面料A', sort_order: 0, final_purchase: '40.35' }]),
+      query: jest.fn().mockResolvedValue([{ omid: 11, contract_no: 'HT-01' }]),
+    });
     mockDataSource.transaction.mockImplementationOnce((cb) => cb(manager));
-    await service.update(1, { materials: [{ id: 11, item_name: '面料A' }, { item_name: '新料' }] } as any);
-    expect(manager.query).not.toHaveBeenCalled();
+    await service.update(1, { materials: [{ id: 11, item_name: '面料A', final_purchase_manual: 0 }, { item_name: '新料' }] } as any);
+    expect(manager.query.mock.calls[0][1]).toEqual([[11]]);
+    expect(savedMaterials(manager).map((m: any) => m.item_name)).toEqual(['新料']);
     expect(manager.delete).toHaveBeenCalled();
   });
 
@@ -974,6 +1014,23 @@ describe('OrderService', () => {
     expect(manual.final_purchase).toBe(480);           // 真人工微调过的仍保留
   });
 
+  it('矩阵改量区分自动、手填与已订，已订的数量和预算保持原值', async () => {
+    mockOrderRepo.findOne.mockResolvedValue(makeOrder({ qty_total: 50 }));
+    const auto = { id: 1, qty: 50, unit: '米', net_usage: 0.2345, loss_rate: 0, total_purchase: 11.725, final_purchase: 12, final_purchase_manual: 0, unit_price: 2, budget: 24 };
+    const manual = { ...auto, id: 2, final_purchase_manual: 1 };
+    const locked = { ...auto, id: 3 };
+    const m = txManager({
+      find: jest.fn().mockResolvedValue([auto, manual, locked]),
+      query: jest.fn().mockResolvedValue([{ omid: '3', contract_no: 'HT-1' }]),
+    });
+    mockDataSource.transaction.mockImplementationOnce((cb) => cb(m));
+    await service.updateMatrix(1, { pos: [], rows: [{ qtys: [100] }] });
+    expect(auto).toMatchObject({ qty: 100, total_purchase: 23.45, final_purchase: 24, budget: 48 });
+    expect(manual).toMatchObject({ qty: 100, total_purchase: 23.45, final_purchase: 12, budget: 24 });
+    expect(locked).toMatchObject({ qty: 50, total_purchase: 11.725, final_purchase: 12, budget: 24 });
+    expect(savedMaterials(m)).toEqual([auto, manual]);
+  });
+
   // ── 次项（别组主项在本文件的同类位置） ──
 
   it('B039(次项) 状态卡在「已生成合同」但名下合同已全删 → 允许撤回为草稿', async () => {
@@ -1135,6 +1192,21 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
     ] as any);
     const saved = m.save.mock.calls.find((c: any[]) => c[0] === OrderMaterial)[1];
     expect(+saved[0].final_purchase).toBeCloseTo(927, 4); // 600 × 1.5 × 1.03
+  });
+
+  it('保存用料只将未订行的系统小数进一，保留另一行人工小数', async () => {
+    const m = tx(contracted());
+    await svc.updateOpenMaterials(1, [
+      { id: 11, item_name: '面料A', final_purchase_manual: 0, sort_order: 0 },
+      { id: 12, item_name: '里布B', net_usage: 1.2, loss_rate: 3, unit: '米', final_purchase_manual: 0, sort_order: 1 },
+      { item_name: '里布C', net_usage: 1.2, loss_rate: 3, unit: '米', final_purchase_manual: 1, final_purchase: 741.5 },
+    ]);
+    const saved = m.save.mock.calls.find((c: any[]) => c[0] === OrderMaterial)[1];
+    expect(saved).toMatchObject([
+      { item_name: '里布B', total_purchase: 741.6, final_purchase: 742, final_purchase_manual: 0 },
+      { item_name: '里布C', total_purchase: 741.6, final_purchase: 741.5, final_purchase_manual: 1 },
+    ]);
+    expect(m.update).not.toHaveBeenCalled();
   });
 
   it('删掉已下合同的行 → 400 点名品名与合同号，什么都不改；删没下合同的行 → 照删', async () => {

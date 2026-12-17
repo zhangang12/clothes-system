@@ -569,4 +569,100 @@ describe('订单、出口发票、内销和结算联查（MySQL）', () => {
       expect(await db.query('SELECT id FROM invoice_receipt WHERE invoice_id=?', [eid])).toEqual([]);
     }, 40000);
   }
+
+  describe('订单材料的自动采购量及空表补入', () => {
+    const cloth = { item_name: '面料', unit: '米', unit_price: 2, net_usage: 1.23, loss_rate: 0, final_purchase_manual: 0 };
+    const purchase = (order: any) => order.materials.map(m => [
+      Number(m.total_purchase), Number(m.final_purchase), m.final_purchase_manual, Number(m.budget),
+    ]);
+    const ids: number[] = [];
+    afterEach(async () => {
+      for (const id of ids.splice(0)) {
+        await db.query('DELETE cm FROM contract_material cm JOIN contract c ON c.id=cm.contract_id WHERE c.order_id=? AND c.company_id=?', [id, company]);
+        await db.query('DELETE FROM contract WHERE order_id=? AND company_id=?', [id, company]);
+        await db.query("DELETE FROM change_log WHERE biz_type='ORDER' AND biz_id=?", [id]);
+        await db.query('DELETE FROM order_material WHERE order_id=?', [id]);
+        await db.query('DELETE FROM order_size_matrix WHERE order_id=?', [id]);
+        await db.query('DELETE FROM order_main WHERE id=? AND company_id=?', [id, company]);
+      }
+    });
+
+    async function createOrder(key: string, materials: object[]) {
+      const style_no = tag + key;
+      const po = { po_no: tag + key, payment_route: 'JINJIANG', currency: 'CNY', unit_price: 56.75 };
+      const matrix = (qty: number) => ({ pos: [po], rows: [{ style_no, color: '蓝', size: 'M', qtys: [qty] }] });
+      const created = (await web().post('/api/v1/orders').set(auth()).send({
+        customer_id: 1, style_no, customer_po: po.po_no, currency: po.currency, unit_price: po.unit_price,
+        qty_total: 10, matrix_data: matrix(10), materials,
+      }).expect(201)).body.data;
+      const id = Number(created.id);
+      ids.push(id);
+      const path = '/api/v1/orders/' + id;
+      const read = async () => (await web().get(path).set(auth()).expect(200)).body.data;
+      return { id, path, read, matrix };
+    }
+
+    it('新建按行默认进一，草稿改件数、下单后改耗用只重算自动量，已订行保持签约数量', async () => {
+      const materials = [
+        cloth,
+        { ...cloth, item_name: '里布', round_up: 0 },
+        { ...cloth, item_name: '衬布', final_purchase_manual: 1, final_purchase: 12.8 },
+        { ...cloth, item_name: '网布', final_purchase_manual: 1, final_purchase: 13 },
+      ];
+      const { id, path, read, matrix } = await createOrder('MAT', materials);
+      const initial = await read();
+      expect(purchase(initial)).toEqual([
+        [12.3, 13, 0, 26], [12.3, 12.3, 0, 24.6], [12.3, 12.8, 1, 25.6], [12.3, 13, 1, 26],
+      ]);
+      const rows = materials.map((m, i) => ({ ...m, id: initial.materials[i].id }));
+      await web().put(path).set(auth()).send({ qty_total: 12, matrix_data: matrix(12), materials: rows }).expect(200);
+      expect(purchase(await read())).toEqual([
+        [14.76, 15, 0, 30], [14.76, 14.76, 0, 29.52], [14.76, 12.8, 1, 25.6], [14.76, 13, 1, 26],
+      ]);
+      await web().patch(path + '/advance').set(auth()).expect(200);
+      const contract_id = await add('contract', {
+        company_id: company, order_id: id, contract_no: tag + 'MAT', type: 'MATERIAL',
+        factory_id: 1, total_amount: 26, created_by: 1,
+      });
+      await add('contract_material', {
+        contract_id, order_material_id: rows[3].id, item_name: '网布', qty: 13, unit_price: 2, amount: 26,
+      });
+      const revised = [
+        { ...rows[0], net_usage: 1.08 }, { ...rows[1], net_usage: 1.08 },
+        { ...rows[2], final_purchase: 14.25 }, { ...rows[3], net_usage: 9, final_purchase: 99 },
+      ];
+      await web().put(path + '/materials').set(auth()).send({ materials: revised }).expect(200);
+      const saved = await read();
+      expect(saved.materials.map(m => m.id)).toEqual(rows.map(m => m.id));
+      expect(saved.materials[3].contracted).toBe(true);
+      expect(purchase(saved)).toEqual([
+        [12.96, 13, 0, 26], [12.96, 12.96, 0, 25.92], [14.76, 14.25, 1, 28.5], [14.76, 13, 1, 26],
+      ]);
+      const reset = { ...cloth, item_name: '衬布', id: rows[2].id };
+      await web().put(path + '/materials').set(auth()).send({ materials: [revised[0], revised[1], reset, rows[3]] }).expect(200);
+      expect(purchase(await read())[2]).toEqual([14.76, 15, 0, 30]);
+    });
+
+    it.each(['DRAFT', 'CONFIRMED'])('%s 空表补料保留订单价格，拒绝跨公司和重复补入', async status => {
+      const { path, read } = await createOrder('EMPTY' + status, []);
+      const confirmed = status === 'CONFIRMED';
+      if (confirmed) await web().patch(path + '/advance').set(auth()).expect(200);
+      const endpoint = confirmed ? path + '/materials' : path;
+      const before = await read();
+      expect(before.materials).toHaveLength(0);
+      const body = { expect_empty_materials: true, materials: [cloth] };
+      await web().put(endpoint).set(auth(other)).send(body).expect(404);
+      await web().put(endpoint).set(auth()).send(body).expect(200);
+      const saved = await read();
+      expect(purchase(saved)).toEqual([[12.3, 13, 0, 26]]);
+      expect(saved.po_details).toEqual(before.po_details);
+      expect(saved.po_totals).toEqual([{ currency: 'CNY', amount: 567.5 }]);
+      expect(Number(saved.unit_price)).toBe(56.75);
+      expect(saved.status).toBe(status);
+      await web().put(endpoint).set(auth()).send({
+        ...body, materials: [{ ...cloth, item_name: '另一个页面的材料' }],
+      }).expect(400);
+      expect((await read()).materials).toEqual(saved.materials);
+    });
+  });
 });

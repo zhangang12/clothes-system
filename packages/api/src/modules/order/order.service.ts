@@ -2,7 +2,7 @@ import { orderLines, poTotals } from './order-po-lines';
 import { orderPricing, approvalAmounts, hasPoPrices, poPricingChanged } from './order-po-pricing';
 import { alignOrderRefs } from './order-po-refs';
 import { checkPoMeta, poMeta, revisionKey } from './order-revision';
-import { calcPurchase } from './purchase';
+import { calcPurchase, resolveFinalPurchase, recalcFinalPurchase } from './purchase';
 import { addOrderPoDetails, matrixPoSearch, OrderListActor } from './order-list-po';
 export { calcPurchase } from './purchase';
 import { sampleCompanyWhere, companyWhere, currentCompanyId, companySql, sharedCompanyWhere } from '../../common/company-scope';
@@ -53,26 +53,6 @@ export class OrderService {
     private readonly changeLog: ChangeLogService,
   ) {}
 
-  /**
-   * 编辑时这一行的最终采购量该存什么（2026-11-04 老板拍板修）。
-   * 页面把库里的 final_purchase 原样回传，原来「有值就用提交值」——第一次保存后它就不再跟着件数、单耗、损耗、
-   * 拆分方式变，合同按旧量签（生产 11-04：196 行对不上，O-20260916-002 整单多 140%）；不拆改按色单行时
-   * 每个颜色都沿用整单量，多订几倍。规则（与 updateMatrix 的 B132 wasAuto 同口径）：
-   *  - 这次手改了（提交值 ≠ 库里值）→ 用提交值；
-   *  - 拆分方式或颜色变了 → 旧量的算量基数已经不是这一行了，用新系统量；
-   *  - 库里的值原本就跟系统量一致（或空、0）→ 跟着新系统量走；
-   *  - 否则是以前手调过的 → 保留。
-   */
-  private resolveFinalPurchase(m: CreateOrderMaterialDto, prev: OrderMaterial | undefined, total: number): number {
-    if (m.final_purchase == null) return total;
-    if (!prev) return m.final_purchase;
-    const same = (a: unknown, b: unknown) => Math.abs(Number(a ?? 0) - Number(b ?? 0)) < 0.0001;
-    if (!same(m.final_purchase, prev.final_purchase)) return m.final_purchase;
-    if ((m.split_mode ?? 'NONE') !== (prev.split_mode ?? 'NONE') || (m.color ?? '') !== (prev.color ?? '')) return total;
-    const wasAuto = prev.final_purchase == null || +prev.final_purchase === 0 || same(prev.final_purchase, prev.total_purchase);
-    return wasAuto ? total : m.final_purchase;
-  }
-
   private buildMaterials(
     orderId: number, qtyTotal: number, materials: CreateOrderMaterialDto[], matrixRows: any[],
     prevById?: Map<string, OrderMaterial>,
@@ -101,8 +81,8 @@ export class OrderService {
       // 按色单行的算量基数是该色件数，不是大货总数（#122：一行只代表一个颜色）
       const pieces = m.split_mode === 'PER_COLOR' ? colorPiecesOf(matrixRows, m.color ?? '') : qtyTotal;
       const { perUnit, total } = calcPurchase(pieces, m.net_usage ?? 0, lossRate, m.unit, roundOverride);
-      const finalPurchase = this.resolveFinalPurchase(m, m.id ? prevById?.get(String(m.id)) : undefined, total);
-      const budget = m.unit_price ? +(finalPurchase * m.unit_price).toFixed(4) : null;
+      const final = resolveFinalPurchase(m, m.id ? prevById?.get(String(m.id)) : undefined, total);
+      const budget = m.unit_price ? +(final.final_purchase * m.unit_price).toFixed(4) : null;
       return this.materialRepo.create({
         // 带 id 即原地更新（保住行 ID，合同侧 contract_material.order_material_id 才不会悬空）。
         // 【必须 String()】bigint 从库里读出来是字符串，TypeORM save 按严格相等判「行是否已存在」：
@@ -113,7 +93,7 @@ export class OrderService {
         puller: m.puller ?? null, zipper_teeth: m.zipper_teeth ?? null, code_band: m.code_band ?? null,
         split_mode: m.split_mode ?? 'NONE', unit: m.unit, net_usage: m.net_usage, loss_rate: lossRate,
         size_specs: m.size_specs ?? null, // 各码尺寸（仅 BY_SIZE，拉链/织带按码不同尺寸）
-        loss_usage: perUnit, qty: pieces, total_purchase: total, final_purchase: finalPurchase,
+        loss_usage: perUnit, qty: pieces, total_purchase: total, ...final,
         round_up: m.round_up ?? null, unit_price: m.unit_price, budget, sort_order: m.sort_order ?? idx,
       });
     });
@@ -387,35 +367,8 @@ export class OrderService {
         // 此前是整表 delete+重插，每存一次订单行 ID 全变，合同侧 contract_material.order_material_id
         // 立刻悬空、订单里的「已订」标记全丢（草稿单生成合同后仍可编辑，这条路径是真实存在的）。
         const existing = await manager.find(OrderMaterial, { where: { order_id: id } });
-        const own = new Set(existing.map((r) => String(r.id)));
-        // 越权守卫：只认属于本订单的行 ID，其余一律当新增行，杜绝把别单的材料行改绑过来
-        const incoming = dto.materials.map((m) => (m.id && own.has(String(m.id)) ? m : { ...m, id: undefined }));
-        // 按色单行要按矩阵算该色件数：本次没带矩阵就用库里现有的
-        const mxRows: any[] = matrix?.rows ?? [];
-        const rows = this.buildMaterials(id, order.qty_total, incoming, mxRows, new Map(existing.map((r) => [String(r.id), r])));
-        const keep = rows.map((r) => r.id).filter((v): v is number => v != null);
-        // B007：本次没回传的行会被删——先查它们有没有进过未删除的合同。删了合同行的 order_material_id 就悬空
-        // （无外键、无声），订单侧「已订」标记丢失，按行幂等不再认识它，同料重新加行还能再下一张合同。
-        const keepSet = new Set(keep.map(String));
-        const dropped = existing.filter((r) => !keepSet.has(String(r.id)));
-        if (dropped.length) {
-          const linked: Array<{ omid: string | number; contract_no: string }> = await manager.query(
-            `SELECT DISTINCT cm.order_material_id AS omid, c.contract_no AS contract_no
-               FROM contract_material cm
-               JOIN contract c ON c.id = cm.contract_id
-              WHERE c.deleted = 0 AND cm.order_material_id IN (?)`,
-            [dropped.map((r) => r.id)],
-          );
-          if (linked.length) {
-            const nos = [...new Set(linked.map((l) => l.contract_no))];
-            const names = [...new Set(dropped.filter((r) => linked.some((l) => String(l.omid) === String(r.id))).map((r) => r.item_name))];
-            throw new BadRequestException(
-              `材料「${names.join('、')}」已生成合同（${nos.join('、')}），不能从订单里删除；如需调整请先处理相关合同`,
-            );
-          }
-        }
-        await manager.delete(OrderMaterial, keep.length ? { order_id: id, id: Not(In(keep)) } : { order_id: id });
-        await manager.save(OrderMaterial, rows);
+        if (dto.expect_empty_materials && existing.length) throw new BadRequestException('本单已有其他人补入的材料，请刷新后核对，原材料已保留。');
+        await this.saveMaterialRows(manager, id, order.qty_total, existing, dto.materials, matrix?.rows ?? []);
       }
       return order;
     });
@@ -433,7 +386,7 @@ export class OrderService {
    *  - 其余行照草稿编辑的口径：带 id 原地更新、不带 id 新增、没回传的删掉；采购量按库里的大货总数与矩阵重算。
    *  - 订单抬头、尺码矩阵、审批状态都不动；也不刷 content_updated_at（已有合同的行没变，别让合同侧误报「源订单已变更」）。
    */
-  async updateOpenMaterials(id: number, materials: CreateOrderMaterialDto[]): Promise<{ saved: number }> {
+  async updateOpenMaterials(id: number, materials: CreateOrderMaterialDto[], expectEmpty = false): Promise<{ saved: number }> {
     return this.dataSource.transaction(async (manager) => {
       // 锁订单行：与「生成合同」并发时，别一边按旧行生成合同、一边把这些行改掉或删掉
       const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
@@ -444,61 +397,76 @@ export class OrderService {
       if (order.settled_at) throw new BadRequestException('已结清订单不可修改用料');
       if (order.approval_status === ApprovalStatus.PENDING) throw new BadRequestException('请先处理订单变更审批');
       const existing = await manager.find(OrderMaterial, { where: { order_id: id } });
-      const byId = new Map(existing.map((r) => [String(r.id), r]));
-      const linked: Array<{ omid: string | number; contract_no: string }> = existing.length
-        ? await manager.query(
-          `SELECT DISTINCT cm.order_material_id AS omid, c.contract_no AS contract_no
-             FROM contract_material cm
-             JOIN contract c ON c.id = cm.contract_id
-            WHERE c.deleted = 0 AND cm.order_material_id IN (?)`,
-          [existing.map((r) => r.id)],
-        )
-        : [];
-      const lockedNos = new Map<string, string[]>();
-      for (const l of linked) {
-        const k = String(l.omid);
-        lockedNos.set(k, [...(lockedNos.get(k) ?? []), l.contract_no]);
-      }
-      // 越权守卫同 update：只认本订单的行 ID，其余当新增
-      const incoming = materials.map((m) => (m.id && byId.has(String(m.id)) ? m : { ...m, id: undefined }));
-      const sentIds = new Set(incoming.filter((m) => m.id).map((m) => String(m.id)));
-      const droppedLocked = existing.filter((r) => lockedNos.has(String(r.id)) && !sentIds.has(String(r.id)));
-      if (droppedLocked.length) {
-        const nos = [...new Set(droppedLocked.flatMap((r) => lockedNos.get(String(r.id)) ?? []))];
-        throw new BadRequestException(
-          `材料「${droppedLocked.map((r) => r.item_name).join('、')}」已生成合同（${nos.join('、')}），不能从订单里删除；如需调整请先处理相关合同`,
-        );
-      }
-      // 已下合同的行换成库里原值再一起过 buildMaterials：同名拆分重复（#120）、按色单行颜色这些整表校验要连它们一起算
-      const effective: CreateOrderMaterialDto[] = incoming.map((m, idx) => {
-        const r = m.id ? byId.get(String(m.id)) : undefined;
-        if (!r || !lockedNos.has(String(r.id))) return m;
-        return {
-          id: r.id, quote_item_id: r.quote_item_id ?? undefined, item_name: r.item_name, part: r.part, width: r.width,
-          color: r.color, composition: r.composition, supplier: r.supplier, puller: r.puller, zipper_teeth: r.zipper_teeth,
-          code_band: r.code_band, split_mode: r.split_mode, size_specs: r.size_specs ?? undefined, unit: r.unit,
-          net_usage: r.net_usage == null ? undefined : +r.net_usage, loss_rate: r.loss_rate == null ? undefined : +r.loss_rate,
-          final_purchase: r.final_purchase == null ? undefined : +r.final_purchase,
-          round_up: r.round_up ?? undefined, unit_price: r.unit_price == null ? undefined : +r.unit_price,
-          sort_order: m.sort_order ?? idx,
-        } as CreateOrderMaterialDto;
-      });
+      if (expectEmpty && existing.length) throw new BadRequestException('本单已有其他人补入的材料，请刷新后核对，原材料已保留。');
       const mxRows: any[] = ((await manager.findOne(OrderSizeMatrix, { where: { order_id: id } }))?.matrix_data as any)?.rows ?? [];
-      const built = this.buildMaterials(id, order.qty_total, effective, mxRows, byId);
-      const isLocked = (r: OrderMaterial) => r.id != null && lockedNos.has(String(r.id));
-      const keep = built.map((r) => r.id).filter((v): v is number => v != null);
-      await manager.delete(OrderMaterial, keep.length ? { order_id: id, id: Not(In(keep)) } : { order_id: id });
-      const open = built.filter((r) => !isLocked(r));
-      await manager.save(OrderMaterial, open);
-      // 已下合同的行只认排序，其余一个字段都不碰（重算出来的采购量也不写回，合同按当时的量签的）
-      for (const r of built.filter(isLocked)) {
-        const orig = byId.get(String(r.id))!;
-        if (Number(orig.sort_order) !== Number(r.sort_order)) {
-          await manager.update(OrderMaterial, { id: orig.id }, { sort_order: r.sort_order });
-        }
-      }
-      return { saved: open.length };
+      return this.saveMaterialRows(manager, id, order.qty_total, existing, materials, mxRows);
     });
+  }
+
+  // 另一个订单的合同也可能使用本单的材料行，必须按行查，不按合同抬头查。
+  private async materialContractNos(manager: EntityManager, existing: OrderMaterial[]) {
+    const linked: Array<{ omid: string | number; contract_no: string }> = existing.length
+      ? await manager.query(
+        `SELECT DISTINCT cm.order_material_id AS omid, c.contract_no AS contract_no
+           FROM contract_material cm
+           JOIN contract c ON c.id = cm.contract_id
+          WHERE c.deleted = 0 AND cm.order_material_id IN (?)`,
+        [existing.map((r) => r.id)],
+      )
+      : [];
+    const lockedNos = new Map<string, string[]>();
+    for (const l of linked) {
+      const k = String(l.omid);
+      lockedNos.set(k, [...(lockedNos.get(k) ?? []), l.contract_no]);
+    }
+    return lockedNos;
+  }
+
+  // 草稿也可能已有合同。两种保存入口统一保护已订行，防止新默认值覆盖已签数量。
+  private async saveMaterialRows(
+    manager: EntityManager, id: number, qty: number, existing: OrderMaterial[],
+    materials: CreateOrderMaterialDto[], mxRows: any[],
+  ) {
+    const lockedNos = await this.materialContractNos(manager, existing);
+    const byId = new Map(existing.map((r) => [String(r.id), r]));
+    // 越权守卫：只认本订单的行 ID，其余当新增
+    const incoming = materials.map((m) => (m.id && byId.has(String(m.id)) ? m : { ...m, id: undefined }));
+    const sentIds = new Set(incoming.filter((m) => m.id).map((m) => String(m.id)));
+    const droppedLocked = existing.filter((r) => lockedNos.has(String(r.id)) && !sentIds.has(String(r.id)));
+    if (droppedLocked.length) {
+      const nos = [...new Set(droppedLocked.flatMap((r) => lockedNos.get(String(r.id)) ?? []))];
+      throw new BadRequestException(
+        `材料「${droppedLocked.map((r) => r.item_name).join('、')}」已生成合同（${nos.join('、')}），不能从订单里删除；如需调整请先处理相关合同`,
+      );
+    }
+    // 已下合同的行换成库里原值再一起过 buildMaterials：同名拆分重复（#120）、按色单行颜色这些整表校验要连它们一起算
+    const effective: CreateOrderMaterialDto[] = incoming.map((m, idx) => {
+      const r = m.id ? byId.get(String(m.id)) : undefined;
+      if (!r || !lockedNos.has(String(r.id))) return m;
+      return {
+        id: r.id, quote_item_id: r.quote_item_id ?? undefined, item_name: r.item_name, part: r.part, width: r.width,
+        color: r.color, composition: r.composition, supplier: r.supplier, puller: r.puller, zipper_teeth: r.zipper_teeth,
+        code_band: r.code_band, split_mode: r.split_mode, size_specs: r.size_specs ?? undefined, unit: r.unit,
+        net_usage: r.net_usage == null ? undefined : +r.net_usage, loss_rate: r.loss_rate == null ? undefined : +r.loss_rate,
+        final_purchase: r.final_purchase == null ? undefined : +r.final_purchase,
+        round_up: r.round_up ?? undefined, unit_price: r.unit_price == null ? undefined : +r.unit_price,
+        sort_order: m.sort_order ?? idx,
+      } as CreateOrderMaterialDto;
+    });
+    const built = this.buildMaterials(id, qty, effective, mxRows, byId);
+    const isLocked = (r: OrderMaterial) => r.id != null && lockedNos.has(String(r.id));
+    const keep = built.map((r) => r.id).filter((v): v is number => v != null);
+    await manager.delete(OrderMaterial, keep.length ? { order_id: id, id: Not(In(keep)) } : { order_id: id });
+    const open = built.filter((r) => !isLocked(r));
+    await manager.save(OrderMaterial, open);
+    // 已下合同的行只认排序，其余一个字段都不碰（重算出来的采购量也不写回，合同按当时的量签的）
+    for (const r of built.filter(isLocked)) {
+      const orig = byId.get(String(r.id))!;
+      if (Number(orig.sort_order) !== Number(r.sort_order)) {
+        await manager.update(OrderMaterial, { id: orig.id }, { sort_order: r.sort_order });
+      }
+    }
+    return { saved: open.length };
   }
 
   /**
@@ -959,8 +927,7 @@ export class OrderService {
         }
         await manager.save(OrderMain, order);
       }
-      // 【矩阵一变就重算，不只看总数】按色单行的基数是该色件数——颜色之间挪数、总数不变，
-      // 那几行也得跟着变；不拆的行重算结果与原来相同，多算一遍无害
+      // 按色单行的基数是该色件数。总数不变也要检查各色之间的调配。
       if (qtyTotal != null && (qtyChanged || matrixChanged)) {
         // 按既有逻辑重算材料(采购量=大货总数×单件耗用×(1+损耗%),与 buildMaterials 同式)
         const materials = await manager.find(OrderMaterial, { where: { order_id: id }, order: { sort_order: 'ASC' } });
@@ -974,22 +941,27 @@ export class OrderService {
             `材料「${bad?.item_name ?? ''}」（按色单行）：${pcErr[0].reason}，请先在订单编辑页改该行颜色或恢复矩阵颜色`,
           );
         }
+        const locked = await this.materialContractNos(manager, materials);
+        const changed: OrderMaterial[] = [];
         for (const m of materials) {
+          if (locked.has(String(m.id))) continue;
           const roundOverride = m.round_up == null ? undefined : m.round_up === 1;
           const lossRate = m.loss_rate == null ? 3 : +m.loss_rate;
           const pieces = m.split_mode === 'PER_COLOR' ? colorPiecesOf(rows ?? [], m.color ?? '') : qtyTotal;
+          // 仅改 PO 编号、同色之间调配件数等，不触发旧行进一。
+          if (!qtyChanged && m.split_mode !== 'PER_COLOR') continue;
+          if (m.qty != null && +m.qty === pieces) continue;
+          if (m.qty == null && m.split_mode === 'PER_COLOR' && existing &&
+              colorPiecesOf((existing.matrix_data as any)?.rows ?? [], m.color ?? '') === pieces) continue;
           const { perUnit, total } = calcPurchase(pieces, m.net_usage == null ? 0 : +m.net_usage, lossRate, m.unit, roundOverride);
-          // final_purchase=业务微调值:与系统量一致(未微调)时跟随重算;有偏差(人工微调过)则保留人工值
-          // B132：0 也视为未微调（生产 543/800 行存的是 0 而非 NULL；合同侧拆行早已把 0 当未微调退到 total_purchase，
-          // 这里原来把 0 当人工值保留 → 改矩阵后 final 永远 0、预算 0）
-          const wasAuto = m.final_purchase == null || +m.final_purchase === 0 || +m.final_purchase === +m.total_purchase;
+          Object.assign(m, recalcFinalPurchase(m, total));
           m.loss_usage = perUnit;
           m.qty = pieces;
           m.total_purchase = total;
-          m.final_purchase = wasAuto ? total : m.final_purchase;
           m.budget = m.unit_price ? +(m.final_purchase * +m.unit_price).toFixed(4) : null;
+          changed.push(m);
         }
-        if (materials.length) await manager.save(OrderMaterial, materials);
+        if (changed.length) await manager.save(OrderMaterial, changed);
       }
       if (existing) {
         if (!matrixChanged) return existing; // 矩阵无变化:幂等返回,不写库

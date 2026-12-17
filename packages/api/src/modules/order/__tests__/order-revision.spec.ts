@@ -1,4 +1,4 @@
-import { fields, impact, mix, normalizeMatrix, recalcMaterials, revisionKey } from '../order-revision';
+import { digest, fields, impact, mix, normalizeMatrix, recalcMaterials, revisionKey, revisionToken } from '../order-revision';
 
 describe('订单变更', () => {
   const rows = [
@@ -44,6 +44,24 @@ describe('订单变更', () => {
     expect(out).toMatchObject({ qty: 1500, total_purchase: 1545, final_purchase: 1590 });
     expect(impact({ ...c, type: 'PROCESS' }, [{ ...lines[0], qty: 1500 }], [], rows, 1500, 2000)?.total).toBe(4000);
   });
+  it('自动进一持续跟随变更，人工量不随系统变化，历史分色件数未变时不自动进一', () => {
+    const auto = { ...mat, split_mode: 'NONE', unit: '米', qty: 1000, net_usage: 0.2345, total_purchase: 234.5,
+      final_purchase: 235, final_purchase_manual: 0 };
+    const updated = recalcMaterials([
+      auto,
+      { ...auto, final_purchase_manual: 1, final_purchase: 234.5 },
+      { ...auto, final_purchase_manual: null },
+      { ...auto, final_purchase_manual: null, final_purchase: 234.5 },
+      { ...auto, round_up: 0 },
+      { ...auto, split_mode: 'PER_COLOR', color: '蓝', qty: 1500, total_purchase: 351.75, final_purchase: 351.75, final_purchase_manual: null },
+    ], 1501, [...rows, { color: '红', size: 'S', qtys: [1] }]);
+    expect(updated.map(r => [r.final_purchase, r.final_purchase_manual])).toEqual([
+      [352, 0], [234.5, 1], [235, 1], [352, 0], [351.9845, 0], [351.75, null],
+    ]);
+    expect(updated[0]).toMatchObject({ total_purchase: 351.9845, budget: 1056 });
+    const contractLine = { ...lines[0], size: '', unit: '米', qty: 235 };
+    expect(impact(c, [contractLine], [{ ...auto, ...updated[0] }], rows, 1000, 1501)?.changes[0].after).toBe(352);
+  });
   it('PO 间调整不改变用量，负数、空表和小数不允许', () => {
     expect(mix(rows)).toEqual(mix(rows.map((r) => ({ ...r, qtys: [100, r.qtys[0] - 100] }))));
     for (const n of [-1, 0, 1.5, NaN])
@@ -59,5 +77,14 @@ describe('订单变更', () => {
     for (const override of [{ customer_po: 'PO-2' }, { company_id: 3 }])
       expect(revisionKey(o, rows)).not.toEqual(revisionKey({ ...o, ...override }, rows));
     expect(revisionKey(o, rows)).not.toEqual(revisionKey(o, []));
+  });
+
+  it('旧待审单新增空来源不影响校验，改过来源或重新算出的用量不同仍须重新确认', () => {
+    const view = { need: 12.3, after: 12.3 };
+    const old = digest([view, [c], lines, [mat]]);
+    expect(revisionToken(view, [c], lines, [{ ...mat, final_purchase_manual: null }])).toBe(old);
+    for (const mode of [0, 1])
+      expect(revisionToken(view, [c], lines, [{ ...mat, final_purchase_manual: mode }])).not.toBe(old);
+    expect(revisionToken({ ...view, after: 13 }, [c], lines, [mat])).not.toBe(old);
   });
 });

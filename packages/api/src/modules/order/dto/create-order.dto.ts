@@ -2,7 +2,7 @@ import { ValidPoPricing } from '../order-po-pricing';
 import { ORDER_SPLIT_MODES } from '@i9/types';
 import {
   IsString, IsOptional, IsInt, IsNumber, IsArray, IsDateString,
-  MaxLength, Min, ValidateNested, IsIn, IsObject, Validate,
+  MaxLength, Min, ValidateNested, IsIn, IsObject, Validate, ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { IsIdLike } from '../../../common/validators/is-id-like';
@@ -30,7 +30,11 @@ export class CreateOrderMaterialDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(100) supplier?: string;
   @ApiPropertyOptional({ description: 'NONE/BY_SIZE/BY_COLOR/BY_BOTH/PER_COLOR(按色单行)' }) @IsOptional() @IsIn(ORDER_SPLIT_MODES) split_mode?: string;
   @ApiPropertyOptional({ description: '各码尺寸（仅 BY_SIZE）：{"S":"50","M":"52"}，空=各码同尺寸' }) @IsOptional() @IsObject() size_specs?: Record<string, string>;
-  @ApiPropertyOptional({ description: '最终采购量（业务微调，超±10%需确认）' }) @IsOptional() @Type(() => Number) @IsNumber({ maxDecimalPlaces: 4 }) @Min(0) final_purchase?: number;
+  @ApiPropertyOptional({ description: '最终采购量来源，0 自动，1 手填' })
+  @IsOptional() @IsIn([0, 1]) final_purchase_manual?: number;
+  @ApiPropertyOptional({ description: '手填时必填最终采购量，最多四位小数' })
+  @ValidateIf((m, v) => m.final_purchase_manual === 1 || v != null)
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 4 }) @Min(0) final_purchase?: number;
   @ApiPropertyOptional({ description: '行内取整覆盖 1=强制取整/0=不取整（缺省按单位自动）' }) @IsOptional() @Type(() => Number) @IsIn([0, 1]) round_up?: number;
 
   @ApiPropertyOptional()
