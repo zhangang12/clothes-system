@@ -86,20 +86,44 @@
     </van-cell-group>
 
     <!-- 数量搭配(尺码矩阵,门户A2:加工厂按色/码/PO 生产)-->
-    <van-cell-group v-if="matrixRows.length" title="数量搭配（色/码/PO）" inset>
-      <div class="matrix-scroll" tabindex="0" role="region" aria-label="订单数量明细，可横向滚动">
+    <van-cell-group v-if="matrixRows.length" inset>
+      <template #title>
+        数量搭配（色/码/PO）
+        <button class="matrix-toggle" type="button" aria-controls="order-matrix" @click="fitMatrix = !fitMatrix">
+          {{ fitMatrix ? '原始宽度' : '适应屏幕' }}
+        </button>
+      </template>
+      <div id="order-matrix" ref="matrixRegion" class="matrix-scroll" :class="{ 'matrix-fit': fitMatrix }"
+           :tabindex="fitMatrix ? undefined : 0" role="region"
+           :aria-label="fitMatrix ? '订单数量明细，适应屏幕' : '订单数量明细，可横向滚动'">
         <table class="matrix-table">
           <thead>
             <tr>
-              <th>款号</th><th>颜色</th><th>尺码</th>
-              <th v-for="(po, pi) in matrixPos" :key="pi">{{ po.po_no || `PO${pi + 1}` }}</th>
-              <th>合计</th>
+              <template v-if="foldMatrix">
+                <th>款号 / 颜色 / 尺码</th>
+                <th v-if="matrixPos.length">PO 号 / 数量</th>
+              </template>
+              <template v-else>
+                <th>款号</th><th>颜色</th><th>尺码</th>
+                <th v-for="(po, pi) in matrixPos" :key="pi">{{ po.po_no || `PO${pi + 1}` }}</th>
+              </template>
+              <th class="total-header">合计</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(r, ri) in matrixRows" :key="ri">
-              <td>{{ r.style_no || '—' }}</td><td>{{ r.color || '—' }}</td><td>{{ r.size || '—' }}</td>
-              <td v-for="(po, pi) in matrixPos" :key="pi">{{ r.qtys?.[pi] || 0 }}</td>
+              <template v-if="foldMatrix">
+                <td>{{ r.style_no || '—' }}<br>{{ r.color || '—' }} / {{ r.size || '—' }}</td>
+                <td v-if="matrixPos.length">
+                  <div class="matrix-po" v-for="(po, pi) in matrixPos" :key="pi">
+                    <span>{{ po.po_no || `PO${pi + 1}` }}</span><b>{{ r.qtys?.[pi] || 0 }}</b>
+                  </div>
+                </td>
+              </template>
+              <template v-else>
+                <td>{{ r.style_no || '—' }}</td><td>{{ r.color || '—' }}</td><td>{{ r.size || '—' }}</td>
+                <td v-for="(po, pi) in matrixPos" :key="pi">{{ r.qtys?.[pi] || 0 }}</td>
+              </template>
               <td class="row-total">{{ (r.qtys ?? []).reduce((a: number, b: any) => a + (+b || 0), 0) }}</td>
             </tr>
           </tbody>
@@ -631,6 +655,17 @@ watch(showShipDialog, (v) => {
 // 数量搭配矩阵(门户A2):orderDetail.size_matrix {pos,rows}
 const matrixPos = computed(() => (contract.value?.orderDetail?.size_matrix?.pos ?? []) as any[]);
 const matrixRows = computed(() => (contract.value?.orderDetail?.size_matrix?.rows ?? []) as any[]);
+const fitMatrix = ref(true);
+const matrixRegion = ref<HTMLElement>();
+const matrixWidth = ref(0);
+// 款号、颜色、尺码与合计约需 300px。余宽不足时按行列出各 PO，保留对应数量。
+const foldMatrix = computed(() => fitMatrix.value && matrixWidth.value < 300 + matrixPos.value.length * 90);
+watch(matrixRegion, (region, _, onCleanup) => {
+  if (!region || typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(([entry]) => { matrixWidth.value = entry.contentRect.width; });
+  observer.observe(region);
+  onCleanup(() => observer.disconnect());
+});
 
 const stampPaperFiles = ref<any[]>([]);
 const stampPaperUrl = ref('');
@@ -844,6 +879,25 @@ onMounted(load);
 .matrix-table { border-collapse: collapse; font-size: 12px; min-width: 100%; }
 .matrix-table th, .matrix-table td { border: 1px solid #eee; padding: 4px 8px; text-align: center; white-space: nowrap; }
 .matrix-table th { background: #fafafa; color: #666; }
+.matrix-toggle {
+  margin-left: auto;
+  padding: 0 10px;
+  min-height: 34px;
+  flex: none;
+  border: 1px solid #badbd1;
+  border-radius: 6px;
+  color: var(--dx-green-d);
+  background: #fff;
+  cursor: pointer;
+  font-size: 13px;
+}
+.matrix-fit .matrix-table { width: 100%; table-layout: fixed; font-size: 13px; line-height: 1.5; }
+.matrix-fit th, .matrix-fit td { white-space: normal; overflow-wrap: anywhere; padding: 6px 4px; }
+.matrix-fit th { background: #eff5f2; color: var(--dx-ink); }
+.matrix-fit .total-header { width: 46px; }
+.matrix-po { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; }
+.matrix-po b { flex: none; max-width: 45%; text-align: right; color: var(--dx-green-d); }
+.matrix-po + .matrix-po { margin-top: 4px; padding-top: 4px; border-top: 1px solid #edf2ef; }
 .row-total { font-weight: 600; }
 .ship-line { display: flex; align-items: center; padding: 4px 16px; gap: 8px; }
 .line-name { flex: 1; font-size: 13px; }

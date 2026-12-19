@@ -18,7 +18,7 @@
           <el-tab-pane v-for="(s, i) in sheets" :key="i" :label="s.name" :name="String(i)" />
         </el-tabs>
         <div v-if="curSheet" class="fp-sheet-scroll">
-          <table class="fp-table">
+          <table v-fit-table class="fp-table">
             <tbody>
               <tr v-for="(row, ri) in curSheet.rows" :key="ri">
                 <td v-for="(cell, ci) in row" :key="ci" :class="{ head: ri === 0 }">{{ cell }}</td>
@@ -42,6 +42,7 @@
 </template>
 
 <script setup lang="ts">
+import { vFitTable } from '@/utils/tableFit';
 import { ref, computed } from 'vue';
 import { Download } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';

@@ -7,14 +7,57 @@ import ContractDetailView from '../ContractDetailView.vue';
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: '1' } }) }));
 vi.mock('../../api/contract', () => ({ portalContractApi: { get: vi.fn() } }));
 
-async function openContract(status: string) {
-  vi.mocked(portalContractApi.get).mockResolvedValue({ data: { id: 1, portal_status: status } } as any);
+async function openContract(status: string, extra = {}) {
+  vi.mocked(portalContractApi.get).mockResolvedValue({ data: { id: 1, portal_status: status, ...extra } } as any);
   const wrapper = mount(ContractDetailView, { attachTo: document.body, global: { plugins: [Vant] } });
   await flushPromises();
   return wrapper;
 }
 
 describe('供应商合同操作入口', () => {
+  it('数量搭配默认适应屏幕，窄屏逐行显示 PO，切换宽度及旋转屏幕后保留各笔数量和合计', async () => {
+    let resize!: (width: number) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: Function) {
+        resize = width => callback([{ contentRect: { width } }]);
+      }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const wrapper = await openContract('SHIPPING', {
+      orderDetail: { size_matrix: {
+        pos: [{ po_no: '6800183718' }, {}, { po_no: 'APP-SS27-058-1' }],
+        rows: [{ style_no: 'I27.340.07736', color: '藏蓝色', size: 'XL', qtys: [300, 0, 450] }],
+      } },
+    });
+    try {
+      const matrix = wrapper.get('#order-matrix');
+      const toggle = wrapper.get('button[aria-controls="order-matrix"]');
+      resize(310);
+      await wrapper.vm.$nextTick();
+      expect(matrix.classes()).toContain('matrix-fit');
+      expect(matrix.findAll('.matrix-po').map(po => [po.get('span').text(), po.get('b').text()])).toEqual([
+        ['6800183718', '300'], ['PO2', '0'], ['APP-SS27-058-1', '450'],
+      ]);
+      expect(matrix.get('.row-total').text()).toBe('750');
+      await toggle.trigger('click');
+      expect(toggle.text()).toBe('适应屏幕');
+      expect(matrix.classes()).not.toContain('matrix-fit');
+      expect(matrix.findAll('td').map(td => td.text())).toEqual(['I27.340.07736', '藏蓝色', 'XL', '300', '0', '450', '750']);
+      await toggle.trigger('click');
+      expect(matrix.findAll('.matrix-po')).toHaveLength(3);
+      resize(960);
+      await wrapper.vm.$nextTick();
+      expect(matrix.classes()).toContain('matrix-fit');
+      expect(matrix.findAll('th').map(th => th.text())).toEqual(['款号', '颜色', '尺码', '6800183718', 'PO2', 'APP-SS27-058-1', '合计']);
+    } finally {
+      wrapper.unmount();
+      vi.unstubAllGlobals();
+    }
+    expect(disconnect).toHaveBeenCalled();
+  });
+
   it('点击导航入口可定位到操作区，键盘焦点随之移动', async () => {
     const wrapper = await openContract('SHIPPING');
     try {

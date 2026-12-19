@@ -42,11 +42,11 @@
       <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="订单"
         @retry="retry" @reset="reset" @first="search" />
       <TableColumnScroll v-if="!notice" :table="colTableRef" />
-      <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
+      <el-table v-show="!notice" class="business-list-table order-register" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
         <el-table-column type="selection" width="42" />
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
-        <el-table-column prop="order_no" label="订单编号" width="150" :sortable="sortableLocal" />
+        <el-table-column prop="order_no" class-name="order-id" label="订单编号" width="150" :sortable="sortableLocal" />
         <!-- 同一订单的 PO 仅在单元格内分行，勾选、排序和单据操作始终按订单进行。 -->
         <el-table-column v-for="col in poColumns" :key="col.key" :prop="col.key" :label="col.label"
           :min-width="col.width" :align="col.align" class-name="order-po-cell">
@@ -66,9 +66,9 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="中间商/买家" min-width="150"><template #default="{ row }">{{ [row.middleman_name, row.buyer_name].filter(Boolean).join(' / ') || '-' }}</template></el-table-column>
-        <el-table-column prop="delivery_date" label="约定交期" width="110"><template #default="{ row }">{{ row.delivery_date || '-' }}</template></el-table-column>
-        <el-table-column label="状态" width="130" fixed="right">
+        <el-table-column label="中间商/买家" class-name="order-customer" min-width="150"><template #default="{ row }">{{ [row.middleman_name, row.buyer_name].filter(Boolean).join(' / ') || '-' }}</template></el-table-column>
+        <el-table-column prop="delivery_date" class-name="order-due" label="约定交期" width="110"><template #default="{ row }">{{ row.delivery_date || '-' }}</template></el-table-column>
+        <el-table-column class-name="order-status" label="状态" width="130" fixed="right">
           <template #default="{ row }">
             <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
             <el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag>
@@ -76,7 +76,7 @@
             <el-tag v-if="row.settled_at" type="success" effect="dark" size="small" style="margin-left:4px">已结清</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="salesperson" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
+        <el-table-column prop="salesperson" class-name="order-owner" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
         <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
             <RowActions :items="orderActions(row)" :context="row.order_no" transfer-kind="order_main" :source="row" @transferred="load" />
@@ -451,4 +451,29 @@ function orderActions(row: any): RowAction[] {
 .po-total { font-weight: 600; background: var(--el-fill-color-light); }
 .po-warning { color: var(--el-color-warning-dark-2); font-size: 12px; white-space: nowrap; }
 :deep(.done-row) { background: #F0F7F4 !important; }
+/* 窄屏将订单信息放在首行，下方七列逐笔对齐，便于核对不同 PO 的数量和金额。 */
+.order-register[data-screen-fit] .po-line { padding-inline: 3px; height: var(--po-height, 30px); }
+.order-register[data-screen-fit] .po-value { overflow-wrap: anywhere; white-space: normal; line-height: 18px; }
+.order-register[data-screen-fit] :deep(.fit-sheet .order-po-cell > .cell),
+.order-register[data-screen-fit] :deep(.fit-sheet .order-price-cell > .cell) { padding-inline: 0; }
+@container (min-width: 625px) {
+  .order-register :deep(.fit-sheet.fit-wrapped > :is(thead,tbody) > tr) {
+    display: grid; grid-template-columns: 34px 1.23fr 1fr 1.3fr .86fr .74fr 1fr 1.2fr;
+    border-bottom: 2px solid #c9d2dc;
+  }
+  .order-register :deep(.fit-sheet.fit-wrapped > thead > tr > th:not(.order-po-cell,.order-price-cell)) { display: block; }
+  .order-register :deep(.fit-wrapped .order-id) { grid-area: 1 / 2; font-weight: 600; color: var(--indigo); }
+  .order-register :deep(.fit-wrapped .order-customer) { grid-area: 1 / 3 / 2 / 5; }
+  .order-register :deep(.fit-wrapped .order-due) { grid-area: 1 / 5; }
+  .order-register :deep(.fit-wrapped .order-owner) { grid-area: 1 / 6; }
+  .order-register :deep(.fit-wrapped .order-status) { grid-area: 1 / 7; }
+  .order-register :deep(.fit-wrapped .doc-action-cell) { grid-area: 1 / 8; }
+  .order-register :deep(.fit-wrapped td[data-fit-control]) { grid-area: 1 / 1 / 3 / 2; }
+  .order-register :deep(.fit-wrapped td:is(.order-po-cell,.order-price-cell)) { padding: 0; justify-content: start; }
+  .order-register :deep(.fit-sheet.fit-wrapped tr > td:not(.order-po-cell,.order-price-cell)::after) { display: none; }
+  .order-register :deep(.fit-sheet.fit-wrapped td:is(.order-po-cell,.order-price-cell)::after) {
+    margin: 0; background: var(--gray-0); padding: 4px 6px; color: var(--gray-7);
+  }
+  .order-register[data-fit-wrapped] .po-line { padding-inline: 6px; }
+}
 </style>

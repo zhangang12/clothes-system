@@ -25,7 +25,7 @@
         :closable="false"
         title="本次变更需审批。审批通过前，订单和合同保持原样。"
       />
-      <table>
+      <table v-fit-table>
         <thead>
           <tr>
             <th>变更项目</th>
@@ -47,7 +47,7 @@
       </p>
       <template v-if="view.usage.length">
         <h4>用料变化</h4>
-        <table>
+        <table v-fit-table>
           <thead>
             <tr>
               <th>材料</th>
@@ -72,7 +72,7 @@
         <p v-if="!historyMode">
           只同步勾选的合同数量和金额。已推送的合同将撤回至草稿，核对后需重新推送。其余合同保留原值。
         </p>
-        <table>
+        <table v-fit-table>
           <thead>
             <tr>
               <th>合同编号</th>
@@ -117,6 +117,7 @@
   </el-dialog>
 </template>
 <script setup lang="ts">
+import { vFitTable } from '@/utils/tableFit';
 import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { orderApi } from '@/api/order';

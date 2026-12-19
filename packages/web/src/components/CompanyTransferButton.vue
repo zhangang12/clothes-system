@@ -43,7 +43,7 @@
           <p v-if="!preview.blockers.length">请核对单号。确认后，以下原单将一并归入「{{ preview.toCompany.name }}」，单号保留。</p>
         </div>
         <div class="documents">
-          <table>
+          <table v-fit-table>
             <thead><tr><th>单据类型</th><th>单据编号</th></tr></thead>
             <tbody>
               <tr v-for="doc in preview.documents" :key="doc.kind + ':' + doc.id">
@@ -69,6 +69,7 @@
 </template>
 
 <script setup lang="ts">
+import { vFitTable } from '@/utils/tableFit';
 import { computed, ref, watch } from 'vue';
 import { useRouter, type RouteLocationResolved } from 'vue-router';
 import { ElMessage } from 'element-plus';

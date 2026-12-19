@@ -241,41 +241,43 @@
           </el-col>
         </el-row>
         <h3 class="section-title">款项明细 <small>{{ form.currency }}</small></h3>
-        <div class="line-grid line-head" aria-hidden="true">
-          <span>关联订单 / 订单数量</span><span>款号 / PO号 / BDS订单号</span><span>开票件数</span><span>客人单价</span><span>货值总价</span><span>运费</span><span></span>
-        </div>
-        <div v-for="(it, idx) in form.items" :key="it.key" class="line-grid item-row">
-          <div class="order-cell">
-            <label class="mobile-label">关联订单</label>
-            <el-select v-model="it.order_id" filterable remote reserve-keyword clearable :remote-method="searchOrders" :loading="ordersLoading"
-              aria-label="关联订单" placeholder="搜索款号、PO、BDS 或订单号" @change="(v: any) => onPickOrder(it, v)">
-              <el-option v-if="it.order_id && !orders.some(o => Number(o.id) === Number(it.order_id))"
-                :value="it.order_id" :label="it.order_label || '已关联订单'" />
-              <el-option v-for="o in orders" :key="o.id" :label="[o.style_no || '无款号', o.po_no ? 'PO ' + o.po_no : o.po_options?.length > 1 && o.po_options.length + ' 个 PO', o.bds_order_no && 'BDS ' + o.bds_order_no, o.order_no].filter(Boolean).join(' · ')" :value="o.id" />
-            </el-select>
-            <small class="order-qty">{{ it.po_options?.length > 1 ? '该 PO 下单数量' : '订单数量' }}　{{ it.order_qty ?? '—' }}</small>
-            <small v-if="needsPo(it)" class="order-qty po-required">{{ it.po_no ? '请核对 PO ' + it.po_no + ' 和 BDS 订单号' : '请选择本行对应的 PO 号' }}</small>
+        <div v-fit-table class="item-grid">
+          <div class="line-grid line-head" aria-hidden="true">
+            <span>关联订单 / 订单数量</span><span>款号 / PO号 / BDS订单号</span><span>开票件数</span><span>客人单价</span><span>货值总价</span><span>运费</span><span></span>
           </div>
-          <div class="item-refs"><label class="mobile-label">款号 / PO号 / BDS订单号</label>
-            <el-input v-model="it.style_no" aria-label="款号" placeholder="款号" />
-            <el-select v-if="it.po_options?.length > 1" :model-value="needsPo(it) ? '' : it.po_no" filterable clearable
-              aria-label="PO号" placeholder="选择 PO 号" @change="onPickPo(it, $event)">
-              <el-option v-for="po in it.po_options" :key="po.po_no" :label="po.po_no" :value="po.po_no" :disabled="!po.po_no">
-                {{ po.po_no || '请先在订单中补全 PO 号' }}{{ po.bds_order_no ? ' · BDS ' + po.bds_order_no : '' }}{{ po.order_qty != null ? ' · ' + po.order_qty + ' 件' : '' }}
-                {{ po.currency ? ' · ' + po.currency + ' ' + optionalAmount(po.unit_price) : '' }}
-              </el-option>
-            </el-select>
-            <el-input v-else v-model="it.po_no" aria-label="PO号" placeholder="PO号" />
-            <el-input v-model="it.bds_order_no" aria-label="BDS订单号" placeholder="BDS订单号" maxlength="100"
-              :readonly="it.po_options?.length > 1 && !needsPo(it)" />
+          <div v-for="(it, idx) in form.items" :key="it.key" class="line-grid item-row">
+            <div class="order-cell">
+              <label class="mobile-label">关联订单</label>
+              <el-select v-model="it.order_id" filterable remote reserve-keyword clearable :remote-method="searchOrders" :loading="ordersLoading"
+                aria-label="关联订单" placeholder="搜索款号、PO、BDS 或订单号" @change="(v: any) => onPickOrder(it, v)">
+                <el-option v-if="it.order_id && !orders.some(o => Number(o.id) === Number(it.order_id))"
+                  :value="it.order_id" :label="it.order_label || '已关联订单'" />
+                <el-option v-for="o in orders" :key="o.id" :label="[o.style_no || '无款号', o.po_no ? 'PO ' + o.po_no : o.po_options?.length > 1 && o.po_options.length + ' 个 PO', o.bds_order_no && 'BDS ' + o.bds_order_no, o.order_no].filter(Boolean).join(' · ')" :value="o.id" />
+              </el-select>
+              <small class="order-qty">{{ it.po_options?.length > 1 ? '该 PO 下单数量' : '订单数量' }}　{{ it.order_qty ?? '—' }}</small>
+              <small v-if="needsPo(it)" class="order-qty po-required">{{ it.po_no ? '请核对 PO ' + it.po_no + ' 和 BDS 订单号' : '请选择本行对应的 PO 号' }}</small>
+            </div>
+            <div class="item-refs"><label class="mobile-label">款号 / PO号 / BDS订单号</label>
+              <el-input v-model="it.style_no" aria-label="款号" placeholder="款号" />
+              <el-select v-if="it.po_options?.length > 1" :model-value="needsPo(it) ? '' : it.po_no" filterable clearable
+                aria-label="PO号" placeholder="选择 PO 号" @change="onPickPo(it, $event)">
+                <el-option v-for="po in it.po_options" :key="po.po_no" :label="po.po_no" :value="po.po_no" :disabled="!po.po_no">
+                  {{ po.po_no || '请先在订单中补全 PO 号' }}{{ po.bds_order_no ? ' · BDS ' + po.bds_order_no : '' }}{{ po.order_qty != null ? ' · ' + po.order_qty + ' 件' : '' }}
+                  {{ po.currency ? ' · ' + po.currency + ' ' + optionalAmount(po.unit_price) : '' }}
+                </el-option>
+              </el-select>
+              <el-input v-else v-model="it.po_no" aria-label="PO号" placeholder="PO号" />
+              <el-input v-model="it.bds_order_no" aria-label="BDS订单号" placeholder="BDS订单号" maxlength="100"
+                :readonly="it.po_options?.length > 1 && !needsPo(it)" />
+            </div>
+            <div><label class="mobile-label">开票件数</label><el-input-number v-model="it.quantity" aria-label="开票件数" placeholder="本票件数" :min="1" :precision="0" :controls="false" @change="suggestAmount(it)" /></div>
+            <div><label class="mobile-label">客人单价</label><el-input-number v-model="it.unit_price" aria-label="客人单价" placeholder="单价" :min="0.0001" :precision="4" :controls="false" @change="suggestAmount(it)" />
+              <small v-if="it.po_currency && it.po_currency !== form.currency" class="order-qty po-required">PO 币种 {{ it.po_currency }}</small>
+            </div>
+            <div><label class="mobile-label">货值总价</label><el-input-number v-model="it.amount" aria-label="货值总价" :disabled="Number(it.quantity) > 0 && Number(it.unit_price) > 0" :placeholder="'金额 ' + form.currency" :min="0.0001" :precision="4" :controls="false" /></div>
+            <div><label class="mobile-label">运费</label><el-input-number v-model="it.freight" aria-label="运费" placeholder="选填" :min="0" :precision="4" :controls="false" /></div>
+            <div class="line-action"><el-button link type="danger" :aria-label="'删除第 ' + (idx + 1) + ' 行'" @click="removeItem(idx)">删除行</el-button></div>
           </div>
-          <div><label class="mobile-label">开票件数</label><el-input-number v-model="it.quantity" aria-label="开票件数" placeholder="本票件数" :min="1" :precision="0" :controls="false" @change="suggestAmount(it)" /></div>
-          <div><label class="mobile-label">客人单价</label><el-input-number v-model="it.unit_price" aria-label="客人单价" placeholder="单价" :min="0.0001" :precision="4" :controls="false" @change="suggestAmount(it)" />
-            <small v-if="it.po_currency && it.po_currency !== form.currency" class="order-qty po-required">PO 币种 {{ it.po_currency }}</small>
-          </div>
-          <div><label class="mobile-label">货值总价</label><el-input-number v-model="it.amount" aria-label="货值总价" :disabled="Number(it.quantity) > 0 && Number(it.unit_price) > 0" :placeholder="'金额 ' + form.currency" :min="0.0001" :precision="4" :controls="false" /></div>
-          <div><label class="mobile-label">运费</label><el-input-number v-model="it.freight" aria-label="运费" placeholder="选填" :min="0" :precision="4" :controls="false" /></div>
-          <div class="line-action"><el-button link type="danger" :aria-label="'删除第 ' + (idx + 1) + ' 行'" @click="removeItem(idx)">删除行</el-button></div>
         </div>
         <p class="entry-note">货值按本票件数和客人单价计算，运费单列。仅有开票金额时，可直接填写货值总价。</p>
         <div class="invoice-total"><el-button @click="form.items.push(newItem())">+ 加款项行</el-button>
@@ -473,6 +475,7 @@
 </template>
 
 <script setup lang="ts">
+import { vFitTable } from '@/utils/tableFit';
 import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import DialogHeading from '@/components/DialogHeading.vue';
@@ -1436,6 +1439,8 @@ function receiptRowActions(row: any): RowAction[] {
 .form-error { margin-bottom: 12px; }
 .section-title { display: flex; gap: 8px; align-items: baseline; margin: 20px 0 10px; font-size: 15px; color: var(--el-text-color-primary); }
 .section-title small, .order-qty, .input-help, .entry-note { color: var(--el-text-color-secondary); font-size: 12px; font-weight: normal; }
+.item-grid { overflow-x: auto; container: items / inline-size; }
+.item-grid:not([data-screen-fit]) .line-grid { min-width: 900px; }
 .line-grid { display: grid; grid-template-columns: minmax(158px, 1.65fr) minmax(125px, 1.35fr) repeat(4, minmax(75px, 1fr)) 48px; gap: 8px; align-items: start; }
 .line-grid > div { min-width: 0; }
 .line-head { padding: 7px 9px; background: var(--el-fill-color-light); font-size: 13px; font-weight: 600; }
@@ -1457,11 +1462,11 @@ function receiptRowActions(row: any): RowAction[] {
 .section-toolbar .section-title { margin: 0; }
 .conversion-context { margin: 0 0 18px; }
 .input-help { width: 100%; line-height: 1.4; margin-top: 4px; }
-@media (max-width: 850px) {
-  .line-head { display: none; }
-  .line-grid.item-row { grid-template-columns: repeat(2, minmax(0,1fr)); padding: 12px 0; }
-  .mobile-label { display: block; margin-bottom: 4px; font-size: 12px; }
-  .line-action { grid-column: 1 / -1; justify-self: end; }
+@container items (max-width: 800px) {
+  .item-grid[data-screen-fit] .line-head { display: none; }
+  .item-grid[data-screen-fit] .line-grid.item-row { grid-template-columns: repeat(2, minmax(0,1fr)); padding: 12px 0; }
+  .item-grid[data-screen-fit] .mobile-label { display: block; margin-bottom: 4px; font-size: 12px; }
+  .item-grid[data-screen-fit] .line-action { grid-column: 1 / -1; justify-self: end; }
 }
 .text-danger { color: #f56c6c; }
 .hint { font-size: 13px; color: var(--el-text-color-secondary); }

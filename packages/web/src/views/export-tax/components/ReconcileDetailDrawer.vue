@@ -120,7 +120,7 @@
                   <el-button size="small" link type="danger" @click="revoke(match.matchId)">撤销</el-button>
                 </div>
               </div>
-              <div v-if="match.syncDetail.length" class="sync-table">
+              <div v-if="match.syncDetail.length" v-fit-table class="sync-table">
                 <div class="sync-row sync-head"><span>结算单号</span><span>订单</span><span>回写金额</span><span>请求键</span></div>
                 <div v-for="item in match.syncDetail" :key="item.settlementId + '-' + (item.requestKey || '')" class="sync-row">
                   <button type="button" class="settlement-link" @click="openSettlement(item.settlementId)">
@@ -152,6 +152,7 @@
 </template>
 
 <script setup lang="ts">
+import { vFitTable } from '@/utils/tableFit';
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -274,6 +275,9 @@ watch(() => props.refreshKey, () => { if (props.contractNo) void load(); });
 .match-ops { display: flex; gap: 4px; }
 .sync-table { border: 1px solid var(--gray-1); border-radius: var(--r); overflow: hidden; }
 .sync-row { display: grid; grid-template-columns: 1.1fr 0.7fr 0.8fr 1.6fr; gap: 8px; padding: 5px 10px; font-size: 12px; border-top: 1px solid var(--el-border-color-lighter); }
+.sync-table[data-screen-fit] .sync-row > * { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.sync-table:not([data-screen-fit]) { overflow-x: auto; }
+.sync-table:not([data-screen-fit]) .sync-row { min-width: 590px; }
 .sync-row:first-child { border-top: 0; }
 .sync-head { background: var(--gray-0); color: var(--gray-5); }
 .request-key { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gray-5); }

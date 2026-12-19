@@ -1957,4 +1957,8 @@ onMounted(async () => {
 .subtable-ops .hint, .hint { font-size: 13px; color: var(--el-text-color-secondary); }
 .subtable-ops .hint { margin-left: auto; }
 .subtable-ops .hint.po-alloc-diff { color: var(--el-color-danger); }
+/* 多个客户 PO 并列时保留单价和币种，靠窄列自动调整。 */
+:deep(.fit-sheet.fit-compact .po-pricing) { grid-template-columns: minmax(0, 1fr) minmax(0, .86fr); }
+:deep(.fit-sheet.fit-compact .mat-name) { gap: 2px; flex-wrap: wrap; }
+:deep(.fit-sheet.fit-compact .mat-name .el-input) { min-width: min(80px, 100%); }
 </style>

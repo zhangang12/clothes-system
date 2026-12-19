@@ -68,7 +68,7 @@
             </div>
           </div>
           <div class="pi-raw">
-            <table>
+            <table v-fit-table>
               <thead><tr><th></th><th v-for="c in rawCols" :key="c">{{ colLetter(c) }}</th></tr></thead>
               <tbody>
                 <tr v-for="r in rawRows" :key="r" :class="{ 'pi-raw-head': r === editMap.headerRow }">
@@ -119,6 +119,7 @@
 </template>
 
 <script setup lang="ts">
+import { vFitTable } from '@/utils/tableFit';
 import { ref, computed, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { customerApi } from '@/api/customer';

@@ -612,7 +612,7 @@
 
         <h4 class="sub">源文件原文<span class="hint">　表头行高亮；已识别的列标了字段名</span></h4>
         <div class="raw-wrap">
-          <table class="raw">
+          <table v-fit-table class="raw">
             <tr v-for="(r, ri) in rawPreview" :key="ri" :class="{ head: ri + rawFrom === cur.headerRow }">
               <td class="rn">{{ ri + rawFrom + 1 }}</td>
               <td v-for="(c, ci) in r" :key="ci" :class="{ mapped: mappedCols.has(ci) }">
@@ -664,6 +664,7 @@
 </template>
 
 <script setup lang="ts">
+import { vFitTable } from '@/utils/tableFit';
 import RowActions, { type RowAction } from '@/components/RowActions.vue';
 // 【AI工具集·场景1】清关单据生成 —— 上传 PO（或选订单）→ 一次出齐 箱单 / 发票 / 装柜计划。
 // 解析与生成都在浏览器里；上传的 PO 不存服务器。#76 第四期 D 起：可以直接选订单（读订单上挂的客人 PO 原件，

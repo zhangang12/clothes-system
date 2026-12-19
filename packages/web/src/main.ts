@@ -5,6 +5,8 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import * as ElementPlusIcons from '@element-plus/icons-vue';
 import 'element-plus/dist/index.css';
 import './styles/theme.css';
+import './styles/tableFit.css';
+import { installTableFit } from './utils/tableFit';
 import RuleHint from './components/RuleHint.vue';
 import DocLinks from './components/DocLinks.vue';
 import { vKeynav } from './utils/tableKeynav';
@@ -36,6 +38,7 @@ app
 // 那正是「进页面直接白屏」最需要证据的时刻。挂在 mount 之后就漏掉了。
 startErrorReport(app, router);
 
+installTableFit(app);
 app.mount('#app');
 
 // 发版后主动换到新版本：轮询构建标识，发现更新就提示 + 下次切页整页跳转
