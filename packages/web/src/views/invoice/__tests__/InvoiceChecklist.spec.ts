@@ -18,6 +18,28 @@ const fixture = (no:string) => ({invoice_no:no,
 const view=(expanded=false)=>mount(InvoiceChecklist,{props:{invoiceId:1,canArchive:true,defaultExpanded:expanded},global:{plugins:[ElementPlus],stubs:{...commonStubs,FilePreviewDialog:true}}});
 describe('内嵌单票核对',()=>{
   beforeEach(()=>{currentCompany.value = { id: 7, name: '本公司' };vi.clearAllMocks();mocks.check.mockResolvedValue({data:fixture('示例')});mocks.archive.mockResolvedValue({});mocks.removeCheckDoc.mockResolvedValue({});});
+  it('核对事项和原件分别调整宽度，保留已完成筛选及原件操作', async () => {
+    const w = view(true);
+    await flushPromises();
+    const buttons = w.findAll('.table-fit-button');
+    expect(buttons).toHaveLength(2);
+    expect(w.get('.items').attributes('data-screen-fit')).toBe('');
+    expect(w.get('.archives').attributes('data-screen-fit')).toBe('');
+    await w.get('input[type=checkbox]').setValue(true);
+    await buttons[0].trigger('click');
+    expect(w.get('.items').attributes('data-screen-fit')).toBeUndefined();
+    expect(w.get('.archives').attributes('data-screen-fit')).toBe('');
+    await buttons[1].trigger('click');
+    await buttons[0].trigger('click');
+    expect(w.get('.archives').attributes('data-screen-fit')).toBeUndefined();
+    expect(w.get('.items').attributes('data-screen-fit')).toBe('');
+    expect(w.get('.items').text()).toContain('已盖电子章');
+    expect(w.get('.archives').text()).toContain('原件.pdf');
+    expect(w.get('button[aria-label="上传报关单"]').attributes('disabled')).toBeUndefined();
+    await w.get('.toggle').trigger('click');
+    expect(w.find('.table-fit-button').exists()).toBe(false);
+    w.unmount();
+  });
   it('默认紧凑，展开只看待办，原件分类直传、删除和导出',async()=>{
     const wrapper=view();await flushPromises();
     expect(wrapper.find('.check-body').exists()).toBe(false);

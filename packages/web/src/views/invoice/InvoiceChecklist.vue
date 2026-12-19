@@ -25,7 +25,7 @@
           <button v-if="filter" type="button" class="text-btn" @click="filter=null">查看全部环节</button>
           <label><input v-model="showDone" type="checkbox"> 显示已完成的 {{ doneCount }} 项</label>
         </div>
-        <ul class="items">
+        <ul v-fit-table class="items">
           <li v-for="item in visibleItems" :key="item.key">
             <div class="item-main"><strong>{{ item.title }}</strong><span :class="['flag','state-'+item.status]">{{ item.state_label }}</span><small>{{ item.scope }}</small></div>
             <div class="item-detail">{{ item.detail }} <small>{{ item.owner }}</small></div>
@@ -39,7 +39,7 @@
         </ul>
         <p v-if="!visibleItems.length" class="empty">{{ selectedStages.some(s=>s.status==='restricted') ? '此环节需相应岗位核对。' : '当前没有待办事项。' }}</p>
         <div class="section-head archive-title"><h4>本票原件</h4><span>已齐 {{ sheet.summary.archive_count }} / {{ sheet.summary.archive_required }} 类</span></div>
-        <ul class="archives"><li v-for="bucket in sheet.archives" :key="bucket.kind">
+        <ul v-fit-table class="archives"><li v-for="bucket in sheet.archives" :key="bucket.kind">
           <strong>{{ bucket.kind }}</strong>
           <div class="file-list">
             <span v-for="f in bucket.source_files" :key="f.url"><button type="button" class="text-btn" @click="preview?.open(f.url,f.name)">{{ f.name }}</button><small>{{ f.source }}</small></span>
@@ -75,6 +75,7 @@ import type { CheckAction, CheckStage, InvoiceCheckResponse } from '@i9/types';
 import { exportInvoiceApi } from '@/api/exportInvoice';
 import { errToast } from '@/api';
 import { currentCompany } from '@/utils/companyScope';
+import { vFitTable } from '@/utils/tableFit';
 import { checkUploadSize } from '@/api/upload';
 import { exportDocExcel } from '@/utils/docExcel';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
@@ -173,7 +174,7 @@ function download() {
 }
 </script>
 <style scoped>
-.ticket-check { --line:var(--el-border-color-lighter); --ink:var(--indigo,#1e3a5f); margin-bottom:14px; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+.ticket-check { container: ticket / inline-size; --line:var(--el-border-color-lighter); --ink:var(--indigo,#1e3a5f); margin-bottom:14px; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 .check-bar { display:flex; align-items:center; gap:12px; padding:8px 12px; background:#faf8f3; min-height:40px; box-sizing:border-box; }
 .check-conclusion { display:flex; align-items:baseline; gap:9px; min-width:0; flex:1; }
 .check-conclusion strong,.section-head h4 { color:var(--ink); white-space:nowrap; margin:0; font-size:14px; }
@@ -201,7 +202,11 @@ function download() {
 .stage-choice { padding:9px 12px; border:1px solid var(--line);border-radius:6px;text-align:left;background:white; }
 .stage-choice.active { border-color:var(--ink);background:#f3f6fa; }
 .stage-choice small { display:block; margin:3px 0 0 14px; }
-.items,.archives { list-style:none; padding:0; margin:0; }
+.items,.archives { list-style:none; padding:0; margin:0; overflow-wrap:anywhere; }
+:is(.items,.archives):not([data-screen-fit]) { overflow-x:auto; }
+:is(.items,.archives):not([data-screen-fit]) li { min-width:554px; }
+:is(.items,.archives)[data-screen-fit] li > * { min-width:0; }
+:is(.items,.archives)[data-screen-fit] .act { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .items li { display:grid;grid-template-columns:minmax(170px,1.15fr) minmax(180px,1fr) 176px;align-items:center;gap:12px;border-top:1px solid var(--line);padding:8px 2px; }
 .item-main { display:flex;align-items:center;gap:5px 7px;flex-wrap:wrap; }
 .item-main small { width:100%; }
@@ -222,6 +227,23 @@ function download() {
 .linked-text small { color:var(--el-text-color-secondary);overflow-wrap:anywhere; }
 .linked-view { color:var(--indigo);white-space:nowrap; }
 .reading,.read-error,.empty { padding:8px 12px;margin:0;font-size:13px; }.read-error {color:#9e4c27;}
-@media(max-width:920px){.stage-strip{display:none;}}
-@media(max-width:650px){.check-bar{gap:5px 8px;flex-wrap:wrap}.check-conclusion{flex:1 1 100%}.check-conclusion span{white-space:normal}.check-body{padding:9px}.stage-choices{grid-template-columns:repeat(2,minmax(0,1fr))}.items li{grid-template-columns:minmax(0,1fr) auto;gap:4px}.item-detail{grid-row:2;grid-column:1/-1}.item-action{grid-column:2;grid-row:1}.archives li{grid-template-columns:minmax(72px,auto) 1fr auto;gap:4px}.section-head{flex-wrap:wrap}}
+@container ticket (max-width:920px) { .stage-strip { display:none; } }
+@container ticket (max-width:650px) {
+  .check-bar { gap:5px 8px; flex-wrap:wrap; }
+  .check-conclusion { flex:1 1 100%; }
+  .check-conclusion span { white-space:normal; }
+  .check-body { padding:9px; }
+  .stage-choices { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .section-head { flex-wrap:wrap; }
+  .items[data-screen-fit] li { grid-template-columns:minmax(0,1fr) 176px; gap:4px; }
+  .items[data-screen-fit] .item-detail { grid-row:2; grid-column:1/-1; }
+  .items[data-screen-fit] .item-action { grid-column:2; grid-row:1; }
+  .archives[data-screen-fit] li { grid-template-columns:90px minmax(0,1fr) auto; gap:4px; }
+}
+@container ticket (max-width:440px) {
+  .items[data-screen-fit] li { grid-template-columns:minmax(0,1fr); }
+  .items[data-screen-fit] .item-action { grid-area:auto; }
+  .archives[data-screen-fit] li { grid-template-columns:minmax(0,1fr) auto; }
+  .archives[data-screen-fit] .file-list { grid-column:1/-1; grid-row:2; }
+}
 </style>

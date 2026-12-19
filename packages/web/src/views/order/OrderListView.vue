@@ -66,7 +66,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="中间商/买家" class-name="order-customer" min-width="150"><template #default="{ row }">{{ [row.middleman_name, row.buyer_name].filter(Boolean).join(' / ') || '-' }}</template></el-table-column>
+        <el-table-column label="中间商/买家" class-name="order-customer" min-width="150" show-overflow-tooltip><template #default="{ row }">{{ [row.middleman_name, row.buyer_name].filter(Boolean).join(' / ') || '-' }}</template></el-table-column>
         <el-table-column prop="delivery_date" class-name="order-due" label="约定交期" width="110"><template #default="{ row }">{{ row.delivery_date || '-' }}</template></el-table-column>
         <el-table-column class-name="order-status" label="状态" width="130" fixed="right">
           <template #default="{ row }">
@@ -451,29 +451,69 @@ function orderActions(row: any): RowAction[] {
 .po-total { font-weight: 600; background: var(--el-fill-color-light); }
 .po-warning { color: var(--el-color-warning-dark-2); font-size: 12px; white-space: nowrap; }
 :deep(.done-row) { background: #F0F7F4 !important; }
-/* 窄屏将订单信息放在首行，下方七列逐笔对齐，便于核对不同 PO 的数量和金额。 */
+/* 依据表格可用宽度切换，兼容菜单收起和窗口缩放。 */
+.order-register { container-type: inline-size; }
 .order-register[data-screen-fit] .po-line { padding-inline: 3px; height: var(--po-height, 30px); }
 .order-register[data-screen-fit] .po-value { overflow-wrap: anywhere; white-space: normal; line-height: 18px; }
 .order-register[data-screen-fit] :deep(.fit-sheet .order-po-cell > .cell),
 .order-register[data-screen-fit] :deep(.fit-sheet .order-price-cell > .cell) { padding-inline: 0; }
+/* 表头与每张订单共用列宽。订单编号下放买家，交期下放业务员，七个 PO 字段仍逐笔对齐。 */
 @container (min-width: 625px) {
-  .order-register :deep(.fit-sheet.fit-wrapped > :is(thead,tbody) > tr) {
-    display: grid; grid-template-columns: 34px 1.23fr 1fr 1.3fr .86fr .74fr 1fr 1.2fr;
-    border-bottom: 2px solid #c9d2dc;
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr) {
+    display: grid;
+    grid-template-columns: 28px 106fr 90fr 81fr 94fr 58fr 58fr 85fr 94fr 76fr 80px 100px;
+    grid-template-rows: auto auto;
+    border-bottom: 0;
   }
-  .order-register :deep(.fit-sheet.fit-wrapped > thead > tr > th:not(.order-po-cell,.order-price-cell)) { display: block; }
-  .order-register :deep(.fit-wrapped .order-id) { grid-area: 1 / 2; font-weight: 600; color: var(--indigo); }
-  .order-register :deep(.fit-wrapped .order-customer) { grid-area: 1 / 3 / 2 / 5; }
-  .order-register :deep(.fit-wrapped .order-due) { grid-area: 1 / 5; }
-  .order-register :deep(.fit-wrapped .order-owner) { grid-area: 1 / 6; }
-  .order-register :deep(.fit-wrapped .order-status) { grid-area: 1 / 7; }
-  .order-register :deep(.fit-wrapped .doc-action-cell) { grid-area: 1 / 8; }
-  .order-register :deep(.fit-wrapped td[data-fit-control]) { grid-area: 1 / 1 / 3 / 2; }
-  .order-register :deep(.fit-wrapped td:is(.order-po-cell,.order-price-cell)) { padding: 0; justify-content: start; }
-  .order-register :deep(.fit-sheet.fit-wrapped tr > td:not(.order-po-cell,.order-price-cell)::after) { display: none; }
-  .order-register :deep(.fit-sheet.fit-wrapped td:is(.order-po-cell,.order-price-cell)::after) {
-    margin: 0; background: var(--gray-0); padding: 4px 6px; color: var(--gray-7);
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > .el-table__cell) {
+    grid-row: 1 / 3; min-width: 0; display: flex; flex-direction: column;
+    justify-content: center; padding: 4px 0;
   }
-  .order-register[data-fit-wrapped] .po-line { padding-inline: 6px; }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > td::after) { display: none; }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped .el-table__cell > .cell) {
+    font-size: clamp(12px, 1.31cqi, 13px); line-height: 18px; padding-inline: 3px;
+  }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped th .cell) { text-wrap: balance; }
+  /* 数字和编号统一使用半角标点，避免订单号中的连字符占满一个汉字宽。 */
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped td:is(.order-id,.order-due,.order-po-cell,.order-price-cell) .cell) {
+    font-family: Arial, var(--font);
+  }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > :is(.order-id,.order-customer)) { grid-column: 2; }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > :is(.order-due,.order-owner)) { grid-column: 10; }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > :is(.order-id,.order-due)) {
+    grid-row: 1; justify-content: end; border-bottom: 0; padding-bottom: 0;
+  }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > :is(.order-customer,.order-owner)) {
+    grid-row: 2; justify-content: start; padding-top: 0; color: var(--gray-5); font-weight: 400;
+  }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped td.order-customer > .cell) {
+    white-space: nowrap !important; overflow: hidden; text-overflow: ellipsis;
+  }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped td.order-id) { color: var(--indigo); font-weight: 600; }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > td:is(.order-po-cell,.order-price-cell)),
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > td:is(.order-po-cell,.order-price-cell) > .cell) { padding: 0; }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > :is(.order-status,.doc-action-cell)) { text-align: center; }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped .order-status .cell) {
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 2px;
+  }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped .order-status .el-tag) { margin-left: 0 !important; padding-inline: 4px; }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped .row-actions) { flex-wrap: nowrap; justify-content: center; gap: 2px; }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped .row-actions :is(.action-direct,.action-more)) {
+    flex-shrink: 0; padding-inline: 3px;
+  }
+}
+/* 小屏桌面将状态和操作上下对齐，给金额、编号留出宽度。 */
+@container (min-width: 625px) and (max-width: 910px) {
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr) {
+    grid-template-columns: 24px 98fr 85fr 73fr 61fr 38fr 38fr 54fr 63fr 68fr 92px;
+  }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > .order-status) {
+    grid-area: 1 / 11; justify-content: end; border-bottom: 0; padding-bottom: 1px;
+  }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped tr > .doc-action-cell) {
+    grid-area: 2 / 11; justify-content: start; padding-top: 1px;
+  }
+  .order-register[data-fit-wrapped] :deep(.fit-wrapped .el-table__cell > .cell) { padding-inline: 2px; }
+  .order-register[data-fit-wrapped] .po-line { padding-inline: 2px; }
 }
 </style>

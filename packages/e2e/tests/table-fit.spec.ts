@@ -75,6 +75,12 @@ test('订单列表及材料明细按窗口宽度排版，切换宽度和列设�
   for (const width of [1920, 1024, 1280]) {
     await page.setViewportSize({ width, height: 850 });
     await expectFit(list);
+    await expect(list.locator('thead th.order-po-cell').first()).toBeVisible();
+    await expect.poll(() => row.evaluate(tr => {
+      const ys = [...tr.querySelectorAll('.order-po-cell,.order-price-cell')].map(td =>
+        [...td.querySelectorAll('.po-line')].map(line => Math.round(line.getBoundingClientRect().top)).join(','));
+      return new Set(ys).size;
+    })).toBe(1);
   }
   await expect(checkbox.locator('input')).toBeChecked();
   await row.locator('.action-more').click();
@@ -86,9 +92,12 @@ test('订单列表及材料明细按窗口宽度排版，切换宽度和列设�
   const materials = page.locator('.form-body .business-list-table');
   const rows = materials.locator('tr.el-table__row');
   await expect(rows).toHaveCount(6);
-  for (const width of [1280, 1920, 1366]) {
+  for (const width of [1280, 1024, 1920, 1366]) {
     await page.setViewportSize({ width, height: 850 });
     await expectFit(materials);
+    // 窄屏允许一行材料用上下两排，常用笔记本宽度只用一排；两种模式都保留公共表头。
+    await expect(materials.locator('thead th.mat-primary')).toBeVisible();
+    await expect.poll(() => rows.first().evaluate(tr => tr.clientHeight)).toBeLessThan(width === 1024 ? 85 : 50);
   }
   const settings = page.locator('.mat-columns-trigger');
   await settings.evaluate(el => {
@@ -99,19 +108,18 @@ test('订单列表及材料明细按窗口宽度排版，切换宽度和列设�
   await page.waitForFunction(() => !document.getAnimations().some(a => a.playState === 'running' && a.effect?.getTiming().iterations === 1));
   await page.screenshot({ path: info.outputPath('materials.png') });
   const first = rows.first();
-  for (const label of ['品名', '系统采购量', '最终采购量']) {
-    const field = first.locator(`td[data-fit-label="${label}"]`);
-    await expect.poll(() => field.evaluate(td => {
-      const style = getComputedStyle(td, '::after');
-      return style.display !== 'none' && style.content.includes(td.getAttribute('data-fit-label')!);
-    })).toBe(true);
+  for (const label of ['品名', '系统采购量', '最终采购量', '实际发货数量']) {
+    await expect(materials.locator('thead th').filter({ hasText: label })).toBeVisible();
   }
+  await expect(first.locator('td.mat-final input')).toHaveValue('2028');
+  await expect.poll(() => first.evaluate(tr => new Set([...tr.cells].map(td => td.offsetTop)).size)).toBe(1);
   await first.locator('.el-checkbox').click();
   const name = first.locator('.mat-name input');
   await name.fill('平纹布（调整）');
   const materialToggle = materials.locator('xpath=preceding-sibling::div[1]').locator('.table-fit-button');
   await materialToggle.click();
   await expect(materials).not.toHaveAttribute('data-screen-fit', '');
+  await expect(materialToggle).toHaveAttribute('aria-pressed', 'false');
   await materialToggle.click();
   await expectFit(materials);
   await settings.click();

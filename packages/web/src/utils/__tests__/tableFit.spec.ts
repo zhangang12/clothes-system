@@ -80,7 +80,59 @@ describe('表格适应屏幕', () => {
     expect(table.rows[1].cells[2].dataset.fitLabel).toBe('实发');
     box.querySelector('button')!.click();
     expect(table.hasAttribute('data-screen-fit')).toBe(false);
+    expect(table.classList.contains('fit-wrapped')).toBe(false);
     clean();
     expect(box.querySelector('button')).toBeNull();
+  });
+
+  it('预览文件直接渲染 tr 时使用原表头，切换工作表后更新列名', async () => {
+    const table = document.createElement('table');
+    const box = document.createElement('div');
+    box.append(table);
+    table.innerHTML = '<tbody><tr><td class="head">款号</td><td class="head">颜色</td></tr><tr><td>A</td><td>蓝</td></tr></tbody>';
+    widthOf(box, 120);
+    widthOf(table, 120);
+    const clean = mountTableFit(table);
+    await frame();
+    expect(table.rows[0].cells[1].hasAttribute('data-fit-label')).toBe(false);
+    expect(table.rows[1].cells[1].dataset.fitLabel).toBe('颜色');
+    table.rows[0].cells[1].firstChild!.nodeValue = '材料颜色';
+    await flushPromises();
+    await frame();
+    expect(table.rows[1].cells[1].dataset.fitLabel).toBe('材料颜色');
+    clean();
+  });
+
+  it('材料按可用宽度共用表头，外表切换不改变展开子表的模式', async () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    root.className = 'el-table order-materials';
+    root.innerHTML = `<div class="el-table__inner-wrapper">
+      <div class="el-table__header-wrapper"><table class="el-table__header">
+      <colgroup><col name="item" width="140"><col name="sys" width="118"><col name="final" width="120"></colgroup>
+      <thead><tr><th>品名</th><th>系统采购量</th><th>最终采购量</th></tr></thead></table></div>
+      <div class="el-table__body-wrapper"><table class="el-table__body"><tbody>
+      <tr><td class="item">拉链</td><td class="sys">12.3</td><td class="final"><input value="13"></td></tr>
+      <tr><td class="el-table__expanded-cell" colspan="3"><div class="el-table">
+      <table class="el-table__body fit-sheet fit-wrapped"><tbody><tr><td>分色</td></tr></tbody></table>
+      </div></td></tr></tbody></table></div></div>`;
+    widthOf(root, 220);
+    const clean = mountTableFit(root);
+    await frame();
+    const toggle = root.previousElementSibling!.querySelector('button')!;
+    const inner = root.querySelector('.el-table__expanded-cell table')!;
+    const original = root.querySelector('input');
+    expect(root.querySelectorAll('.fit-paired')).toHaveLength(2);
+    toggle.click();
+    expect(root.querySelectorAll('.fit-paired')).toHaveLength(0);
+    expect(inner.classList.contains('fit-wrapped')).toBe(true);
+    widthOf(root, 260);
+    toggle.click();
+    await frame();
+    expect(root.hasAttribute('data-fit-wrapped')).toBe(false);
+    expect(root.querySelector('input')).toBe(original);
+    expect(inner.classList.contains('fit-wrapped')).toBe(true);
+    clean();
+    root.remove();
   });
 });

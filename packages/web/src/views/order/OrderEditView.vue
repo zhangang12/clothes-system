@@ -316,7 +316,7 @@
                （尺寸列写 row.sizeSpecs）都会触发 setData→updateExpandRows；element-plus 源码里
                无 rowKey 的分支是 expandRows=[] 直接清空——面板应声关闭、输入框连焦点一起没了，
                填 57.5 要重新点开 4 次。有 rowKey 则按键保留展开状态（store/expand.ts 实证）。 -->
-          <el-table class="business-list-table" :data="form.materials" ref="materialLookupTable" :row-key="matRowKey" size="small" border v-keynav :row-class-name="matRowClass" @selection-change="(v: any[]) => selMats = v">
+          <el-table class="business-list-table order-materials" :data="form.materials" ref="materialLookupTable" :row-key="matRowKey" size="small" border v-keynav :row-class-name="matRowClass" @selection-change="(v: any[]) => selMats = v">
             <el-table-column type="expand" width="30">
               <template #default="{ row }">
                 <div class="split-preview">
@@ -345,7 +345,7 @@
               </template>
             </el-table-column>
             <el-table-column type="selection" width="38" />
-            <el-table-column label="品名" min-width="130" fixed>
+            <el-table-column label="品名" class-name="mat-primary" min-width="130" fixed>
               <template #default="{ row }">
                 <div class="mat-name">
                   <el-input v-model="row.itemName" :disabled="rowLocked(row)" size="small" />
@@ -358,7 +358,7 @@
               </template>
             </el-table-column>
             <el-table-column v-if="matVisible('part')" label="部位" width="90"><template #default="{ row }"><el-input v-model="row.part" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
-            <el-table-column v-if="matVisible('width')" label="门幅/尺寸" width="100"><template #default="{ row }"><el-input v-model="row.width" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column v-if="matVisible('width')" label="门幅/尺寸" width="100"><template #header>门幅/<wbr>尺寸</template><template #default="{ row }"><el-input v-model="row.width" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
             <el-table-column v-if="matVisible('color')" label="颜色" width="120">
               <template #default="{ row }">
                 <!-- 按颜色/色码拆的行：颜色由矩阵决定，这格手填会误导（daisy 填的「咖色」≠矩阵的「浅棕18-1048」）-->
@@ -381,21 +381,21 @@
             <el-table-column v-if="matVisible('codeBand')" label="码带" width="88"><template #default="{ row }"><el-input v-model="row.codeBand" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
             <el-table-column v-if="matVisible('supplier')" label="供应商" min-width="130"><template #default="{ row }"><el-select v-model="row.supplier" :disabled="rowLocked(row)" size="small" filterable clearable placeholder="从工厂库选(面/辅料)" style="width:100%"><el-option v-for="f in supplierFactories" :key="f.id" :label="f.name" :value="f.name" /></el-select></template></el-table-column>
             <el-table-column v-if="matVisible('unit')" label="单位" width="70"><template #default="{ row }"><el-input v-model="row.unit" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
-            <el-table-column v-if="matVisible('unitPrice')" label="单价(元)" width="90"><template #default="{ row }"><el-input v-model="row.unitPrice" :disabled="rowLocked(row)" size="small" type="number" /></template></el-table-column>
-            <el-table-column v-if="matVisible('netUsage')" label="单件耗用" width="90"><template #default="{ row }"><el-input v-model="row.netUsage" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
-            <el-table-column v-if="matVisible('lossRate')" label="损耗%" width="72"><template #default="{ row }"><el-input v-model="row.lossRate" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column v-if="matVisible('unitPrice')" align="right" class-name="mat-number" label="单价(元)" width="90"><template #default="{ row }"><el-input v-model="row.unitPrice" :disabled="rowLocked(row)" size="small" type="number" /></template></el-table-column>
+            <el-table-column v-if="matVisible('netUsage')" align="right" class-name="mat-number" label="单件耗用" width="90"><template #default="{ row }"><el-input v-model="row.netUsage" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
+            <el-table-column v-if="matVisible('lossRate')" align="right" class-name="mat-number" label="损耗%" width="72"><template #default="{ row }"><el-input v-model="row.lossRate" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
             <el-table-column v-if="matVisible('roundUp')" label="取整" width="92"><template #default="{ row }"><el-select v-model="row.roundUp" :disabled="rowLocked(row)" size="small" style="width:100%" clearable placeholder="自动"><el-option label="强制取整" :value="1" /><el-option label="不取整" :value="0" /></el-select></template></el-table-column>
             <el-table-column v-if="matVisible('splitMode')" label="拆分" width="100"><template #default="{ row }"><el-select v-model="row.splitMode" @change="row.finalPurchase = ''" :disabled="rowLocked(row)" size="small" style="width:100%"><el-option label="不拆" value="NONE" /><el-option label="按尺码" value="BY_SIZE" /><el-option label="按颜色" value="BY_COLOR" /><el-option label="颜色+尺码" value="BY_BOTH" /><el-option label="按色单行" value="PER_COLOR" /></el-select></template></el-table-column>
             <!-- 【分色要摆在面上】（#120 B改良版）：系统一直在按矩阵分色，但这列只显示整单总数，
                  分组藏在展开面板里——daisy 以为没分色，自己一色建一行，合同翻倍多签 20.2 万。
                  现在拆分行直接把各组量写在总数下面；矩阵分不出组时也明说，不再无声退回整单。 -->
-            <el-table-column fixed="right" label="系统采购量" width="118">
+            <el-table-column fixed="right" align="right" label="系统采购量" width="118">
               <template #default="{ row }">
                 <span class="calc">{{ sysPurchase(row) }}</span>
                 <div v-if="row.splitMode !== 'NONE'" class="split-mini" :class="{ warn: splitWarn(row) }">{{ splitSummary(row) }}</div>
               </template>
             </el-table-column>
-            <el-table-column fixed="right" label="最终采购量" width="120">
+            <el-table-column fixed="right" class-name="mat-final mat-number" align="right" label="最终采购量" width="120">
               <template #default="{ row }">
                 <el-input :model-value="finalValue(row)" :disabled="rowLocked(row)" size="small" inputmode="decimal"
                   :class="{ 'dev-warn': deviated(row), 'manual-final': !rowLocked(row) && hasManual(row) }"
@@ -406,7 +406,7 @@
             <el-table-column v-if="editId && matVisible('shippedQty')" label="实际发货数量" width="145" align="right">
               <template #header>
                 <el-tooltip content="按材料累计工厂实发量，含待审核批次，已驳回和撤回的批次不计。无可核对明细时显示横线。">
-                  <span>实际发货数量</span>
+                  <span>实际发货<wbr>数量</span>
                 </el-tooltip>
                 <el-button link type="primary" :loading="refreshingShipped" @click="refreshShipped">刷新</el-button>
               </template>
@@ -1959,6 +1959,41 @@ onMounted(async () => {
 .subtable-ops .hint.po-alloc-diff { color: var(--el-color-danger); }
 /* 多个客户 PO 并列时保留单价和币种，靠窄列自动调整。 */
 :deep(.fit-sheet.fit-compact .po-pricing) { grid-template-columns: minmax(0, 1fr) minmax(0, .86fr); }
+@media screen {
+  .order-materials[data-screen-fit] :deep(.fit-paired > :is(thead,tbody) > tr) {
+    display: grid;
+    grid-template-columns: var(--fit-tracks);
+    grid-auto-flow: column;
+    grid-template-rows: auto auto;
+  }
+  .order-materials[data-screen-fit] :deep(.fit-paired > :is(thead,tbody) > tr > .el-table__cell) {
+    display: flex; flex-direction: column; justify-content: center;
+    min-width: 0; width: auto; padding: 3px 0;
+  }
+  .order-materials[data-screen-fit] :deep(.fit-paired > * > tr > :is(.mat-primary,.doc-action-cell,.el-table-column--selection,.el-table__expand-column,[data-fit-control])) {
+    grid-row: 1 / -1;
+  }
+  .order-materials[data-screen-fit] :deep(.fit-paired > tbody > tr > .el-table__expanded-cell) { grid-area: 1 / 1 / -1 / -1; }
+  .order-materials[data-screen-fit] :deep(.fit-paired > tbody > tr > td[data-fit-label]::after) { display: none; }
+}
+/* 只收紧适应模式下的材料行，不缩放文字或重建输入控件。 */
+.order-materials[data-screen-fit] :deep(.fit-sheet.fit-compact:is(:not(.fit-wrapped),.fit-paired) > * > tr > .el-table__cell > .cell) {
+  padding-inline: 2px;
+  font-size: 12px;
+  line-height: 17px;
+}
+.order-materials[data-screen-fit] :deep(.fit-sheet.fit-compact:is(:not(.fit-wrapped),.fit-paired) > tbody > tr > td > .cell :is(.el-input__wrapper,.el-select__wrapper)) {
+  padding-inline: 3px;
+  gap: 1px;
+}
+.order-materials[data-screen-fit] :deep(.fit-sheet.fit-compact > thead > tr > th > .cell) { text-wrap: balance; }
+.order-materials[data-screen-fit] :deep(.mat-number input) { text-align: right; font-variant-numeric: tabular-nums; }
+.order-materials[data-screen-fit] :deep(.mat-final .el-input:not(.is-disabled) .el-input__wrapper) {
+  background: var(--el-color-primary-light-9); font-weight: 600; color: var(--indigo);
+}
+.order-materials[data-screen-fit] :deep(.fit-sheet.fit-compact .doc-action-cell .el-button.is-link) { padding-inline: 3px; }
+.order-materials[data-screen-fit] :deep(.fit-sheet.fit-compact .mat-tag) { padding-inline: 2px; }
+.order-materials[data-screen-fit] :deep(.fit-sheet.fit-compact input[type=number]::-webkit-inner-spin-button) { margin: 0; appearance: none; }
 :deep(.fit-sheet.fit-compact .mat-name) { gap: 2px; flex-wrap: wrap; }
-:deep(.fit-sheet.fit-compact .mat-name .el-input) { min-width: min(80px, 100%); }
+:deep(.fit-sheet.fit-compact .mat-name .el-input) { min-width: min(70px, 100%); }
 </style>

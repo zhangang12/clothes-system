@@ -23,29 +23,32 @@
   /* 以表格的真实可用宽度为准。仅覆盖显示宽度，保留 Element Plus 的原始列宽和滚动模式。 */
   [data-screen-fit] { max-width: 100%; min-width: 0 !important; }
   .el-table[data-screen-fit] > .el-table__inner-wrapper > .el-table__body-wrapper > .el-scrollbar > .el-scrollbar__wrap > .el-scrollbar__view,
-  .el-table[data-screen-fit] > .el-table__inner-wrapper > .el-table__body-wrapper .el-table__empty-block,
+  .el-table[data-screen-fit] > .el-table__inner-wrapper > .el-table__body-wrapper > .el-scrollbar > .el-scrollbar__wrap > .el-scrollbar__view > .el-table__empty-block,
   .fit-sheet, table[data-screen-fit] {
     width: 100% !important; min-width: 0 !important; table-layout: fixed;
   }
+  /* Element Plus 仍保留原始列宽，适应时不显示按原宽计算的滚动条。 */
+  .el-table[data-screen-fit] > .el-table__inner-wrapper > .el-table__body-wrapper > .el-scrollbar > .el-scrollbar__bar.is-horizontal { display: none; }
   .fit-sheet > colgroup > col[name] { width: var(--fit-width) !important; }
   .fit-sheet > * > tr > :is(.el-table-fixed-column--left,.el-table-fixed-column--right) {
     position: relative !important; inset: auto !important; z-index: auto !important;
   }
   .fit-sheet > * > tr > :is(.el-table-fixed-column--left,.el-table-fixed-column--right)::before { display: none; }
-  .fit-sheet .el-table__cell > .cell,
-  table[data-screen-fit] :is(th,td) {
+  .fit-sheet > * > tr > .el-table__cell > .cell,
+  table[data-screen-fit] > tr > :is(th,td),
+  table[data-screen-fit] > * > tr > :is(th,td) {
     width: auto !important; max-width: none; overflow-wrap: anywhere; word-break: normal; white-space: normal !important;
   }
-  .fit-sheet.fit-compact .el-table__cell > .cell {
+  .fit-sheet.fit-compact > * > tr > .el-table__cell > .cell {
     padding-inline: 4px; font-size: 13px; line-height: 1.45;
   }
-  .fit-sheet.fit-compact :is(.el-input__wrapper,.el-select__wrapper) { padding-inline: 5px; }
-  .fit-sheet .cell > :is(.el-select,.el-input,.el-input-number,.el-date-editor) { max-width: 100%; }
-  .fit-sheet .row-actions { flex-wrap: wrap; }
-  .fit-sheet .action-label { white-space: normal; }
-  .fit-sheet.fit-compact .row-actions :is(.action-direct,.action-more) { padding-inline: 4px; }
-  .fit-sheet .el-tag { max-width: 100%; height: auto; min-height: 20px; white-space: normal; }
-  .fit-sheet .el-tag__content { white-space: normal; }
+  .fit-sheet.fit-compact > * > tr > td > .cell :is(.el-input__wrapper,.el-select__wrapper) { padding-inline: 5px; }
+  .fit-sheet > * > tr > td > .cell > :is(.el-select,.el-input,.el-input-number,.el-date-editor) { max-width: 100%; }
+  .fit-sheet > * > tr > td > .cell .row-actions { flex-wrap: wrap; }
+  .fit-sheet > * > tr > td > .cell .action-label { white-space: normal; }
+  .fit-sheet.fit-compact > * > tr > td > .cell .row-actions :is(.action-direct,.action-more) { padding-inline: 4px; }
+  .fit-sheet > * > tr > td > .cell .el-tag { max-width: 100%; height: auto; min-height: 20px; white-space: normal; }
+  .fit-sheet > * > tr > td > .cell .el-tag__content { white-space: normal; }
   /* 超宽表格逐行带字段名换行，选择、排序、可编辑表头及原始操作仍可用。 */
   :is(.fit-sheet.fit-wrapped, table[data-screen-fit].fit-wrapped),
   :is(.fit-sheet.fit-wrapped, table[data-screen-fit].fit-wrapped) > :is(thead,tbody,tfoot) { display: block; }
@@ -60,21 +63,22 @@
     min-width: 0; flex: 1 1 var(--fit-basis, 132px); padding: 5px 4px;
     box-sizing: border-box; border-bottom-color: var(--gray-1);
   }
-  .fit-sheet.fit-wrapped td.fx-cell { flex-basis: 150px; }
-  .fit-sheet.fit-wrapped td[data-fit-control] {
+  .fit-sheet.fit-wrapped > * > tr > td.fx-cell { flex-basis: 150px; }
+  .fit-sheet.fit-wrapped > * > tr > td[data-fit-control] {
     flex: 0 0 32px; align-items: center; padding-inline: 0;
   }
-  .fit-sheet.fit-wrapped td.el-table__expanded-cell { flex-basis: 100%; }
-  :where(.fit-sheet,table[data-screen-fit]).fit-wrapped td[data-fit-label]:not([data-fit-label=""])::after,
-  .fit-sheet.fit-wrapped th[data-fit-po]::before {
+  .fit-sheet.fit-wrapped > * > tr > td.el-table__expanded-cell { flex-basis: 100%; }
+  table[data-screen-fit].fit-wrapped > tr > td[data-fit-label]:not([data-fit-label=""])::after,
+  :where(.fit-sheet,table[data-screen-fit]).fit-wrapped > * > tr > td[data-fit-label]:not([data-fit-label=""])::after,
+  .fit-sheet.fit-wrapped > thead > tr > th[data-fit-po]::before {
     content: attr(data-fit-label); order: -1; display: block; height: auto; font-size: 12px; line-height: 18px;
     color: var(--gray-5); margin: 0 4px 2px; font-weight: 500;
   }
-  .fit-sheet.fit-wrapped tr[data-fit-group]::before {
+  .fit-sheet.fit-wrapped > * > tr[data-fit-group]::before {
     content: attr(data-fit-group) ' · 续'; padding: 6px 8px; color: var(--indigo);
     background: var(--gray-0); flex: 1 0 100%; box-sizing: border-box;
   }
-  .fit-sheet.fit-wrapped th[data-fit-po]::before { content: attr(data-fit-po); }
+  .fit-sheet.fit-wrapped > thead > tr > th[data-fit-po]::before { content: attr(data-fit-po); }
   .fit-sheet.fit-wrapped > thead > tr { background: var(--gray-0); border-bottom: 0; }
   .fit-sheet.fit-wrapped > thead > tr > th { display: none; }
   .fit-sheet.fit-wrapped > thead > tr > th:is(.is-sortable,[data-fit-po],:has(button, input, .el-checkbox, .el-select, .el-table__column-filter-trigger)) {

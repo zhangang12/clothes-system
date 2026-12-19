@@ -65,6 +65,31 @@ describe('订单列表 · 同一订单按 PO 对照开票数量', () => {
   const poCells = (w: any) => w.findAll('td.order-po-cell').map((cell: any) =>
     cell.findAll('.po-value').map((v: any) => v.text()));
 
+  it('多张订单共用表头，订单编号仍可排序，买家、交期、业务员及操作只显示一次', async () => {
+    const w: any = await mountView(UserRole.ADMIN, true);
+    try {
+      const first = { ...order, middleman_name: '贸易公司', buyer_name: '最终客户', delivery_date: '2026-10-15', salesperson: '业务甲' };
+      const second = { ...order, id: 8, order_no: 'O-20260813-005', po_details: [order.po_details[0]] };
+      mockList.mockResolvedValueOnce({ data: [second, first], total: 2 });
+      await w.vm.load();
+      const table = w.get('.order-register');
+      expect(table.findAll('thead tr')).toHaveLength(1);
+      expect(table.findAll('th.order-po-cell, th.order-price-cell').map((h: any) => h.text()))
+        .toEqual(['款号', 'PO号', 'BDS订单号', '下单数量', '开票数量', '单品单价', '下单金额']);
+      await table.get('th.order-id .sort-caret.ascending').trigger('click');
+      await vi.waitFor(() => expect(table.findAll('td.order-id').map((c: any) => c.text()))
+        .toEqual([first.order_no, second.order_no]));
+      const rows = table.findAll('tr.el-table__row');
+      expect(rows).toHaveLength(2);
+      expect(rows[0].get('.order-customer').text()).toBe('贸易公司 / 最终客户');
+      expect(rows[0].get('.order-due').text()).toBe(first.delivery_date);
+      expect(rows[0].get('.order-owner').text()).toBe(first.salesperson);
+      expect(rows[0].findAll('.doc-action-cell')).toHaveLength(1);
+      expect(rows[0].findAll('.po-line')).toHaveLength(3 * 7);
+      expect(rows[1].findAll('.po-line')).toHaveLength(7);
+    } finally { w.unmount(); }
+  });
+
   it('按 PO 或 BDS 订单号搜索后保留整单，两行明细只用一个复选框，合计区分 2400 件与 2384 件', async () => {
     const w: any = await mountView(UserRole.ADMIN, true);
     try {
