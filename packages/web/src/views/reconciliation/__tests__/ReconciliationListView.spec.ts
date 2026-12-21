@@ -1,11 +1,13 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import { mount, flushPromises } from '@vue/test-utils';
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus, { ElMessage } from 'element-plus';
 import ReconciliationListView from '../ReconciliationListView.vue';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
 import { commonStubs } from '@/test-utils/el-stubs';
+
+enableAutoUnmount(afterEach); // 每次卸载时移除待办详情的 window 监听
 
 // ── Mock vue-router ─────────────────────────────────────────────────────────
 // 组件用 useRoute 读 :id / query 决定是否自动打开详情；不 mock 的话 useRoute() 返回
@@ -38,6 +40,7 @@ vi.mock('@/api/payment', () => ({ paymentRequestApi: { list: (...a: any[]) => mo
 
 vi.mock('@/api/reconciliation', () => ({
   OPEN_APPROVAL_DETAIL: 'i9:open-approval-detail',
+  APPROVAL_CHANGED: 'i9:reconciliation-approval-changed',
   reconciliationApi: {
     list: (...a: any[]) => mockList(...a),
     get: (...a: any[]) => mockGet(...a),
@@ -79,7 +82,7 @@ function mountView(role: UserRole, userId?: number) {
   return mount(ReconciliationListView, {
     global: {
       plugins: [pinia, ElementPlus],
-      stubs: commonStubs,
+      stubs: { ...commonStubs, FactorySelect: true, RuleHint: true, DocLinks: true },
     },
   });
 }
@@ -372,6 +375,85 @@ describe('ReconciliationListView', () => {
     mockRoute.params = { id: '5' };
     mountView(UserRole.ADMIN);
     await vi.waitFor(() => expect(mockGet).toHaveBeenCalledWith(5));
+  });
+
+  it('待复核提醒可在当前页以外打开、关闭后重开，再经本人确认提交并刷新详情和列表', async () => {
+    mockRoute.params = { id: '56' };
+    const pending = makeItem({ id: 56, created_by: '8', status: 'PENDING' });
+    mockGet.mockResolvedValue({ data: pending });
+    const wrapper = mountView(UserRole.BUSINESS, 8);
+    const button = (label: string) => wrapper.findAll('.el-dialog-stub button').find(b => b.text() === label);
+    await flushPromises();
+    expect(button('业务复核')).toBeTruthy();
+    await button('关闭')!.trigger('click');
+    window.dispatchEvent(new CustomEvent('i9:open-approval-detail', { detail: 57 }));
+    await flushPromises();
+    expect(button('业务复核')).toBeUndefined();
+    window.dispatchEvent(new CustomEvent('i9:open-approval-detail', { detail: '56' }));
+    await flushPromises();
+    await button('业务复核')!.trigger('click');
+    await flushPromises();
+    expect(mockReview).not.toHaveBeenCalled();
+    const reviewed = { ...pending, status: 'REVIEWED', reviewed_by: 8 };
+    mockGet.mockResolvedValue({ data: reviewed });
+    mockList.mockResolvedValue({ data: [reviewed], total: 1 });
+    await button('复核通过，交主管审批')!.trigger('click');
+    await flushPromises();
+    expect(mockReview).toHaveBeenCalledTimes(1);
+    expect(mockReview).toHaveBeenCalledWith(56, undefined);
+    expect(mockList).toHaveBeenCalledTimes(2);
+    expect(wrapper.get('.el-dialog-stub').text()).toContain('待主管审批');
+    expect(button('业务复核')).toBeUndefined();
+    expect(button('主管审批')).toBeUndefined();
+  });
+
+  it.each([
+    { role: UserRole.BUSINESS, user: 9 },
+    { role: UserRole.FINANCE, user: 8 },
+  ])('详情复核入口排除非归属业务员及无复核权限的角色 $role', async ({ role, user }) => {
+    mockRoute.params = { id: '56' };
+    mockGet.mockResolvedValue({ data: makeItem({ id: 56, created_by: 8, status: 'PENDING' }) });
+    const wrapper = mountView(role, user);
+    await flushPromises();
+    expect(wrapper.get('.el-dialog-stub').text()).toContain('待业务复核');
+    expect(wrapper.findAll('button').some(b => b.text() === '业务复核')).toBe(false);
+  });
+
+  it('打开复核时如已由其他人处理，刷新原详情和待办，不再允许提交', async () => {
+    mockRoute.params = { id: '56' };
+    const pending = makeItem({ id: 56, created_by: 8, status: 'PENDING' });
+    mockGet.mockResolvedValueOnce({ data: pending }).mockResolvedValue({ data: { ...pending, status: 'REVIEWED' } });
+    const wrapper = mountView(UserRole.BUSINESS, 8);
+    await flushPromises();
+    const refresh = vi.fn();
+    window.addEventListener('i9:reconciliation-approval-changed', refresh, { once: true });
+    await wrapper.findAll('button').find(b => b.text() === '业务复核')!.trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.el-dialog-stub').text()).toContain('待主管审批');
+    expect(wrapper.findAll('.el-dialog-stub')).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(mockReview).not.toHaveBeenCalled();
+  });
+
+  it('复核明细未加载时禁止提交，取消后换单不接受前一单的迟到响应', async () => {
+    const first = makeItem({ id: 56, created_by: 8, status: 'PENDING' });
+    const second = { ...first, id: 57 };
+    let finish!: (response: unknown) => void;
+    mockGet.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ data: { ...second, shipments: [{ amount: 200 }] } });
+    const wrapper = mountView(UserRole.BUSINESS, 8);
+    const state = (wrapper.vm as any).$.setupState;
+    const pending = state.openReview(first);
+    await flushPromises();
+    await state.submitReview();
+    expect(mockReview).not.toHaveBeenCalled();
+    await wrapper.findAll('button').find(b => b.text() === '取消')!.trigger('click');
+    await state.openReview(second);
+    finish({ data: { ...first, shipments: [{ amount: 100 }] } });
+    await pending;
+    expect(state.reviewGoods).toBe(200);
+    await state.submitReview();
+    expect(mockReview).toHaveBeenCalledWith(57, undefined);
   });
 
   it('直接进列表(无 :id)时不拉详情', async () => {

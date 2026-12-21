@@ -1533,6 +1533,45 @@ test_settlement_ext() {
   expect_num data.goods_amount_extax 8000 "总货款不含税=9040/1.13"
 }
 
+# 同一张合同对账单从门户提交到审批完成，每一步都检查两边的待办。
+expect_inbox_item() {
+  local token=$1 inbox=$2 rid=$3 present=$4 label=$5
+  api GET "/reconciliations/$inbox-inbox" '' "$token"
+  if [[ "$CODE" == 200 ]] && echo "$RESP" | node -e '
+    const data = JSON.parse(require("fs").readFileSync(0, "utf8")).data;
+    const found = data.some(r => String(r.id) === process.argv[1]);
+    process.exit(found === (process.argv[2] === "yes") ? 0 : 1);
+  ' "$rid" "$present"; then ok "$label"; else bad "$label (HTTP $CODE)"; fi
+}
+
+test_reconciliation_inboxes() {
+  local oid ct sid rid
+  oid=$(fx_order "$(fx_customer)")
+  api PATCH "/orders/$oid/advance"
+  ct=$(TOKEN_ADMIN="$TOKEN_BUSINESS" fx_contract 1 "$oid")
+  sid=$(fx_shipment_for_contract "$ct" 60)
+  api PATCH "/portal/contracts/$ct/reconcile" "{\"shipment_ids\":[$sid]}" "$TOKEN_SUP"
+  rid=$(echo "$RESP" | jval data.id)
+  if [[ -z "$rid" ]]; then bad "工厂生成待复核对账单失败 (HTTP $CODE)"; return; fi
+  expect_inbox_item "$TOKEN_BUSINESS" review "$rid" yes "工厂提交后归属业务员收到复核提醒"
+  expect_inbox_item "$TOKEN_SUPERVISOR" approval "$rid" no "业务复核前不计入主管待审批"
+  api GET /reconciliations/review-inbox '' "$TOKEN_FINANCE"
+  expect_code 403 "财务不能读取业务员复核清单"
+  api PATCH "/reconciliations/$rid/review" '' "$TOKEN_BUSINESS"
+  expect_ok "业务员复核门户单"
+  expect_inbox_item "$TOKEN_BUSINESS" review "$rid" no "复核后移出业务待办"
+  expect_inbox_item "$TOKEN_SUPERVISOR" approval "$rid" yes "复核后主管收到审批提醒"
+  api PATCH "/reconciliations/$rid/reject" '{"remark":"核对数量","to_business":true}' "$TOKEN_SUPERVISOR"
+  expect_ok "主管退回业务"
+  expect_inbox_item "$TOKEN_BUSINESS" review "$rid" yes "退回后恢复本人待复核"
+  expect_inbox_item "$TOKEN_SUPERVISOR" approval "$rid" no "退回后移出主管待办"
+  api PATCH "/reconciliations/$rid/review" '' "$TOKEN_BUSINESS"
+  expect_inbox_item "$TOKEN_SUPERVISOR" approval "$rid" yes "重新复核后再次到主管待办"
+  api PATCH "/reconciliations/$rid/confirm" '' "$TOKEN_SUPERVISOR"
+  expect_ok "主管确认合同对账"
+  expect_inbox_item "$TOKEN_SUPERVISOR" approval "$rid" no "审批完成后移出主管待办"
+}
+
 test_portal_ext() {
   local cid oidA oidB fidOther ctA ctB rcidB procPortalOid procPortalCt
   cid=$(fx_customer)
@@ -1751,7 +1790,7 @@ group "4. 样衣状态机";            test_sample;         test_sample_ext
 group "5. 报价 · 业务计算";        test_quote;          test_quote_ext
 group "6. 订单 · 状态机/用料";     test_order;          test_order_ext
 group "7. 合同";                  test_contract;       test_contract_ext
-group "8. 对账";                  test_reconciliation; test_reconciliation_ext
+group "8. 对账";                  test_reconciliation; test_reconciliation_ext; test_reconciliation_inboxes
 group "9. 付款 · 审批流";          test_payment;        test_payment_ext
 group "10. 结算 · 业务计算";       test_settlement;     test_settlement_ext
 group "11. 供应商门户 · 端到端";   test_portal;         test_portal_ext

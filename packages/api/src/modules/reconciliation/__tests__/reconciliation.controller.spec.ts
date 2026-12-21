@@ -38,6 +38,27 @@ describe('ReconciliationController 审查回归', () => {
     expect(errs.map((e) => e.property)).toContain('tax_rate');
   });
 
+  it('复核待办仅允许有对账菜单的业务员，不能通过查询参数指定其他人', async () => {
+    const service = { reviewInbox: jest.fn().mockResolvedValue([]) };
+    const c = new ReconciliationController(service as any);
+    const reflector = new Reflector();
+    const permits = (role: UserRole, menu_keys = ['reconciliations']) => {
+      const ctx = {
+        getHandler: () => c.reviewInbox,
+        getClass: () => ReconciliationController,
+        switchToHttp: () => ({ getRequest: () => ({ user: { role, menu_keys } }) }),
+      } as unknown as ExecutionContext;
+      return new RolesGuard(reflector).canActivate(ctx) && new MenuGuard(reflector).canActivate(ctx);
+    };
+    expect(permits(UserRole.BUSINESS)).toBe(true);
+    expect(() => permits(UserRole.BUSINESS, ['payments'])).toThrow(ForbiddenException);
+    for (const role of [UserRole.SUPERVISOR, UserRole.ADMIN, UserRole.FINANCE]) {
+      expect(() => permits(role)).toThrow(ForbiddenException);
+    }
+    await c.reviewInbox({ user: { id: 35 }, query: { created_by: 99 } });
+    expect(service.reviewInbox).toHaveBeenCalledWith(35);
+  });
+
   it('#187 待办必须同时有主管角色和对账菜单，依据登录账号查询', async () => {
     const service = { approvalInbox: jest.fn().mockResolvedValue([]) };
     const c = new ReconciliationController(service as any);

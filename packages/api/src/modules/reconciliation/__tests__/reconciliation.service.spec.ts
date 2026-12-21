@@ -10,6 +10,7 @@ import { ReconciliationExpenseItem } from '../reconciliation-expense-item.entity
 import { ContractShipment } from '../../contract/contract-shipment.entity';
 import { SampleGarment } from '../../sample/sample-garment.entity';
 import { NumberingService, REDIS_CLIENT } from '../../../common/services/numbering.service';
+import { withCompany } from '../../../common/company-scope';
 import { ReconcileType, ReconcileSubType, SampleStatus, ContractType, UserRole } from '@i9/types';
 import { Contract } from '../../contract/contract.entity';
 import { OrderMain } from '../../order/order-main.entity';
@@ -67,6 +68,7 @@ const makeManager = (findOneResult?: any, batches: any[] = [], counts: { rs?: nu
 });
 
 const mockReconciliationRepo = {
+  find: jest.fn().mockResolvedValue([]),
   create: jest.fn().mockImplementation((v) => v),
   save: jest.fn().mockImplementation((v) => Promise.resolve(v)),
   findOne: jest.fn(),
@@ -118,6 +120,21 @@ describe('ReconciliationService', () => {
     }).compile();
 
     service = module.get<ReconciliationService>(ReconciliationService);
+  });
+
+  it('复核待办按当前公司、本人和待复核状态查询，仅返回提醒所需字段', async () => {
+    await withCompany(2, () => service.reviewInbox(35));
+    expect(mockReconciliationRepo.find).toHaveBeenCalledWith({
+      select: { id: true, reconcile_no: true, style_no: true, reviewed_at: true, updated_at: true },
+      where: { company_id: 2, created_by: 35, deleted: 0, status: ReconciliationStatus.PENDING },
+      order: { updated_at: 'DESC', id: 'DESC' },
+    });
+  });
+
+  it('未取得公司或业务员身份时，复核待办不得扩大查询范围', () => {
+    expect(() => service.reviewInbox(35)).toThrow(ForbiddenException);
+    expect(() => withCompany(2, () => service.reviewInbox(0))).toThrow(ForbiddenException);
+    expect(mockReconciliationRepo.find).not.toHaveBeenCalled();
   });
 
   // UT-REC-01: create calculates total_amount from shipment lines

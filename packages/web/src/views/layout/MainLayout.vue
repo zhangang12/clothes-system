@@ -35,8 +35,8 @@
           </select>
         </label>
         <span v-else class="shared-label">两家公司共用</span>
-        <ApprovalInbox v-if="currentCompany && !inPending && auth.role === UserRole.SUPERVISOR && auth.userId && canMenu('reconciliations')"
-          :key="auth.userId" :user-id="auth.userId" />
+        <ApprovalInbox v-if="currentCompany && !inPending && inboxMode && auth.userId && canMenu('reconciliations')"
+          :key="`${auth.userId}:${currentCompany.id}:${inboxMode}`" :user-id="auth.userId" :mode="inboxMode" />
         <el-dropdown>
           <button type="button" class="user-chip" :aria-label="(auth.realName || '用户') + '的账号菜单'">
             <span class="avatar">{{ (auth.realName || 'U').charAt(0) }}</span>
@@ -99,6 +99,8 @@ import SidebarMenu from './SidebarMenu.vue';
 import ChangePasswordDialog from '../../components/ChangePasswordDialog.vue';
 
 const auth = useAuthStore();
+const inboxMode = computed(() => auth.role === UserRole.BUSINESS ? 'review'
+  : auth.role === UserRole.SUPERVISOR ? 'approval' : null);
 const router = useRouter();
 const route = useRoute();
 provideListReturnPosition(router, () => auth.userId && currentCompany.value?.id ? `${auth.userId}:${currentCompany.value.id}` : '');

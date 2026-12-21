@@ -271,6 +271,8 @@
       </template>
       <template #footer>
         <el-button @click="detailVisible = false">关闭</el-button>
+        <el-button v-if="detailData && canReviewRow(detailData)" type="primary"
+          :disabled="!!busyKey" @click="openReview(detailData)">业务复核</el-button>
         <el-button v-if="detailData && canApproveRow(detailData)" :disabled="!!busyKey" @click="doReject(detailData, true)">退回业务</el-button>
         <el-button v-if="detailData && canApproveRow(detailData)" type="success"
           :loading="busyKey === `confirm:${detailData.id}`" :disabled="!!busyKey" @click="doConfirm(detailData)">主管审批</el-button>
@@ -509,7 +511,8 @@
       </div>
       <template #footer>
         <el-button @click="reviewVisible = false">取消</el-button>
-        <el-button type="primary" :loading="busyKey === `review:${reviewRow?.id}`" @click="submitReview">复核通过，交主管审批</el-button>
+        <el-button type="primary" :loading="busyKey === `review:${reviewRow?.id}`"
+          :disabled="reviewLoading || !!busyKey" @click="submitReview">复核通过，交主管审批</el-button>
       </template>
     </el-dialog>
 
@@ -541,7 +544,7 @@ import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue'
 import { errToast } from '@/api';
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
-import { OPEN_APPROVAL_DETAIL } from '@/api/reconciliation';
+import { APPROVAL_CHANGED, OPEN_APPROVAL_DETAIL } from '@/api/reconciliation';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { fmtDateTime } from '@/utils/format';
@@ -635,7 +638,8 @@ const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.ha
 // #178（11-04 老板拍板）：业务复核 = 归属业务员（主管/管理员可代）；主管审批只有主管，且不能审自己复核的
 const isSupervisor = computed(() => authStore.role === UserRole.SUPERVISOR);
 const isMine = (row: any) => authStore.userId != null && Number(row.created_by) === authStore.userId;
-const canReviewRow = (row: any) => row.status === 'PENDING' && (isMine(row) || authStore.hasRole(UserRole.ADMIN));
+const canReviewRow = (row: any) => row.status === 'PENDING'
+  && (authStore.hasRole(UserRole.ADMIN) || (authStore.hasRole(UserRole.BUSINESS) && isMine(row)));
 const canApproveRow = (row: any) => row.status === 'REVIEWED' && isSupervisor.value
   && !(row.reviewed_by != null && Number(row.reviewed_by) === authStore.userId);
 const canRejectRow = (row: any) => canReviewRow(row) || (row.status === 'REVIEWED' && authStore.hasRole(UserRole.ADMIN));
@@ -862,29 +866,44 @@ const reviewRow = ref<any>(null);
 const reviewDeductions = ref<any[]>([]);
 const reviewGoods = ref(0);
 let reviewBaseline = '';
+let reviewRequest = 0;
 const reviewDedTotal = computed(() => reviewDeductions.value.reduce((t: number, d: any) => t + (+d.amount || 0), 0));
 async function openReview(row: any) {
+  if (busyKey.value || !canReviewRow(row)) return;
+  const request = ++reviewRequest;
   reviewRow.value = row;
   reviewDeductions.value = [];
   reviewGoods.value = 0;
   reviewVisible.value = true;
   reviewLoading.value = true;
   try {
-    const d: any = (await reconciliationApi.get(row.id))?.data ?? {};
+    const res = await reconciliationApi.get(row.id);
+    // 关闭后另开一单时，上一单的迟到响应不能替换当前复核明细。
+    if (request !== reviewRequest || !reviewVisible.value) return;
+    const d = res.data ?? res;
     reviewRow.value = { ...row, ...d };
+    if (!canReviewRow(reviewRow.value)) {
+      reviewVisible.value = false;
+      if (detailVisible.value && detailData.value?.id === row.id) detailData.value = reviewRow.value;
+      ElMessage.warning('该对账单已不在您的待复核清单中');
+      window.dispatchEvent(new Event(APPROVAL_CHANGED));
+      void load();
+      return;
+    }
     reviewGoods.value = (d.shipments ?? []).reduce((t: number, x: any) => t + (+x.amount || 0), 0);
     reviewDeductions.value = (d.expenseItems ?? []).map((e: any) => ({
       reason: e.expense_name, amount: +e.amount, style_no: e.style_no ?? '', attach_url: e.attach_url ?? '',
     }));
     reviewBaseline = JSON.stringify(reviewDeductions.value);
   } catch (e: any) {
+    if (request !== reviewRequest || !reviewVisible.value) return;
     errToast(e?.response?.data?.msg ?? '加载对账单失败');
     reviewVisible.value = false;
-  } finally { reviewLoading.value = false; }
+  } finally { if (request === reviewRequest) reviewLoading.value = false; }
 }
 async function submitReview() {
   const row = reviewRow.value;
-  if (!row || busyKey.value) return;
+  if (!row || !reviewVisible.value || reviewLoading.value || busyKey.value || !canReviewRow(row)) return;
   const rows = reviewDeductions.value.filter((d: any) => String(d.reason ?? '').trim() || d.amount);
   if (rows.some((d: any) => !String(d.reason ?? '').trim() || !+d.amount)) {
     ElMessage.warning('扣款行要写事由，金额填非零数字（扣钱填负数）');
@@ -903,6 +922,7 @@ async function submitReview() {
     ElMessage.success('已复核，等主管审批');
     reviewVisible.value = false;
     load();
+    await refreshOpenApproval(row);
   } catch (e: any) {
     errToast(e?.response?.data?.msg ?? '复核失败');
   } finally { busyKey.value = null; }

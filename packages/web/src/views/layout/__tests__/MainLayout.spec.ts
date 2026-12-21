@@ -4,6 +4,7 @@ import { defineComponent, h, nextTick, onMounted, onUnmounted } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { createRouter, createMemoryHistory, useRoute } from 'vue-router';
 import MainLayout from '../MainLayout.vue';
+import ApprovalInbox from '@/components/ApprovalInbox.vue';
 import SidebarMenu from '../SidebarMenu.vue';
 import TabsBar from '@/components/TabsBar.vue';
 import ElementPlus from 'element-plus';
@@ -42,6 +43,31 @@ describe('MainLayout 路由视图', () => {
     setActivePinia(createPinia());
     mountedCount = 0;
     unmountedCount = 0;
+  });
+
+  it.each([
+    [UserRole.BUSINESS, ['reconciliations'], 'review'],
+    [UserRole.SUPERVISOR, null, 'approval'],
+    [UserRole.BUSINESS, ['samples'], null],
+    [UserRole.FINANCE, ['reconciliations'], null],
+    [UserRole.ADMIN, null, null],
+  ] as const)('账号 %s 根据对账菜单和职责展示对应提醒（%j）', async (role, menu, mode) => {
+    const auth = useAuthStore();
+    auth.setAuth({ access_token: 't.' + btoa('{"sub":12}') + '.t', real_name: '测试', role, menu_keys: menu ? [...menu] : null });
+    const router = makeRouter();
+    await router.push('/samples/5/edit');
+    const wrapper = mount(MainLayout, { global: { plugins: [router, ElementPlus], stubs: {
+      TabsBar: true, FeedbackWidget: true, ChangePasswordDialog: true, SidebarMenu: true, ApprovalInbox: true,
+    } } });
+    try {
+      await flushPromises();
+      const inbox = wrapper.findComponent(ApprovalInbox);
+      expect(inbox.exists()).toBe(!!mode);
+      if (mode) expect(inbox.props()).toMatchObject({ userId: 12, mode });
+    } finally {
+      wrapper.unmount();
+      auth.clearAuth();
+    }
   });
 
   it('单据编辑页高亮所属模块，侧栏只展示该账号可访问的模块', async () => {

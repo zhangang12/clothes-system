@@ -5,6 +5,7 @@ export interface ApprovalItem {
   reconcile_no: string;
   style_no: string | null;
   reviewed_at: string | null;
+  updated_at?: string | null;
 }
 
 export const OPEN_APPROVAL_DETAIL = 'i9:open-approval-detail';
@@ -16,6 +17,8 @@ function notifyApprovalChanged<T>(response: T): T {
 }
 
 export const reconciliationApi = {
+  reviewInbox: () =>
+    http.get<unknown, { data: ApprovalItem[] }>('/reconciliations/review-inbox', { silent: true } as any),
   approvalInbox: () =>
     http.get<unknown, { data: ApprovalItem[] }>('/reconciliations/approval-inbox', { silent: true } as any),
   list: (params?: Record<string, unknown>) =>

@@ -39,6 +39,19 @@ export class ReconciliationService {
     private readonly dataSource: DataSource,
   ) {}
 
+  reviewInbox(userId: number) {
+    // 门户提交和主管退回均由归属业务员复核。只读本人待办，不包含可代办的单据。
+    const scope = companyWhere();
+    if (!scope.company_id || !Number.isSafeInteger(userId) || userId <= 0) {
+      throw new ForbiddenException('请先登录并选择公司主体');
+    }
+    return this.repo.find({
+      select: { id: true, reconcile_no: true, style_no: true, reviewed_at: true, updated_at: true },
+      where: { ...scope, status: ReconciliationStatus.PENDING, created_by: userId, deleted: 0 },
+      order: { updated_at: 'DESC', id: 'DESC' },
+    });
+  }
+
   approvalInbox(userId: number) {
     const pending = { ...companyWhere(), status: ReconciliationStatus.REVIEWED, deleted: 0 };
     return this.repo.find({
