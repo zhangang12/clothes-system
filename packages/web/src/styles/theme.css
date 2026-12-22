@@ -120,15 +120,31 @@ body { margin: 0; }
   --el-button-active-border-color: var(--indigo-d);
 }
 /* —— CTA 暖橙：下推 / 导入等强调操作，页面用 type="warning" 或 class="btn-cta" —— */
-.el-button--warning,
-.el-button.btn-cta {
+.el-button--warning:not(.is-plain):not(.is-link):not(.is-text),
+.el-button.btn-cta:not(.is-plain) {
   --el-button-bg-color: var(--rust);
   --el-button-border-color: var(--rust);
   --el-button-text-color: #fff;
   --el-button-hover-bg-color: var(--rust-d);
   --el-button-hover-border-color: var(--rust-d);
   --el-button-hover-text-color: #fff;
+  --el-button-active-bg-color: var(--rust-d);
+  --el-button-active-border-color: var(--rust-d);
   color: #fff;
+}
+.el-button--warning.is-plain {
+  --el-button-text-color: #9A4E1F;
+  --el-button-bg-color: #FDF3E7;
+  --el-button-border-color: #E7C4A3;
+  --el-button-hover-text-color: #fff;
+  --el-button-hover-bg-color: var(--rust);
+  --el-button-hover-border-color: var(--rust);
+  --el-button-active-text-color: #fff;
+  --el-button-active-bg-color: var(--rust-d);
+  --el-button-active-border-color: var(--rust-d);
+  --el-button-disabled-text-color: #C79A76;
+  --el-button-disabled-bg-color: #FAF4EC;
+  --el-button-disabled-border-color: #EEDAC6;
 }
 .el-button {
   border-radius: var(--r);
@@ -161,17 +177,56 @@ body { margin: 0; }
 
 /* ── 5. 表格：米底表头 + 悬停亚麻底 + 等宽数字 ───────────────────────────── */
 .el-table {
-  --el-table-border-color: var(--gray-1);
-  --el-table-header-bg-color: var(--gray-0);
-  --el-table-header-text-color: var(--gray-7);
-  --el-table-row-hover-bg-color: #F7F1E4;   /* 亚麻色悬停，比米白更可感知 */
-  font-size: 14px;
+  --el-table-border-color: #EAE5DA;
+  --el-table-header-bg-color: #F4F0E6;
+  --el-table-header-text-color: var(--indigo);
+  --el-table-row-hover-bg-color: #F6F0E3;   /* 亚麻色悬停，比米白更可感知 */
+  font-size: 13.5px;
+  border-radius: var(--r);
+  overflow: hidden;
 }
-.el-table th.el-table__cell { font-weight: 600; }
+.el-table th.el-table__cell {
+  font-weight: 600;
+  font-size: 13px;
+  padding: 9px 0;
+  letter-spacing: 0.01em;
+}
+.el-table thead th.el-table__cell > .cell {
+  white-space: nowrap;
+}
+.el-table td.el-table__cell {
+  padding: 9px 0;
+}
+.el-table--small th.el-table__cell {
+  padding: 7px 0;
+}
+.el-table--small td.el-table__cell {
+  padding: 6px 0;
+}
 .el-table .cell { font-variant-numeric: tabular-nums; } /* 金额/数量列对齐 */
-.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell { background: #FAF6ED; }
+.el-table .el-tag { white-space: nowrap; flex-shrink: 0; } /* 状态标签不折行 */
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell { background: #FCFBF7; }
 .el-table__empty-block { padding: 36px 0; }
-.el-table__empty-text { color: var(--gray-3); font-size: 14px; letter-spacing: 1px; }
+.el-table__empty-text { color: var(--gray-5); font-size: 14px; letter-spacing: 0.5px; }
+/* 表格顶部轻量控制栏：左侧可放图例/摘要，右侧放横向滑块 + 列设置 */
+.table-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.table-bar-left {
+  margin-right: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.table-bar .column-scroll { margin-bottom: 0; }
+.num-nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.col-dialog-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
 /* 每行只保留主操作，次要操作在同一位置展开。弹窗复用相同的菜单。 */
 .row-actions {
   display: flex; align-items: center; justify-content: space-between; gap: 6px;

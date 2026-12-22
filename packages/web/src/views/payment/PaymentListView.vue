@@ -3,8 +3,10 @@
     <RuleHint>付款<b>支持分批</b>，多次付款自动累计已付/未付，余额=0 整单转已付清；<b>门户开票自动生成的合同付款及后台提交的申请免审批，直接进入「待付款」</b>，仅同一合同自动冲抵。其他预付款在提交时手工选择。误抵可在「详情 → 预付冲抵记录」撤销；业务/船务给待付款申请「传水单」即按未付余额记为已付清，财务亦可在「付款」里分批付款或补做预付冲抵。</RuleHint>
     <div class="page-toolbar">
       <span class="toolbar-tip">按工厂导出当前主体的付款申请、实付记录、预付款和对账单</span>
-      <el-button v-if="canCreatePR" type="primary" :icon="Plus" @click="openCreatePR">新建付款申请</el-button>
-      <el-button type="primary" plain :icon="Download" @click="openStatement">导出工厂账单</el-button>
+      <div class="toolbar-actions">
+        <el-button v-if="canCreatePR" type="primary" :icon="Plus" @click="openCreatePR">新建付款申请</el-button>
+        <el-button type="primary" plain :icon="Download" @click="openStatement">导出工厂账单</el-button>
+      </div>
     </div>
     <el-tabs v-model="activeTab" type="border-card">
       <!-- ====== 预付款 Tab ====== -->
@@ -31,14 +33,17 @@
           <el-button v-if="canPrepay" type="primary" :icon="Plus" @click="openCreatePrepay">创建预付款</el-button>
         </div>
 
-        <TableColumnScroll :table="prepayTableRef" />
+        <div class="table-bar">
+          <TableColumnScroll :table="prepayTableRef" />
+          <TableColumnConfig :state="prepayCols" />
+        </div>
         <el-table class="business-list-table" ref="prepayTableRef" :data="prepayList" v-loading="prepayLoading" border stripe @header-dragend="onPrepayHeaderDragend">
-          <el-table-column prop="id" label="ID" width="70" align="center" />
-          <el-table-column label="工厂" min-width="120" show-overflow-tooltip>
+          <el-table-column v-if="prepayCols.isVisible('id')" prop="id" label="ID" width="72" align="center" />
+          <el-table-column label="工厂" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">{{ row.factory_name || ('工厂#' + row.factory_id) }}</template>
           </el-table-column>
           <!-- #135：一笔预付可挂多张合同，全部列出（老数据只有一张的照旧） -->
-          <el-table-column label="关联合同" width="170" show-overflow-tooltip>
+          <el-table-column v-if="prepayCols.isVisible('contracts')" label="关联合同" width="176" show-overflow-tooltip>
             <template #default="{ row }">
               <div>{{ row.contract_nos?.length ? row.contract_nos.join('、') : (row.contract_no || (row.contract_id ? '合同#' + row.contract_id : '—')) }}</div>
               <el-button v-if="row.contract_allocations?.length" link type="primary" size="small" @click="allocationDialog?.open(row)">
@@ -46,31 +51,31 @@
               </el-button>
             </template>
           </el-table-column>
-          <el-table-column prop="amount" label="预付金额" width="120" align="right">
-            <template #default="{ row }">{{ contractMoney(row.amount) }}</template>
+          <el-table-column prop="amount" label="预付金额" width="124" align="right">
+            <template #default="{ row }"><span class="num-nowrap">{{ contractMoney(row.amount) }}</span></template>
           </el-table-column>
           <!-- #138 qiao：「预付款上传水单，怎么不显示已付清」。预付款登记的就是**已经付出去的钱**，没有待付；
                原来的「已用金额/剩余余额」说的是被付款申请冲抵了多少，被看成了「还欠多少」。
                列名改成冲抵口径，再加一列付款状态：有水单=已付款，没水单=待传水单 -->
-          <el-table-column label="付款状态" width="96" align="center">
+          <el-table-column v-if="prepayCols.isVisible('pay_status')" label="付款状态" width="98" align="center">
             <template #default="{ row }">
               <el-tag v-if="row.slip_count || row.slip_url" type="success" size="small">已付款</el-tag>
               <el-tag v-else type="warning" size="small">待传水单</el-tag>
             </template>
           </el-table-column>
           <!-- #214：水单流水号（上传水单后 OCR 预填/人工填写，列表可见） -->
-          <el-table-column label="水单流水号" width="150" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.bank_serial_no || '—' }}</template>
+          <el-table-column v-if="prepayCols.isVisible('bank_serial_no')" label="水单流水号" width="154" show-overflow-tooltip>
+            <template #default="{ row }"><span class="num-nowrap">{{ row.bank_serial_no || '—' }}</span></template>
           </el-table-column>
-          <el-table-column prop="used_amount" width="110" align="right">
+          <el-table-column v-if="prepayCols.isVisible('used_amount')" prop="used_amount" width="114" align="right">
             <template #header>
               <el-tooltip placement="top" content="已在付款申请里「冲抵预付款」用掉的部分">
                 <span>已冲抵 ⓘ</span>
               </el-tooltip>
             </template>
-            <template #default="{ row }">{{ (+row.used_amount).toFixed(2) }}</template>
+            <template #default="{ row }"><span class="num-nowrap">{{ (+row.used_amount).toFixed(2) }}</span></template>
           </el-table-column>
-          <el-table-column prop="balance" width="120" align="right">
+          <el-table-column v-if="prepayCols.isVisible('balance')" prop="balance" width="126" align="right">
             <template #header>
               <el-tooltip placement="top" content="还能在后续付款申请里冲抵的预付金额，不是欠款">
                 <span>可冲抵余额 ⓘ</span>
@@ -78,22 +83,24 @@
             </template>
             <template #default="{ row }">
               <span v-if="+row.balance <= 0" class="muted">已冲抵完</span>
-              <span v-else>{{ (+row.balance).toFixed(2) }}</span>
+              <span v-else class="num-nowrap">{{ (+row.balance).toFixed(2) }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="pay_date" label="付款日期" width="120" />
+          <el-table-column v-if="prepayCols.isVisible('pay_date')" prop="pay_date" label="付款日期" width="116">
+            <template #default="{ row }"><span class="num-nowrap">{{ row.pay_date || '—' }}</span></template>
+          </el-table-column>
           <!-- #133 qiao：预付款也要看得见是谁登记的（created_by 一直在存，列表接口早已带出 created_by_name） -->
-          <el-table-column label="申请人" width="90" show-overflow-tooltip>
+          <el-table-column v-if="prepayCols.isVisible('applicant')" label="申请人" width="96" show-overflow-tooltip>
             <template #default="{ row }">{{ row.created_by_name || '—' }}</template>
           </el-table-column>
           <!-- #134 qiao：预付款也是一笔真实付款，水单要有地方放 -->
-          <el-table-column label="预付款水单" width="130" align="center">
+          <el-table-column v-if="prepayCols.isVisible('slips')" label="预付款水单" width="126" align="center">
             <template #default="{ row }">
               <el-link type="primary" @click="slipsDialog?.open(row)">{{ row.slip_count ?? (row.slip_url ? 1 : 0) }} 张 · 明细</el-link>
             </template>
           </el-table-column>
           <!-- #145 daisy：供应商对账单（图片/PDF/Excel，可多份），逐份点开看 -->
-          <el-table-column label="对账单" width="96" align="center">
+          <el-table-column v-if="prepayCols.isVisible('statement')" label="对账单" width="96" align="center">
             <template #default="{ row }">
               <template v-if="filesOf(row.statement_url).length">
                 <el-link v-for="(u, i) in filesOf(row.statement_url)" :key="u" type="primary" style="margin-right:6px"
@@ -103,7 +110,7 @@
             </template>
           </el-table-column>
           <!-- #170 qiao「预付款上传发票在哪边上传」：发票号 + 附件（可多份） -->
-          <el-table-column label="发票" width="150">
+          <el-table-column v-if="prepayCols.isVisible('invoice')" label="发票" width="150">
             <template #default="{ row }">
               <template v-if="row.invoice_no || filesOf(row.invoice_url).length">
                 <div v-if="row.invoice_no" class="prepay-inv-no" :title="row.invoice_no">{{ row.invoice_no }}</div>
@@ -113,9 +120,9 @@
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
-          <el-table-column prop="remark" label="备注" />
-          <el-table-column label="创建时间" width="150">
-            <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
+          <el-table-column v-if="prepayCols.isVisible('remark')" prop="remark" label="备注" min-width="140" show-overflow-tooltip />
+          <el-table-column v-if="prepayCols.isVisible('created_at')" label="创建时间" width="156">
+            <template #default="{ row }"><span class="num-nowrap">{{ fmtDateTime(row.created_at) }}</span></template>
           </el-table-column>
           <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="156">
             <template #default="{ row }">
@@ -196,68 +203,73 @@
         </el-card>
 
 
-        <div class="pr-legend">
-          <span class="lg lg-paid"></span>已付清
-          <span class="lg lg-partial"></span>部分付款
-          <span class="lg-tip">（按已付/应付判定，与审批状态无关）</span>
+        <div class="table-bar">
+          <div class="table-bar-left pr-legend">
+            <span class="lg lg-paid"></span>已付清
+            <span class="lg lg-partial"></span>部分付款
+            <span class="lg-tip">（按已付/应付判定，与审批状态无关）</span>
+          </div>
+          <TableColumnScroll :table="prTableRef" />
+          <TableColumnConfig :state="prCols" />
         </div>
-        <TableColumnScroll :table="prTableRef" />
         <el-table class="business-list-table" ref="prTableRef" :data="prList" v-loading="prLoading" border stripe :row-class-name="prRowClass" @header-dragend="onPrHeaderDragend">
-          <el-table-column prop="pr_no" label="申请编号" width="180" />
-          <el-table-column label="我方抬头" min-width="180" show-overflow-tooltip>
+          <el-table-column prop="pr_no" label="申请编号" width="176">
+            <template #default="{ row }"><span class="num-nowrap">{{ row.pr_no }}</span></template>
+          </el-table-column>
+          <el-table-column v-if="prCols.isVisible('payer')" label="我方抬头" min-width="180" show-overflow-tooltip>
             <template #default="{row}">{{ payerName(row) }}</template>
           </el-table-column>
-          <el-table-column prop="type" label="类型" width="110">
+          <el-table-column v-if="prCols.isVisible('type')" prop="type" label="类型" width="110">
             <template #default="{ row }">
-              <el-tag size="small" :type="row.type === 'CONTRACT' ? '' : 'warning'">
+              <el-tag size="small" :type="row.type === 'CONTRACT' ? 'primary' : 'warning'">
                 {{ row.type === 'CONTRACT' ? '合同付款' : '非合同付款' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="工厂" min-width="120" show-overflow-tooltip>
+          <el-table-column label="工厂" min-width="148" show-overflow-tooltip>
             <template #default="{ row }">{{ row.factory_name || ('工厂#' + row.factory_id) }}</template>
           </el-table-column>
           <!-- 申请人（#119 qiao：财务审批时不知道该找谁核对）。created_by 一直有存，
                只是从没带出来过；查不到账号时显示「—」，不伪造名字 -->
-          <el-table-column label="申请人" width="90" show-overflow-tooltip>
+          <el-table-column v-if="prCols.isVisible('applicant')" label="申请人" width="96" show-overflow-tooltip>
             <template #default="{ row }">{{ row.created_by_name || '—' }}</template>
           </el-table-column>
-          <el-table-column label="关联业务" min-width="105" show-overflow-tooltip>
+          <el-table-column v-if="prCols.isVisible('related_business')" label="关联业务" min-width="110" show-overflow-tooltip>
             <template #default="{ row }">{{ row.related_business_names?.join('、') || '—' }}</template>
           </el-table-column>
-          <el-table-column prop="amount" label="申请金额" width="110" align="right">
-            <template #default="{ row }">{{ (+row.amount).toFixed(2) }}</template>
+          <el-table-column v-if="prCols.isVisible('amount')" prop="amount" label="申请金额" width="116" align="right">
+            <template #default="{ row }"><span class="num-nowrap">{{ (+row.amount).toFixed(2) }}</span></template>
           </el-table-column>
-          <el-table-column prop="prepay_offset" label="冲抵预付" width="100" align="right">
-            <template #default="{ row }">{{ (+row.prepay_offset).toFixed(2) }}</template>
+          <el-table-column v-if="prCols.isVisible('prepay_offset')" prop="prepay_offset" label="冲抵预付" width="108" align="right">
+            <template #default="{ row }"><span class="num-nowrap">{{ (+row.prepay_offset).toFixed(2) }}</span></template>
           </el-table-column>
-          <el-table-column prop="actual_pay" label="应付总额" width="110" align="right">
+          <el-table-column prop="actual_pay" label="应付总额" width="116" align="right">
             <template #default="{ row }">
-              <strong>{{ row.approval_status === 'VOIDED' ? '0.00' : row.actual_pay != null ? (+row.actual_pay).toFixed(2) : '--' }}</strong>
+              <strong class="num-nowrap">{{ row.approval_status === 'VOIDED' ? '0.00' : row.actual_pay != null ? (+row.actual_pay).toFixed(2) : '--' }}</strong>
             </template>
           </el-table-column>
-          <el-table-column label="账期" width="76" align="center">
+          <el-table-column v-if="prCols.isVisible('account_period')" label="账期" width="76" align="center">
             <template #default="{ row }">{{ row.account_period_days != null ? row.account_period_days + '天' : '—' }}</template>
           </el-table-column>
-          <el-table-column label="到期日" width="112">
+          <el-table-column v-if="prCols.isVisible('due_date')" label="到期日" width="136">
             <template #default="{ row }">
-              <span :class="{ 'text-danger': isOverdue(row) }">{{ row.due_date ? String(row.due_date).slice(0, 10) : '—' }}</span>
-              <el-tag v-if="isOverdue(row)" type="danger" size="small" style="margin-left:2px">逾期</el-tag>
+              <span class="num-nowrap" :class="{ 'text-danger': isOverdue(row) }">{{ row.due_date ? String(row.due_date).slice(0, 10) : '—' }}</span>
+              <el-tag v-if="isOverdue(row)" type="danger" size="small" style="margin-left:4px">逾期</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="已付/余额" width="130" align="right">
+          <el-table-column label="已付/余额" width="152" align="right">
             <template #default="{ row }">
-              {{ (+(row.paid_total ?? 0)).toFixed(2) }} / <b :class="{ 'text-danger': prBalance(row) > 0 && row.approval_status === 'APPROVED' }">{{ prBalance(row).toFixed(2) }}</b>
+              <span class="num-nowrap">{{ (+(row.paid_total ?? 0)).toFixed(2) }} / <b :class="{ 'text-danger': prBalance(row) > 0 && row.approval_status === 'APPROVED' }">{{ prBalance(row).toFixed(2) }}</b></span>
             </template>
           </el-table-column>
-          <el-table-column label="供应商发票" min-width="145">
+          <el-table-column v-if="prCols.isVisible('supplier_invoice')" label="供应商发票" min-width="150">
             <template #default="{ row }">
               <el-link type="primary" @click="openPRDetail(row)">
                 {{ row.supplier_invoice_status || '尚未登记' }} · {{ row.supplier_file_count || 0 }} 份
               </el-link>
             </template>
           </el-table-column>
-          <el-table-column label="内部补充发票" width="112" align="center">
+          <el-table-column v-if="prCols.isVisible('internal_invoice')" label="内部补充发票" width="116" align="center">
             <template #default="{ row }">
               <!-- 发票附件可传 3 份，逐份给入口（B153：此前只开第一份，第二、三份从列表里看不到） -->
               <el-tooltip v-if="filesOf(row.invoice_url).length" :content="row.invoice_no || '发票附件'" placement="top">
@@ -271,13 +283,13 @@
             </template>
           </el-table-column>
           <!-- #130：水单挂在申请上就能看见，业务传了、财务确认时自动带入 -->
-          <el-table-column label="水单" width="64" align="center">
+          <el-table-column v-if="prCols.isVisible('slip')" label="水单" width="70" align="center">
             <template #default="{ row }">
               <el-link v-if="row.slip_url" type="primary" @click="preview?.open(row.slip_url, '付款水单')">查看</el-link>
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
-          <el-table-column prop="approval_status" label="状态" width="104">
+          <el-table-column v-if="prCols.isVisible('status')" prop="approval_status" label="状态" width="110">
             <template #default="{ row }">
               <el-tag :type="prTagType(row.approval_status)" size="small">{{ prStatusLabel(row.approval_status) }}</el-tag>
               <!-- #157：批准后追加了行、还没审批；结束本单后不能再追加 -->
@@ -988,8 +1000,10 @@ import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { sourceHeaders, sourceRows, sourceVoucher } from '@/utils/paymentSource';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted, watch } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -1018,6 +1032,45 @@ import { useAuthStore } from '@/stores/auth';
 import { UserRole, PAYMENT_SLIP_ROLES } from '@i9/types';
 
 const authStore = useAuthStore();
+const prepayCols = useTableColumns(
+  'payments.prepayments',
+  [
+    { key: 'id', label: 'ID' },
+    { key: 'contracts', label: '关联合同' },
+    { key: 'pay_status', label: '付款状态' },
+    { key: 'bank_serial_no', label: '水单流水号' },
+    { key: 'used_amount', label: '已冲抵' },
+    { key: 'balance', label: '可冲抵余额' },
+    { key: 'pay_date', label: '付款日期' },
+    { key: 'applicant', label: '申请人' },
+    { key: 'slips', label: '预付款水单' },
+    { key: 'statement', label: '对账单' },
+    { key: 'invoice', label: '发票' },
+    { key: 'remark', label: '备注' },
+    { key: 'created_at', label: '创建时间' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => prepayTableRef.value?.doLayout?.()); },
+);
+const prCols = useTableColumns(
+  'payments.requests',
+  [
+    { key: 'payer', label: '我方抬头' },
+    { key: 'type', label: '类型' },
+    { key: 'applicant', label: '申请人' },
+    { key: 'related_business', label: '关联业务' },
+    { key: 'amount', label: '申请金额' },
+    { key: 'prepay_offset', label: '冲抵预付' },
+    { key: 'account_period', label: '账期' },
+    { key: 'due_date', label: '到期日' },
+    { key: 'supplier_invoice', label: '供应商发票' },
+    { key: 'internal_invoice', label: '内部补充发票' },
+    { key: 'slip', label: '水单' },
+    { key: 'status', label: '状态' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => prTableRef.value?.doLayout?.()); },
+);
 const preview = ref<any>(null);
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.FINANCE));
 // 「新建付款申请」单独放行 BUSINESS：后端 POST /payments/requests 是
@@ -2431,13 +2484,14 @@ function lineActions(row: any): RowAction[] {
 .pr-lines { width: 100%; }
 .pr-lines-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
 .pr-lines-foot b { font-variant-numeric: tabular-nums; }
-.page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; }
-.page-toolbar .toolbar-tip { font-size: 12px; color: var(--el-text-color-secondary); }
+.page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0; flex-wrap: wrap; }
+.page-toolbar .toolbar-tip { font-size: 13px; color: var(--el-text-color-secondary); }
+.page-toolbar .toolbar-actions { display: flex; align-items: center; gap: 8px; }
 /* 已付清 / 部分付款 行底色（2026-08-10 qiao）。用浅色底而非文字色：
    财务是扫一列看状态的，整行着色一眼能分堆 */
 :deep(.el-table .pr-paid) > td { background: #f0f9eb !important; }
 :deep(.el-table .pr-partial) > td { background: #fdf6ec !important; }
-.pr-legend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--el-text-color-secondary); margin-bottom: 6px; }
+.pr-legend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--el-text-color-secondary); }
 .lg { display: inline-block; width: 12px; height: 12px; border-radius: 2px; border: 1px solid var(--el-border-color); }
 .lg-paid { background: #f0f9eb; }
 .lg-partial { background: #fdf6ec; margin-left: 10px; }

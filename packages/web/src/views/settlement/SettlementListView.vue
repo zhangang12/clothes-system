@@ -43,54 +43,59 @@
         </div>
       </template>
 
-      <TableColumnScroll :table="colTableRef" />
+      <div class="table-bar">
+        <TableColumnScroll :table="colTableRef" />
+        <TableColumnConfig :state="listCols" />
+      </div>
       <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend">
-        <el-table-column prop="settlement_no" label="结算单编号" width="180" />
-        <el-table-column prop="order_id" label="订单ID" width="80" align="center" />
-        <el-table-column prop="style_no" label="款号" width="110" show-overflow-tooltip>
+        <el-table-column prop="settlement_no" label="结算单编号" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }"><span class="num-nowrap">{{ row.settlement_no }}</span></template>
+        </el-table-column>
+        <el-table-column v-if="listCols.isVisible('order_id')" prop="order_id" label="订单ID" width="80" align="center" />
+        <el-table-column prop="style_no" label="款号" min-width="126" show-overflow-tooltip>
           <template #default="{ row }">{{ row.style_no || '—' }}</template>
         </el-table-column>
-        <el-table-column prop="style_name" label="品名" width="110" show-overflow-tooltip>
+        <el-table-column v-if="listCols.isVisible('style_name')" prop="style_name" label="品名" width="116" show-overflow-tooltip>
           <template #default="{ row }">{{ row.style_name || '—' }}</template>
         </el-table-column>
-        <el-table-column label="订单/出货数" width="106" align="right">
+        <el-table-column v-if="listCols.isVisible('qty')" label="订单/出货数" width="116" align="right">
           <template #default="{ row }">
-            {{ row.order_qty || '—' }} / {{ row.shipped_qty ?? 0 }}
+            <div class="num-nowrap">{{ row.order_qty || '—' }} / {{ row.shipped_qty ?? 0 }}</div>
             <el-tag v-if="!+(row.shipped_qty ?? 0)" type="info" size="small">待船务出货</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="settle_amount" label="结算金额" width="110" align="right">
+        <el-table-column prop="settle_amount" label="结算金额" width="120" align="right">
           <template #default="{ row }">
-            {{ (+(row.settle_amount ?? row.revenue ?? 0)).toFixed(2) }}
+            <div class="num-nowrap">{{ (+(row.settle_amount ?? row.revenue ?? 0)).toFixed(2) }}</div>
             <div class="muted" v-if="row.cross_options?.domestic">{{ row.cross_options.domestic.mixed ? '含内销' : '内销' }} ¥{{ money(row.cross_options.domestic.amount_cny) }}</div>
           </template>
         </el-table-column>
-        <el-table-column prop="goods_amount_tax" label="总货款(含税)" width="112" align="right">
+        <el-table-column prop="goods_amount_tax" label="总货款(含税)" width="122" align="right">
           <template #default="{ row }">
-            {{ (+(row.goods_amount_tax ?? row.total_cost ?? 0)).toFixed(2) }}
+            <div class="num-nowrap">{{ (+(row.goods_amount_tax ?? row.total_cost ?? 0)).toFixed(2) }}</div>
             <div v-if="+(row.unpaid_count ?? 0)" class="muted" style="font-size:12px">尚有{{ row.unpaid_count }}笔未付</div>
           </template>
         </el-table-column>
-        <el-table-column prop="goods_amount_extax" label="不含税货款" width="106" align="right">
-          <template #default="{ row }">{{ (+(row.goods_amount_extax ?? 0)).toFixed(2) }}</template>
+        <el-table-column v-if="listCols.isVisible('goods_amount_extax')" prop="goods_amount_extax" label="不含税货款" width="114" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ (+(row.goods_amount_extax ?? 0)).toFixed(2) }}</span></template>
         </el-table-column>
-        <el-table-column prop="receipt_usd" label="收汇金额" width="92" align="right">
-          <template #default="{ row }">{{ (+(row.receipt_usd ?? 0)).toFixed(2) }}</template>
+        <el-table-column v-if="listCols.isVisible('receipt_usd')" prop="receipt_usd" label="收汇金额" width="104" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ (+(row.receipt_usd ?? 0)).toFixed(2) }}</span></template>
         </el-table-column>
-        <el-table-column label="毛利/毛利率" width="118" align="right">
+        <el-table-column v-if="listCols.isVisible('gross_profit')" label="毛利/毛利率" width="124" align="right">
           <template #default="{ row }">
             <template v-if="+(row.profit_ready ?? 0)">
-              <span :class="{ 'text-danger': +row.gross_profit < 0, 'text-success': +row.gross_profit > 0 }">{{ (+(row.gross_profit ?? 0)).toFixed(2) }}</span>
-              <span class="muted"> {{ row.gross_margin != null ? (+row.gross_margin).toFixed(1) + '%' : '' }}</span>
+              <div class="num-nowrap" :class="{ 'text-danger': +row.gross_profit < 0, 'text-success': +row.gross_profit > 0 }">{{ (+(row.gross_profit ?? 0)).toFixed(2) }}</div>
+              <div v-if="row.gross_margin != null" class="muted num-nowrap" style="font-size:12px">{{ (+row.gross_margin).toFixed(1) }}%</div>
             </template>
             <span v-else class="muted">待补核算资料</span>
           </template>
         </el-table-column>
-        <el-table-column label="测算净利" width="115" align="right"><template #default="{row}"><span :class="{'text-danger': Number(row.estimated_profit)<0, 'text-success':Number(row.estimated_profit)>0}">{{ money(row.estimated_profit) }}</span></template></el-table-column>
-        <el-table-column label="最终净利" width="115" align="right"><template #default="{row}">{{ row.final_profit == null ? '待财务核定' : money(row.final_profit) }}</template></el-table-column>
-        <el-table-column prop="collection_status" label="订单货款" width="120" />
-        <el-table-column prop="conversion_status" label="银行结汇" width="118" />
-        <el-table-column prop="status" label="结算进度" width="130" fixed="right">
+        <el-table-column v-if="listCols.isVisible('estimated_profit')" label="测算净利" width="118" align="right"><template #default="{row}"><span class="num-nowrap" :class="{'text-danger': Number(row.estimated_profit)<0, 'text-success':Number(row.estimated_profit)>0}">{{ money(row.estimated_profit) }}</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('final_profit')" label="最终净利" width="118" align="right"><template #default="{row}"><span class="num-nowrap">{{ row.final_profit == null ? '待财务核定' : money(row.final_profit) }}</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('collection_status')" prop="collection_status" label="订单货款" width="124" show-overflow-tooltip />
+        <el-table-column v-if="listCols.isVisible('conversion_status')" prop="conversion_status" label="银行结汇" width="120" show-overflow-tooltip />
+        <el-table-column prop="status" label="结算进度" width="136" fixed="right">
           <template #default="{ row }">
             <el-tag :type="row.status === 'CONFIRMED' ? 'success' : 'info'" size="small">
               {{ row.status === 'CONFIRMED' ? '结算已确认' : '结算草稿' }}
@@ -100,8 +105,8 @@
             <el-tag v-if="+(row.profit_ready ?? 0) && +(row.net_profit ?? 0) < 0" type="danger" size="small" style="margin-left:4px">亏损</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="confirmed_at" label="确认时间" width="160">
-          <template #default="{ row }">{{ row.confirmed_at ? fmtDateTime(row.confirmed_at) : '--' }}</template>
+        <el-table-column v-if="listCols.isVisible('confirmed_at')" prop="confirmed_at" label="确认时间" width="160">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.confirmed_at ? fmtDateTime(row.confirmed_at) : '--' }}</span></template>
         </el-table-column>
         <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
@@ -710,6 +715,8 @@
 import DialogHeading from '@/components/DialogHeading.vue';
 import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import ReceiptAllocation from './ReceiptAllocation.vue';
 import RefundLedger from './RefundLedger.vue';
@@ -719,7 +726,7 @@ import CrossCompanyPanel from './CrossCompanyPanel.vue';
 import { companyOptions, currentCompany } from '@/utils/companyScope';
 import { errToast } from '@/api';
 import { useRoute } from 'vue-router';
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted, watch } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { fmtDateTime } from '@/utils/format';
@@ -736,6 +743,24 @@ import { openFile } from '@/utils/secureFile';
 import { exportSettlementExcel } from '@/utils/settlementExcel';
 
 const authStore = useAuthStore();
+const listCols = useTableColumns(
+  'settlements.list',
+  [
+    { key: 'order_id', label: '订单ID' },
+    { key: 'style_name', label: '品名' },
+    { key: 'qty', label: '订单/出货数' },
+    { key: 'goods_amount_extax', label: '不含税货款' },
+    { key: 'receipt_usd', label: '收汇金额' },
+    { key: 'gross_profit', label: '毛利/毛利率' },
+    { key: 'estimated_profit', label: '测算净利' },
+    { key: 'final_profit', label: '最终净利' },
+    { key: 'collection_status', label: '订单货款' },
+    { key: 'conversion_status', label: '银行结汇' },
+    { key: 'confirmed_at', label: '确认时间' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => colTableRef.value?.doLayout?.()); },
+);
 const preview = ref<any>(null);
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.FINANCE));

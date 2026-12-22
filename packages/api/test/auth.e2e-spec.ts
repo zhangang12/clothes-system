@@ -2,6 +2,7 @@
 
 import * as request from 'supertest';
 import { randomBytes } from 'node:crypto';
+import { DataSource } from 'typeorm';
 import { FactoryType } from '@i9/types';
 import { initApp, getApp, adminAuth, authHeader } from './e2e-helpers';
 
@@ -94,6 +95,42 @@ describe('Auth (e2e)', () => {
   // ── Supplier portal login ─────────────────────────────────────────────────
 
   describe('POST /auth/portal/login', () => {
+    it('allows suppliers on the same network to sign in more than ten times without mixing factories', async () => {
+      const server = getApp().getHttpServer();
+      const db = getApp().get(DataSource);
+      const suppliers: { username: string; password: string; factoryId: number }[] = [];
+      try {
+        for (let i = 0; i < 2; i++) {
+          const username = 'e2e_s_' + randomBytes(8).toString('hex');
+          const password = 'Test7_' + randomBytes(12).toString('hex');
+          const factory = await request(server).post(`${BASE}/factories`).set(adminAuth())
+            .send({ type: FactoryType.FABRIC, name: username, contacts: [{ name: '同网登录测试' }],
+              portalAccount: username, portalPassword: password }).expect(201);
+          const factoryId = Number(factory.body.data.id);
+          suppliers.push({ username, password, factoryId });
+          await db.query(
+            `INSERT INTO contract (contract_no, type, factory_id, total_amount, portal_status, created_by)
+             SELECT ?, 'MATERIAL', ?, 1, 'PUSHED', id FROM sys_user WHERE username = 'e2e_admin'`,
+            [username, factoryId],
+          );
+        }
+        for (let i = 0; i < 12; i++) {
+          const { username, password, factoryId } = suppliers[i % suppliers.length];
+          const res = await request(server).post(`${BASE}/auth/portal/login`)
+            .send({ username, password }).expect(201);
+          expect(Number(res.body.data.factory_id)).toBe(factoryId);
+          const contracts = await request(server).get(`${BASE}/portal/contracts`)
+            .set(authHeader(res.body.data.access_token)).expect(200);
+          expect(contracts.body.data.map(item => item.contract_no)).toEqual([username]);
+        }
+      } finally {
+        for (const { factoryId, username } of suppliers) {
+          await db.query('DELETE FROM contract WHERE factory_id = ? AND contract_no = ?', [factoryId, username]);
+          await request(server).delete(`${BASE}/factories/${factoryId}`).set(adminAuth()).expect(200);
+        }
+      }
+    });
+
     it('trims the supplier account only, enforces portal isolation and revokes access on disable', async () => {
       const server = getApp().getHttpServer();
       const username = 'e2e_s_' + randomBytes(8).toString('hex');

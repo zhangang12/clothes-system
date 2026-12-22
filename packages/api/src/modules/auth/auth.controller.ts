@@ -1,7 +1,6 @@
 import { Controller, Post, Get, Patch, Body, Query, Param, Request, ParseIntPipe, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
-import { isIP } from 'node:net';
+import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { LoginDto, PortalLoginDto } from './dto/login.dto';
 import { ChangePasswordDto, CreateUserDto, UpdateUserDto, ResetPasswordDto, UpdateSupplierDto } from './dto/account.dto';
@@ -18,17 +17,6 @@ const INTERNAL_ROLES = [
 // 账号管理：管理员 + 主管（SUPERVISOR 权限视同 ADMIN，2026-07-22 用户拍板，见 RolesGuard）
 const ACCOUNT_MANAGERS = [UserRole.ADMIN, UserRole.SUPERVISOR];
 
-// infra/nginx.conf 的本机代理会覆盖 X-Real-IP。只信任该入口，避免全部工厂共用 10 次登录额度。
-// 直连请求按连接地址计数，忽略客户端自行提供的转发头。global 桶仍保留原总量限制。
-function portalLoginTracker(req: Record<string, any>): string {
-  const peer = req.socket?.remoteAddress;
-  if (peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1') {
-    const client = req.headers?.['x-real-ip'];
-    if (typeof client === 'string' && isIP(client)) return client;
-  }
-  return peer || req.ip || 'unknown';
-}
-
 @ApiTags('认证')
 @Controller('auth')
 @UseGuards(ThrottlerGuard)
@@ -43,7 +31,8 @@ export class AuthController {
   }
 
   @Post('portal/login')
-  @Throttle({ login: { ttl: 60000, limit: 10, getTracker: portalLoginTracker } })
+  // 多位供应商可共用网络登录，保留 global 通用流量保护。
+  @SkipThrottle({ login: true })
   @ApiOperation({ summary: '供应商门户登录' })
   portalLogin(@Body() dto: PortalLoginDto) {
     return this.authService.loginSupplier(dto.username.trim(), dto.password);

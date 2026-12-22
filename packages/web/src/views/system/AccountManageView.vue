@@ -1,6 +1,7 @@
 <template>
-  <div>
-    <el-tabs v-model="tab">
+  <div class="list-page">
+    <div class="table-card">
+      <el-tabs v-model="tab">
       <!-- ================= 内部用户 ================= -->
       <el-tab-pane label="内部用户" name="users">
         <div class="toolbar">
@@ -25,8 +26,8 @@
               <el-tag size="small" :type="+row.status ? 'success' : 'info'">{{ +row.status ? '启用' : '停用' }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="创建时间" width="160">
-            <template #default="{ row }">{{ fmt(row.created_at) }}</template>
+          <el-table-column label="创建时间" width="168">
+            <template #default="{ row }"><span class="num-nowrap">{{ fmt(row.created_at) }}</span></template>
           </el-table-column>
           <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
             <template #default="{ row }">
@@ -50,8 +51,8 @@
               <el-tag size="small" :type="+row.status ? 'success' : 'info'">{{ +row.status ? '启用' : '停用' }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="最后登录" width="160">
-            <template #default="{ row }">{{ row.last_login_at ? fmt(row.last_login_at) : '从未登录' }}</template>
+          <el-table-column label="最后登录" width="168">
+            <template #default="{ row }"><span class="num-nowrap">{{ row.last_login_at ? fmt(row.last_login_at) : '从未登录' }}</span></template>
           </el-table-column>
           <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="152">
             <template #default="{ row }">
@@ -61,6 +62,7 @@
         </el-table>
       </el-tab-pane>
     </el-tabs>
+    </div>
 
     <!-- 新建 / 编辑用户 -->
     <el-dialog v-model="editOpen" :title="editRow ? '编辑用户' : '新建用户'" width="560px" @closed="resetForm">
@@ -269,6 +271,8 @@ function supplierActions(row: any): RowAction[] {
 </script>
 
 <style scoped>
+.list-page { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.table-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 6px; padding: 12px 16px 16px; }
 .toolbar { margin-bottom: 12px; display: flex; align-items: center; gap: 12px; }
 .muted { color: var(--gray-5, #6F7178); font-size: 13px; }
 .tip { margin: 0 0 12px; }

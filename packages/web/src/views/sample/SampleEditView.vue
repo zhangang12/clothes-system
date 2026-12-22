@@ -111,7 +111,13 @@
       </section-block>
 
       <!-- 材料明细 -->
-      <section-block title="▣ 材料明细">
+      <section-block title="▣ 材料明细" :badge="form.materials.length + ' 行'">
+        <template #actions>
+          <div class="mat-tools">
+            <MaterialRowFinder :rows="form.materials" :table="materialLookupTable" name-key="itemName" detail-key="part" placeholder="搜索品名或部位" />
+            <TableColumnConfig :state="matCols" note="按账号保存，隐藏列不影响样衣保存与导出。" />
+          </div>
+        </template>
         <div v-if="!readonly && !patternmaker && !statusLocked" class="subtable-ops">
           <el-button size="small" :icon="Plus" @click="addMaterial">添加行</el-button>
           <el-button size="small" :icon="CopyDocument" :disabled="!selMaterials.length" @click="copyMaterials">复制行</el-button>
@@ -126,21 +132,22 @@
                「批量设置」只解决"几十行同一个供应商"；她的场景是**每行不同、名单在 Excel 里**，
                所以要能把一整列贴进来。 -->
           <el-button size="small" :disabled="bizDisabled" @click="pasteSuppliers">📋 粘贴供应商列</el-button>
-          <span class="hint">勾选后「复制行」整行复制（品名/价格/供应商相同仅部位不同的场景）；品名每款单独录入；「实际耗用」「拉链长度」由版师填；支持上传工艺单电子表格（.xlsx/.csv）</span>
+          <span class="hint">勾选后「复制行」整行复制；品名每款单独录入；「实际耗用」「拉链长度」由版师填；可点右上角「列设置」显示或隐藏不常用列</span>
         </div>
+        <TableColumnScroll :table="materialLookupTable" />
         <!-- 拖拽调序（2026-10 #165 Nina：报价明细能拖、样衣材料只有箭头）：同报价页一样只认「排序」列里的手柄 -->
-        <MaterialRowFinder :rows="form.materials" :table="materialLookupTable" name-key="itemName" detail-key="part" placeholder="搜索品名或部位" />
         <div class="table-scroll" v-rowdrag="(from: number, to: number) => moveItem(form.materials, from, to)">
           <el-table :data="form.materials" ref="materialLookupTable" size="small" border v-keynav @selection-change="(v: any[]) => selMaterials = v">
-            <el-table-column type="selection" width="38" />
-            <el-table-column label="品名" min-width="130" fixed><template #default="{ row }"><el-input v-model="row.itemName" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <!-- #169 daisy（2026-10-16）：克重、门幅挪到品名后面，三列放一起 -->
-            <el-table-column label="克重" width="90"><template #default="{ row }"><el-input v-model="row.gramWeight" size="small" :disabled="bizDisabled" placeholder="如350gsm" /></template></el-table-column>
-            <el-table-column label="门幅" width="90"><template #default="{ row }"><el-input v-model="row.width" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="安排日期" width="130"><template #default="{ row }"><el-date-picker v-model="row.arrangeDate" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column type="selection" width="38" fixed="left" />
+            <el-table-column label="品名" min-width="150" fixed="left"><template #default="{ row }"><el-input v-model="row.itemName" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <!-- 成份挪到克重前面；不常用列（安排日期/尺寸/码带/拉链长度/拉头/拉齿）默认隐藏，可在列设置里自由勾选显示 -->
+            <el-table-column v-if="matCols.isVisible('composition')" label="成份" width="120"><template #default="{ row }"><el-input v-model="row.composition" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('gramWeight')" label="克重" width="92"><template #default="{ row }"><el-input v-model="row.gramWeight" size="small" :disabled="bizDisabled" placeholder="如350gsm" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('width')" label="门幅" width="90"><template #default="{ row }"><el-input v-model="row.width" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('arrangeDate')" label="安排日期" width="132"><template #default="{ row }"><el-date-picker v-model="row.arrangeDate" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%" :disabled="bizDisabled" /></template></el-table-column>
             <!-- 部位在前、颜色在后（2026-08-04 business_user 反馈要求对调这两列） -->
-            <el-table-column label="部位" width="100"><template #default="{ row }"><el-input v-model="row.part" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="颜色（色组）" min-width="180">
+            <el-table-column v-if="matCols.isVisible('part')" label="部位" width="104"><template #default="{ row }"><el-input v-model="row.part" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('colors')" label="颜色（色组）" min-width="180">
               <template #default="{ row }">
                 <!-- 色组动态多列（用户反馈：一款四五个色组要分开看/分开录；存储仍逗号串,UI 按组分列） -->
                 <div class="color-groups">
@@ -154,26 +161,25 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="成份" width="120"><template #default="{ row }"><el-input v-model="row.composition" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="码带" width="90"><template #default="{ row }"><el-input v-model="row.codeBand" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="拉链长度" width="100"><template #default="{ row }"><el-input v-model="row.zipperLength" size="small" :disabled="!pmEnabled && bizDisabled" /></template></el-table-column>
-            <el-table-column label="拉头" width="80"><template #default="{ row }"><el-input v-model="row.puller" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('codeBand')" label="码带" width="88"><template #default="{ row }"><el-input v-model="row.codeBand" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('zipperLength')" label="拉链长度" width="96"><template #default="{ row }"><el-input v-model="row.zipperLength" size="small" :disabled="!pmEnabled && bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('puller')" label="拉头" width="84"><template #default="{ row }"><el-input v-model="row.puller" size="small" :disabled="bizDisabled" /></template></el-table-column>
             <!-- 拉齿：补齐拉链三件套，随报价/订单带到供应商合同（2026-08-08） -->
-            <el-table-column label="拉齿" width="80"><template #default="{ row }"><el-input v-model="row.zipperTeeth" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="单位" width="70"><template #default="{ row }"><el-input v-model="row.unit" size="small" maxlength="20" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="数量" width="90"><template #default="{ row }"><el-input v-model="row.qty" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="尺寸" width="110"><template #default="{ row }"><el-input v-model="row.size" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('zipperTeeth')" label="拉齿" width="84"><template #default="{ row }"><el-input v-model="row.zipperTeeth" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('unit')" label="单位" width="74"><template #default="{ row }"><el-input v-model="row.unit" size="small" maxlength="20" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('qty')" label="数量" width="88"><template #default="{ row }"><el-input v-model="row.qty" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('size')" label="尺寸" width="104"><template #default="{ row }"><el-input v-model="row.size" size="small" :disabled="bizDisabled" /></template></el-table-column>
             <!-- 参考价格属敏感字段:版师视图隐藏(对外/版师脱敏) -->
-            <el-table-column v-if="!patternmaker" label="参考价格" width="100"><template #default="{ row }"><el-input v-model="row.refPrice" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column label="实际耗用" width="100"><template #default="{ row }"><el-input v-model="row.actualUsage" size="small" :disabled="!pmEnabled && bizDisabled" /></template></el-table-column>
-            <el-table-column label="供应商" min-width="140">
+            <el-table-column v-if="!patternmaker && matCols.isVisible('refPrice')" label="参考价格" width="96"><template #default="{ row }"><el-input v-model="row.refPrice" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('actualUsage')" label="实际耗用" width="96"><template #default="{ row }"><el-input v-model="row.actualUsage" size="small" :disabled="!pmEnabled && bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="matCols.isVisible('supplier')" label="供应商" min-width="160">
               <template #default="{ row }">
                 <el-select v-model="row.supplierId" size="small" filterable clearable :placeholder="row.supplierName || '选择供应商'" style="width:100%" :disabled="bizDisabled" @change="(v: number) => onSupplier(row, v)">
                   <el-option v-for="f in factories" :key="f.id" :label="f.name" :value="f.id" />
                 </el-select>
               </template>
             </el-table-column>
-            <el-table-column label="图片" width="88">
+            <el-table-column v-if="matCols.isVisible('image')" label="图片" width="88">
               <template #default="{ row }">
                 <div class="mat-photo">
                   <!-- lazy：同上，只加载视口内那几行的图 -->
@@ -186,15 +192,15 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column v-if="!patternmaker && editId" label="采购" width="86" align="center">
+            <el-table-column v-if="!patternmaker && editId && matCols.isVisible('purchase')" label="采购" width="96" align="center">
               <template #default="{ row }">
                 <el-tooltip :content="purchasedNo[row.id] ? `本次已生成 ${purchasedNo[row.id]}，可再生成一张（补料二轮）` : '为该行生成无合同费用对账单(打样材料,金额=数量×参考价)'" placement="top">
                   <el-button link type="warning" size="small" :loading="purchasing.has(row.id)" :disabled="!row.id" @click="doPurchase(row)">🟠生成采购</el-button>
                 </el-tooltip>
               </template>
             </el-table-column>
-            <el-table-column label="备注" min-width="110"><template #default="{ row }"><el-input v-model="row.remark" size="small" :disabled="bizDisabled" /></template></el-table-column>
-            <el-table-column v-if="!readonly && !patternmaker && !statusLocked" label="排序" width="100" align="center" fixed="right">
+            <el-table-column v-if="matCols.isVisible('remark')" label="备注" min-width="120"><template #default="{ row }"><el-input v-model="row.remark" size="small" :disabled="bizDisabled" /></template></el-table-column>
+            <el-table-column v-if="!readonly && !patternmaker && !statusLocked" label="排序" width="96" align="center" fixed="right">
               <template #default="{ $index }">
                 <el-tooltip placement="top" content="按住拖到目标位置（挪很远时比点箭头快）">
                   <span class="row-drag-handle">⣿</span>
@@ -314,10 +320,13 @@
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { errToast } from '@/api';
-import { ref, shallowRef, reactive, computed, onMounted, h } from 'vue';
+import { ref, shallowRef, reactive, computed, nextTick, onMounted, h } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { halfFilledRows, halfFilledMessage } from '@/utils/lineCheck';
@@ -350,11 +359,12 @@ const SectionBlock = (props: { title: string; badge?: string }, { slots }: any) 
     h('div', { class: 'section-head' }, [
       h('span', { class: 'section-title', role: 'heading', 'aria-level': 2, tabindex: -1, 'data-document-section': props.title }, props.title),
       props.badge ? h('span', { class: 'section-badge' }, props.badge) : null,
+      slots.actions ? slots.actions() : null,
     ]),
     h('div', { class: 'section-body' }, slots.default?.()),
   ]);
 
-const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
+const materialLookupTable = ref<({ $el: HTMLElement; doLayout?: () => void }) | null>(null);
 const route = useRoute();
 const router = useRouter();
 // 单据装载失败（B106）：停在空白表单上还能编辑、能保存，一存就把材料明细清空 —— 并进 readonly，整页只读
@@ -364,6 +374,32 @@ const authStore = useAuthStore();
 const patternmaker = computed(() => !!route.meta.patternmaker);
 const transferSource = shallowRef<TransferSource>();
 const editId = computed(() => (route.params.id ? Number(route.params.id) : null));
+const matCols = useTableColumns(
+  () => (patternmaker.value ? 'sample.materials.pm' : 'sample.materials'),
+  () => [
+    { key: 'composition', label: '成份' },
+    { key: 'gramWeight', label: '克重' },
+    { key: 'width', label: '门幅' },
+    { key: 'arrangeDate', label: '安排日期', defaultHidden: true },
+    { key: 'part', label: '部位' },
+    { key: 'colors', label: '颜色（色组）' },
+    { key: 'codeBand', label: '码带', defaultHidden: true },
+    { key: 'zipperLength', label: '拉链长度', defaultHidden: !patternmaker.value },
+    { key: 'puller', label: '拉头', defaultHidden: true },
+    { key: 'zipperTeeth', label: '拉齿', defaultHidden: true },
+    { key: 'unit', label: '单位' },
+    { key: 'qty', label: '数量' },
+    { key: 'size', label: '尺寸', defaultHidden: true },
+    { key: 'refPrice', label: '参考价格', when: () => !patternmaker.value },
+    { key: 'actualUsage', label: '实际耗用' },
+    { key: 'supplier', label: '供应商' },
+    { key: 'image', label: '图片' },
+    { key: 'purchase', label: '采购', when: () => !patternmaker.value && !!editId.value },
+    { key: 'remark', label: '备注' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => materialLookupTable.value?.doLayout?.()); },
+);
 const modeLabel = computed(() => (readonly.value ? '查看' : patternmaker.value ? '版师编辑' : editId.value ? '编辑' : '新建'));
 // 状态锁（2026-09-09 老板拍板）：后端 update / 版师保存各有一份允许状态，与这里共用 @i9/types 的
 // SAMPLE_EDITABLE_STATUSES / SAMPLE_PM_EDITABLE_STATUSES。以前页面照样让填、点保存才报
@@ -1040,19 +1076,22 @@ onMounted(async () => {
 .row-drag-handle:active { cursor: grabbing; }
 :deep(tr.row-drag-over > td) { border-top: 2px solid var(--el-color-primary) !important; }
 .edit-page { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-.toolbar { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center;
-  background: var(--el-bg-color); padding: 10px 14px; border: 1px solid var(--el-border-color-light); border-radius: 6px; }
-.title-wrap { display: flex; align-items: center; gap: 10px; }
-.title { font-size: 16px; font-weight: 600; color: #1E3A5F; }
-.ops { display: flex; flex-wrap: wrap; gap: 8px; }
+.toolbar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 14px;
+  background: var(--el-bg-color); padding: 10px 14px; border: 1px solid var(--el-border-color-light); border-radius: var(--r-lg); box-shadow: var(--shadow-xs); }
+.title-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.title { font-size: 16px; font-weight: 600; color: #1E3A5F; white-space: nowrap; }
+.ops { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.ops :deep(.el-button + .el-button) { margin-left: 0; }
 .form-body { display: flex; flex-direction: column; gap: 14px; }
 .table-scroll { overflow-x: auto; }
-:deep(.section-block) { border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; }
-:deep(.section-head) { display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: #F5EDDC; border-bottom: 1px solid var(--el-border-color-light); }
-:deep(.section-title) { font-weight: 600; color: #1E3A5F; }
-:deep(.section-badge) { font-size: 13px; color: #C8901E; background: #fff; padding: 1px 8px; border-radius: 10px; }
+.mat-tools { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mat-tools :deep(.line-finder) { margin: 0; }
+:deep(.section-block) { border: 1px solid var(--el-border-color-light); border-radius: var(--r-lg); overflow: hidden; background: var(--el-bg-color); }
+:deep(.section-head) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; background: #F5EDDC; border-bottom: 1px solid var(--el-border-color-light); }
+:deep(.section-title) { font-weight: 600; color: #1E3A5F; white-space: nowrap; }
+:deep(.section-badge) { font-size: 12.5px; color: #9A4E1F; background: #fff; padding: 1px 8px; border-radius: 10px; }
 :deep(.section-body) { padding: 14px; }
-.subtable-ops { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.subtable-ops { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .subtable-ops .hint, .hint { font-size: 13px; color: var(--el-text-color-secondary); }
 .subtable-ops .hint { margin-left: auto; }
 .mat-photo { display: flex; align-items: center; gap: 4px; }

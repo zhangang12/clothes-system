@@ -49,35 +49,40 @@
         </div>
       </template>
 
-      <TableColumnScroll :table="colTableRef" />
+      <div class="table-bar">
+        <TableColumnScroll :table="colTableRef" />
+        <TableColumnConfig :state="listCols" />
+      </div>
       <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend">
-        <el-table-column prop="reconcile_no" label="对账单编号" width="180" />
-        <el-table-column prop="style_no" label="款号" width="120" show-overflow-tooltip>
+        <el-table-column prop="reconcile_no" label="对账单编号" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }"><span class="num-nowrap">{{ row.reconcile_no }}</span></template>
+        </el-table-column>
+        <el-table-column v-if="listCols.isVisible('style_no')" prop="style_no" label="款号" min-width="132" show-overflow-tooltip>
           <template #default="{ row }">{{ row.style_no || '—' }}</template>
         </el-table-column>
-        <el-table-column label="发货批次" width="86" align="center">
-          <template #default="{ row }">{{ row.shipment_count ? `${row.shipment_count} 批` : '—' }}</template>
+        <el-table-column v-if="listCols.isVisible('shipment_count')" label="发货批次" width="90" align="center">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.shipment_count ? `${row.shipment_count} 批` : '—' }}</span></template>
         </el-table-column>
-        <el-table-column prop="type" label="类型" width="110">
+        <el-table-column v-if="listCols.isVisible('type')" prop="type" label="类型" width="112">
           <template #default="{ row }">
             <el-tag size="small" :type="typeTag(row.type)">{{ typeLabel(row.type) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="工厂/版师" width="110" align="center">
+        <el-table-column v-if="listCols.isVisible('party')" label="工厂/版师" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">
             {{ row.type === 'LABOR' ? (row.patternmaker_name || '版师#' + row.patternmaker_id) : (row.factory_name || (row.factory_id ? '工厂#' + row.factory_id : '—')) }}
           </template>
         </el-table-column>
-        <el-table-column prop="total_amount" label="对账金额" width="120" align="right">
-          <template #default="{ row }">{{ (+row.total_amount).toFixed(2) }}</template>
+        <el-table-column prop="total_amount" label="对账金额" width="124" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ (+row.total_amount).toFixed(2) }}</span></template>
         </el-table-column>
-        <el-table-column prop="tax_rate" label="税率%" width="75" align="right">
-          <template #default="{ row }">{{ row.tax_rate != null ? row.tax_rate + '%' : '--' }}</template>
+        <el-table-column v-if="listCols.isVisible('tax_rate')" prop="tax_rate" label="税率%" width="80" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.tax_rate != null ? row.tax_rate + '%' : '--' }}</span></template>
         </el-table-column>
-        <el-table-column prop="tax_amount" label="税额" width="100" align="right">
-          <template #default="{ row }">{{ row.tax_amount != null ? (+row.tax_amount).toFixed(2) : '--' }}</template>
+        <el-table-column v-if="listCols.isVisible('tax_amount')" prop="tax_amount" label="税额" width="106" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.tax_amount != null ? (+row.tax_amount).toFixed(2) : '--' }}</span></template>
         </el-table-column>
-        <el-table-column prop="has_invoice" label="含发票" width="75" align="center">
+        <el-table-column v-if="listCols.isVisible('has_invoice')" prop="has_invoice" label="含发票" width="94" align="center">
           <template #default="{ row }">
             <el-link v-if="row.invoice_parts?.length" type="primary" @click.stop="viewDetail(row)">{{ row.invoice_parts.length }} 张发票</el-link>
             <el-link v-else-if="row.invoice_url?.includes(',')" type="primary" @click.stop="viewDetail(row)">查看 {{ attachmentUrls(row.invoice_url).length }} 份</el-link>
@@ -87,14 +92,14 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="created_by_name" label="归属业务员" width="110"><template #default="{ row }">{{ row.created_by_name || '—' }}</template></el-table-column>
-        <el-table-column prop="status" label="状态" width="90" fixed="right">
+        <el-table-column v-if="listCols.isVisible('created_by_name')" prop="created_by_name" label="归属业务员" width="110" show-overflow-tooltip><template #default="{ row }">{{ row.created_by_name || '—' }}</template></el-table-column>
+        <el-table-column prop="status" label="状态" width="112" fixed="right">
           <template #default="{ row }">
             <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="创建时间" width="150">
-          <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
+        <el-table-column v-if="listCols.isVisible('created_at')" label="创建时间" width="156">
+          <template #default="{ row }"><span class="num-nowrap">{{ fmtDateTime(row.created_at) }}</span></template>
         </el-table-column>
         <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
@@ -539,10 +544,12 @@
 import DialogHeading from '@/components/DialogHeading.vue';
 import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import InvoiceImageInput from './InvoiceImageInput.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { APPROVAL_CHANGED, OPEN_APPROVAL_DETAIL } from '@/api/reconciliation';
 import { useRoute, useRouter } from 'vue-router';
@@ -563,6 +570,22 @@ import { useAuthStore } from '@/stores/auth';
 import { attachmentUrls, UserRole, RECONCILE_SUBTYPE_OPTIONS, RECONCILE_SUBTYPE_LABEL } from '@i9/types';
 
 const authStore = useAuthStore();
+const listCols = useTableColumns(
+  'reconciliations.list',
+  [
+    { key: 'style_no', label: '款号' },
+    { key: 'shipment_count', label: '发货批次' },
+    { key: 'type', label: '类型' },
+    { key: 'party', label: '工厂/版师' },
+    { key: 'tax_rate', label: '税率%' },
+    { key: 'tax_amount', label: '税额' },
+    { key: 'has_invoice', label: '含发票' },
+    { key: 'created_by_name', label: '归属业务员' },
+    { key: 'created_at', label: '创建时间' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => colTableRef.value?.doLayout?.()); },
+);
 const route = useRoute();
 const router = useRouter();
 const preview = ref<any>(null);

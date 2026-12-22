@@ -22,35 +22,38 @@
     </div>
 
     <template v-else>
-      <TableColumnScroll :table="table" />
+      <div class="table-bar">
+        <TableColumnScroll :table="table" />
+        <TableColumnConfig :state="cols" />
+      </div>
       <el-table ref="table" v-loading="loading" :data="rows" border stripe row-key="contractNo" empty-text="没有符合条件的对账合同">
         <el-table-column label="出口合同号" width="128" fixed="left">
           <template #default="{ row }">
             <button type="button" class="contract-link" :title="row.contractNo" @click="emit('open-detail', row.contractNo)">{{ row.contractNo }}</button>
           </template>
         </el-table-column>
-        <el-table-column label="报关出口" width="132" align="right">
+        <el-table-column v-if="cols.isVisible('declared')" label="报关出口" min-width="114" align="right">
           <template #default="{ row }">
-            <div class="line num">{{ fmtQty(row.declaredQty) }} 件</div>
-            <div class="line sub num">USD {{ fmtNumber(row.declaredUsd) }}</div>
+            <div class="line num num-nowrap">{{ fmtQty(row.declaredQty) }} 件</div>
+            <div class="line sub num num-nowrap">USD {{ fmtNumber(row.declaredUsd) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="税务状态" width="96">
+        <el-table-column v-if="cols.isVisible('taxStatus')" label="税务状态" width="82">
           <template #default="{ row }">
             <el-tag :type="taxStatusTag(row.taxStatus)" size="small">{{ row.taxStatus }}</el-tag>
             <div v-if="row.taxSyncReminder" class="sync-note">待重导同步</div>
           </template>
         </el-table-column>
-        <el-table-column label="进项应退" width="148" align="right">
+        <el-table-column v-if="cols.isVisible('invoiced')" label="进项应退" min-width="130" align="right">
           <template #default="{ row }">
-            <div class="line num">
+            <div class="line num num-nowrap">
               {{ row.invoiceLineCount }} 行 · {{ fmtQty(row.invoicedQty) }} 件
               <span v-if="row.abnormalInvoiceCount" class="abnormal" :title="'含红冲/作废 ' + row.abnormalInvoiceCount + ' 行'">!</span>
             </div>
-            <div class="line amount num">{{ fmtMoney(row.refundableTotal) }}</div>
+            <div class="line amount num num-nowrap">{{ fmtMoney(row.refundableTotal) }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="配票校验" width="100">
+        <el-table-column v-if="cols.isVisible('checkStatus')" label="配票校验" width="96">
           <template #default="{ row }">
             <el-tooltip v-if="row.diffDetails && row.diffDetails.length" placement="top" :content="row.diffDetails.join('；')">
               <el-tag :type="invoiceCheckStatus(row.invoiceCheckStatus).tag" size="small">
@@ -62,11 +65,11 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="银行退库" width="190">
+        <el-table-column v-if="cols.isVisible('bank')" label="银行退库" min-width="196">
           <template #default="{ row }">
             <template v-if="row.matchedAmount">
-              <div class="line amount matched num">{{ fmtMoney(row.matchedAmount) }}</div>
-              <div class="line sub">
+              <div class="line amount matched num num-nowrap">{{ fmtMoney(row.matchedAmount) }}</div>
+              <div class="line sub num-nowrap">
                 {{ fmtMonthDay(row.matchedAt) }}
                 <span v-if="row.bankSerialNo" class="serial" :title="row.bankSerialNo">{{ shortSerial(row.bankSerialNo) }}</span>
               </div>
@@ -84,14 +87,14 @@
             <span v-else class="dash">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="结算同步" width="96">
+        <el-table-column v-if="cols.isVisible('settlement')" label="结算同步" width="82">
           <template #default="{ row }">
             <el-tag v-if="row.settlementSynced" type="success" size="small">已同步</el-tag>
             <el-tag v-else-if="row.matchId" type="warning" size="small">待回写</el-tag>
             <el-tag v-else type="info" size="small">未核销</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right" class-name="ops-cell">
+        <el-table-column label="操作" width="136" fixed="right" class-name="ops-cell">
           <template #default="{ row }">
             <div class="row-ops">
               <template v-if="canWrite">
@@ -113,13 +116,15 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { nextTick, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { ReconcileInvoiceCheckStatus, ReconcileMatchStatus, ReconcileRow, ReconcileSummary } from '@i9/types';
 import { exportTaxApi } from '@/api/exportTax';
 import { errToast } from '@/api';
 import { currentCompany } from '@/utils/companyScope';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import {
   fmtMoney, fmtMonthDay, fmtNumber, fmtQty, INVOICE_CHECK_STATUS, RECONCILE_STATUS_LABEL, taxStatusTag,
 } from '../display';
@@ -142,6 +147,19 @@ const emit = defineEmits<{
 }>();
 
 const table = ref();
+const cols = useTableColumns(
+  'export-tax.reconcile',
+  [
+    { key: 'declared', label: '报关出口' },
+    { key: 'taxStatus', label: '税务状态' },
+    { key: 'invoiced', label: '进项应退' },
+    { key: 'checkStatus', label: '配票校验' },
+    { key: 'bank', label: '银行退库' },
+    { key: 'settlement', label: '结算同步' },
+  ],
+  undefined,
+  () => { void nextTick(() => table.value?.doLayout?.()); },
+);
 const keyword = ref(props.initialKeyword ?? '');
 const status = ref('');
 const checkStatus = ref('');
@@ -266,7 +284,7 @@ defineExpose({ reload, search, resetFilters });
 .abnormal { color: var(--vermilion); font-weight: 700; }
 .sync-note { margin-top: 2px; color: var(--amber); font-size: 12px; white-space: nowrap; }
 .serial { display: inline-block; max-width: 88px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
-.suggest { padding: 5px 8px; border-radius: var(--r); font-size: 12px; line-height: 1.5; white-space: nowrap; }
+.suggest { padding: 4px 7px; border-radius: var(--r); font-size: 12px; line-height: 1.5; white-space: nowrap; }
 .suggest.exact { background: #fbf1da; border: 1px solid #efdcae; color: #845018; }
 .suggest.merge, .suggest.ambiguous { background: var(--el-color-primary-light-9); border: 1px solid var(--el-color-primary-light-8); color: var(--indigo); }
 .suggest.manual { background: var(--gray-0); border: 1px solid var(--gray-1); color: var(--gray-5); }

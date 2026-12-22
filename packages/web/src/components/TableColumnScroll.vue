@@ -56,8 +56,8 @@ function slide(event: Event) {
 :global(.business-list-table .list-return-row > .el-table__cell) { background-color: var(--el-color-primary-light-9) !important; }
 :global(.business-list-table .list-return-row > .el-table__cell:first-child) { box-shadow: inset 3px 0 0 var(--indigo); }
 .column-scroll { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--gray-5); font-size: 12px; }
-.column-scroll input { width: clamp(64px, 9vw, 134px); accent-color: var(--indigo); cursor: pointer; margin: 0; }
-.column-scroll button { display: grid; place-items: center; width: 30px; height: 28px; padding: 0; background: var(--el-bg-color); border: 1px solid var(--gray-1); border-radius: 6px; color: var(--indigo); cursor: pointer; }
+.column-scroll input { width: clamp(64px, 8vw, 124px); accent-color: var(--indigo); cursor: pointer; margin: 0; }
+.column-scroll button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; background: var(--el-bg-color); border: 1px solid var(--gray-1); border-radius: 6px; color: var(--indigo); cursor: pointer; transition: border-color .15s var(--ease), background-color .15s var(--ease); }
 .column-scroll button:disabled { color: var(--gray-3); cursor: default; }
-.column-scroll button:hover:not(:disabled) { background: var(--gray-0); }
+.column-scroll button:hover:not(:disabled) { background: var(--el-color-primary-light-9); border-color: var(--indigo); }
 </style>

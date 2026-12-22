@@ -63,33 +63,36 @@
     <div class="table-card">
       <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="工厂"
         @retry="retry" @reset="reset" @first="search" />
-      <TableColumnScroll v-if="!notice" :table="tableRef" />
+      <div v-if="!notice" class="table-bar">
+        <TableColumnScroll :table="tableRef" />
+        <TableColumnConfig :state="listCols" />
+      </div>
       <el-table v-show="!notice" class="business-list-table" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass"
         @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit" @row-click="onRowClick" ref="tableRef">
         <el-table-column type="selection" width="42" />
-        <el-table-column prop="display_no" label="业务编号" width="104"><template #default="{ row }">{{ row.display_no || row.factory_no }}</template></el-table-column>
-        <el-table-column prop="factory_no" label="系统编号" width="100" sortable />
-        <el-table-column prop="name" label="厂商名称" min-width="180" show-overflow-tooltip />
-        <el-table-column label="工厂类型" width="120">
+        <el-table-column v-if="listCols.isVisible('display_no')" prop="display_no" label="业务编号" width="88"><template #default="{ row }"><span class="num-nowrap">{{ row.display_no || row.factory_no }}</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('factory_no')" prop="factory_no" label="系统编号" width="106" sortable />
+        <el-table-column prop="name" label="厂商名称" min-width="140" show-overflow-tooltip />
+        <el-table-column v-if="listCols.isVisible('type')" label="工厂类型" width="110">
           <template #default="{ row }">
             <el-tag size="small" effect="light" :type="typeTag(row.type)">{{ typeLabel(row.type) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="showCol('grade')" label="信用" width="70" align="center"><template #default="{ row }">{{ row.grade ? row.grade + '级' : '—' }}</template></el-table-column>
-        <el-table-column label="省/市" width="130">
+        <el-table-column v-if="listCols.isVisible('grade')" label="信用" width="64" align="center"><template #default="{ row }">{{ row.grade ? row.grade + '级' : '—' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('region')" label="省/市" width="92" show-overflow-tooltip>
           <template #default="{ row }">{{ [row.province, row.city].filter(Boolean).join(' ') || '-' }}</template>
         </el-table-column>
-        <el-table-column label="最后交易日期" width="130">
+        <el-table-column v-if="listCols.isVisible('last_trade_date')" label="最后交易日期" width="114">
           <template #default="{ row }">
-            <span :class="{ overdue: isOverdue(row.last_trade_date) }"><template v-if="isOverdue(row.last_trade_date)">⚠ </template>{{ row.last_trade_date || '-' }}</span>
+            <span class="num-nowrap" :class="{ overdue: isOverdue(row.last_trade_date) }"><template v-if="isOverdue(row.last_trade_date)">⚠ </template>{{ row.last_trade_date || '-' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="开票" width="70" align="center">
+        <el-table-column v-if="listCols.isVisible('can_invoice')" label="开票" width="62" align="center">
           <template #default="{ row }">
             <span :style="{ color: row.can_invoice ? '#3E8E7E' : '#C04042' }">{{ row.can_invoice ? '✓' : '✗' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="80">
+        <el-table-column v-if="listCols.isVisible('status')" label="状态" width="74">
           <template #default="{ row }">
             <el-tag :type="row.status === 1 ? 'success' : 'info'" size="small"
               :style="{ cursor: isAdmin ? 'pointer' : 'default' }" @click="isAdmin && toggleStatus(row)">
@@ -97,7 +100,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="140">
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="136">
           <template #default="{ row }">
             <RowActions :items="factoryActions(row)" :context="row.name" :record-id="row.id" />
           </template>
@@ -116,9 +119,13 @@
       :template-headers="importHeaders" :parse-row="parseFactoryRow" :submit="submitImport" @done="load" />
 
     <el-dialog v-model="colsVisible" title="自定义显示列" width="420px">
-      <el-checkbox-group v-model="visibleCols">
-        <el-checkbox v-for="c in ALL_COLS" :key="c.key" :value="c.key" style="width:46%">{{ c.title }}</el-checkbox>
-      </el-checkbox-group>
+      <div class="col-dialog-grid">
+        <el-checkbox v-for="c in listCols.options.value" :key="c.key" :model-value="listCols.isVisible(c.key)" @change="listCols.toggle(c.key)">{{ c.label }}</el-checkbox>
+      </div>
+      <template #footer>
+        <el-button @click="listCols.showAll()">全部显示</el-button>
+        <el-button type="primary" @click="colsVisible = false">完成</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -129,8 +136,10 @@ import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -276,8 +285,21 @@ const ALL_COLS = [
   { key: 'grade', title: '信用' }, { key: 'status', title: '状态' },
 ];
 const colsVisible = ref(false);
-const visibleCols = ref<string[]>(ALL_COLS.map((c) => c.key));
-const showCol = (k: string) => visibleCols.value.includes(k);
+const listCols = useTableColumns(
+  'factories.list',
+  [
+    { key: 'display_no', label: '业务编号' },
+    { key: 'factory_no', label: '系统编号' },
+    { key: 'type', label: '工厂类型' },
+    { key: 'grade', label: '信用' },
+    { key: 'region', label: '省/市' },
+    { key: 'last_trade_date', label: '最后交易日期' },
+    { key: 'can_invoice', label: '开票' },
+    { key: 'status', label: '状态' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => tableRef.value?.doLayout?.()); },
+);
 // 单击行=切换选中;按住 Shift=连选(设计稿 §行交互)
 let lastClickIndex = -1;
 function onRowClick(row: any, _col: any, event: MouseEvent) {

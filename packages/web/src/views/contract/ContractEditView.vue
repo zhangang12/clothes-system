@@ -170,22 +170,28 @@
         </el-popover>
         <el-button size="small" type="primary" plain @click="openImportDialog">📥 从订单带入</el-button>
       </div>
-      <MaterialRowFinder :rows="form.materials" :table="materialLookupTable" name-key="item_name" detail-key="style_no" placeholder="搜索品名或款号" />
+      <div class="table-bar">
+        <div class="table-bar-left">
+          <MaterialRowFinder :rows="form.materials" :table="materialLookupTable" name-key="item_name" detail-key="style_no" placeholder="搜索品名或款号" />
+        </div>
+        <TableColumnScroll :table="materialLookupTable" />
+        <TableColumnConfig :state="goodsCols" note="按账号保存，隐藏列不影响合同保存与导出。" />
+      </div>
       <el-table :data="form.materials" ref="materialLookupTable" border size="small" v-keynav :row-class-name="goodsRowClass" @selection-change="(v: any[]) => (selectedLines = v)">
-        <el-table-column v-if="editable" type="selection" width="40" />
-        <el-table-column type="index" label="#" width="44" />
+        <el-table-column v-if="editable" type="selection" width="40" fixed="left" />
+        <el-table-column type="index" label="#" width="44" fixed="left" />
         <template v-if="!isProcess">
-          <el-table-column label="款号" width="120"><template #default="{ row }"><el-input v-model="row.style_no" size="small" :disabled="!editable" /></template></el-table-column>
-          <el-table-column label="品名" min-width="130"><template #default="{ row }"><el-input v-model="row.item_name" size="small" :disabled="!editable" /></template></el-table-column>
-          <el-table-column label="规格" min-width="110"><template #default="{ row }"><el-input v-model="row.spec" size="small" :disabled="!editable" /></template></el-table-column>
-          <el-table-column label="颜色" width="90"><template #default="{ row }"><el-input v-model="row.color" size="small" :disabled="!editable" /></template></el-table-column>
-          <el-table-column label="尺码/码" width="84"><template #default="{ row }"><el-input v-model="row.size" size="small" placeholder="—" :disabled="!editable" /></template></el-table-column>
+          <el-table-column v-if="goodsCols.isVisible('style_no')" label="款号" width="120"><template #default="{ row }"><el-input v-model="row.style_no" size="small" :disabled="!editable" /></template></el-table-column>
+          <el-table-column label="品名" min-width="140" fixed="left"><template #default="{ row }"><el-input v-model="row.item_name" size="small" :disabled="!editable" /></template></el-table-column>
+          <el-table-column v-if="goodsCols.isVisible('spec')" label="规格" min-width="110"><template #default="{ row }"><el-input v-model="row.spec" size="small" :disabled="!editable" /></template></el-table-column>
+          <el-table-column v-if="goodsCols.isVisible('color')" label="颜色" width="90"><template #default="{ row }"><el-input v-model="row.color" size="small" :disabled="!editable" /></template></el-table-column>
+          <el-table-column v-if="goodsCols.isVisible('size')" label="尺码/码" width="84"><template #default="{ row }"><el-input v-model="row.size" size="small" placeholder="—" :disabled="!editable" /></template></el-table-column>
         </template>
         <template v-else>
           <el-table-column label="货号" width="130"><template #default="{ row }"><el-input v-model="row.style_no" size="small" :disabled="!editable" /></template></el-table-column>
           <el-table-column label="品名及规格" min-width="160"><template #default="{ row }"><el-input v-model="row.item_name" size="small" :disabled="!editable" /></template></el-table-column>
         </template>
-        <el-table-column label="单位" width="92">
+        <el-table-column v-if="goodsCols.isVisible('unit')" label="单位" width="92">
           <template #default="{ row }">
             <el-select v-model="row.unit" size="small" filterable allow-create default-first-option placeholder="选或输" style="width:100%" :disabled="!editable">
               <el-option v-for="u in UNIT_OPTIONS" :key="u" :label="u" :value="u" />
@@ -223,14 +229,14 @@
         </el-table-column>
         <template v-if="!isProcess">
           <!-- 拉链三件套：订单带入的快照，供应商合同按真实版式要各自成列（2026-08-08）-->
-          <el-table-column label="拉头" width="88"><template #default="{ row }"><el-input v-model="row.puller" size="small" :disabled="!editable" /></template></el-table-column>
-          <el-table-column label="拉齿" width="88"><template #default="{ row }"><el-input v-model="row.zipper_teeth" size="small" :disabled="!editable" /></template></el-table-column>
-          <el-table-column label="码带" width="88"><template #default="{ row }"><el-input v-model="row.code_band" size="small" :disabled="!editable" /></template></el-table-column>
+          <el-table-column v-if="goodsCols.isVisible('puller')" label="拉头" width="88"><template #default="{ row }"><el-input v-model="row.puller" size="small" :disabled="!editable" /></template></el-table-column>
+          <el-table-column v-if="goodsCols.isVisible('zipper_teeth')" label="拉齿" width="88"><template #default="{ row }"><el-input v-model="row.zipper_teeth" size="small" :disabled="!editable" /></template></el-table-column>
+          <el-table-column v-if="goodsCols.isVisible('code_band')" label="码带" width="88"><template #default="{ row }"><el-input v-model="row.code_band" size="small" :disabled="!editable" /></template></el-table-column>
         </template>
-        <el-table-column :label="isProcess ? '交期' : '交货期限'" width="140">
+        <el-table-column v-if="goodsCols.isVisible('delivery_date')" :label="isProcess ? '交期' : '交货期限'" width="140">
           <template #default="{ row }"><el-date-picker v-model="row.delivery_date" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%" :disabled="!editable" /></template>
         </el-table-column>
-        <el-table-column v-if="!isProcess" label="照片" width="96">
+        <el-table-column v-if="!isProcess && goodsCols.isVisible('photo')" label="照片" width="96">
           <template #default="{ row }">
             <div class="photo-cell">
               <!-- lazy：材料明细一页几十行，不加的话进页面就并发拉几十张原图（单张最大 1.9MB） -->
@@ -413,7 +419,10 @@ import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { splitLinesOf } from '@/utils/splitLines';
 import { ORDER_SPLIT_MODE_LABEL, UserRole } from '@i9/types';
@@ -444,7 +453,7 @@ import { duplicateAt, insertAbove, duplicateSelected } from '@/utils/rowOps';
 import { checkGoodsLines } from '@/utils/lineCheck';
 import { shipCompare } from './shipCompare';
 
-const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
+const materialLookupTable = ref<({ $el: HTMLElement; doLayout?: () => void }) | null>(null);
 const preview = ref<InstanceType<typeof FilePreviewDialog>>();
 const route = useRoute();
 const router = useRouter();
@@ -505,6 +514,23 @@ const draft = useFormDraft(`contract:${route.fullPath}`, form, {
 });
 
 const isProcess = computed(() => form.type === 'PROCESS');
+const goodsCols = useTableColumns(
+  () => (isProcess.value ? 'contract.goods.process' : 'contract.goods.material'),
+  () => [
+    { key: 'style_no', label: '款号', when: () => !isProcess.value },
+    { key: 'spec', label: '规格', when: () => !isProcess.value },
+    { key: 'color', label: '颜色', when: () => !isProcess.value },
+    { key: 'size', label: '尺码/码', when: () => !isProcess.value },
+    { key: 'unit', label: '单位' },
+    { key: 'puller', label: '拉头', when: () => !isProcess.value },
+    { key: 'zipper_teeth', label: '拉齿', when: () => !isProcess.value },
+    { key: 'code_band', label: '码带', when: () => !isProcess.value },
+    { key: 'delivery_date', label: isProcess.value ? '交期' : '交货期限' },
+    { key: 'photo', label: '照片', when: () => !isProcess.value },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => materialLookupTable.value?.doLayout?.()); },
+);
 const isSupplement = computed(() => form.type === 'SUPPLEMENT');
 const isMaterial = computed(() => form.type === 'MATERIAL');
 // 与列表页同一份口径（后端 PATCH /contracts/:id 只放 ADMIN/BUSINESS；主管视同 ADMIN）

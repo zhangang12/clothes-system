@@ -41,14 +41,17 @@
            填完点保存被后端 403，工作白做 -->
       <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="订单"
         @retry="retry" @reset="reset" @first="search" />
-      <TableColumnScroll v-if="!notice" :table="colTableRef" />
+      <div v-if="!notice" class="table-bar">
+        <TableColumnScroll :table="colTableRef" />
+        <TableColumnConfig :state="listCols" />
+      </div>
       <el-table v-show="!notice" class="business-list-table order-register" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" :row-class-name="rowClass" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
         <el-table-column type="selection" width="42" />
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
-        <el-table-column prop="order_no" class-name="order-id" label="订单编号" width="150" :sortable="sortableLocal" />
+        <el-table-column prop="order_no" class-name="order-id" label="订单编号" width="158" :sortable="sortableLocal" />
         <!-- 同一订单的 PO 仅在单元格内分行，勾选、排序和单据操作始终按订单进行。 -->
-        <el-table-column v-for="col in poColumns" :key="col.key" :prop="col.key" :label="col.label"
+        <el-table-column v-for="col in visiblePoColumns" :key="col.key" :prop="col.key" :label="col.label"
           :min-width="col.width" :align="col.align" class-name="order-po-cell">
           <template #default="{ row }">
             <div v-for="(line, i) in linesByOrder.get(row.id)" :key="i" class="po-line" :class="{ 'po-total': line.total }">
@@ -58,7 +61,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column v-for="col in priceColumns" :key="col.key" :label="col.label"
+        <el-table-column v-for="col in visiblePriceColumns" :key="col.key" :label="col.label"
           :min-width="col.width" align="right" class-name="order-price-cell">
           <template #default="{ row }">
             <div v-for="(line, i) in linesByOrder.get(row.id)" :key="i" class="po-line" :class="{ 'po-total': line.total }">
@@ -66,9 +69,9 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="中间商/买家" class-name="order-customer" min-width="150" show-overflow-tooltip><template #default="{ row }">{{ [row.middleman_name, row.buyer_name].filter(Boolean).join(' / ') || '-' }}</template></el-table-column>
-        <el-table-column prop="delivery_date" class-name="order-due" label="约定交期" width="110"><template #default="{ row }">{{ row.delivery_date || '-' }}</template></el-table-column>
-        <el-table-column class-name="order-status" label="状态" width="130" fixed="right">
+        <el-table-column v-if="listCols.isVisible('customer')" label="中间商/买家" class-name="order-customer" min-width="156" show-overflow-tooltip><template #default="{ row }">{{ [row.middleman_name, row.buyer_name].filter(Boolean).join(' / ') || '-' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('delivery_date')" prop="delivery_date" class-name="order-due" label="约定交期" width="114"><template #default="{ row }"><span class="num-nowrap">{{ row.delivery_date || '-' }}</span></template></el-table-column>
+        <el-table-column class-name="order-status" label="状态" width="136" fixed="right">
           <template #default="{ row }">
             <el-tag :type="statusTag(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
             <el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag>
@@ -76,7 +79,7 @@
             <el-tag v-if="row.settled_at" type="success" effect="dark" size="small" style="margin-left:4px">已结清</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="salesperson" class-name="order-owner" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('salesperson')" prop="salesperson" class-name="order-owner" label="业务员" width="96" show-overflow-tooltip><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
         <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
             <RowActions :items="orderActions(row)" :context="row.order_no" transfer-kind="order_main" :source="row" @transferred="load" />
@@ -117,8 +120,10 @@ import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -167,6 +172,26 @@ const priceColumns = [
   { key: 'unit_price', label: '单品单价', width: 130 },
   { key: 'amount', label: '下单金额', width: 153 },
 ] as const;
+
+const listCols = useTableColumns(
+  'orders.list',
+  [
+    { key: 'style_no', label: '款号' },
+    { key: 'po_no', label: 'PO号' },
+    { key: 'bds_order_no', label: 'BDS订单号' },
+    { key: 'order_qty', label: '下单数量' },
+    { key: 'invoice_qty', label: '开票数量' },
+    { key: 'unit_price', label: '单品单价' },
+    { key: 'amount', label: '下单金额' },
+    { key: 'customer', label: '中间商/买家' },
+    { key: 'delivery_date', label: '约定交期' },
+    { key: 'salesperson', label: '业务员' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => colTableRef.value?.doLayout?.()); },
+);
+const visiblePoColumns = computed(() => poColumns.filter((c) => listCols.isVisible(c.key)));
+const visiblePriceColumns = computed(() => priceColumns.filter((c) => listCols.isVisible(c.key)));
 
 type PoLine = {
   unit_price?: number | null;

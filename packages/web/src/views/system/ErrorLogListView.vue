@@ -1,63 +1,71 @@
 <template>
-  <div>
-    <div class="toolbar">
-      <div class="tools-left">
-        <el-radio-group v-model="query.status" size="default" @change="reload">
-          <el-radio-button label="">全部</el-radio-button>
-          <el-radio-button label="OPEN">未处理</el-radio-button>
-          <el-radio-button label="HANDLED">已处理</el-radio-button>
-        </el-radio-group>
-        <span class="muted">同类报错自动去重聚合，记录操作输入/输出上下文，便于排查</span>
-      </div>
-      <div class="tools-right">
-        <el-button :icon="Download" @click="exportHtml">导出 HTML（未处理）</el-button>
+  <div class="list-page">
+    <div class="toolbar-card">
+      <div class="toolbar">
+        <div class="tools-left">
+          <el-radio-group v-model="query.status" size="default" @change="reload">
+            <el-radio-button label="">全部</el-radio-button>
+            <el-radio-button label="OPEN">未处理</el-radio-button>
+            <el-radio-button label="HANDLED">已处理</el-radio-button>
+          </el-radio-group>
+          <span class="muted">同类报错自动去重聚合，记录操作输入/输出上下文，便于排查</span>
+        </div>
+        <div class="tools-right">
+          <el-button :icon="Download" @click="exportHtml">导出 HTML（未处理）</el-button>
+        </div>
       </div>
     </div>
 
-    <el-table ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @row-dblclick="openDetail">
-      <el-table-column label="末见时间" width="160">
-        <template #default="{ row }">{{ fmt(row.last_seen) }}</template>
-      </el-table-column>
-      <el-table-column label="次数" width="70" align="right">
-        <template #default="{ row }"><b class="cnt">{{ row.count }}</b></template>
-      </el-table-column>
-      <el-table-column label="接口" min-width="260">
-        <template #default="{ row }">
-          <el-tag size="small" effect="dark">{{ row.method }}</el-tag>
-          <span class="mono path">{{ row.path }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="状态码" width="80" align="center">
-        <template #default="{ row }"><el-tag type="danger" size="small">{{ row.status_code }}</el-tag></template>
-      </el-table-column>
-      <el-table-column label="错误" min-width="260" show-overflow-tooltip>
-        <template #default="{ row }">
-          <span class="etype">{{ row.error_type }}</span>
-          <span class="emsg">{{ row.message }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="用户/IP" width="120">
-        <template #default="{ row }">{{ row.username || '—' }}<br><span class="mono ip">{{ row.ip || '' }}</span></template>
-      </el-table-column>
-      <el-table-column label="状态" width="90">
-        <template #default="{ row }">
-          <el-tag :type="row.status === 'HANDLED' ? 'success' : 'danger'" size="small">
-            {{ row.status === 'HANDLED' ? '已处理' : '未处理' }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="136">
-        <template #default="{ row }">
-          <RowActions :items="errorActions(row)" :context="'日志 ' + row.id" :record-id="row.id" />
-        </template>
-      </el-table-column>
-    </el-table>
+    <div class="table-card">
+      <div class="table-bar">
+        <TableColumnScroll :table="colTableRef" />
+        <TableColumnConfig :state="listCols" />
+      </div>
+      <el-table class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @row-dblclick="openDetail">
+        <el-table-column v-if="listCols.isVisible('last_seen')" label="末见时间" width="154">
+          <template #default="{ row }"><span class="num-nowrap">{{ fmt(row.last_seen) }}</span></template>
+        </el-table-column>
+        <el-table-column v-if="listCols.isVisible('count')" label="次数" width="64" align="right">
+          <template #default="{ row }"><b class="cnt num-nowrap">{{ row.count }}</b></template>
+        </el-table-column>
+        <el-table-column label="接口" min-width="206" show-overflow-tooltip>
+          <template #default="{ row }">
+            <el-tag size="small" effect="dark">{{ row.method }}</el-tag>
+            <span class="mono path">{{ row.path }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="listCols.isVisible('status_code')" label="状态码" width="76" align="center">
+          <template #default="{ row }"><el-tag type="danger" size="small">{{ row.status_code }}</el-tag></template>
+        </el-table-column>
+        <el-table-column label="错误" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="etype">{{ row.error_type }}</span>
+            <span class="emsg">{{ row.message }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="listCols.isVisible('user_ip')" label="用户/IP" width="118" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.username || '—' }}<br><span class="mono ip">{{ row.ip || '' }}</span></template>
+        </el-table-column>
+        <el-table-column v-if="listCols.isVisible('status')" label="状态" width="84">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'HANDLED' ? 'success' : 'danger'" size="small">
+              {{ row.status === 'HANDLED' ? '已处理' : '未处理' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="134">
+          <template #default="{ row }">
+            <RowActions :items="errorActions(row)" :context="'日志 ' + row.id" :record-id="row.id" />
+          </template>
+        </el-table-column>
+      </el-table>
 
-    <div class="footer">
-      <span class="muted">共 {{ total }} 类</span>
-      <el-pagination
-        v-model:current-page="query.page" :page-size="query.size" :total="total"
-        layout="prev, pager, next" @current-change="load" />
+      <div class="footer">
+        <span class="muted">共 {{ total }} 类</span>
+        <el-pagination
+          v-model:current-page="query.page" :page-size="query.size" :total="total"
+          layout="prev, pager, next" @current-change="load" />
+      </div>
     </div>
 
     <!-- 详情：操作上下文 -->
@@ -88,7 +96,10 @@
 
 <script setup lang="ts">
 import RowActions, { type RowAction } from '@/components/RowActions.vue';
-import { reactive, ref, onMounted } from 'vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
+import { nextTick, reactive, ref, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { ElMessage } from 'element-plus';
 import { Download } from '@element-plus/icons-vue';
@@ -101,6 +112,18 @@ const query = reactive({ page: 1, size: 20, status: '' });
 // 返回列表时筛选条件、页码、调过的列宽保持原样（#139/#140，见 utils/listState.ts）
 useListState('error-logs', { query });
 const { tableRef: colTableRef, onHeaderDragend } = useColumnWidths('error-logs');
+const listCols = useTableColumns(
+  'error-logs.list',
+  [
+    { key: 'last_seen', label: '末见时间' },
+    { key: 'count', label: '次数' },
+    { key: 'status_code', label: '状态码' },
+    { key: 'user_ip', label: '用户/IP' },
+    { key: 'status', label: '状态' },
+  ],
+  undefined,
+  () => { void nextTick(() => colTableRef.value?.doLayout?.()); },
+);
 const detailOpen = ref(false);
 const cur = ref<any>(null);
 
@@ -145,8 +168,10 @@ function errorActions(row: any): RowAction[] {
 </script>
 
 <style scoped>
-.toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 12px; }
-.tools-left { display: flex; align-items: center; gap: 12px; }
+.list-page { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.toolbar-card, .table-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 6px; padding: 12px 14px; }
+.toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tools-left, .tools-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .footer { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .muted { color: var(--gray-5, #8a94a0); font-size: 12.5px; }
 .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }

@@ -70,37 +70,40 @@
            列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，跨页本地排序是错的 -->
       <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="样衣"
         @retry="retry" @reset="reset" @first="search" />
-      <TableColumnScroll v-if="!notice" :table="colTableRef" />
+      <div v-if="!notice" class="table-bar">
+        <TableColumnScroll :table="colTableRef" />
+        <TableColumnConfig :state="listCols" />
+      </div>
       <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="onRowDblclick">
         <el-table-column type="selection" width="42" />
-        <el-table-column prop="sample_no" label="样衣编号" width="150" :sortable="sortableLocal">
+        <el-table-column prop="sample_no" label="样衣编号" width="154" :sortable="sortableLocal">
           <template #default="{ row }">
-            <div>{{ row.sample_no }}</div>
+            <div class="num-nowrap">{{ row.sample_no }}</div>
             <el-tag v-if="row.company_id === null" size="small" type="info" effect="plain">历史共享</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="style_no" label="客户款号" min-width="130" show-overflow-tooltip :sortable="sortableLocal" />
-        <el-table-column prop="categories" label="样衣类别" width="120" :sortable="sortableLocal">
+        <el-table-column prop="style_no" label="客户款号" min-width="150" show-overflow-tooltip :sortable="sortableLocal" />
+        <el-table-column v-if="listCols.isVisible('categories')" prop="categories" label="样衣类别" width="120" show-overflow-tooltip :sortable="sortableLocal">
           <template #default="{ row }">{{ (row.categories || '').split(',').filter(Boolean).join('·') || '-' }}</template>
         </el-table-column>
-        <el-table-column prop="middleman_name" label="中间商" min-width="120" show-overflow-tooltip :sortable="sortableLocal">
+        <el-table-column v-if="listCols.isVisible('middleman_name')" prop="middleman_name" label="中间商" min-width="140" show-overflow-tooltip :sortable="sortableLocal">
           <template #default="{ row }">{{ row.middleman_name || '-' }}</template>
         </el-table-column>
-        <el-table-column prop="patternmaker_name" label="制版师" width="100" :sortable="sortableLocal">
+        <el-table-column v-if="listCols.isVisible('patternmaker_name')" prop="patternmaker_name" label="制版师" width="100" show-overflow-tooltip :sortable="sortableLocal">
           <template #default="{ row }">{{ row.patternmaker_name || '—' }}</template>
         </el-table-column>
-        <el-table-column prop="maker" label="制单人" width="100" :sortable="sortableLocal">
+        <el-table-column v-if="listCols.isVisible('maker')" prop="maker" label="制单人" width="100" show-overflow-tooltip :sortable="sortableLocal">
           <template #default="{ row }">{{ row.maker || '—' }}</template>
         </el-table-column>
-        <el-table-column prop="status" label="状态" width="100" :sortable="sortableLocal" fixed="right">
+        <el-table-column v-if="listCols.isVisible('make_date')" prop="make_date" label="制单日期" width="114" :sortable="sortableLocal"><template #default="{ row }"><span class="num-nowrap">{{ row.make_date || '-' }}</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('ship_sample_date')" prop="ship_sample_date" label="寄出日期" width="114" :sortable="sortableLocal"><template #default="{ row }"><span class="num-nowrap">{{ row.ship_sample_date || '—' }}</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('return_date')" prop="return_date" label="寄回日期" width="114" :sortable="sortableLocal"><template #default="{ row }"><span class="num-nowrap">{{ row.return_date || '—' }}</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('status')" prop="status" label="状态" width="100" :sortable="sortableLocal" fixed="right">
           <template #default="{ row }">
             <span v-if="row.status === 'ORDERED'" class="ordered">{{ statusLabel(row.status) }}</span>
             <el-tag v-else :type="statusTag(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="make_date" label="制单日期" width="110" :sortable="sortableLocal"><template #default="{ row }">{{ row.make_date || '-' }}</template></el-table-column>
-        <el-table-column prop="ship_sample_date" label="寄出日期" width="110" :sortable="sortableLocal"><template #default="{ row }">{{ row.ship_sample_date || '—' }}</template></el-table-column>
-        <el-table-column prop="return_date" label="寄回日期" width="110" :sortable="sortableLocal"><template #default="{ row }">{{ row.return_date || '—' }}</template></el-table-column>
         <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
             <RowActions :items="sampleActions(row)" :context="row.style_no" transfer-kind="sample_garment" :source="row" @transferred="load" />
@@ -131,8 +134,10 @@ import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -148,6 +153,21 @@ import { UserRole, SAMPLE_STATUS_LABEL, SAMPLE_CATEGORIES } from '@i9/types';
 
 const router = useRouter();
 const authStore = useAuthStore();
+const listCols = useTableColumns(
+  'samples.list',
+  [
+    { key: 'categories', label: '样衣类别' },
+    { key: 'middleman_name', label: '中间商' },
+    { key: 'patternmaker_name', label: '制版师' },
+    { key: 'maker', label: '制单人' },
+    { key: 'make_date', label: '制单日期' },
+    { key: 'ship_sample_date', label: '寄出日期' },
+    { key: 'return_date', label: '寄回日期' },
+    { key: 'status', label: '状态' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => colTableRef.value?.doLayout?.()); },
+);
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS));
 const isPatternmaker = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.PATTERNMAKER));

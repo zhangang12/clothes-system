@@ -36,25 +36,28 @@
           <el-button type="primary" plain :disabled="recLoading || !receivables.length" :loading="exportingRec" @click="downloadRec">导出 Excel</el-button>
         </div>
       </template>
-      <TableColumnScroll :table="receivableTable" />
+      <div class="table-bar">
+        <TableColumnScroll :table="receivableTable" />
+        <TableColumnConfig :state="recCols" />
+      </div>
       <el-table class="business-list-table" ref="receivableTable" :data="receivables" border stripe empty-text="还没有出口发票">
-        <el-table-column prop="customer" label="客户" min-width="160" show-overflow-tooltip />
-        <el-table-column prop="currency" label="币种" width="70" />
-        <el-table-column prop="invoice_count" label="发票张数" width="90" align="right" />
-        <el-table-column label="已开票" width="130" align="right"><template #default="{ row }">{{ money(row.invoiced) }}</template></el-table-column>
-        <el-table-column label="已收汇" width="130" align="right"><template #default="{ row }">{{ money(row.received) }}</template></el-table-column>
-        <el-table-column label="内销抵减" width="120" align="right"><template #default="{ row }">{{ money(row.domestic_offset||0) }}</template></el-table-column>
-        <el-table-column label="本公司扣费" width="130" align="right"><template #default="{ row }">{{ money(row.confirmed_fee) }}</template></el-table-column>
-        <el-table-column label="客户待收余额" width="145" align="right">
-          <template #default="{ row }"><span :class="{ 'rec-open': row.outstanding > 0.01 }">{{ money(row.outstanding) }}</span></template>
+        <el-table-column prop="customer" label="客户" min-width="146" show-overflow-tooltip />
+        <el-table-column v-if="recCols.isVisible('currency')" prop="currency" label="币种" width="60" align="center" />
+        <el-table-column v-if="recCols.isVisible('invoice_count')" prop="invoice_count" label="发票张数" width="80" align="right" />
+        <el-table-column v-if="recCols.isVisible('invoiced')" label="已开票" width="110" align="right"><template #default="{ row }"><span class="num-nowrap">{{ money(row.invoiced) }}</span></template></el-table-column>
+        <el-table-column v-if="recCols.isVisible('received')" label="已收汇" width="110" align="right"><template #default="{ row }"><span class="num-nowrap">{{ money(row.received) }}</span></template></el-table-column>
+        <el-table-column v-if="recCols.isVisible('domestic_offset')" label="内销抵减" width="98" align="right"><template #default="{ row }"><span class="num-nowrap">{{ money(row.domestic_offset||0) }}</span></template></el-table-column>
+        <el-table-column v-if="recCols.isVisible('confirmed_fee')" label="本公司扣费" width="106" align="right"><template #default="{ row }"><span class="num-nowrap">{{ money(row.confirmed_fee) }}</span></template></el-table-column>
+        <el-table-column v-if="recCols.isVisible('outstanding')" label="客户待收余额" width="116" align="right">
+          <template #default="{ row }"><span class="num-nowrap" :class="{ 'rec-open': row.outstanding > 0.01 }">{{ money(row.outstanding) }}</span></template>
         </el-table-column>
-        <el-table-column label="未收齐的发票" width="170">
+        <el-table-column v-if="recCols.isVisible('open_count')" label="未收齐的发票" width="144" show-overflow-tooltip>
           <template #default="{ row }">
             <template v-if="row.open_count">{{ row.open_count }} 张<span v-if="row.oldest_open_date" class="rec-sub">，最早 {{ row.oldest_open_date }}</span></template>
             <span v-else class="rec-sub">{{ row.confirmed_fee ? '均已结清' : '都已收齐' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" class-name="doc-action-cell" width="90" fixed="right">
+        <el-table-column label="操作" class-name="doc-action-cell" width="76" fixed="right">
           <template #default="{ row }"><el-button link type="primary" size="small" @click="showCustomerInvoices(row)">看发票</el-button></template>
         </el-table-column>
       </el-table>
@@ -71,93 +74,100 @@
         </div>
       </template>
 
-      <TableColumnScroll :table="invoiceTable" />
+      <div class="table-bar">
+        <TableColumnScroll :table="invoiceTable" />
+        <TableColumnConfig :state="invCols" />
+      </div>
       <el-table class="business-list-table invoice-register" ref="invoiceTable" :data="registerRows" row-key="key"
         :span-method="registerSpan" v-loading="loading" border>
-        <el-table-column prop="invoice.invoice_no" label="出口合同号" width="138" :fixed="smallScreen ? false : 'left'">
-          <template #default="{ row }">{{ row.invoice.invoice_no }}</template>
+        <el-table-column prop="invoice.invoice_no" label="出口合同号" width="142" :fixed="smallScreen ? false : 'left'">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.invoice.invoice_no }}</span></template>
         </el-table-column>
-        <el-table-column prop="item.style_no" label="款号" min-width="122" show-overflow-tooltip>
+        <el-table-column prop="item.style_no" label="款号" min-width="126" show-overflow-tooltip>
           <template #default="{ row }">{{ row.item?.style_no || '—' }} <small class="issued-ref" v-if="row.item?.issued_refs && row.item.issued_refs.style_no !== row.item.style_no">开票时 {{ row.item.issued_refs.style_no || '未填' }}</small>
             <el-tag v-if="row.item?.order_company_name" type="warning" size="small">{{ row.item.order_company_name }}订单</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="item.po_no" label="PO号" min-width="99" show-overflow-tooltip>
+        <el-table-column v-if="invCols.isVisible('po_no')" prop="item.po_no" label="PO号" min-width="112" show-overflow-tooltip>
           <template #default="{ row }">{{ row.item?.po_no || '—' }} <small class="issued-ref" v-if="row.item?.issued_refs && row.item.issued_refs.po_no !== row.item.po_no">开票时 {{ row.item.issued_refs.po_no || '未填' }}</small></template>
         </el-table-column>
-        <el-table-column prop="item.bds_order_no" label="BDS订单号" min-width="120" show-overflow-tooltip>
+        <el-table-column v-if="invCols.isVisible('bds_order_no')" prop="item.bds_order_no" label="BDS订单号" min-width="126" show-overflow-tooltip>
           <template #default="{ row }">{{ row.item?.bds_order_no || '—' }} <small class="issued-ref" v-if="row.item?.issued_refs && row.item.issued_refs.bds_order_no !== row.item.bds_order_no">开票时 {{ row.item.issued_refs.bds_order_no || '未填' }}</small></template>
         </el-table-column>
-        <el-table-column prop="invoice.etd" label="船期（ETD）" width="113">
-          <template #default="{ row }">{{ row.invoice.etd || '—' }}</template>
+        <el-table-column v-if="invCols.isVisible('etd')" prop="invoice.etd" label="船期（ETD）" width="116">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.invoice.etd || '—' }}</span></template>
         </el-table-column>
-        <el-table-column prop="item.freight" label="运费" width="88" align="right">
-          <template #default="{ row }">{{ optionalAmount(row.item?.freight) }}</template>
+        <el-table-column v-if="invCols.isVisible('freight')" prop="item.freight" label="运费" width="90" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ optionalAmount(row.item?.freight) }}</span></template>
         </el-table-column>
-        <el-table-column prop="item.po_order_qty" label="下单数量" width="92" align="right">
-          <template #default="{ row }">{{ invoiceOrderQty(row.item) ?? '—' }}</template>
+        <el-table-column v-if="invCols.isVisible('po_order_qty')" prop="item.po_order_qty" label="下单数量" width="94" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ invoiceOrderQty(row.item) ?? '—' }}</span></template>
         </el-table-column>
-        <el-table-column prop="item.quantity" label="开票数量" width="92" align="right">
-          <template #default="{ row }">{{ row.item?.quantity ?? '—' }}</template>
+        <el-table-column v-if="invCols.isVisible('quantity')" prop="item.quantity" label="开票数量" width="94" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.item?.quantity ?? '—' }}</span></template>
         </el-table-column>
-        <el-table-column prop="item.unit_price" label="客人单价" width="94" align="right">
-          <template #default="{ row }">{{ optionalAmount(row.item?.unit_price) }}</template>
+        <el-table-column v-if="invCols.isVisible('unit_price')" prop="item.unit_price" label="客人单价" width="98" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ optionalAmount(row.item?.unit_price) }}</span></template>
         </el-table-column>
-        <el-table-column prop="item.amount" label="总价" min-width="128" align="right">
-          <template #default="{ row }">{{ row.item?.amount != null ? (row.invoice.currency || 'USD') + ' ' + optionalAmount(row.item.amount) : '—' }}</template>
+        <el-table-column v-if="invCols.isVisible('amount')" prop="item.amount" label="总价" min-width="132" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.item?.amount != null ? (row.invoice.currency || 'USD') + ' ' + optionalAmount(row.item.amount) : '—' }}</span></template>
         </el-table-column>
-        <el-table-column v-for="stage in conversionColumns" :key="stage.type" :label="stage.label" align="center">
-          <el-table-column label="结汇金额" width="154" align="right" class-name="fx-cell">
-            <template #default="{ row }">
-              <div v-for="entry in row.conversions[stage.type]" :key="entry.id" class="fx-entry">
-                <span>{{ row.invoice.currency || 'USD' }} {{ optionalAmount(entry.conversion_amount) }}</span>
-                <small v-if="entry.conversion_cny != null">CNY {{ money(entry.conversion_cny) }}</small>
-              </div>
-              <span v-if="!row.conversions[stage.type].length">—</span>
-            </template>
+        <template v-if="invCols.isVisible('conversions')">
+          <el-table-column v-for="stage in conversionColumns" :key="stage.type" :label="stage.label" align="center">
+            <el-table-column label="结汇金额" width="154" align="right" class-name="fx-cell">
+              <template #default="{ row }">
+                <div v-for="entry in row.conversions[stage.type]" :key="entry.id" class="fx-entry">
+                  <span>{{ row.invoice.currency || 'USD' }} {{ optionalAmount(entry.conversion_amount) }}</span>
+                  <small v-if="entry.conversion_cny != null">CNY {{ money(entry.conversion_cny) }}</small>
+                </div>
+                <span v-if="!row.conversions[stage.type].length">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="汇率" width="84" align="right" class-name="fx-cell">
+              <template #default="{ row }">
+                <div v-for="entry in row.conversions[stage.type]" :key="entry.id" class="fx-entry">{{ entry.conversion_rate != null ? Number(entry.conversion_rate).toFixed(4) : '—' }}</div>
+                <span v-if="!row.conversions[stage.type].length">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="结汇时间" width="112" align="center" class-name="fx-cell">
+              <template #default="{ row }">
+                <div v-for="entry in row.conversions[stage.type]" :key="entry.id" class="fx-entry">{{ entry.conversion_date || '—' }}</div>
+                <span v-if="!row.conversions[stage.type].length">—</span>
+              </template>
+            </el-table-column>
           </el-table-column>
-          <el-table-column label="汇率" width="84" align="right" class-name="fx-cell">
-            <template #default="{ row }">
-              <div v-for="entry in row.conversions[stage.type]" :key="entry.id" class="fx-entry">{{ entry.conversion_rate != null ? Number(entry.conversion_rate).toFixed(4) : '—' }}</div>
-              <span v-if="!row.conversions[stage.type].length">—</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="结汇时间" width="109" align="center" class-name="fx-cell">
-            <template #default="{ row }">
-              <div v-for="entry in row.conversions[stage.type]" :key="entry.id" class="fx-entry">{{ entry.conversion_date || '—' }}</div>
-              <span v-if="!row.conversions[stage.type].length">—</span>
-            </template>
-          </el-table-column>
-        </el-table-column>
-        <el-table-column prop="invoice.invoice_date" label="开票日期" width="110">
-          <template #default="{ row }">{{ row.invoice.invoice_date || '—' }}</template>
+        </template>
+        <el-table-column v-if="invCols.isVisible('invoice_date')" prop="invoice.invoice_date" label="开票日期" width="114">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.invoice.invoice_date || '—' }}</span></template>
         </el-table-column>
         <!-- 抬头客户（与「按客户应收」统计口径完全一致） -->
-        <el-table-column prop="invoice.customer_name" label="抬头客户" min-width="200">
+        <el-table-column v-if="invCols.isVisible('customer_name')" prop="invoice.customer_name" label="抬头客户" min-width="210" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="customer-title">
               <span>{{ row.invoice.customer_name || row.invoice.customer_label || '—' }}</span>
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="款项行" min-width="180" show-overflow-tooltip>
+        <el-table-column v-if="invCols.isVisible('items_summary')" label="款项行" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">
             {{ (row.invoice.items ?? []).map((it: any) => `${it.style_no ?? '款'}:${amountText(Number(it.amount))}`).join(' / ') || '—' }}
           </template>
         </el-table-column>
-        <el-table-column prop="invoice.total_amount" label="发票总额" min-width="130" align="right">
-          <template #default="{ row }">{{ row.invoice.currency || 'USD' }} {{ amountText(Number(row.invoice.total_amount)) }}</template>
+        <el-table-column v-if="invCols.isVisible('total_amount')" prop="invoice.total_amount" label="发票总额" min-width="134" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.invoice.currency || 'USD' }} {{ amountText(Number(row.invoice.total_amount)) }}</span></template>
         </el-table-column>
-        <el-table-column label="已收汇" min-width="145" align="right">
+        <el-table-column v-if="invCols.isVisible('receipt_total')" label="已收汇" min-width="178" align="right">
           <template #default="{ row }">
-            {{ row.invoice.currency || 'USD' }} {{ amountText(Number(row.invoice.receipt_total ?? 0)) }}
-            <el-tag :type="row.invoice.receipt_balance > 0.01 ? 'warning' : 'success'" size="small">{{ row.invoice.collection_status }}</el-tag>
+            <span class="receipt-cell">
+              <span class="num-nowrap">{{ row.invoice.currency || 'USD' }} {{ amountText(Number(row.invoice.receipt_total ?? 0)) }}</span>
+              <el-tag :type="row.invoice.receipt_balance > 0.01 ? 'warning' : 'success'" size="small">{{ row.invoice.collection_status }}</el-tag>
+            </span>
           </template>
         </el-table-column>
-        <el-table-column label="本公司扣费" min-width="115" align="right"><template #default="{ row }">{{ money(row.invoice.confirmed_fee) }}</template></el-table-column>
-        <el-table-column label="内销抵减" min-width="108" align="right"><template #default="{ row }">{{ money(row.invoice.domestic_offset||0) }}</template></el-table-column>
-        <el-table-column label="客户待收余额" min-width="135" align="right"><template #default="{ row }">{{ money(row.invoice.receipt_balance) }}</template></el-table-column>
-        <el-table-column label="收款约定" width="125"><template #default="{ row }">{{ row.invoice.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.invoice.deposit_rate) + '% ＋ 尾款' }}</template></el-table-column>
+        <el-table-column v-if="invCols.isVisible('confirmed_fee')" label="本公司扣费" min-width="118" align="right"><template #default="{ row }"><span class="num-nowrap">{{ money(row.invoice.confirmed_fee) }}</span></template></el-table-column>
+        <el-table-column v-if="invCols.isVisible('domestic_offset')" label="内销抵减" min-width="112" align="right"><template #default="{ row }"><span class="num-nowrap">{{ money(row.invoice.domestic_offset||0) }}</span></template></el-table-column>
+        <el-table-column v-if="invCols.isVisible('receipt_balance')" label="客户待收余额" min-width="136" align="right"><template #default="{ row }"><span class="num-nowrap">{{ money(row.invoice.receipt_balance) }}</span></template></el-table-column>
+        <el-table-column v-if="invCols.isVisible('deposit_rate')" label="收款约定" width="136"><template #default="{ row }"><span class="num-nowrap">{{ row.invoice.deposit_rate == null ? '普通收款' : '预付 ' + Number(row.invoice.deposit_rate) + '% ＋ 尾款' }}</span></template></el-table-column>
         <!-- 操作列：桌面 3 个直显按钮+更多；窄屏只直显主操作，其余收进「更多」并收窄列，
              避免「详情/收汇 / 单票核对 / 修改归属客户 / 更多」在窄屏互相挤压成「详情/...」 -->
         <!-- 窄表遵循全局 .business-list-table 设计：不冻结右列，整行横向滚动；操作列收窄+少于直显按钮，
@@ -478,11 +488,13 @@
 import { vFitTable } from '@/utils/tableFit';
 import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import DialogHeading from '@/components/DialogHeading.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
 import { useRoute, useRouter } from 'vue-router';
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { droppedButFilledRows, droppedMessage } from '@/utils/lineCheck';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { exportDocXlsx, numCell } from '@/utils/docExcel';
@@ -518,6 +530,46 @@ onMounted(() => mobileViewport?.addEventListener('change', syncScreenSize));
 onBeforeUnmount(() => mobileViewport?.removeEventListener('change', syncScreenSize));
 const receivableTable = ref();
 const authStore = useAuthStore();
+const invCols = useTableColumns(
+  'export-invoices.list',
+  [
+    { key: 'po_no', label: 'PO号' },
+    { key: 'bds_order_no', label: 'BDS订单号' },
+    { key: 'etd', label: '船期（ETD）' },
+    { key: 'freight', label: '运费' },
+    { key: 'po_order_qty', label: '下单数量' },
+    { key: 'quantity', label: '开票数量' },
+    { key: 'unit_price', label: '客人单价' },
+    { key: 'amount', label: '总价' },
+    { key: 'conversions', label: '结汇明细' },
+    { key: 'invoice_date', label: '开票日期' },
+    { key: 'customer_name', label: '抬头客户' },
+    { key: 'items_summary', label: '款项行' },
+    { key: 'total_amount', label: '发票总额' },
+    { key: 'receipt_total', label: '已收汇' },
+    { key: 'confirmed_fee', label: '本公司扣费' },
+    { key: 'domestic_offset', label: '内销抵减' },
+    { key: 'receipt_balance', label: '客户待收余额' },
+    { key: 'deposit_rate', label: '收款约定' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => invoiceTable.value?.doLayout?.()); },
+);
+const recCols = useTableColumns(
+  'export-invoices.receivables',
+  [
+    { key: 'currency', label: '币种' },
+    { key: 'invoice_count', label: '发票张数' },
+    { key: 'invoiced', label: '已开票' },
+    { key: 'received', label: '已收汇' },
+    { key: 'domestic_offset', label: '内销抵减' },
+    { key: 'confirmed_fee', label: '本公司扣费' },
+    { key: 'outstanding', label: '客户待收余额' },
+    { key: 'open_count', label: '未收齐的发票' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => receivableTable.value?.doLayout?.()); },
+);
 const preview = ref<any>(null);
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canRecordReceipt = computed(() => authStore.hasRole(...PAYMENT_SLIP_ROLES) && !detail.value?.order_restricted);
@@ -1472,6 +1524,7 @@ function receiptRowActions(row: any): RowAction[] {
 .hint { font-size: 13px; color: var(--el-text-color-secondary); }
 /* 需求5：客户归类错位 */
 .customer-title { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; white-space: normal; line-height: 1.35; }
+.receipt-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
 .receivable-owner-tag { max-width: 100%; height: auto; align-items: flex-start; white-space: normal; line-height: 1.35; padding: 1px 6px; }
 .customer-warning { margin-bottom: 12px; }
 .customer-owner-mismatch :deep(.el-form-item__label) { color: var(--el-color-warning); font-weight: 600; }

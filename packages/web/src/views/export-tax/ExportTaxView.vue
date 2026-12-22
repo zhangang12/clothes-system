@@ -53,12 +53,15 @@
             <el-button v-if="canWrite" type="primary" @click="importVisible = true">一键导入原始文件</el-button>
           </div>
           <template v-else>
-            <TableColumnScroll :table="declTable" />
+            <div class="table-bar">
+              <TableColumnScroll :table="declTable" />
+              <TableColumnConfig :state="declCols" />
+            </div>
             <el-table ref="declTable" v-loading="declLoading" :data="declRows" border stripe row-key="declaration_no"
               empty-text="没有符合条件的报关明细">
-              <el-table-column v-for="col in declarationColumns" :key="col.label" :label="col.label" :min-width="col.width"
+              <el-table-column v-for="col in visibleDeclarationColumns" :key="col.label" :label="col.label" :min-width="col.width"
                 :width="col.fixedWidth" :align="col.numeric ? 'right' : 'left'" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.source_values[col.label] || '—' }}</template>
+                <template #default="{ row }"><span :class="{ 'num-nowrap': col.numeric || col.label.includes('日期') || col.label.includes('号') }">{{ row.source_values[col.label] || '—' }}</span></template>
               </el-table-column>
               <el-table-column label="操作" class-name="doc-action-cell" width="78" fixed="right">
                 <template #default="{ row }">
@@ -103,7 +106,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { Upload } from '@element-plus/icons-vue';
 import type {
@@ -115,6 +118,8 @@ import { exportTaxApi } from '@/api/exportTax';
 import { currentCompany } from '@/utils/companyScope';
 import { useAuthStore } from '@/stores/auth';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import UnifiedImportDialog from './components/UnifiedImportDialog.vue';
 import RefundFilingMatchDialog from './components/RefundFilingMatchDialog.vue';
 import ReconcileTab from './components/ReconcileTab.vue';
@@ -256,6 +261,15 @@ const declarationColumns: DeclarationColumn[] = [
   { label: '申报业务', width: 100 },
 ];
 const declTable = ref();
+const declCols = useTableColumns(
+  'export-tax.declarations',
+  declarationColumns.slice(1).map((c) => ({ key: c.label, label: c.label })),
+  () => auth.userId,
+  () => { void nextTick(() => declTable.value?.doLayout?.()); },
+);
+const visibleDeclarationColumns = computed(() =>
+  declarationColumns.filter((c, i) => i === 0 || declCols.isVisible(c.label)),
+);
 const declKeyword = ref(activeTab.value === 'declarations' ? tabKeyword.value : '');
 const declState = ref('');
 const declPage = ref(1);

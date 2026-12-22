@@ -169,7 +169,13 @@
       </section-block>
 
       <!-- 报价明细 -->
-      <section-block title="▣ 报价明细（从样衣导入）" badge="12 字段">
+      <section-block title="▣ 报价明细（从样衣导入）" :badge="form.items.length + ' 行'">
+        <template #actions>
+          <div class="mat-tools">
+            <MaterialRowFinder :rows="form.items" :table="materialLookupTable" name-key="itemName" detail-key="part" placeholder="搜索品名或部位" />
+            <TableColumnConfig :state="itemCols" note="按账号保存，隐藏列不影响报价计算、保存与导出。" />
+          </div>
+        </template>
         <div v-if="!contentDisabled" class="subtable-ops quote-item-ops">
           <el-button size="small" :icon="Plus" @click="addItem">添加行</el-button>
           <!-- #137 daisy：客人临时加料（比如加根拉链）要跟同类辅料排在一起。复制行落在原行正下方，
@@ -195,33 +201,33 @@
           </span>
           <span class="hint">含损金额 = 人民币单价 × 报价耗用 × (1 + 损耗%)；{{ fxLabel }} = 人民币单价 / 汇率</span>
         </div>
-        <MaterialRowFinder :rows="form.items" :table="materialLookupTable" name-key="itemName" detail-key="part" placeholder="搜索品名或部位" />
+        <TableColumnScroll :table="materialLookupTable" />
         <div class="table-scroll" v-rowdrag="itemDrag">
           <el-table :data="form.items" ref="materialLookupTable" size="small" border v-keynav @selection-change="(v: any[]) => selItems = v">
-            <el-table-column type="selection" width="38" />
-            <el-table-column label="品名" min-width="150" fixed>
+            <el-table-column type="selection" width="38" fixed="left" />
+            <el-table-column label="品名" min-width="150" fixed="left">
               <template #default="{ row }">
                 <el-input v-model="row.itemName" size="small" />
                 <el-tag v-if="row.deviatedFromSample" type="warning" size="small" style="margin-top:2px" :title="`样衣实测/预估耗用 ${row.sampleUsage}`">已偏离样衣</el-tag>
                 <el-tag v-else-if="row.usageIsEstimate" type="info" size="small" style="margin-top:2px">单耗为预估</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="部位" width="90"><template #default="{ row }"><el-input v-model="row.part" size="small" /></template></el-table-column>
+            <el-table-column v-if="itemCols.isVisible('part')" label="部位" width="94"><template #default="{ row }"><el-input v-model="row.part" size="small" /></template></el-table-column>
             <el-table-column v-if="!contentDisabled" label="报价耗用" width="100"><template #default="{ row }"><el-input v-model="row.quoteUsage" size="small" /></template></el-table-column>
             <el-table-column v-if="!contentDisabled" label="人民币单价" width="110"><template #default="{ row }"><el-input v-model="row.rmbPrice" size="small" class="hl-input" /></template></el-table-column>
-            <el-table-column label="门幅" width="80"><template #default="{ row }"><el-input v-model="row.width" size="small" /></template></el-table-column>
+            <el-table-column v-if="itemCols.isVisible('width')" label="门幅" width="84"><template #default="{ row }"><el-input v-model="row.width" size="small" /></template></el-table-column>
             <!-- #168 YSM：跟样衣一样按色组一组一格（库里仍是逗号串，从样衣导入/粘贴/保存都不变） -->
-            <el-table-column label="颜色（色组）" min-width="180"><template #default="{ row }"><ColorGroupsInput v-model="row.color" :disabled="contentDisabled" /></template></el-table-column>
+            <el-table-column v-if="itemCols.isVisible('color')" label="颜色（色组）" min-width="180"><template #default="{ row }"><ColorGroupsInput v-model="row.color" :disabled="contentDisabled" /></template></el-table-column>
             <!-- #218/#215：供应商改为从工厂档案下拉选择（与样衣管理同口径：factoryApi.select()）；
                  allow-create 保留历史手填名称，编辑旧报价不会把原来的文字丢掉 -->
-            <el-table-column label="供应商" min-width="150">
+            <el-table-column v-if="itemCols.isVisible('supplier')" label="供应商" min-width="155">
               <template #default="{ row }">
                 <el-select v-model="row.supplier" size="small" filterable clearable allow-create default-first-option placeholder="选择或输入" style="width:100%">
                   <el-option v-for="f in supplierFactories" :key="f.id" :label="f.name" :value="f.name" />
                 </el-select>
               </template>
             </el-table-column>
-            <el-table-column label="单位" width="92">
+            <el-table-column v-if="itemCols.isVisible('unit')" label="单位" width="92">
               <template #default="{ row }">
                 <el-select v-model="row.unit" size="small" filterable allow-create default-first-option placeholder="选或输" style="width:100%">
                   <el-option v-for="u in UNIT_OPTIONS" :key="u" :label="u" :value="u" />
@@ -230,11 +236,11 @@
             </el-table-column>
             <el-table-column v-if="contentDisabled" label="报价耗用" width="100"><template #default="{ row }"><el-input v-model="row.quoteUsage" size="small" /></template></el-table-column>
             <el-table-column v-if="contentDisabled" label="人民币单价" width="110"><template #default="{ row }"><el-input v-model="row.rmbPrice" size="small" class="hl-input" /></template></el-table-column>
-            <el-table-column :label="fxLabel" width="100"><template #default="{ row }">{{ usd(row.rmbPrice) }}</template></el-table-column>
-            <el-table-column label="损耗%" width="80"><template #default="{ row }"><el-input v-model="row.lossRate" size="small" /></template></el-table-column>
-            <el-table-column label="含损金额" width="110"><template #default="{ row }"><span class="calc">{{ lossAmt(row) }}</span></template></el-table-column>
-            <el-table-column label="备注" min-width="100"><template #default="{ row }"><el-input v-model="row.remark" size="small" /></template></el-table-column>
-            <el-table-column v-if="!contentDisabled" label="排序" width="100" align="center" fixed="right">
+            <el-table-column v-if="itemCols.isVisible('fxPrice')" :label="fxLabel" width="100" align="right"><template #default="{ row }">{{ usd(row.rmbPrice) }}</template></el-table-column>
+            <el-table-column v-if="itemCols.isVisible('lossRate')" label="损耗%" width="84"><template #default="{ row }"><el-input v-model="row.lossRate" size="small" /></template></el-table-column>
+            <el-table-column label="含损金额" width="110" align="right"><template #default="{ row }"><span class="calc">{{ lossAmt(row) }}</span></template></el-table-column>
+            <el-table-column v-if="itemCols.isVisible('remark')" label="备注" min-width="110"><template #default="{ row }"><el-input v-model="row.remark" size="small" /></template></el-table-column>
+            <el-table-column v-if="!contentDisabled" label="排序" width="96" align="center" fixed="right">
               <template #default="{ $index }">
                 <el-tooltip placement="top" content="按住拖动可调整顺序，或将此行移入下方费用明细">
                   <span class="row-drag-handle" aria-label="拖动明细行">⣿</span>
@@ -314,7 +320,10 @@ import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { dateOrNull, txt } from '@/utils/clearable';
 import { errToast } from '@/api';
-import { ref, shallowRef, reactive, computed, onMounted, h } from 'vue';
+import { ref, shallowRef, reactive, computed, nextTick, onMounted, h } from 'vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { FormInstance, FormRules } from 'element-plus';
@@ -355,6 +364,7 @@ const SectionBlock = (props: { title: string; badge?: string }, { slots }: any) 
     h('div', { class: 'section-head' }, [
       h('span', { class: 'section-title', role: 'heading', 'aria-level': 2, tabindex: -1, 'data-document-section': props.title }, props.title),
       props.badge ? h('span', { class: 'section-badge' }, props.badge) : null,
+      slots.actions ? slots.actions() : null,
     ]),
     h('div', { class: 'section-body' }, slots.default?.()),
   ]);
@@ -364,10 +374,25 @@ const DictSelect = (props: any, { emit }: any) =>
     placeholder: '点击选择', style: 'width:100%', 'onUpdate:modelValue': (v: any) => emit('update:modelValue', v),
   }, () => (props.options ?? []).map((o: string) => h(ElOption, { key: o, label: o, value: o })));
 
-const materialLookupTable = ref<{ $el: HTMLElement } | null>(null);
+const materialLookupTable = ref<({ $el: HTMLElement; doLayout?: () => void }) | null>(null);
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
+const itemCols = useTableColumns(
+  'quote.items',
+  [
+    { key: 'part', label: '部位' },
+    { key: 'width', label: '门幅' },
+    { key: 'color', label: '颜色（色组）' },
+    { key: 'supplier', label: '供应商' },
+    { key: 'unit', label: '单位' },
+    { key: 'fxPrice', label: '外币单价' },
+    { key: 'lossRate', label: '损耗%' },
+    { key: 'remark', label: '备注' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => materialLookupTable.value?.doLayout?.()); },
+);
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN, UserRole.BUSINESS));
 // #219：历史共享报价「归属本公司」权限同报价编辑角色（含主管），后端再校客户授权
 const canClaim = computed(() => authStore.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.BUSINESS));
@@ -1217,11 +1242,13 @@ onMounted(async () => {
 .quote-warning { color:#a23f23; }
 .total-input :deep(.el-input__wrapper) { background:#fff; font-weight:700; }
 .total-input :deep(.el-input__inner) { font-weight:700; color:var(--el-color-primary); font-variant-numeric:tabular-nums; }
-:deep(.section-block) { border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; }
-:deep(.section-head) { display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: #F5EDDC; border-bottom: 1px solid var(--el-border-color-light); }
-:deep(.section-title) { font-weight: 600; color: #1E3A5F; }
-:deep(.section-badge) { font-size: 13px; color: #C8901E; background: #fff; padding: 1px 8px; border-radius: 10px; }
+:deep(.section-block) { border: 1px solid var(--el-border-color-light); border-radius: var(--r-lg); overflow: hidden; background: var(--el-bg-color); }
+:deep(.section-head) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; background: #F5EDDC; border-bottom: 1px solid var(--el-border-color-light); }
+:deep(.section-title) { font-weight: 600; color: #1E3A5F; white-space: nowrap; }
+:deep(.section-badge) { font-size: 12.5px; color: #9A4E1F; background: #fff; padding: 1px 8px; border-radius: 10px; }
 :deep(.section-body) { padding: 14px; }
+.mat-tools { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mat-tools :deep(.line-finder) { margin: 0; }
 .subtable-ops { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .quote-item-ops, .quote-fees .subtable-ops { flex-wrap: wrap; }
 .fee-drop-hint, .fee-rule { color: var(--el-text-color-regular); font-size: 13px; }

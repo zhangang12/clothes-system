@@ -29,12 +29,12 @@ it('只清理账号两端的空白，登录失败原因保留在页面，成功�
   expect(post).not.toHaveBeenCalled();
   for (const [status, message] of [
     [401, '大小写与空格'],
-    [429, '等 34 秒'],
+    [429, '登录服务繁忙，请 34 秒后重试。'],
     [400, '至少 6 位'],
     [503, '暂时不可用'],
     [0, '网络'],
   ]) {
-    post.mockRejectedValueOnce({ response: { status, headers: { 'retry-after-login': '34' } } });
+    post.mockRejectedValueOnce({ response: { status, headers: { 'retry-after-global': '34' } } });
     await view.get('form').trigger('submit');
     await flushPromises();
     expect(view.get('[role=alert]').text()).toContain(message);
@@ -50,7 +50,7 @@ it('只清理账号两端的空白，登录失败原因保留在页面，成功�
   view.unmount();
 });
 
-it('账号为空、密码过短不占登录次数，连续点击登录只提交一次', async () => {
+it('账号为空、密码过短不提交，连续点击登录只提交一次', async () => {
   const view = mount(LoginView, { global: { plugins: [Vant] } });
   const state = (view.vm as any).$.setupState;
   state.form.username = '  ';

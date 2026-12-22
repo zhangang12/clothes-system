@@ -20,32 +20,30 @@ describe('供应商门户登录', () => {
   beforeAll(() => guard.onModuleInit());
   afterAll(() => storage.onApplicationShutdown());
 
-  function attempt(peer: string, client: string) {
-    const req = { ip: peer, socket: { remoteAddress: peer }, headers: { 'x-real-ip': client } };
+  function attempt(ip: string, handler: 'portalLogin' | 'login' = 'portalLogin') {
+    const req = { ip };
     const context = {
       getClass: () => AuthController,
-      getHandler: () => AuthController.prototype.portalLogin,
+      getHandler: () => AuthController.prototype[handler],
       switchToHttp: () => ({ getRequest: () => req, getResponse: () => ({ header: jest.fn() }) }),
     } as unknown as ExecutionContext;
     return guard.canActivate(context);
   }
 
-  it('同一代理后的不同工厂分别限流，同一来源第 11 次仍拒绝', async () => {
-    const proxy = '::ffff:127.0.0.1';
-    for (let i = 0; i < 10; i++) await expect(attempt(proxy, '192.0.2.1')).resolves.toBe(true);
-    await expect(attempt(proxy, '192.0.2.1')).rejects.toThrow(ThrottlerException);
-    await expect(attempt(proxy, '192.0.2.2')).resolves.toBe(true);
-  });
-
-  it('直连来源不得用自填转发头更换额度', async () => {
-    for (let i = 0; i < 10; i++) await expect(attempt('192.0.2.3', '192.0.2.10')).resolves.toBe(true);
-    await expect(attempt('192.0.2.3', '192.0.2.11')).rejects.toThrow(ThrottlerException);
-  });
-
-  it('即使每次来源都不同，代理入口仍有每分钟 300 次总限额', async () => {
-    for (let i = 1; i <= 300; i++) {
-      await expect(attempt('127.0.0.1', '2001:db8::' + i)).resolves.toBe(true);
+  it('同一网络连续登录门户超过 10 次仍可通过，管理端仍限制为每分钟 10 次', async () => {
+    const ip = '192.0.2.1';
+    for (let i = 0; i < 10; i++) {
+      await expect(attempt(ip)).resolves.toBe(true);
+      await expect(attempt(ip, 'login')).resolves.toBe(true);
     }
-    await expect(attempt('127.0.0.1', '2001:db8::301')).rejects.toThrow(ThrottlerException);
+    await expect(attempt(ip, 'login')).rejects.toThrow(ThrottlerException);
+    await expect(attempt(ip)).resolves.toBe(true);
+  });
+
+  it('门户保留每分钟 300 次的通用流量保护', async () => {
+    for (let i = 1; i <= 300; i++) {
+      await expect(attempt('127.0.0.1')).resolves.toBe(true);
+    }
+    await expect(attempt('127.0.0.1')).rejects.toThrow(ThrottlerException);
   });
 });

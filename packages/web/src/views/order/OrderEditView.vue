@@ -311,13 +311,14 @@
           <el-button size="small" :disabled="!selMats.length || (!batchField.supplier && !batchField.unit && batchField.loss === '')" @click="applyBatchMats">应用到所选{{ selMats.length ? `(${selMats.length})` : '' }}</el-button>
           <span class="hint">最终采购量默认向上取整。选「不取整」保留小数，清空手填值可恢复自动计算。</span>
         </div>
+        <TableColumnScroll :table="materialLookupTable" />
         <div class="table-scroll">
           <!-- 【row-key 必须有】（#121）：el-table 对 :data 是 deep watch，展开面板里每敲一个字符
                （尺寸列写 row.sizeSpecs）都会触发 setData→updateExpandRows；element-plus 源码里
                无 rowKey 的分支是 expandRows=[] 直接清空——面板应声关闭、输入框连焦点一起没了，
                填 57.5 要重新点开 4 次。有 rowKey 则按键保留展开状态（store/expand.ts 实证）。 -->
           <el-table class="business-list-table order-materials" :data="form.materials" ref="materialLookupTable" :row-key="matRowKey" size="small" border v-keynav :row-class-name="matRowClass" @selection-change="(v: any[]) => selMats = v">
-            <el-table-column type="expand" width="30">
+            <el-table-column type="expand" width="32" fixed="left">
               <template #default="{ row }">
                 <div class="split-preview">
                   <template v-if="row.splitMode !== 'NONE' && row.splitMode !== 'PER_COLOR'">
@@ -344,8 +345,8 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column type="selection" width="38" />
-            <el-table-column label="品名" class-name="mat-primary" min-width="130" fixed>
+            <el-table-column type="selection" width="38" fixed="left" />
+            <el-table-column label="品名" class-name="mat-primary" min-width="150" fixed="left">
               <template #default="{ row }">
                 <div class="mat-name">
                   <el-input v-model="row.itemName" :disabled="rowLocked(row)" size="small" />
@@ -514,6 +515,7 @@ import OrderRevisionDialog from './OrderRevisionDialog.vue';
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
+import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import { useMaterialColumns } from './materialColumns';
 import DocumentSectionMenu from '@/components/DocumentSectionMenu.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';

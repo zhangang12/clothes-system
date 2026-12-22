@@ -22,24 +22,31 @@
     </div>
 
     <template v-else>
-      <TableColumnScroll :table="table" />
+      <div class="table-bar">
+        <TableColumnScroll :table="table" />
+        <TableColumnConfig :state="cols" />
+      </div>
       <el-table ref="table" v-loading="loading" :data="rows" border stripe row-key="id" empty-text="没有符合条件的银行流水">
-        <el-table-column prop="txDate" label="交易日期" width="112" />
-        <el-table-column prop="summary" label="摘要" width="104" show-overflow-tooltip />
-        <el-table-column label="贷方发生额" width="132" align="right" class-name="num">
-          <template #default="{ row }"><b>{{ fmtMoney(row.creditAmount) }}</b></template>
+        <el-table-column prop="txDate" label="交易日期" width="114">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.txDate }}</span></template>
         </el-table-column>
-        <el-table-column label="已核销分配" width="122" align="right" class-name="num">
-          <template #default="{ row }">{{ fmtMoney(row.allocatedAmount) }}</template>
+        <el-table-column v-if="cols.isVisible('summary')" prop="summary" label="摘要" width="106" show-overflow-tooltip />
+        <el-table-column v-if="cols.isVisible('creditAmount')" label="贷方发生额" width="140" align="right" class-name="num">
+          <template #default="{ row }"><b class="num-nowrap">{{ fmtMoney(row.creditAmount) }}</b></template>
         </el-table-column>
-        <el-table-column label="未分配余额" width="122" align="right" class-name="num">
+        <el-table-column v-if="cols.isVisible('allocatedAmount')" label="已核销分配" width="130" align="right" class-name="num">
+          <template #default="{ row }"><span class="num-nowrap">{{ fmtMoney(row.allocatedAmount) }}</span></template>
+        </el-table-column>
+        <el-table-column v-if="cols.isVisible('remaining')" label="未分配余额" width="130" align="right" class-name="num">
           <template #default="{ row }">
-            <span :class="{ 'positive': remaining(row) > 0.005 }">{{ fmtMoney(remaining(row)) }}</span>
+            <span class="num-nowrap" :class="{ 'positive': remaining(row) > 0.005 }">{{ fmtMoney(remaining(row)) }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="counterpartyName" label="对方户名" min-width="130" show-overflow-tooltip />
-        <el-table-column prop="bankSerialNo" label="流水号" min-width="178" show-overflow-tooltip />
-        <el-table-column label="关联合同" min-width="152">
+        <el-table-column v-if="cols.isVisible('counterpartyName')" prop="counterpartyName" label="对方户名" min-width="140" show-overflow-tooltip />
+        <el-table-column v-if="cols.isVisible('bankSerialNo')" prop="bankSerialNo" label="流水号" min-width="184" show-overflow-tooltip>
+          <template #default="{ row }"><span class="num-nowrap">{{ row.bankSerialNo }}</span></template>
+        </el-table-column>
+        <el-table-column v-if="cols.isVisible('contractNos')" label="关联合同" min-width="156">
           <template #default="{ row }">
             <template v-if="row.contractNos?.length">
               <el-tag v-for="no in row.contractNos" :key="no" size="small" type="success" class="contract-tag"
@@ -48,8 +55,8 @@
             <span v-else class="dash">—</span>
           </template>
         </el-table-column>
-        <el-table-column prop="remark" label="备注摘要" min-width="230" show-overflow-tooltip />
-        <el-table-column label="核销状态" width="104">
+        <el-table-column v-if="cols.isVisible('remark')" prop="remark" label="备注摘要" min-width="240" show-overflow-tooltip />
+        <el-table-column v-if="cols.isVisible('matchStatus')" label="核销状态" width="104">
           <template #default="{ row }">
             <el-tag :type="matchStatusTag(row.matchStatus).tag" size="small">{{ matchStatusTag(row.matchStatus).label }}</el-tag>
           </template>
@@ -71,11 +78,13 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { nextTick, onMounted, ref, watch } from 'vue';
 import type { BankRefundStatementItem } from '@i9/types';
 import { exportTaxApi } from '@/api/exportTax';
 import { currentCompany } from '@/utils/companyScope';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import type { MatchBank } from '../display';
 import { fmtMoney, matchStatusTag } from '../display';
 
@@ -93,6 +102,22 @@ const emit = defineEmits<{
 }>();
 
 const table = ref();
+const cols = useTableColumns(
+  'export-tax.bank',
+  [
+    { key: 'summary', label: '摘要' },
+    { key: 'creditAmount', label: '贷方发生额' },
+    { key: 'allocatedAmount', label: '已核销分配' },
+    { key: 'remaining', label: '未分配余额' },
+    { key: 'counterpartyName', label: '对方户名' },
+    { key: 'bankSerialNo', label: '流水号' },
+    { key: 'contractNos', label: '关联合同' },
+    { key: 'remark', label: '备注摘要' },
+    { key: 'matchStatus', label: '核销状态' },
+  ],
+  undefined,
+  () => { void nextTick(() => table.value?.doLayout?.()); },
+);
 const keyword = ref(props.initialKeyword ?? '');
 const matchStatus = ref(props.focusStatus ?? '');
 const dateFrom = ref('');

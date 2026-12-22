@@ -76,9 +76,9 @@ async function handleLogin() {
   } catch (e: any) {
     const status = e?.response?.status;
     const headers = e?.response?.headers;
-    const wait = Number(headers?.['retry-after-login'] || headers?.['retry-after-global'] || headers?.['retry-after']);
+    const wait = Number(headers?.['retry-after-global'] || headers?.['retry-after']);
     problem.value = status === 401 ? '请核对门户账号和密码，注意大小写与空格。仍无法登录时，请联系业务员确认账号已启用。'
-      : status === 429 ? `尝试次数较多，请${wait > 0 && Number.isFinite(wait) ? `等 ${Math.ceil(wait)} 秒` : '稍后'}再试。`
+      : status === 429 ? `登录服务繁忙，请${wait > 0 && Number.isFinite(wait) ? ` ${Math.ceil(wait)} 秒后` : '稍后'}重试。`
       : status === 400 ? '请核对门户账号和密码格式，密码至少 6 位。'
       : status ? '登录服务暂时不可用，请稍后重试。' : '未能连接服务器，请检查网络或在手机浏览器中打开门户。';
   } finally {

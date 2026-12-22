@@ -71,35 +71,38 @@
     <div class="table-card">
       <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="报价"
         @retry="retry" @reset="reset" @first="search" />
-      <TableColumnScroll v-if="!notice" :table="colTableRef" />
+      <div v-if="!notice" class="table-bar">
+        <TableColumnScroll :table="colTableRef" />
+        <TableColumnConfig :state="listCols" />
+      </div>
       <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit">
         <el-table-column type="selection" width="42" />
-        <el-table-column prop="quote_no" label="报价单号" width="150" :sortable="sortableLocal">
+        <el-table-column prop="quote_no" label="报价单号" width="154" :sortable="sortableLocal">
           <template #default="{ row }">
-            <div>{{ row.quote_no }}</div>
+            <div class="num-nowrap">{{ row.quote_no }}</div>
             <!-- #219 Nina「历史分享为什么存在」：标签加悬浮说明，减少业务重复咨询；操作入口不变 -->
             <el-tooltip v-if="row.company_id === null" :content="SHARED_QUOTE_TIP" placement="top">
               <el-tag size="small" effect="plain">历史共享</el-tag>
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="中间商" min-width="140" show-overflow-tooltip><template #default="{ row }">{{ row.middleman_name || '-' }}</template></el-table-column>
-        <el-table-column label="最终买家" min-width="130" show-overflow-tooltip><template #default="{ row }">{{ row.buyer_name || '—' }}</template></el-table-column>
-        <el-table-column prop="style_no" label="客户款号" min-width="120"><template #default="{ row }">{{ row.style_no || '-' }}</template></el-table-column>
-        <el-table-column prop="inquiry_date" label="询价日期" width="110"><template #default="{ row }">{{ row.inquiry_date || '-' }}</template></el-table-column>
-        <el-table-column label="数量" width="80" align="right"><template #default="{ row }">{{ row.quote_qty ?? '-' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('middleman_name')" label="中间商" min-width="150" show-overflow-tooltip><template #default="{ row }">{{ row.middleman_name || '-' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('buyer_name')" label="最终买家" min-width="136" show-overflow-tooltip><template #default="{ row }">{{ row.buyer_name || '—' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('style_no')" prop="style_no" label="客户款号" min-width="140" show-overflow-tooltip><template #default="{ row }">{{ row.style_no || '-' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('inquiry_date')" prop="inquiry_date" label="询价日期" width="114"><template #default="{ row }"><span class="num-nowrap">{{ row.inquiry_date || '-' }}</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('quote_qty')" label="数量" width="84" align="right"><template #default="{ row }"><span class="num-nowrap">{{ row.quote_qty ?? '-' }}</span></template></el-table-column>
         <!-- 外销总计跟随单据币种，不再写死「美金」与 $（2026-08-04 反馈 #13 同类） -->
-        <el-table-column label="外销总计" width="130" align="right">
-          <template #default="{ row }">{{ row.usd_total != null ? `${currencySymbol(row.currency)} ${Number(row.usd_total).toLocaleString()}` : '-' }}</template>
+        <el-table-column v-if="listCols.isVisible('usd_total')" label="外销总计" width="134" align="right">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.usd_total != null ? `${currencySymbol(row.currency)} ${Number(row.usd_total).toLocaleString()}` : '-' }}</span></template>
         </el-table-column>
-        <el-table-column label="状态" width="120">
+        <el-table-column v-if="listCols.isVisible('status')" label="状态" width="124">
           <template #default="{ row }">
             <span v-if="row.status === 'ORDERED'" class="ordered">{{ statusLabel(row.status) }}</span>
             <el-tag v-else :type="statusTag(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
             <el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="salesperson" label="业务员" width="90"><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('salesperson')" prop="salesperson" label="业务员" width="96" show-overflow-tooltip><template #default="{ row }">{{ row.salesperson || '-' }}</template></el-table-column>
         <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="200">
           <template #default="{ row }">
             <!-- #219：历史共享报价直接归属本公司（保留「复制为本公司报价」在更多菜单里作备选） -->
@@ -169,8 +172,10 @@ import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -189,6 +194,21 @@ import { UserRole, QUOTE_EDITABLE_STATUSES, QUOTE_STATUS_LABEL } from '@i9/types
 import { currencySymbol } from '@/utils/currency';
 
 const router = useRouter();
+const listCols = useTableColumns(
+  'quotes.list',
+  [
+    { key: 'middleman_name', label: '中间商' },
+    { key: 'buyer_name', label: '最终买家' },
+    { key: 'style_no', label: '客户款号' },
+    { key: 'inquiry_date', label: '询价日期' },
+    { key: 'quote_qty', label: '数量' },
+    { key: 'usd_total', label: '外销总计' },
+    { key: 'status', label: '状态' },
+    { key: 'salesperson', label: '业务员' },
+  ],
+  undefined,
+  () => { void nextTick(() => colTableRef.value?.doLayout?.()); },
+);
 
 // 报价历史迁移导入(P3#43)
 const importDialog = ref(false);

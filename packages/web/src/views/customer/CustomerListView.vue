@@ -69,12 +69,15 @@
     <div class="table-card">
       <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="客户"
         @retry="retry" @reset="reset" @first="search" />
-      <TableColumnScroll v-if="!notice" :table="tableRef" />
+      <div v-if="!notice" class="table-bar">
+        <TableColumnScroll :table="tableRef" />
+        <TableColumnConfig :state="listCols" />
+      </div>
       <el-table v-show="!notice" class="business-list-table" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @selection-change="(v: any[]) => selected = v" @row-dblclick="goEdit" @row-click="onRowClick" ref="tableRef">
         <el-table-column type="selection" width="42" />
-        <el-table-column prop="customer_no" label="编号" width="100" sortable />
-        <el-table-column prop="name" label="客户名称" min-width="180" show-overflow-tooltip />
-        <el-table-column label="类型" width="140">
+        <el-table-column v-if="listCols.isVisible('customer_no')" prop="customer_no" label="编号" width="90" sortable />
+        <el-table-column prop="name" label="客户名称" min-width="136" show-overflow-tooltip />
+        <el-table-column v-if="listCols.isVisible('type')" label="类型" width="126">
           <template #default="{ row }">
             <template v-if="row.type === 'BOTH'">
               <el-tag size="small" type="primary" effect="light">中间商</el-tag>
@@ -83,14 +86,14 @@
             <el-tag v-else size="small" :type="row.type === 'BUYER' ? 'warning' : 'primary'" effect="light">{{ typeLabel(row.type) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="showCol('trade_country')" prop="trade_country" label="国别" width="90"><template #default="{ row }">{{ row.trade_country || '-' }}</template></el-table-column>
-        <el-table-column v-if="showCol('price_terms')" prop="price_terms" label="价格条款" width="120"><template #default="{ row }">{{ row.price_terms || '-' }}</template></el-table-column>
-        <el-table-column v-if="showCol('settlement_method')" prop="settlement_method" label="结汇方式" width="120"><template #default="{ row }">{{ row.settlement_method || '-' }}</template></el-table-column>
-        <el-table-column label="信用" width="80" align="center">
+        <el-table-column v-if="listCols.isVisible('trade_country')" prop="trade_country" label="国别" width="76" show-overflow-tooltip><template #default="{ row }">{{ row.trade_country || '-' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('price_terms')" prop="price_terms" label="价格条款" width="94" show-overflow-tooltip><template #default="{ row }">{{ row.price_terms || '-' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('settlement_method')" prop="settlement_method" label="结汇方式" width="94" show-overflow-tooltip><template #default="{ row }">{{ row.settlement_method || '-' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('grade')" label="信用" width="76" align="center">
           <template #default="{ row }"><span v-if="row.grade">信用 {{ row.grade }}</span><span v-else>-</span></template>
         </el-table-column>
-        <el-table-column label="加密" width="80" align="center"><template #default>🔒 机密</template></el-table-column>
-        <el-table-column label="状态" width="80">
+        <el-table-column v-if="listCols.isVisible('confidential')" label="加密" width="78" align="center"><template #default>🔒 机密</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('status')" label="状态" width="74">
           <template #default="{ row }">
             <el-tag :type="row.status === 1 ? 'success' : 'info'" size="small"
               :style="{ cursor: isAdmin ? 'pointer' : 'default' }" @click="isAdmin && toggleStatus(row)">
@@ -98,7 +101,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="140">
+        <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="136">
           <template #default="{ row }">
             <RowActions :items="customerActions(row)" :context="row.name" :record-id="row.id" />
           </template>
@@ -168,9 +171,13 @@
     </el-dialog>
 
     <el-dialog v-model="colsVisible" title="自定义显示列" width="420px">
-      <el-checkbox-group v-model="visibleCols">
-        <el-checkbox v-for="c in ALL_COLS" :key="c.key" :value="c.key" style="width:46%">{{ c.title }}</el-checkbox>
-      </el-checkbox-group>
+      <div class="col-dialog-grid">
+        <el-checkbox v-for="c in listCols.options.value" :key="c.key" :model-value="listCols.isVisible(c.key)" @change="listCols.toggle(c.key)">{{ c.label }}</el-checkbox>
+      </div>
+      <template #footer>
+        <el-button @click="listCols.showAll()">全部显示</el-button>
+        <el-button type="primary" @click="colsVisible = false">完成</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -181,8 +188,10 @@ import ListFilterToggle from '@/components/ListFilterToggle.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -329,8 +338,21 @@ const ALL_COLS = [
   { key: 'salesperson', title: '外销员' }, { key: 'develop_date', title: '开发时间' }, { key: 'status', title: '状态' },
 ];
 const colsVisible = ref(false);
-const visibleCols = ref<string[]>(ALL_COLS.map((c) => c.key));
-const showCol = (k: string) => visibleCols.value.includes(k);
+const listCols = useTableColumns(
+  'customers.list',
+  [
+    { key: 'customer_no', label: '编号' },
+    { key: 'type', label: '类型' },
+    { key: 'trade_country', label: '国别' },
+    { key: 'price_terms', label: '价格条款' },
+    { key: 'settlement_method', label: '结汇方式' },
+    { key: 'grade', label: '信用' },
+    { key: 'confidential', label: '加密' },
+    { key: 'status', label: '状态' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => tableRef.value?.doLayout?.()); },
+);
 // 单击行=切换选中;按住 Shift=连选(设计稿 §行交互)
 let lastClickIndex = -1;
 function onRowClick(row: any, _col: any, event: MouseEvent) {

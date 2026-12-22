@@ -44,7 +44,7 @@ import { UploadModule } from './modules/upload/upload.module';
       envFilePath: ['.env.local', '.env'],
     }),
 
-    // 限流（登录接口 10次/min，其余 300次/min）
+    // 供应商门户登录只使用 global，管理端登录仍使用 login 和 global。
     ThrottlerModule.forRoot([
       { name: 'login', ttl: 60000, limit: 10 },
       { name: 'global', ttl: 60000, limit: 300 },

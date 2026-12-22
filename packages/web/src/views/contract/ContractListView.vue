@@ -29,21 +29,26 @@
     <div class="table-card">
       <BusinessListNotice v-if="notice" :state="notice" :loading="loading" noun="合同"
         @retry="retry" @reset="reset" @first="search" />
-      <TableColumnScroll v-if="!notice" :table="colTableRef" />
+      <div v-if="!notice" class="table-bar">
+        <TableColumnScroll :table="colTableRef" />
+        <TableColumnConfig :state="listCols" />
+      </div>
       <el-table v-show="!notice" class="business-list-table" ref="colTableRef" :data="list" v-loading="loading" border stripe @header-dragend="onHeaderDragend" @row-dblclick="viewDetail" @selection-change="setPicked">
         <el-table-column v-if="canEdit" type="selection" :selectable="canPick" width="44" fixed="left" />
         <!-- 列头排序只在「本页即全部」时开放（B160）：后端按 id 倒序分页且不收排序参数，
              跨页时本地排序只是把当前 20 条颠倒一下，第 1 页仍然不是全库最大的那几条 -->
-        <el-table-column prop="contract_no" label="合同编号" width="160" :sortable="sortableLocal" />
-        <el-table-column label="类型" width="100"><template #default="{ row }"><el-tag size="small" effect="light">{{ typeLabel(row.type) }}</el-tag></template></el-table-column>
-        <el-table-column label="供应商/加工厂" min-width="140"><template #default="{ row }">{{ factoryName(row.factory_id) }}</template></el-table-column>
-        <el-table-column label="关联款号" min-width="120"><template #default="{ row }">{{ row.style_nos || '—' }}</template></el-table-column>
-        <el-table-column label="合同金额" width="130" align="right"><template #default="{ row }"><span v-if="row.total_amount == null">—</span><span v-else>{{ row.currency }} {{ (+row.total_amount).toFixed(2) }}</span></template></el-table-column>
-        <el-table-column label="定金/中期/尾款" width="150" align="center"><template #default="{ row }">{{ row.deposit_ratio }}/{{ row.mid_ratio }}/{{ row.final_ratio }}%</template></el-table-column>
-        <el-table-column prop="account_period_days" label="账期(天)" width="90" align="right" />
-        <el-table-column label="门户状态" width="150"><template #default="{ row }"><el-tag :type="portalTagType(row.portal_status)" size="small">{{ portalLabel(row.portal_status) }}</el-tag><el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag><el-tag v-if="Number(row.revised) === 1 && row.portal_status === 'PUSHED'" type="danger" size="small" style="margin-left:4px">已更新</el-tag></template></el-table-column>
-        <el-table-column prop="created_by_name" label="合同建单人" width="110"><template #default="{ row }">{{ row.created_by_name || '—' }}</template></el-table-column>
-        <el-table-column prop="stamped_at" label="盖章时间" width="160"><template #default="{ row }">{{ fmtDateTime(row.stamped_at) }}</template></el-table-column>
+        <el-table-column prop="contract_no" label="合同编号" width="164" :sortable="sortableLocal">
+          <template #default="{ row }"><span class="num-nowrap">{{ row.contract_no }}</span></template>
+        </el-table-column>
+        <el-table-column v-if="listCols.isVisible('type')" label="类型" width="104"><template #default="{ row }"><el-tag size="small" effect="light">{{ typeLabel(row.type) }}</el-tag></template></el-table-column>
+        <el-table-column label="供应商/加工厂" min-width="160" show-overflow-tooltip><template #default="{ row }">{{ factoryName(row.factory_id) }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('style_nos')" label="关联款号" min-width="132" show-overflow-tooltip><template #default="{ row }">{{ row.style_nos || '—' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('total_amount')" label="合同金额" width="144" align="right"><template #default="{ row }"><span v-if="row.total_amount == null">—</span><span v-else class="num-nowrap">{{ row.currency }} {{ (+row.total_amount).toFixed(2) }}</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('ratios')" label="定金/中期/尾款" width="164" align="center"><template #default="{ row }"><span class="num-nowrap">{{ row.deposit_ratio }}/{{ row.mid_ratio }}/{{ row.final_ratio }}%</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('account_period_days')" prop="account_period_days" label="账期(天)" width="90" align="right" />
+        <el-table-column v-if="listCols.isVisible('portal_status')" label="门户状态" width="156"><template #default="{ row }"><el-tag :type="portalTagType(row.portal_status)" size="small">{{ portalLabel(row.portal_status) }}</el-tag><el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag><el-tag v-if="Number(row.revised) === 1 && row.portal_status === 'PUSHED'" type="danger" size="small" style="margin-left:4px">已更新</el-tag></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('created_by_name')" prop="created_by_name" label="合同建单人" width="112" show-overflow-tooltip><template #default="{ row }">{{ row.created_by_name || '—' }}</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('stamped_at')" prop="stamped_at" label="盖章时间" width="162"><template #default="{ row }"><span class="num-nowrap">{{ fmtDateTime(row.stamped_at) }}</span></template></el-table-column>
         <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
           <template #default="{ row }">
             <RowActions :items="contractActions(row)" :context="row.contract_no" transfer-kind="contract" :source="row" @transferred="load" />
@@ -243,10 +248,12 @@ import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
+import TableColumnConfig from '@/components/TableColumnConfig.vue';
+import { useTableColumns } from '@/utils/tableColumns';
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
 import { errToast } from '@/api';
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, nextTick, onMounted } from 'vue';
 import { useListState, useColumnWidths } from '@/utils/listState';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -264,6 +271,21 @@ import { localDateStr, isPastDue, amountText } from './contractChecks';
 import { shipCompare as compareShipments } from './shipCompare';
 
 const authStore = useAuthStore();
+const listCols = useTableColumns(
+  'contracts.list',
+  [
+    { key: 'type', label: '类型' },
+    { key: 'style_nos', label: '关联款号' },
+    { key: 'total_amount', label: '合同金额' },
+    { key: 'ratios', label: '定金/中期/尾款' },
+    { key: 'account_period_days', label: '账期(天)' },
+    { key: 'portal_status', label: '门户状态' },
+    { key: 'created_by_name', label: '合同建单人' },
+    { key: 'stamped_at', label: '盖章时间' },
+  ],
+  () => authStore.userId,
+  () => { void nextTick(() => colTableRef.value?.doLayout?.()); },
+);
 const route = useRoute();
 const router = useRouter();
 const preview = ref<InstanceType<typeof FilePreviewDialog>>();

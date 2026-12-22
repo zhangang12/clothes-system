@@ -25,8 +25,8 @@
           <span v-if="!row.orders.length">待关联</span>
         </template></el-table-column
       >
-      <el-table-column v-for="field in fields" :key="field.key" :label="field.label" width="112" align="right"
-        ><template #default="{ row }">{{ money(row[field.key]) }}</template></el-table-column
+      <el-table-column v-for="field in fields" :key="field.key" :label="field.label" width="118" align="right"
+        ><template #default="{ row }"><span class="num-nowrap">{{ money(row[field.key]) }}</span></template></el-table-column
       >
       <el-table-column label="状态" width="96"
         ><template #default="{ row }">
