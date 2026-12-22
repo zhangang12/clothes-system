@@ -121,8 +121,8 @@ export async function readContractPrepaymentBalances(
       const directId = +p.contract_id;
       let source: Source;
       if (rid) source = sources.get(rid) ?? unknown;
-      else if (r.line_type === 'EXPENSE') source = expense;
       else if (directId) source = {ids: [directId], complete: true, goods: true};
+      else if (r.line_type === 'EXPENSE') source = expense;
       else if (p.reconcile_id && rows.length === 1) source = sources.get(+p.reconcile_id) ?? unknown;
       else source = unknown;
       return {source, amount: units(r.line_id ? r.line_amount : p.amount), approved: r.line_status === 'APPROVED'};

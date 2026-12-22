@@ -226,6 +226,9 @@
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column v-if="prCols.isVisible('contract_no')" label="关联合同" width="150" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.contract_no || '—' }}</template>
+          </el-table-column>
           <el-table-column label="工厂" min-width="148" show-overflow-tooltip>
             <template #default="{ row }">{{ row.factory_name || ('工厂#' + row.factory_id) }}</template>
           </el-table-column>
@@ -991,6 +994,40 @@
       </template>
     </el-dialog>
 
+    <!-- #230/#231 非合同付款补关联合同（保留原付款状态/已付金额/水单与发票） -->
+    <el-dialog v-model="linkContractVisible" :title="`补关联合同 · ${linkContractTarget?.pr_no ?? ''}`" width="560px" destroy-on-close>
+      <el-alert type="info" show-icon :closable="false" style="margin-bottom:12px"
+        title="关联后保留当前单号、付款状态（待付款/已付款）、已付金额、水单与发票，单据转为「合同付款」并计入该合同付款余额追溯（关联后不可再追加无合同费用行）。" />
+      <el-descriptions v-if="linkContractTarget" :column="2" border size="small" style="margin-bottom:12px">
+        <el-descriptions-item label="工厂">{{ linkContractTarget.factory_name || ('工厂#' + linkContractTarget.factory_id) }}</el-descriptions-item>
+        <el-descriptions-item label="当前状态">{{ prStatusLabel(linkContractTarget.approval_status) }}</el-descriptions-item>
+        <el-descriptions-item label="申请金额">¥{{ money(linkContractTarget.amount) }}</el-descriptions-item>
+        <el-descriptions-item label="已付金额">¥{{ money(linkContractTarget.paid_total) }}</el-descriptions-item>
+      </el-descriptions>
+      <el-form label-width="88px">
+        <el-form-item label="筛选合同">
+          <el-input v-model="linkContractKeyword" clearable placeholder="按合同号 / 款号 / 订单号 / PO 筛选（留空显示本厂近期合同）" @keyup.enter="searchLinkContracts">
+            <template #append><el-button :loading="linkContractLoading" @click="searchLinkContracts">搜索</el-button></template>
+          </el-input>
+        </el-form-item>
+        <el-form-item label="选择合同" required>
+          <el-select v-model="linkContractId" filterable clearable :loading="linkContractLoading" placeholder="请选择同一工厂的合同" style="width:100%">
+            <el-option
+              v-for="c in linkContractOptions"
+              :key="c.id"
+              :value="c.id"
+              :label="`${c.contract_no} · ${c.style_nos || '无款号'} · ¥${money(c.total_amount)}`"
+            />
+          </el-select>
+          <div v-if="!linkContractLoading && !linkContractOptions.length" class="small-tip">该工厂当前公司下未找到可关联的合同</div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="linkContractVisible = false">取消</el-button>
+        <el-button type="primary" :loading="linkContractSaving" :disabled="!linkContractId" @click="doLinkContract">确认关联</el-button>
+      </template>
+    </el-dialog>
+
     <FilePreviewDialog ref="preview" />
 </template>
 
@@ -1018,6 +1055,7 @@ import SupplierPaymentInvoices from './SupplierPaymentInvoices.vue';
 import FileUpload from '@/components/FileUpload.vue';
 import type { FormInstance, FormRules } from 'element-plus';
 import { prepaymentApi, paymentRequestApi, paymentSlipApi } from '@/api/payment';
+import { contractApi } from '@/api/contract';
 import FactorySelect from '@/components/FactorySelect.vue';
 import ContractPicker from '@/components/ContractPicker.vue';
 import ContractMultiPicker from '@/components/ContractMultiPicker.vue';
@@ -1057,6 +1095,7 @@ const prCols = useTableColumns(
   [
     { key: 'payer', label: '我方抬头' },
     { key: 'type', label: '类型' },
+    { key: 'contract_no', label: '关联合同', defaultHidden: true },
     { key: 'applicant', label: '申请人' },
     { key: 'related_business', label: '关联业务' },
     { key: 'amount', label: '申请金额' },
@@ -1118,8 +1157,61 @@ const isMine = (createdBy: unknown) => authStore.userId != null && Number(create
 const canAppendLine = (row: any) => row?.type === 'NO_CONTRACT'
   && ['APPROVED', 'PAID'].includes(row?.approval_status) && !row?.closed_at
   && (canEdit.value || (authStore.hasRole(UserRole.BUSINESS) && isMine(row?.created_by)));
+// #230/#231：非合同付款（未挂对账单、未作废/未驳回）可补关联合同并保留当前付款状态
+const canLinkContract = (row: any) => row?.type === 'NO_CONTRACT'
+  && !row?.reconcile_id
+  && ['DRAFT', 'APPROVED', 'PAID'].includes(row?.approval_status)
+  && (canEdit.value || (authStore.hasRole(UserRole.BUSINESS) && isMine(row?.created_by)));
 const canCloseRequest = (row: any) => canEdit.value && row?.approval_status === 'PAID' && !row?.closed_at
   && !(Number(row?.pending_line_count ?? 0) > 0);
+
+const linkContractVisible = ref(false);
+const linkContractTarget = ref<any>(null);
+const linkContractKeyword = ref('');
+const linkContractId = ref<number | undefined>(undefined);
+const linkContractOptions = ref<any[]>([]);
+const linkContractLoading = ref(false);
+const linkContractSaving = ref(false);
+async function searchLinkContracts() {
+  const fid = Number(linkContractTarget.value?.factory_id);
+  if (!fid) return;
+  linkContractLoading.value = true;
+  try {
+    const res: any = await contractApi.search(linkContractKeyword.value.trim(), fid);
+    const rows = (res?.data ?? res ?? []) as any[];
+    linkContractOptions.value = rows.map((c: any) => ({ ...c, id: Number(c.id), factory_id: Number(c.factory_id) }));
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '查询工厂合同失败');
+  } finally {
+    linkContractLoading.value = false;
+  }
+}
+async function openLinkContract(row: any) {
+  linkContractTarget.value = row;
+  linkContractKeyword.value = '';
+  linkContractId.value = undefined;
+  linkContractOptions.value = [];
+  linkContractVisible.value = true;
+  await searchLinkContracts();
+}
+async function doLinkContract() {
+  if (!linkContractTarget.value || !linkContractId.value || linkContractSaving.value) return;
+  linkContractSaving.value = true;
+  try {
+    const res: any = await paymentRequestApi.linkContract(Number(linkContractTarget.value.id), Number(linkContractId.value));
+    const d = res?.data ?? res;
+    ElMessage.success(`已补关联合同 ${d?.contract_no ?? ''}`);
+    linkContractVisible.value = false;
+    await loadPR();
+    if (prDetailVisible.value && Number(prDetail.value?.id) === Number(linkContractTarget.value.id)) {
+      await openPRDetail({ id: linkContractTarget.value.id });
+    }
+  } catch (e: any) {
+    errToast(e?.response?.data?.msg ?? '补关联合同失败');
+  } finally {
+    linkContractSaving.value = false;
+  }
+}
 
 // ====== Prepayment ======
 const prepayLoading = ref(false);
@@ -2415,10 +2507,12 @@ function prepaymentActions(row: any): RowAction[] {
 }
 
 const showDetailLines = computed(() => prDetail.value?.lines?.length &&
-  (prDetail.value.type === 'NO_CONTRACT' || prDetail.value.lines.length > 1));
+  (prDetail.value.type === 'NO_CONTRACT' || prDetail.value.lines.length > 1
+    || prDetail.value.lines.some((l: any) => l.invoice_no || l.expense_name)));
 function paymentDetailActions(row: any): RowAction[] {
   return [
     { label: '打印 / 保存为 PDF', disabled: prDetailLoading.value || !payerName(row), run: printRequest },
+    { label: '补关联合同', hidden: !canLinkContract(row), run: () => openLinkContract(row) },
     { label: '结束本单', hidden: !canCloseRequest(row), confirm: '结束后不能再追加行，确认结束这张申请？', run: doCloseRequest },
     { label: '作废重复申请', hidden: !canVoid(row), danger: true, disabled: !!busyKey.value, run: () => voidDuplicate(row) },
   ];
@@ -2438,6 +2532,7 @@ function paymentActions(row: any): RowAction[] {
     { label: row.slip_url ? '换水单' : '传水单', hidden: !approved || canEdit.value || !canUploadSlip.value, run: () => openMarkPaid(row) },
     { label: row.invoice_no || row.invoice_url ? '换发票' : '传发票', hidden: !canUploadSlip.value || !['PENDING', 'APPROVED', 'PAID'].includes(row.approval_status), run: () => openPRInvoice(row) },
     { label: '追加一行', hidden: !canAppendLine(row), run: () => openAppendLine(row) },
+    { label: '补关联合同', hidden: !canLinkContract(row), run: () => openLinkContract(row) },
     { label: '付款记录', hidden: !(row.approval_status === 'PAID' || +(row.paid_total ?? 0) > 0), run: () => openMarkPaid(row) },
     { label: '导出Excel', run: () => exportPRRow(row) },
     { label: '作废重复申请', hidden: !canVoid(row), danger: true, disabled: !!busyKey.value, run: () => voidDuplicate(row) },

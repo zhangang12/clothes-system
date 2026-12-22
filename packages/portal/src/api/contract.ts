@@ -12,7 +12,7 @@ export const portalContractApi = {
   // 我要对账：勾选已审批发货批次生成对账单并推业务复核（设计稿 05 §C）
   createReconcile: (id: number, shipment_ids: number[]) =>
     http.patch<unknown, { data: any }>(`/portal/contracts/${id}/reconcile`, { shipment_ids }),
-  uploadInvoice: (id: number, dto: { invoices?: import('@i9/types').PurchaseInvoicePart[]; invoice_no?: string; invoice_amount?: number; invoice_url?: string; remark?: string }) =>
+  uploadInvoice: (id: number, dto: { reconcile_id?: number; invoices?: import('@i9/types').PurchaseInvoicePart[]; invoice_no?: string; invoice_amount?: number; invoice_url?: string; remark?: string }) =>
     http.patch(`/portal/contracts/${id}/invoice`, dto),
   supplementInvoice: (contractId: number, recId: number, invoice_no: string, invoice_url: string) =>
     http.patch('/portal/contracts/' + contractId + '/reconciliations/' + recId + '/invoice-original', { invoice_no, invoice_url }),
@@ -21,10 +21,10 @@ export const portalContractApi = {
     express_company: string; express_no: string; attach_url?: string; ship_address?: string; remark?: string;
     entries: Array<{ contract_id: number; qty?: number }>;
   }) => http.post<unknown, { data: any }>('/portal/contracts/merge-ship', dto),
-  // #135 合并开票：可开票的合同（已对账、一张待开票对账单）；一张发票开多张合同，合成一张付款申请
+  // #135 + #232/#233 合并开票：支持勾选同一合同或多张合同的待开票对账单，一张发票合成一张付款申请
   invoiceable: () =>
     http.get<unknown, { data: any[] }>('/portal/contracts/invoiceable'),
-  mergeInvoice: (dto: { contract_ids: number[]; invoice_no: string; invoice_amount: number; invoice_url?: string; remark?: string }) =>
+  mergeInvoice: (dto: { reconcile_ids?: number[]; contract_ids?: number[]; invoice_no: string; invoice_amount: number; invoice_url?: string; remark?: string }) =>
     http.post<unknown, { data: any }>('/portal/contracts/merge-invoice', dto),
   // 发货完成（门户C3）：宣布后开票即闭环「已完成」
   shipDone: (id: number) =>

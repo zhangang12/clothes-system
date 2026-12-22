@@ -1655,6 +1655,73 @@ export class PaymentService {
     });
   }
 
+  /**
+   * #230/#231（2026-12-22 YSM）：非合同付款补关联合同。
+   * 原封不动保留原单号（PR-NC-...）、原付款状态（草稿/待付款/已付款）、已付金额、预付冲抵、水单与发票附件，
+   * 将单据类型转为 CONTRACT 并写入 contract_id，使其计入目标合同的付款余额追溯与主体关联图。
+   */
+  async linkPaymentRequestContract(
+    id: number,
+    contractId: number,
+    user: { id: number; role?: string },
+  ): Promise<PaymentRequest & { contract_no: string }> {
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
+      const pr = await this._lockPr(manager, id);
+      await this.assertSourceCompany(manager, 'payment_request', id);
+      const privileged = isAdminRole(user.role) || user.role === UserRole.FINANCE;
+      if (!privileged && Number(pr.created_by) !== Number(user.id)) {
+        throw new ForbiddenException('仅经办人本人、财务、主管或管理员可补关联合同');
+      }
+      if (pr.type !== ReconcileType.NO_CONTRACT) {
+        throw new BadRequestException('仅非合同付款支持补关联合同');
+      }
+      if (pr.approval_status === PaymentApprovalStatus.VOIDED || pr.approval_status === PaymentApprovalStatus.REJECTED) {
+        throw new BadRequestException('已驳回或已作废的付款申请不能补关联合同');
+      }
+      if (pr.reconcile_id != null) {
+        throw new BadRequestException('该申请已关联对账单，无需再补关联合同');
+      }
+      const existingRecLines: any[] = await manager.query(
+        "SELECT id FROM payment_request_line WHERE pr_id = ? AND deleted = 0 AND line_status <> 'REJECTED' AND reconcile_id IS NOT NULL LIMIT 1",
+        [id],
+      );
+      if (existingRecLines.length) {
+        throw new BadRequestException('该申请已关联对账单，无需再补关联合同');
+      }
+      const contracts: any[] = await manager.query(
+        'SELECT id, contract_no, factory_id, order_id, style_nos, status FROM contract WHERE id = ? AND deleted = 0' + companySql() + ' FOR SHARE',
+        [contractId],
+      );
+      if (!contracts.length) {
+        throw new NotFoundException('所选合同不存在或不属于当前公司');
+      }
+      const contract = contracts[0];
+      if (contract.status === 'CANCELLED') {
+        throw new BadRequestException('已作废的合同不能关联');
+      }
+      if (Number(contract.factory_id) !== Number(pr.factory_id)) {
+        throw new BadRequestException('所选合同与付款申请的工厂不一致，只能关联同一工厂的合同');
+      }
+      pr.contract_id = Number(contract.id);
+      pr.type = ReconcileType.CONTRACT;
+      if (!String(pr.related_style_no ?? '').trim() && contract.style_nos) {
+        pr.related_style_no = String(contract.style_nos).slice(0, 200);
+      }
+      const saved = await manager.save(PaymentRequest, pr);
+      await manager.query(
+        "INSERT INTO change_log (biz_type,biz_id,field,old_value,new_value,operator_id) VALUES ('PAYMENT_REQUEST',?,'LINK_CONTRACT',?,?,?)",
+        [id, 'NO_CONTRACT', `CONTRACT:${contract.contract_no}(#${contract.id})`, Number(user.id) || 0],
+      );
+      if (contract.order_id) {
+        await manager.query(
+          "UPDATE settlement SET needs_recalc = 1 WHERE order_id = ? AND status = 'CONFIRMED' AND deleted = 0" + companySql(),
+          [contract.order_id],
+        );
+      }
+      return { ...saved, contract_no: contract.contract_no } as any;
+    });
+  }
+
   async voidRequest(id: number, reason: string, operator: { id: number; role?: string }): Promise<PaymentRequest> {
     if (operator.role !== UserRole.FINANCE && !isAdminRole(operator.role)) {
       throw new ForbiddenException('仅财务、主管或管理员可作废重复付款申请');
@@ -1750,6 +1817,12 @@ export class PaymentService {
         [pr.reconcile_id]);
       pr.reconcile_no = rec?.reconcile_no ?? null;
       pr.contract_no = rec?.contract_no ?? null;
+    } else if (pr.contract_id) {
+      const [c] = await this.dataSource.query(
+        'SELECT contract_no FROM contract WHERE id = ? AND deleted = 0' + companySql(),
+        [pr.contract_id],
+      );
+      pr.contract_no = c?.contract_no ?? null;
     }
     pr.offsets = await this.dataSource.query(
       `SELECT e.id,e.prepayment_id,e.mode,e.amount,e.created_at,e.reversed_at,e.reason,c.contract_no,

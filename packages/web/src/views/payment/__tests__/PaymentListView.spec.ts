@@ -19,6 +19,8 @@ vi.mock('vue-router', () => ({
 }));
 
 vi.mock('@/api/factory', () => ({ factoryApi: { select: vi.fn().mockResolvedValue({ data: [] }) } }));
+const mockContractSearch = vi.fn().mockResolvedValue({ data: [] });
+vi.mock('@/api/contract', () => ({ contractApi: { search: (...a: any[]) => mockContractSearch(...a), byStyle: vi.fn().mockResolvedValue({ data: [] }) } }));
 
 // ── API mocks ────────────────────────────────────────────────────────────────
 const mockPrepayList = vi.fn();
@@ -45,6 +47,7 @@ const mockPRAddRecord = vi.fn();
 const mockPRGetRecords = vi.fn().mockResolvedValue({ data: [] });
 const mockPRRemove = vi.fn();
 const mockPRVoid = vi.fn().mockResolvedValue({});
+const mockPRLinkContract = vi.fn().mockResolvedValue({ data: { contract_no: 'HT-20260916-007' } });
 const mockPRGetDetail = vi.fn();
 const mockPRAttachInvoice = vi.fn().mockResolvedValue({ data: {} });
 // 2026-10 #157 明细行
@@ -98,6 +101,7 @@ vi.mock('@/api/payment', () => ({
     getRecords: (...a: any[]) => mockPRGetRecords(...a),
     remove: (...a: any[]) => mockPRRemove(...a),
     voidRequest: (...a: any[]) => mockPRVoid(...a),
+    linkContract: (...a: any[]) => mockPRLinkContract(...a),
     getDetail: (...a: any[]) => mockPRGetDetail(...a),
     attachInvoice: (...a: any[]) => mockPRAttachInvoice(...a),
     appendLine: (...a: any[]) => mockPRAppendLine(...a),
@@ -2059,6 +2063,37 @@ describe('PaymentListView · #220 预付款编辑与删除', () => {
       contract_allocations: [{ contract_id: 101, amount: 35000 }],
     }));
 
+    w.unmount();
+  });
+
+  it('#230/#231 非合同付款支持「补关联合同」，拉取同工厂合同提交绑定且保留原发票明细行展示', async () => {
+    mockContractSearch.mockResolvedValue({
+      data: [{ id: 268, contract_no: 'HT-20260916-007', factory_id: 119, style_nos: 'DTFW264043', total_amount: 3984.3 }],
+    });
+    mockPRLinkContract.mockResolvedValue({ data: { id: 85, contract_id: 268, contract_no: 'HT-20260916-007' } });
+    const w = mountViewAs(UserRole.BUSINESS, 9);
+    const vm = w.vm as any;
+
+    const mineNoContract = makePR({ id: 85, pr_no: 'PR-NC-20261123-003', type: 'NO_CONTRACT', factory_id: 119, approval_status: 'APPROVED', created_by: 9, reconcile_id: null });
+    const otherNoContract = { ...mineNoContract, created_by: 99 };
+    const contractPR = { ...mineNoContract, type: 'CONTRACT', contract_id: 268 };
+    const voidedPR = { ...mineNoContract, approval_status: 'VOIDED' };
+
+    expect(vm.paymentActions(mineNoContract).some((a: any) => a.label === '补关联合同' && !a.hidden)).toBe(true);
+    expect(vm.paymentActions(otherNoContract).some((a: any) => a.label === '补关联合同' && !a.hidden)).toBe(false);
+    expect(vm.paymentActions(contractPR).some((a: any) => a.label === '补关联合同' && !a.hidden)).toBe(false);
+    expect(vm.paymentActions(voidedPR).some((a: any) => a.label === '补关联合同' && !a.hidden)).toBe(false);
+
+    await vm.openLinkContract(mineNoContract);
+    expect(mockContractSearch).toHaveBeenCalledWith('', 119);
+    expect(vm.linkContractOptions).toHaveLength(1);
+    vm.linkContractId = 268;
+    await vm.doLinkContract();
+    expect(mockPRLinkContract).toHaveBeenCalledWith(85, 268);
+
+    // 补关联转为 CONTRACT 后，原单行带发票号仍显示明细行
+    vm.prDetail = { ...contractPR, lines: [{ id: 117, line_no: 1, invoice_no: '26322000008844278761', amount: 1439.9 }] };
+    expect(vm.showDetailLines).toBeTruthy();
     w.unmount();
   });
 });

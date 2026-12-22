@@ -22,6 +22,7 @@ import { UpdatePrepaymentDto } from './dto/update-prepayment.dto';
 import { CreatePaymentRequestDto } from './dto/create-payment-request.dto';
 import { UpdatePaymentRequestDto } from './dto/update-payment-request.dto';
 import { VoidPaymentRequestDto } from './dto/void-payment-request.dto';
+import { LinkPaymentContractDto } from './dto/link-contract.dto';
 import { AddPaymentRecordDto } from './dto/add-payment-record.dto';
 import { AttachPrepayStatementDto } from './dto/attach-prepay-statement.dto';
 import { AttachPrepayInvoiceDto } from './dto/attach-prepay-invoice.dto';
@@ -396,6 +397,19 @@ export class PaymentController {
     @Request() req: any,
   ) {
     return this.service.updatePaymentRequest(id, dto, { id: req.user.id, role: req.user.role });
+  }
+
+  // #230/#231（2026-12-22 YSM）：非合同付款补关联合同，保留原付款状态/已付金额/水单与发票
+  @Patch('requests/:id/link-contract')
+  @MenuAccess('payments')
+  @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)
+  @ApiOperation({ summary: '非合同付款补关联合同（保留原付款状态/已付金额/水单/发票）' })
+  linkContract(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: LinkPaymentContractDto,
+    @Request() req: any,
+  ) {
+    return this.service.linkPaymentRequestContract(id, dto.contract_id, { id: req.user.id, role: req.user.role });
   }
 
   @Patch('requests/:id/void')

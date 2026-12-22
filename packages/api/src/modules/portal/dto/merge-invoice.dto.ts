@@ -7,12 +7,23 @@ import { Type } from 'class-transformer';
  * 再给还没申请付款的对账单合成一张付款申请。
  */
 export class MergeInvoiceDto {
+  // 兼容旧版按合同勾选入参（每张合同恰有一张待开票对账单）
+  @IsOptional()
   @IsArray()
-  @ArrayMinSize(2, { message: '合并开票请至少勾选 2 张合同' })
+  @ArrayMinSize(2, { message: '合并开票请至少勾选 2 张对账单' })
   @ArrayMaxSize(100)
   @Type(() => Number)
   @IsNumber({}, { each: true })
-  contract_ids: number[];
+  contract_ids?: number[];
+
+  // #232/#233：新版按对账单勾选入参，同时支持同合同多张对账单与跨合同多张对账单合并开票
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(2, { message: '合并开票请至少勾选 2 张对账单' })
+  @ArrayMaxSize(100)
+  @Type(() => Number)
+  @IsNumber({}, { each: true })
+  reconcile_ids?: number[];
 
   @IsString()
   @MaxLength(100)

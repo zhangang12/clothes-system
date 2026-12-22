@@ -795,7 +795,7 @@ export class ContractService {
    */
   async searchContractsMulti(q: string, factoryId?: number) {
     const kws = [...new Set(String(q ?? '').split(/[\s,，、;；]+/).map((x) => x.trim()).filter(Boolean))].slice(0, 30);
-    if (!kws.length) return [];
+    if (!kws.length && !factoryId) return [];
     const qb = this.repo.createQueryBuilder('c')
       .leftJoin(Factory, 'f', 'f.id = c.factory_id')
       .leftJoin(ContractMaterial, 'm', 'm.contract_id = c.id')
@@ -810,15 +810,17 @@ export class ContractService {
       .where('c.deleted = 0' + companySql('c'))
       .andWhere("c.status <> 'CANCELLED'");
     if (factoryId) qb.andWhere('c.factory_id = :fid', { fid: factoryId });
-    const ors: string[] = [];
-    const params: Record<string, string> = {};
-    kws.forEach((k, i) => {
-      params[`k${i}`] = k;
-      params[`l${i}`] = `%${k}%`;
-      ors.push(`c.contract_no = :k${i}`, `c.style_nos LIKE :l${i}`, `m.style_no = :k${i}`, `o.order_no = :k${i}`, `o.customer_po LIKE :l${i}`);
-    });
-    qb.andWhere(`(${ors.join(' OR ')})`, params);
-    return qb.orderBy('c.id', 'DESC').limit(200).getRawMany();
+    if (kws.length) {
+      const ors: string[] = [];
+      const params: Record<string, string> = {};
+      kws.forEach((k, i) => {
+        params[`k${i}`] = k;
+        params[`l${i}`] = `%${k}%`;
+        ors.push(`c.contract_no = :k${i}`, `c.contract_no LIKE :l${i}`, `c.style_nos LIKE :l${i}`, `m.style_no = :k${i}`, `o.order_no = :k${i}`, `o.customer_po LIKE :l${i}`);
+      });
+      qb.andWhere(`(${ors.join(' OR ')})`, params);
+    }
+    return qb.orderBy('c.id', 'DESC').limit(kws.length ? 200 : 100).getRawMany();
   }
 
   async findAll(query: QueryContractDto) {

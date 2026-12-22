@@ -79,7 +79,9 @@ export async function attachSupplierInvoices(ds: DataSource, requests: any[]): P
         ? '仅登记票号'
         : !rows.length && request.type === 'NO_CONTRACT'
           ? '不适用'
-          : '尚未登记';
+          : !rows.length && request.contract_id
+            ? '直挂合同'
+            : '尚未登记';
     request.related_business_names = [...users.values()];
   }
 }

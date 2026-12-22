@@ -13,6 +13,13 @@ class InvoicePartDto {
 }
 
 export class UploadInvoiceDto {
+  // #232/#233：同一合同存在多张待开票对账单时，可指定本次开票的对账单 ID
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @IsPositive()
+  reconcile_id?: number;
+
   @IsOptional() @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => InvoicePartDto)
   invoices?: InvoicePartDto[];
 

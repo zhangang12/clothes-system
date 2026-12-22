@@ -400,15 +400,32 @@
       <div class="invoice-form">
         <van-cell v-if="originalTarget" :title="originalTarget.invoice_no" :label="originalTarget.reconcile_no" />
         <template v-else>
-          <div class="invoice-tools">
+          <!-- #232/#233：同一合同有多张已确认待开票对账单时，可直接勾选合并开 1 张发票或逐张开票 -->
+          <div v-if="pendingReconciliations.length > 1" class="invoice-rec-picker">
+            <div class="rec-picker-title">勾选本次开票的对账单（可多选合并开一张发票）</div>
+            <label v-for="r in pendingReconciliations" :key="r.id" class="rec-picker-row">
+              <input
+                type="checkbox"
+                :checked="selectedInvoiceRecIds.includes(Number(r.id))"
+                :disabled="invoiceSubmitting"
+                @change="toggleInvoiceRec(Number(r.id))"
+              />
+              <span class="rec-picker-no">{{ r.reconcile_no }}</span>
+              <span class="rec-picker-amt">¥{{ Number(r.total_amount).toFixed(2) }}</span>
+            </label>
+          </div>
+          <div v-if="!isMultiRecMerge" class="invoice-tools">
             <van-uploader multiple accept="image/*,.pdf" result-type="file" :after-read="addInvoiceFiles" :disabled="invoiceSubmitting">
               <van-button plain size="small" type="primary" icon="photograph" :disabled="invoiceSubmitting">批量选择发票原件</van-button>
             </van-uploader>
             <span>每份文件对应一张发票。同一票号的其他页可在该票下添加。</span>
           </div>
+          <div v-else class="invoice-tools">
+            <span>已选 {{ selectedInvoiceRecIds.length }} 张对账单，将合并登记为一张发票；若需拆多张发票请只勾选 1 张对账单。</span>
+          </div>
           <section v-for="(row, index) in invoiceRows" :key="row.key" class="invoice-entry">
-            <header><strong>第 {{ index + 1 }} 张发票</strong>
-              <van-button v-if="invoiceRows.length > 1" plain size="mini" :disabled="invoiceSubmitting" @click="invoiceRows.splice(index, 1)">移除</van-button>
+            <header><strong>{{ isMultiRecMerge ? '合并发票信息' : `第 ${index + 1} 张发票` }}</strong>
+              <van-button v-if="!isMultiRecMerge && invoiceRows.length > 1" plain size="mini" :disabled="invoiceSubmitting" @click="invoiceRows.splice(index, 1)">移除</van-button>
             </header>
             <van-field v-model="row.invoice_no" label="发票号" placeholder="请输入发票号（必填）" maxlength="100" required :disabled="invoiceSubmitting" />
             <van-field v-model="row.invoice_amount" label="票面金额" type="number" placeholder="请输入发票金额（必填）" required :disabled="invoiceSubmitting" />
@@ -418,7 +435,7 @@
               <span v-if="row.hint" role="status">{{ row.hint }}</span>
             </div>
           </section>
-          <van-button block plain type="primary" size="small" :disabled="invoiceSubmitting" @click="invoiceRows.push(newInvoiceRow())">添加一张发票</van-button>
+          <van-button v-if="!isMultiRecMerge" block plain type="primary" size="small" :disabled="invoiceSubmitting" @click="invoiceRows.push(newInvoiceRow())">添加一张发票</van-button>
           <div class="invoice-totals" role="status">
             <b>发票合计 {{ money(invoiceTotal) }}</b>
             <span v-if="invoiceDue != null">对账金额 {{ money(invoiceDue) }} · 差额 {{ money(invoiceDue - invoiceTotal) }}</span>
@@ -541,6 +558,11 @@ async function onShipAttachRead(item: any) {
 }
 const showInvoiceDialog = ref(false);
 const invoiceRemark = ref('');
+const selectedInvoiceRecIds = ref<number[]>([]);
+const pendingReconciliations = computed(() =>
+  (contract.value?.reconciliations ?? []).filter((r: any) => ['CONFIRMED', 'PAID'].includes(r.status) && !r.invoice_no),
+);
+const isMultiRecMerge = computed(() => pendingReconciliations.value.length > 1 && selectedInvoiceRecIds.value.length > 1);
 let invoiceRowId = 0;
 function newInvoiceRow() {
   return reactive({ key: ++invoiceRowId, invoice_no: '', invoice_amount: '',
@@ -550,9 +572,24 @@ const invoiceRows = ref<ReturnType<typeof newInvoiceRow>[]>([]);
 const invoiceTotal = computed(() => invoiceRows.value.reduce((sum, row) =>
   sum + Math.round((Number(row.invoice_amount) || 0) * 10000), 0) / 10000);
 const invoiceDue = computed(() => {
-  const pending = (contract.value.reconciliations ?? []).filter((r: any) => ['CONFIRMED', 'PAID'].includes(r.status) && !r.invoice_no);
-  return pending.length === 1 ? Number(pending[0].total_amount) : null;
+  const pending = pendingReconciliations.value;
+  if (!pending.length) return null;
+  if (pending.length === 1) return Number(pending[0].total_amount);
+  const picked = pending.filter((r: any) => selectedInvoiceRecIds.value.includes(Number(r.id)));
+  if (!picked.length) return null;
+  return picked.reduce((sum: number, r: any) => sum + Math.round((Number(r.total_amount) || 0) * 10000), 0) / 10000;
 });
+function toggleInvoiceRec(id: number) {
+  const idx = selectedInvoiceRecIds.value.indexOf(id);
+  if (idx >= 0) selectedInvoiceRecIds.value.splice(idx, 1);
+  else selectedInvoiceRecIds.value.push(id);
+  if (selectedInvoiceRecIds.value.length > 1 && invoiceRows.value.length > 1) {
+    invoiceRows.value = [invoiceRows.value[0]];
+  }
+  if (invoiceRows.value.length === 1 && invoiceDue.value != null) {
+    invoiceRows.value[0].invoice_amount = invoiceDue.value.toFixed(2);
+  }
+}
 const money = (n: number) => Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 async function addInvoiceFiles(selection: InvoiceFile | InvoiceFile[]) {
   if (invoiceSubmitting.value) return;
@@ -577,7 +614,12 @@ const { files: invoiceFiles, url: invoiceUrl, hint: invoiceHint, upload: onInvoi
 function openInvoiceDialog(target?: typeof originalTarget.value) {
   originalTarget.value = target;
   invoiceRemark.value = '';
-  invoiceRows.value = target ? [] : [newInvoiceRow()];
+  selectedInvoiceRecIds.value = target ? [] : pendingReconciliations.value.map((r: any) => Number(r.id));
+  const row = newInvoiceRow();
+  if (!target && pendingReconciliations.value.length > 1 && invoiceDue.value != null) {
+    row.invoice_amount = invoiceDue.value.toFixed(2);
+  }
+  invoiceRows.value = target ? [] : [row];
   invoiceFiles.value = [];
   showInvoiceDialog.value = true;
 }
@@ -790,6 +832,10 @@ async function handleInvoiceClose(action: string) {
     invoice_no: row.invoice_no.trim(), invoice_amount: Number(row.invoice_amount), invoice_url: row.url || undefined,
   }));
   if (!originalTarget.value) {
+    if (pendingReconciliations.value.length > 1 && !selectedInvoiceRecIds.value.length) {
+      showConfirmDialog({ title: '请核对发票', message: '请至少勾选 1 张待开票对账单', showCancelButton: false });
+      return false;
+    }
     const index = invoices.findIndex(row => !row.invoice_no || !(row.invoice_amount > 0));
     let message = index >= 0 ? `请填写第 ${index + 1} 张发票的票号和金额` : '';
     if (!message && new Set(invoices.map(row => row.invoice_no.toLowerCase())).size !== invoices.length) message = '发票号重复，请逐张核对';
@@ -803,8 +849,18 @@ async function handleInvoiceClose(action: string) {
     if (originalTarget.value) {
       await portalContractApi.supplementInvoice(contract.value.id, originalTarget.value.id, originalTarget.value.invoice_no, invoiceUrl.value);
       showSuccessToast('发票原件已补传');
+    } else if (isMultiRecMerge.value) {
+      await portalContractApi.mergeInvoice({
+        reconcile_ids: selectedInvoiceRecIds.value.map(Number),
+        invoice_no: invoices[0].invoice_no,
+        invoice_amount: invoices[0].invoice_amount,
+        invoice_url: invoices[0].invoice_url,
+        remark: invoiceRemark.value || undefined,
+      });
+      showSuccessToast(`已合并提交发票（${selectedInvoiceRecIds.value.length} 张对账单）`);
     } else {
       await portalContractApi.uploadInvoice(contract.value.id, {
+        ...(pendingReconciliations.value.length > 1 ? { reconcile_id: selectedInvoiceRecIds.value[0] } : {}),
         invoices, remark: invoiceRemark.value || undefined,
       });
       showSuccessToast('发票信息已提交');
@@ -823,6 +879,11 @@ onMounted(load);
 
 <style scoped>
 .invoice-tools, .invoice-totals { display: grid; gap: 5px; padding: 8px 12px; }
+.invoice-rec-picker { padding: 8px 12px; margin-bottom: 6px; border: 1px solid #dce5e0; border-radius: 8px; background: #f8fbf9; display: grid; gap: 6px; }
+.rec-picker-title { font-size: 12px; font-weight: 600; color: #23343A; }
+.rec-picker-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #323233; cursor: pointer; }
+.rec-picker-no { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-picker-amt { font-weight: 600; color: #D17A40; font-variant-numeric: tabular-nums; }
 .invoice-tools span, .invoice-totals span { font-size: 12px; color: #565f5b; }
 .invoice-entry { border: 1px solid #dce5e0; border-radius: 8px; margin: 8px 0; overflow: hidden; }
 .invoice-entry header { padding: 6px 12px; display: flex; align-items: center; justify-content: space-between; background: #eff5f2; }

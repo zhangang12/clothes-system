@@ -75,9 +75,9 @@ function paymentRequestDocument(detail: any) {
   }
   const blocks: Block[] = [{ kind: 'kv', title: `付款申请 · ${no}`, pairs }];
 
-  // #157 明细行：非合同付款按行填的费用（含批准后追加的行）；合同付款只有一行时不重复列
+  // #157 明细行：非合同付款（含补关联合同后原单行带发票/费用名的）或多行申请均列明细
   const lines: any[] = detail.lines ?? [];
-  if (lines.length && (detail.type === 'NO_CONTRACT' || lines.length > 1)) {
+  if (lines.length && (detail.type === 'NO_CONTRACT' || lines.length > 1 || lines.some((l: any) => l.invoice_no || l.expense_name))) {
     const lineName = (l: any) => (l.line_type === 'RECONCILE'
       ? `对账单 ${l.reconcile_no || uid(l.reconcile_id)}${l.contract_no ? ` · ${l.contract_no}` : ''}`
       : (l.expense_name || (l.line_type === 'CONTRACT' ? '合同货款' : '')));

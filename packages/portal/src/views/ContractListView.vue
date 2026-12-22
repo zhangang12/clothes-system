@@ -29,22 +29,22 @@
       :before-close="handleMergeInvoiceClose"
     >
       <div class="merge-form">
-        <div class="rec-hint">勾选这张发票包含的合同（须已对账、待开票）。发票金额须等于所选合同对账金额合计。</div>
-        <div v-for="c in invoiceCandidates" :key="c.contract_id" class="merge-row">
+        <div class="rec-hint">勾选这张发票包含的对账单（支持同一合同多张或跨合同多张合并）。发票金额须等于所选对账金额合计。</div>
+        <div v-for="c in invoiceCandidates" :key="invoiceCandidateKey(c)" class="merge-row">
           <van-checkbox
-            :model-value="invoiceSelected.includes(c.contract_id)"
+            :model-value="invoiceSelected.includes(invoiceCandidateKey(c))"
             :disabled="!c.selectable || differentInvoiceCompany(c)"
             shape="square" icon-size="16px"
-            @click="c.selectable && !differentInvoiceCompany(c) && toggleInvoice(c.contract_id)"
+            @click="c.selectable && !differentInvoiceCompany(c) && toggleInvoice(invoiceCandidateKey(c))"
           >
-            <span class="merge-label">{{ c.contract_no }}<span v-if="c.style_nos" class="merge-sub"> {{ c.style_nos }}</span></span>
+            <span class="merge-label">{{ c.contract_no }}<span v-if="c.reconcile_no" class="merge-sub"> · {{ c.reconcile_no }}</span><span v-if="c.style_nos" class="merge-sub"> {{ c.style_nos }}</span></span>
             <span class="merge-sub">{{ c.company_name }}</span>
             <span v-if="differentInvoiceCompany(c)" class="merge-sub">（须按公司分别开票）</span>
             <span v-if="!c.selectable" class="merge-sub">（{{ c.reason }}）</span>
           </van-checkbox>
           <span v-if="c.amount != null" class="merge-amt">¥{{ Number(c.amount).toFixed(2) }}</span>
         </div>
-        <van-empty v-if="!invoiceCandidates.length" description="暂无待开票的合同" image="search" />
+        <van-empty v-if="!invoiceCandidates.length" description="暂无待开票的对账单" image="search" />
         <div class="merge-total">已选 {{ invoiceSelected.length }} 张，对账金额合计 <b>¥{{ invoiceTotal.toFixed(2) }}</b></div>
         <van-field v-model="invoiceForm.invoice_no" label="发票号" placeholder="必填" required />
         <van-field v-model="invoiceForm.invoice_amount" label="发票金额" type="number" placeholder="须等于合计" required />
@@ -127,7 +127,7 @@ import { ref, computed } from 'vue';
 import { showConfirmDialog, showSuccessToast } from 'vant';
 import { portalContractApi } from '../api/contract';
 import { useInvoiceOriginal } from '../utils/invoiceOriginal';
-import { pickedTotal, mergeInvoiceError, type InvoiceableContract } from '../utils/mergeInvoice';
+import { pickedTotal, mergeInvoiceError, invoiceCandidateKey, type InvoiceableContract } from '../utils/mergeInvoice';
 
 const list = ref<any[]>([]);
 const loading = ref(false);
@@ -193,25 +193,29 @@ async function handleMergeClose(action: string) {
     mergeSubmitting.value = false;
   }
 }
-// ── #135 合并开票：一张发票开多张合同 ──
+// ── #135 + #232/#233 合并开票：一张发票开多张对账单（同合同或跨合同均可） ──
 const showInvoiceDialog = ref(false);
 const invoiceSubmitting = ref(false);
 const invoiceCandidates = ref<InvoiceableContract[]>([]);
 const invoiceSelected = ref<number[]>([]);
-const invoiceCompany = computed(() => invoiceCandidates.value.find(c => invoiceSelected.value.includes(c.contract_id))?.company_id);
+const invoiceCompany = computed(() => invoiceCandidates.value.find(c => invoiceSelected.value.includes(invoiceCandidateKey(c)))?.company_id);
 const { files: invoiceFiles, url: invoiceUrl, hint: invoiceHint, upload: onMergeInvoiceRead } = useInvoiceOriginal(() => Number(invoiceCompany.value));
 const invoiceForm = ref({ invoice_no: '', invoice_amount: '', remark: '' });
 const invoiceTotal = computed(() => pickedTotal(invoiceCandidates.value, invoiceSelected.value));
 async function openMergeInvoice() {
   const res: any = await portalContractApi.invoiceable();
-  invoiceCandidates.value = ((res?.data ?? res) ?? []).map((c: any) => ({ ...c, contract_id: Number(c.contract_id) }));
+  invoiceCandidates.value = ((res?.data ?? res) ?? []).map((c: any) => ({
+    ...c,
+    contract_id: Number(c.contract_id),
+    reconcile_id: c.reconcile_id != null ? Number(c.reconcile_id) : null,
+  }));
   invoiceSelected.value = [];
   invoiceFiles.value = [];
   invoiceForm.value = { invoice_no: '', invoice_amount: '', remark: '' };
   showInvoiceDialog.value = true;
 }
 function differentInvoiceCompany(contract: InvoiceableContract) {
-  const first = invoiceCandidates.value.find(c => c.contract_id === invoiceSelected.value[0]);
+  const first = invoiceCandidates.value.find(c => invoiceCandidateKey(c) === invoiceSelected.value[0]);
   return !!first && first.company_id !== contract.company_id;
 }
 function toggleInvoice(id: number) {
@@ -229,17 +233,21 @@ async function handleMergeInvoiceClose(action: string) {
     invoiceAmount: invoiceForm.value.invoice_amount, total: invoiceTotal.value,
   });
   if (err) { showConfirmDialog({ title: '提示', message: err, showCancelButton: false }); return false; }
+  const pickedItems = invoiceCandidates.value.filter(c => invoiceSelected.value.includes(invoiceCandidateKey(c)));
+  const useRecIds = pickedItems.every(c => c.reconcile_id != null);
   invoiceSubmitting.value = true;
   try {
     const res: any = await portalContractApi.mergeInvoice({
-      contract_ids: invoiceSelected.value.map(Number),
+      ...(useRecIds
+        ? { reconcile_ids: pickedItems.map(c => Number(c.reconcile_id)) }
+        : { contract_ids: invoiceSelected.value.map(Number) }),
       invoice_no: invoiceForm.value.invoice_no.trim(),
       invoice_amount: Number(invoiceForm.value.invoice_amount),
       invoice_url: invoiceUrl.value || undefined,
       remark: invoiceForm.value.remark || undefined,
     });
     const d = res?.data ?? res;
-    showSuccessToast(`已提交发票（${d.count} 张合同）`);
+    showSuccessToast(`已提交发票（${d.count} 张对账单）`);
     onRefresh();
     return true;
   } catch (e: any) {

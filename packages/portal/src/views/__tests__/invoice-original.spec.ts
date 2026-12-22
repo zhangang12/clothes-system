@@ -8,7 +8,7 @@ import { uploadApi } from '../../api/upload';
 import { useInvoiceOriginal } from '../../utils/invoiceOriginal';
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: '1' } }) }));
-vi.mock('../../api/contract', () => ({ portalContractApi: { get: vi.fn(), supplementInvoice: vi.fn(), uploadInvoice: vi.fn() } }));
+vi.mock('../../api/contract', () => ({ portalContractApi: { get: vi.fn(), supplementInvoice: vi.fn(), uploadInvoice: vi.fn(), mergeInvoice: vi.fn() } }));
 vi.mock('../../api/upload', () => ({ uploadApi: { upload: vi.fn() } }));
 
 describe('供应商发票原件', () => {
@@ -103,5 +103,47 @@ describe('供应商发票原件', () => {
     finish({ data: { url: '/old' } }); await pending;
     expect(state.url.value).toBe('');
     expect(state.hint.value).toBe('');
+  });
+
+  it('#232/#233 同一合同有两张待开票对账单：默认全选走合并开票，取消勾选一张可单独开票', async () => {
+    vi.mocked(portalContractApi.get).mockResolvedValue({
+      data: {
+        id: 293, company_id: 1, portal_status: 'RECONCILED',
+        reconciliations: [
+          { id: 128, status: 'CONFIRMED', total_amount: 2700, reconcile_no: 'DZ-WR02ADM3771-006' },
+          { id: 132, status: 'CONFIRMED', total_amount: 717, reconcile_no: 'DZ-WR02ADM3771-007' },
+        ],
+      },
+    });
+    vi.mocked(portalContractApi.mergeInvoice).mockResolvedValue({ data: { count: 2 } } as any);
+    vi.mocked(portalContractApi.uploadInvoice).mockResolvedValue({} as any);
+    const wrapper = mount(ContractDetailView, { attachTo: document.body, global: { plugins: [Vant] } });
+    try {
+      await flushPromises();
+      await wrapper.findAll('button').find(b => b.text() === '上传发票')!.trigger('click');
+      const dialog = wrapper.findAllComponents(Dialog).find(d => d.props('title') === '上传发票信息')!;
+      const checkboxes = dialog.findAll('.rec-picker-row input[type="checkbox"]');
+      expect(checkboxes).toHaveLength(2);
+      expect(dialog.get('.invoice-totals').text()).toContain('3,417.00');
+
+      // 保持全选，填一张总金额发票 → 走 mergeInvoice(reconcile_ids)
+      await dialog.get('input[placeholder="请输入发票号（必填）"]').setValue('FP-3417');
+      expect(await (dialog.props('beforeClose') as Function)('confirm')).toBe(true);
+      expect(portalContractApi.mergeInvoice).toHaveBeenCalledWith({
+        reconcile_ids: [128, 132], invoice_no: 'FP-3417', invoice_amount: 3417, invoice_url: undefined, remark: undefined,
+      });
+
+      // 重开弹窗、取消勾选第二张 → 走单张 uploadInvoice 且带 reconcile_id=128
+      await wrapper.findAll('button').find(b => b.text() === '上传发票')!.trigger('click');
+      const dialog2 = wrapper.findAllComponents(Dialog).find(d => d.props('title') === '上传发票信息')!;
+      await dialog2.findAll('.rec-picker-row input[type="checkbox"]')[1].trigger('change');
+      expect(dialog2.get('.invoice-totals').text()).toContain('2,700.00');
+      await dialog2.get('input[placeholder="请输入发票号（必填）"]').setValue('FP-2700');
+      expect(await (dialog2.props('beforeClose') as Function)('confirm')).toBe(true);
+      expect(portalContractApi.uploadInvoice).toHaveBeenCalledWith(293, expect.objectContaining({
+        reconcile_id: 128,
+        invoices: [{ invoice_no: 'FP-2700', invoice_amount: 2700, invoice_url: undefined }],
+      }));
+    } finally { wrapper.unmount(); }
   });
 });

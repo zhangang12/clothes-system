@@ -175,6 +175,9 @@ export const paymentRequestApi = {
       slip_url: slipUrl,
       ...(bankSerialNo ? { bank_serial_no: bankSerialNo } : {}),
     }),
+  // #230/#231：非合同付款补关联合同（保留原单号、原付款状态、已付金额、水单与发票）
+  linkContract: (id: number, contractId: number) =>
+    http.patch<unknown, any>(`/payments/requests/${id}/link-contract`, { contract_id: contractId }),
   voidRequest: (id: number, reason: string) =>
     http.patch<unknown, any>(`/payments/requests/${id}/void`, { reason }),
   remove: (id: number) =>
