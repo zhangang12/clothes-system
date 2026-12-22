@@ -299,6 +299,9 @@
         </div>
         <div v-if="!matReadonly" class="subtable-ops">
           <el-button size="small" :icon="Plus" @click="addMat">添加行</el-button>
+          <el-tooltip placement="top" content="复制勾选的材料行插到各自下方（剥离已订状态，便于改颜色/部位/规格）">
+            <el-button size="small" :icon="CopyDocument" :disabled="!selMats.length" @click="copyMats">复制行</el-button>
+          </el-tooltip>
           <el-button size="small" :icon="Minus" :disabled="!selMats.length" @click="delMats">删除</el-button>
           <!-- 批量设置（滑雪服/大货几十行同供应商同单位同损耗场景，对照样衣反馈举一反三） -->
           <el-select v-model="batchField.supplier" size="small" filterable clearable placeholder="批量:供应商" style="width:170px">
@@ -1097,10 +1100,37 @@ function matRowKey(r: object): string {
   return String(u);
 }
 
+function cloneMatRow(src: any) {
+  return {
+    ...src,
+    id: undefined,
+    finalPurchase: '',
+    savedFinal: undefined,
+    shippedQty: undefined,
+    contracted: false,
+    contracts: [],
+    sizeSpecs: src.sizeSpecs ? { ...src.sizeSpecs } : {},
+  };
+}
+
 function copyMatLine(idx: number) {
   const src = form.materials[idx];
   if (!src) return;
-  form.materials.splice(idx + 1, 0, { ...src, id: undefined, finalPurchase: '', savedFinal: undefined, shippedQty: undefined, contracted: false, contracts: [] });
+  form.materials.splice(idx + 1, 0, cloneMatRow(src));
+}
+
+function copyMats() {
+  const picked = [...selMats.value];
+  if (!picked.length) return;
+  // 按原表行号倒序插在各自正下方，避免多选顺序与行序不一致导致插错位置
+  const ordered = picked
+    .map((src) => ({ src, idx: form.materials.indexOf(src) }))
+    .filter((x) => x.idx >= 0)
+    .sort((a, b) => b.idx - a.idx);
+  for (const { src, idx } of ordered) {
+    form.materials.splice(idx + 1, 0, cloneMatRow(src));
+  }
+  ElMessage.success(`已复制 ${ordered.length} 行`);
 }
 /**
  * 删除勾选的材料行。

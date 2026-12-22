@@ -860,6 +860,7 @@ CREATE TABLE IF NOT EXISTS `reconciliation` (
   `confirmed_by`     BIGINT         DEFAULT NULL COMMENT '主管审批人(#178)',
   `confirmed_at`     DATETIME       DEFAULT NULL,
   `review_remark`    VARCHAR(500)   DEFAULT NULL COMMENT '主管复核批注/整单退回原因',
+  `business_remark`  VARCHAR(500)   DEFAULT NULL COMMENT '业务复核备注(复核时说明超发/差量等原因,供主管审批查看)',
   `over_reason`   VARCHAR(200)  DEFAULT NULL COMMENT '超发放行原因(对账确认时业务填,P2#28)',
   `description`      TEXT           DEFAULT NULL COMMENT '无合同费用说明',
   `created_by`       BIGINT         NOT NULL,
@@ -2609,6 +2610,8 @@ CALL _i9_add_col('reconciliation','confirmed_at',"DATETIME       DEFAULT NULL");
 CALL _i9_sync_col('reconciliation','confirmed_at',"DATETIME","DATETIME       DEFAULT NULL");
 CALL _i9_add_col('reconciliation','review_remark',"VARCHAR(500)   DEFAULT NULL COMMENT '主管复核批注/整单退回原因'");
 CALL _i9_sync_col('reconciliation','review_remark',"VARCHAR(500)","VARCHAR(500)   DEFAULT NULL COMMENT '主管复核批注/整单退回原因'");
+CALL _i9_add_col('reconciliation','business_remark',"VARCHAR(500)   DEFAULT NULL COMMENT '业务复核备注(复核时说明超发/差量等原因,供主管审批查看)'");
+CALL _i9_sync_col('reconciliation','business_remark',"VARCHAR(500)","VARCHAR(500)   DEFAULT NULL COMMENT '业务复核备注(复核时说明超发/差量等原因,供主管审批查看)'");
 CALL _i9_add_col('reconciliation','over_reason',"VARCHAR(200)  DEFAULT NULL COMMENT '超发放行原因(对账确认时业务填,P2#28)'");
 CALL _i9_sync_col('reconciliation','over_reason',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL COMMENT '超发放行原因(对账确认时业务填,P2#28)'");
 CALL _i9_add_col('reconciliation','description',"TEXT           DEFAULT NULL COMMENT '无合同费用说明'");

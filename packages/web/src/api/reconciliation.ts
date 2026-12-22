@@ -43,9 +43,13 @@ export const reconciliationApi = {
   // #178：toBusiness=true 是主管「退回业务」（回到待业务复核，批次不释放）
   reject: (id: number, remark?: string, toBusiness = false) =>
     http.patch<unknown, any>(`/reconciliations/${id}/reject`, toBusiness ? { remark, to_business: true } : { remark }).then(notifyApprovalChanged),
-  // #178 业务复核：deductions 不传 = 只复核不动扣款；传了就整组替换扣款行
-  review: (id: number, deductions?: Array<Record<string, unknown>>) =>
-    http.patch<unknown, any>(`/reconciliations/${id}/review`, deductions ? { deductions } : {}).then(notifyApprovalChanged),
+  // #178 业务复核：deductions 不传 = 只复核不动扣款；传了就整组替换扣款行；#234 可附复核备注
+  review: (id: number, deductions?: Array<Record<string, unknown>>, businessRemark?: string) => {
+    const body: Record<string, unknown> = {};
+    if (deductions) body.deductions = deductions;
+    if (businessRemark !== undefined) body.business_remark = businessRemark;
+    return http.patch<unknown, any>(`/reconciliations/${id}/review`, body).then(notifyApprovalChanged);
+  },
   returnContract: (id:number, reason:string, cancel_requests:boolean) => http.patch<unknown,any>(`/reconciliations/${id}/return-contract`,{reason,cancel_requests}).then(notifyApprovalChanged),
   remove: (id: number) =>
     http.delete(`/reconciliations/${id}`),

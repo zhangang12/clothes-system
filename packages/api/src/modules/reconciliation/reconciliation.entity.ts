@@ -102,6 +102,9 @@ export class Reconciliation {
   @Column({ type: 'varchar', length: 500, nullable: true })
   review_remark: string; // 主管复核批注 / 整单退回原因（补充确认：可逐批批注、整单退回）
 
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  business_remark: string | null; // 业务复核备注（#234：复核时说明实发超合同量/差量原因，供主管审批查看）
+
   @Column({ type: 'varchar', length: 200, nullable: true })
   over_reason: string; // 超发放行原因（对账确认时业务勾选填写留痕,P2#28/补充B3）
 

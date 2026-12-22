@@ -93,9 +93,15 @@
           </template>
         </el-table-column>
         <el-table-column v-if="listCols.isVisible('created_by_name')" prop="created_by_name" label="归属业务员" width="110" show-overflow-tooltip><template #default="{ row }">{{ row.created_by_name || '—' }}</template></el-table-column>
-        <el-table-column prop="status" label="状态" width="112" fixed="right">
+        <el-table-column v-if="listCols.isVisible('business_remark')" prop="business_remark" label="复核备注" min-width="140" show-overflow-tooltip><template #default="{ row }">{{ row.business_remark || '—' }}</template></el-table-column>
+        <el-table-column prop="status" label="状态" width="118" fixed="right">
           <template #default="{ row }">
-            <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
+            <div class="status-cell">
+              <el-tag :type="statusTagType(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
+              <el-tooltip v-if="row.business_remark" :content="'业务复核备注：' + row.business_remark" placement="top">
+                <span class="remark-dot" aria-label="有业务复核备注">注</span>
+              </el-tooltip>
+            </div>
           </template>
         </el-table-column>
         <el-table-column v-if="listCols.isVisible('created_at')" label="创建时间" width="156">
@@ -170,6 +176,9 @@
           <el-descriptions-item label="确认时间">{{ detailData.confirmed_at ?? '--' }}</el-descriptions-item>
           <el-descriptions-item v-if="detailData.reviewed_by_name" label="业务复核">{{ detailData.reviewed_by_name }} · {{ fmtDateTime(detailData.reviewed_at) }}</el-descriptions-item>
           <el-descriptions-item v-if="detailData.confirmed_by_name" label="主管审批">{{ detailData.confirmed_by_name }}</el-descriptions-item>
+          <el-descriptions-item v-if="detailData.business_remark" label="业务复核备注" :span="3">
+            <span class="biz-remark-text">{{ detailData.business_remark }}</span>
+          </el-descriptions-item>
           <el-descriptions-item v-if="detailData.review_remark" :label="detailData.status === 'PENDING' ? '主管退回原因' : '退回批注'" :span="3">
             <span style="color:var(--el-color-danger)">{{ detailData.review_remark }}</span>
           </el-descriptions-item>
@@ -487,6 +496,8 @@
     </el-dialog>
     <el-dialog v-model="reviewVisible" :title="`业务复核 · ${reviewRow?.reconcile_no ?? ''}`" width="760px" destroy-on-close>
       <div v-loading="reviewLoading">
+        <el-alert v-if="reviewRow?.review_remark" type="warning" :closable="false" show-icon
+          :title="`主管退回原因：${reviewRow.review_remark}`" style="margin-bottom:12px" />
         <template v-if="reviewRow?.type === 'CONTRACT'">
           <div class="adj-hint">
             <b>减钱填负数</b>：次品退货、短装、延期等扣款；<b>加钱填正数</b>：运费、版费等。
@@ -513,6 +524,17 @@
           </div>
         </template>
         <p v-else class="adj-hint">对账金额 ¥{{ (+(reviewRow?.total_amount ?? 0)).toFixed(2) }}。这类对账单复核时不改明细。</p>
+        <div class="review-remark-box">
+          <div class="review-remark-label">业务复核备注 <span class="review-remark-hint">（选填，供主管审批查看，不会显示给供应商）</span></div>
+          <el-input
+            v-model="reviewBusinessRemark"
+            type="textarea"
+            :rows="3"
+            maxlength="500"
+            show-word-limit
+            placeholder="例如：实发数量超过合同数量的原因、客户加单确认、差量或费用说明等"
+          />
+        </div>
       </div>
       <template #footer>
         <el-button @click="reviewVisible = false">取消</el-button>
@@ -581,6 +603,7 @@ const listCols = useTableColumns(
     { key: 'tax_amount', label: '税额' },
     { key: 'has_invoice', label: '含发票' },
     { key: 'created_by_name', label: '归属业务员' },
+    { key: 'business_remark', label: '复核备注', defaultHidden: true },
     { key: 'created_at', label: '创建时间' },
   ],
   () => authStore.userId,
@@ -852,9 +875,19 @@ async function doConfirm(row: any) {
     // 超发闸门(P2#28):累计实发超合同量→业务填写放行原因留痕后确认
     if (msg.startsWith('OVER_SHIP:')) {
       try {
+        const bizNote = String(row.business_remark ?? '').trim();
+        const promptText = bizNote
+          ? `${msg.slice('OVER_SHIP:'.length)}\n业务复核备注：${bizNote}`
+          : msg.slice('OVER_SHIP:'.length);
         const { value } = await ElMessageBox.prompt(
-          `${msg.slice('OVER_SHIP:'.length)}`, '超发确认放行',
-          { inputPlaceholder: '请填写超发放行原因（留痕）', inputPattern: /\S+/, inputErrorMessage: '原因必填', type: 'warning' },
+          promptText, '超发确认放行',
+          {
+            inputValue: bizNote ? bizNote.slice(0, 200) : '',
+            inputPlaceholder: '请填写超发放行原因（留痕）',
+            inputPattern: /\S+/,
+            inputErrorMessage: '原因必填',
+            type: 'warning',
+          },
         );
         await reconciliationApi.confirm(row.id, value);
         ElMessage.success('已确认（超发原因已留痕）');
@@ -887,8 +920,10 @@ const reviewVisible = ref(false);
 const reviewLoading = ref(false);
 const reviewRow = ref<any>(null);
 const reviewDeductions = ref<any[]>([]);
+const reviewBusinessRemark = ref('');
 const reviewGoods = ref(0);
 let reviewBaseline = '';
+let reviewRemarkBaseline = '';
 let reviewRequest = 0;
 const reviewDedTotal = computed(() => reviewDeductions.value.reduce((t: number, d: any) => t + (+d.amount || 0), 0));
 async function openReview(row: any) {
@@ -896,6 +931,7 @@ async function openReview(row: any) {
   const request = ++reviewRequest;
   reviewRow.value = row;
   reviewDeductions.value = [];
+  reviewBusinessRemark.value = '';
   reviewGoods.value = 0;
   reviewVisible.value = true;
   reviewLoading.value = true;
@@ -918,6 +954,8 @@ async function openReview(row: any) {
       reason: e.expense_name, amount: +e.amount, style_no: e.style_no ?? '', attach_url: e.attach_url ?? '',
     }));
     reviewBaseline = JSON.stringify(reviewDeductions.value);
+    reviewBusinessRemark.value = d.business_remark ?? '';
+    reviewRemarkBaseline = reviewBusinessRemark.value.trim();
   } catch (e: any) {
     if (request !== reviewRequest || !reviewVisible.value) return;
     errToast(e?.response?.data?.msg ?? '加载对账单失败');
@@ -937,11 +975,18 @@ async function submitReview() {
     ElMessage.warning('扣完后对账金额不能为零或负数，请核对扣款金额');
     return;
   }
+  const trimmedRemark = reviewBusinessRemark.value.trim();
+  const remarkChanged = trimmedRemark !== reviewRemarkBaseline;
+  const deductionsPayload = changed ? rows.map((d: any) => ({
+    reason: String(d.reason).trim(), amount: +d.amount, style_no: d.style_no || undefined, attach_url: d.attach_url || undefined,
+  })) : undefined;
   busyKey.value = `review:${row.id}`;
   try {
-    await reconciliationApi.review(row.id, changed ? rows.map((d: any) => ({
-      reason: String(d.reason).trim(), amount: +d.amount, style_no: d.style_no || undefined, attach_url: d.attach_url || undefined,
-    })) : undefined);
+    if (remarkChanged) {
+      await reconciliationApi.review(row.id, deductionsPayload, trimmedRemark);
+    } else {
+      await reconciliationApi.review(row.id, deductionsPayload);
+    }
     ElMessage.success('已复核，等主管审批');
     reviewVisible.value = false;
     load();
@@ -1183,4 +1228,15 @@ function reconciliationActions(row: any): RowAction[] {
 .labor-sum { margin-top: 10px; text-align: right; font-weight: 600; color: var(--el-color-primary); }
 .picked-bar { display: flex; align-items: center; margin-bottom: 12px; font-size: 14px; color: var(--el-text-color-regular); }
 .picked-bar .muted { color: var(--el-text-color-placeholder); }
+.review-remark-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
+.review-remark-label { font-size: 13px; font-weight: 600; color: var(--indigo); margin-bottom: 6px; }
+.review-remark-hint { font-weight: 400; font-size: 12px; color: var(--el-text-color-secondary); }
+.biz-remark-text { color: var(--indigo); font-weight: 500; white-space: pre-wrap; }
+.status-cell { display: inline-flex; align-items: center; gap: 4px; }
+.remark-dot {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0 4px; height: 18px; border-radius: 4px;
+  background: #edf3fa; border: 1px solid #c6d4e4; color: var(--indigo);
+  font-size: 11px; font-weight: 600; line-height: 1; cursor: default;
+}
 </style>

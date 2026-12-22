@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import ElementPlus, { ElMessage } from 'element-plus';
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus';
 import ReconciliationListView from '../ReconciliationListView.vue';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
@@ -281,6 +281,62 @@ describe('ReconciliationListView', () => {
     st.reviewDeductions.push({ reason: '次品退货', amount: -2292.5, style_no: '', attach_url: '' });
     await st.submitReview();
     expect(mockReview).toHaveBeenLastCalledWith(56, [{ reason: '次品退货', amount: -2292.5, style_no: undefined, attach_url: undefined }]);
+  });
+
+  it('#234 业务复核可填写备注并提交、详情回显、主管审批遇超发自动预填业务复核备注', async () => {
+    mockList.mockResolvedValue({
+      data: [makeItem({ id: 116, reconcile_no: 'DZ-MNA263M522-002', status: 'PENDING', created_by: 8, type: 'CONTRACT' })],
+      total: 1,
+    });
+    mockGet.mockResolvedValue({
+      data: {
+        id: 116, reconcile_no: 'DZ-MNA263M522-002', status: 'PENDING', type: 'CONTRACT', created_by: 8,
+        review_remark: '发货超合同数', business_remark: '', shipments: [{ amount: '77718.70' }], expenseItems: [],
+      },
+    });
+    const wrapper: any = mountView(UserRole.BUSINESS, 8);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('DZ-MNA263M522-002'));
+    const st = wrapper.vm.$.setupState;
+    await st.openReview({ id: 116, status: 'PENDING', type: 'CONTRACT', created_by: 8 });
+    st.reviewBusinessRemark = '  客人临时加单 30 件，已确认按实发结算  ';
+    await st.submitReview();
+    expect(mockReview).toHaveBeenLastCalledWith(116, undefined, '客人临时加单 30 件，已确认按实发结算');
+    wrapper.unmount();
+
+    // 主管查看详情 & 审批遇 OVER_SHIP 自动带上业务复核备注预填
+    mockList.mockResolvedValue({
+      data: [makeItem({ id: 116, reconcile_no: 'DZ-MNA263M522-002', status: 'REVIEWED', reviewed_by: 8, business_remark: '客人临时加单 30 件' })],
+      total: 1,
+    });
+    mockGet.mockResolvedValue({
+      data: {
+        id: 116, reconcile_no: 'DZ-MNA263M522-002', status: 'REVIEWED', type: 'CONTRACT', total_amount: '77718.70',
+        reviewed_by: 8, reviewed_by_name: 'Grace', business_remark: '客人临时加单 30 件', shipments: [], expenseItems: [],
+      },
+    });
+    mockConfirm
+      .mockRejectedValueOnce({ response: { data: { msg: 'OVER_SHIP:累计实发 530 超过合同量 500' } } })
+      .mockResolvedValueOnce({});
+    const promptSpy = vi.spyOn(ElMessageBox, 'prompt').mockResolvedValue({ value: '客人临时加单 30 件' } as any);
+    const sup: any = mountView(UserRole.SUPERVISOR, 5);
+    try {
+      await vi.waitFor(() => expect(sup.text()).toContain('DZ-MNA263M522-002'));
+      const supSt = sup.vm.$.setupState;
+      await supSt.viewDetail({ id: 116 });
+      await sup.vm.$nextTick();
+      expect(sup.text()).toContain('客人临时加单 30 件');
+
+      await supSt.doConfirm({ id: 116, business_remark: '客人临时加单 30 件' });
+      expect(promptSpy).toHaveBeenCalledWith(
+        expect.stringContaining('业务复核备注：客人临时加单 30 件'),
+        '超发确认放行',
+        expect.objectContaining({ inputValue: '客人临时加单 30 件' }),
+      );
+      expect(mockConfirm).toHaveBeenLastCalledWith(116, '客人临时加单 30 件');
+    } finally {
+      promptSpy.mockRestore();
+      sup.unmount();
+    }
   });
 
   it.each([UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE])('%s 可删除草稿、退回单一合同的已确认对账', async (role) => {

@@ -937,6 +937,20 @@ describe('ReconciliationService', () => {
       expect(m.delete).not.toHaveBeenCalled();
     });
 
+    it('#234 业务复核备注：传值时去首尾空格保存，传空串清空，不传则保留原值', async () => {
+      tx(pending());
+      const saved = await service.review(1, BIZ, undefined, '  客人临时加单，实发比合同多 30 件  ');
+      expect(saved.business_remark).toBe('客人临时加单，实发比合同多 30 件');
+
+      tx(pending({ business_remark: '原说明' }));
+      const kept = await service.review(1, BIZ, undefined, undefined);
+      expect(kept.business_remark).toBe('原说明');
+
+      tx(pending({ business_remark: '原说明' }));
+      const cleared = await service.review(1, BIZ, undefined, '   ');
+      expect(cleared.business_remark).toBeNull();
+    });
+
     it('别的业务员不能复核；主管/管理员可以代复核', async () => {
       tx(pending());
       await expect(service.review(1, { id: 9, role: UserRole.BUSINESS })).rejects.toThrow(ForbiddenException);

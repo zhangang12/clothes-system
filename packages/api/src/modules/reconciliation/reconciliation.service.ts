@@ -528,7 +528,12 @@ export class ReconciliationService {
    * 同一口径（带符号：扣款为负、运费等加钱为正），对账金额 = 发货金额 + 合计，并重算税额和发票差额。
    * 不传 deductions 就只复核、不动扣款。只有合同对账能这样改（无合同费用对账的明细就是对账内容本身）。
    */
-  async review(id: number, user: { id: number; role?: string }, deductions?: CreateDeductionLineDto[]): Promise<Reconciliation> {
+  async review(
+    id: number,
+    user: { id: number; role?: string },
+    deductions?: CreateDeductionLineDto[],
+    businessRemark?: string,
+  ): Promise<Reconciliation> {
     return this.dataSource.transaction(async (manager) => {
       const rec = await manager.findOne(Reconciliation, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!rec) throw new NotFoundException(`对账单 #${id} 不存在`);
@@ -567,6 +572,9 @@ export class ReconciliationService {
         rec.total_amount = total;
         rec.tax_amount = (rec.tax_rate ? r4(total * +rec.tax_rate / 100) : null) as any;
         if (rec.invoice_amount != null) rec.invoice_diff = r4(+rec.invoice_amount - total);
+      }
+      if (businessRemark !== undefined) {
+        rec.business_remark = businessRemark.trim().slice(0, 500) || null;
       }
       rec.status = ReconciliationStatus.REVIEWED;
       rec.reviewed_by = user.id;

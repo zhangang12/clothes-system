@@ -8,6 +8,7 @@ import { ReconciliationController } from '../reconciliation.controller';
 import { UpdateReconciliationDraftDto } from '../dto/update-reconciliation-draft.dto';
 import { CreateReconciliationDto } from '../dto/create-reconciliation.dto';
 import { QueryReconciliationDto } from '../dto/query-reconciliation.dto';
+import { ReviewReconciliationDto } from '../dto/review-reconciliation.dto';
 import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
 import { UserRole } from '@i9/types';
 import { MenuGuard, MENU_ACCESS_KEY } from '../../../common/guards/menu.guard';
@@ -93,6 +94,17 @@ describe('ReconciliationController 审查回归', () => {
     expect(permits(UserRole.FINANCE, ['reconciliations'])).toBe(true);
     expect(() => permits(UserRole.FINANCE, ['payments'])).toThrow(ForbiddenException);
     expect(() => permits(UserRole.BUSINESS, ['reconciliations'])).toThrow(ForbiddenException);
+  });
+
+  it('#234 业务复核 DTO 校验 business_remark 长度并透传给 service.review', async () => {
+    expect(await check(ReviewReconciliationDto, { business_remark: '客人加单 50 件，实发超合同数已确认' })).toHaveLength(0);
+    const over = await check(ReviewReconciliationDto, { business_remark: '长'.repeat(501) });
+    expect(over.map((e) => e.property)).toContain('business_remark');
+
+    const service = { review: jest.fn().mockResolvedValue({ id: 116 }) };
+    const c = new ReconciliationController(service as any);
+    await c.review(116, { business_remark: '客人临时追加 20 件' }, { user: { id: 8, role: UserRole.BUSINESS } });
+    expect(service.review).toHaveBeenCalledWith(116, { id: 8, role: UserRole.BUSINESS }, undefined, '客人临时追加 20 件');
   });
 });
 

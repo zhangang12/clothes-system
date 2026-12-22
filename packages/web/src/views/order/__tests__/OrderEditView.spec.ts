@@ -1386,4 +1386,45 @@ describe('OrderEditView · 保存不退出 / 推进后仍可编辑与分批生�
     expect(w.vm.matReadonly).toBe(true);
     w.unmount();
   });
+
+  it('材料明细工具栏提供「复制行」，可批量复制勾选行到各自正下方并剥离已订状态与独立拷贝尺寸规格', async () => {
+    const d = detail('CONTRACTED', [
+      { id: 11, item_name: '420T消光尼丝纺', color: '酒红色', supplier: '苏州坤业', contracted: true, contracts: [{ id: 5, contract_no: 'HT-001' }], final_purchase: 534, shipped_qty: 200, size_specs: { M: '60cm' } },
+      { id: 12, item_name: '里布', color: '黑色', supplier: '华新纺织', contracted: false },
+      { id: 13, item_name: '5#拉链', color: '酒红色', supplier: '拉链厂', contracted: false, size_specs: { S: '55cm', M: '60cm' } },
+    ]);
+    mockGet.mockResolvedValue({ data: d });
+    const w: any = mountView();
+    try {
+      await flushPromises();
+      const st = w.vm.$.setupState;
+      const copyBtns = btn(w, '复制行');
+      expect(copyBtns.length).toBeGreaterThanOrEqual(1);
+      const matCopyBtn = copyBtns[copyBtns.length - 1];
+      expect(matCopyBtn.attributes('disabled')).toBeDefined();
+
+      // 乱序勾选第 3 行和第 1 行（含已订行）
+      st.selMats = [st.form.materials[2], st.form.materials[0]];
+      await w.vm.$nextTick();
+      expect(matCopyBtn.attributes('disabled')).toBeUndefined();
+      await matCopyBtn.trigger('click');
+      await w.vm.$nextTick();
+
+      expect(st.form.materials.map((m: any) => m.itemName)).toEqual([
+        '420T消光尼丝纺', '420T消光尼丝纺', '里布', '5#拉链', '5#拉链',
+      ]);
+      // 已订行复制出的新行剥离 id/已订/合同/实发/手填最终采购量，解锁可改
+      const copy0 = st.form.materials[1];
+      expect(copy0.id).toBeUndefined();
+      expect(copy0.contracted).toBe(false);
+      expect(copy0.contracts).toEqual([]);
+      expect(copy0.finalPurchase).toBe('');
+      expect(copy0.savedFinal).toBeUndefined();
+      expect(copy0.shippedQty).toBeUndefined();
+      expect(st.rowLocked(copy0)).toBe(false);
+      // sizeSpecs 独立拷贝，改新行不串改原行
+      copy0.sizeSpecs.M = '65cm';
+      expect(st.form.materials[0].sizeSpecs.M).toBe('60cm');
+    } finally { w.unmount(); }
+  });
 });

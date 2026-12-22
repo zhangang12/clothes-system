@@ -84,12 +84,12 @@ export class ReconciliationController {
     return this.service.submit(id, { id: req.user.id });
   }
 
-  // #178（11-04 老板拍板）：业务复核，可加扣款；归属业务员，主管/管理员可代
+  // #178（11-04 老板拍板）：业务复核，可加扣款；归属业务员，主管/管理员可代；#234 可附复核备注
   @Patch(':id/review')
   @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.BUSINESS)
-  @ApiOperation({ summary: '业务复核（PENDING→REVIEWED，可加扣款）' })
+  @ApiOperation({ summary: '业务复核（PENDING→REVIEWED，可加扣款与复核备注）' })
   review(@Param('id', ParseIntPipe) id: number, @Body() dto: ReviewReconciliationDto, @Request() req: any) {
-    return this.service.review(id, { id: req.user.id, role: req.user.role }, dto.deductions);
+    return this.service.review(id, { id: req.user.id, role: req.user.role }, dto.deductions, dto.business_remark);
   }
 
   // 只有主管能批（老板「领导就是主管」）：只挂 SUPERVISOR，管理员在守卫这一关就过不去；服务里再判复核人≠审批人

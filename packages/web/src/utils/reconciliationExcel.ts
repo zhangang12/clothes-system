@@ -48,6 +48,7 @@ export function exportReconciliationExcel(detail: any): void {
     ['发票附件', sensitiveMark(detail.invoice_url)],
     ['确认时间', d10(detail.confirmed_at)],
     ['制单日期', d10(detail.created_at)],
+    ['业务复核备注', detail.business_remark],
     ['复核批注', detail.review_remark],
     ['超发放行原因', detail.over_reason],
     ['说明', detail.description],
