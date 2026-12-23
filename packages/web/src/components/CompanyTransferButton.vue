@@ -38,6 +38,11 @@
           <p>采购合同、对账及付款保留在滔远，后续在达泰办理跨公司合并结算。</p>
           <p v-if="preview.retainedOrders.length">滔远原订单　{{ preview.retainedOrders.join('、') }}</p>
         </div>
+        <div v-if="preview.retainedInvoices?.length" class="keep-orders">
+          <strong>关联的达泰出口发票保留在达泰，不会随本次修改转入滔远。</strong>
+          <p>订单及采购合同、对账、付款转入滔远后，后续可在达泰办理跨公司合并结算。</p>
+          <p>保留在达泰的出口发票　{{ preview.retainedInvoices.join('、') }}</p>
+        </div>
         <div class="document-heading">
           <strong>{{ preview.blockers.length ? '已核对的单据' : '本次修改的单据' }}（{{ preview.documents.length }} 张）</strong>
           <p v-if="!preview.blockers.length">请核对单号。确认后，以下原单将一并归入「{{ preview.toCompany.name }}」，单号保留。</p>

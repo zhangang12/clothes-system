@@ -60,6 +60,7 @@ export interface TransferPreview {
   toCompany: CompanyOption;
   canKeepOrderCompany?: boolean;
   retainedOrders?: string[];
+  retainedInvoices?: string[];
   documents: TransferDocument[];
   blockers: string[];
   version: string;

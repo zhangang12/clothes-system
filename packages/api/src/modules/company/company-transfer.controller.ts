@@ -32,6 +32,7 @@ export class CompanyTransferController {
       toCompany: { id: result.toCompanyId, name: result.toCompanyName },
       documents: result.documents, blockers: result.blockers, version: result.token,
       canKeepOrderCompany: result.canKeepOrderCompany, retainedOrders: result.retainedOrders,
+      retainedInvoices: result.retainedInvoices,
     };
   }
 

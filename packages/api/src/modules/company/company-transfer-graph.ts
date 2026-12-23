@@ -223,10 +223,19 @@ export async function buildInvoiceOnlyGraph(manager: EntityManager, root: DocRef
   return { documents, blockers, retainedOrders, signature: [invoice, lines, receipts, fees, files] };
 }
 
-export async function buildTransferGraph(manager: EntityManager, root: DocRef, actor: InternalUser, visibleIds: number[] | null, fromId: number, toId: number) {
+export async function buildTransferGraph(
+  manager: EntityManager,
+  root: DocRef,
+  actor: InternalUser,
+  visibleIds: number[] | null,
+  fromId: number,
+  toId: number,
+  preserveExportInvoice = false,
+) {
   const visible = visibleIds === null ? null : new Set(visibleIds.map(Number));
   const seen = new Set<string>();
   const documents: TransferDocument[] = [];
+  const retainedInvoices = new Map<number, DocumentRow>();
   const issues = new Set<string>();
   const pendingReview = new Set<string>();
   const nodes: string[] = [];
@@ -260,6 +269,12 @@ export async function buildTransferGraph(manager: EntityManager, root: DocRef, a
         issues.add('关联单据涉及其他公司，请先核实原单的关联关系。');
         continue;
       }
+      // 达泰 → 滔远更正订单/采购等单据主体时，关联的达泰出口发票默认留在达泰，
+      // 不随订单拉入滔远，也不借由拼柜发票连带拖走同票其他达泰订单。
+      if (preserveExportInvoice && row.kind === 'export_invoice') {
+        retainedInvoices.set(row.id, row);
+        continue;
+      }
       if (!permitted(row, actor, visible, isRoot)) {
         if (isRoot && row.kind === 'quotation') throw new NotFoundException('当前主体下未找到该单据');
         if (isRoot) throw new ForbiddenException('当前账号无权办理该单的主体更正');
@@ -285,8 +300,66 @@ export async function buildTransferGraph(manager: EntityManager, root: DocRef, a
     pending = [...next.values()];
   }
   documents.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || a.id - b.id);
+  const retainedInvoiceIds = [...retainedInvoices.keys()].sort((a, b) => a - b);
+  const retainedInvoiceNos = retainedInvoiceIds.map(id => retainedInvoices.get(id)!.no || '#' + id);
+  if (retainedInvoiceIds.length) {
+    const movingOrderIds = documents.filter(d => d.kind === 'order_main').map(d => d.id);
+    const movingSettlementIds = documents.filter(d => d.kind === 'settlement').map(d => d.id);
+    if (movingOrderIds.length || movingSettlementIds.length) {
+      const settlements: { settlement_no: string; company_id: number; status: string; profit_reviewed_at: unknown }[] = await manager.query(
+        `SELECT settlement_no, company_id, status, profit_reviewed_at
+           FROM settlement
+          WHERE deleted = 0 AND (id IN (?) OR order_id IN (?))
+          ORDER BY id`,
+        [movingSettlementIds.length ? movingSettlementIds : [0], movingOrderIds.length ? movingOrderIds : [0]],
+      );
+      if (settlements.some(s => s.status !== 'DRAFT' || s.profit_reviewed_at || Number(s.company_id) !== fromId)) {
+        issues.add('关联订单已有已确认、已核定净利或其他主体的结算记录，达泰出口发票保留在达泰时不能将订单转入滔远。');
+      } else if (settlements.length) {
+        issues.add('关联订单在达泰已有结算草稿 ' + settlements.map(s => s.settlement_no).join('、') +
+          '。达泰出口发票不会随订单转入滔远，请先由主管或管理员在达泰「结算清单」核对并删除旧草稿后，再将订单转入滔远。');
+      }
+    }
+    if (movingOrderIds.length) {
+      const linkedRows: { settled_at: unknown; order_currency: string | null; invoice_currency: string | null }[] = await manager.query(
+        `SELECT o.settled_at, o.currency AS order_currency, e.currency AS invoice_currency
+           FROM export_invoice_item i
+           JOIN export_invoice e ON e.id = i.invoice_id AND e.deleted = 0
+           JOIN order_main o ON o.id = i.order_id AND o.deleted = 0
+          WHERE i.invoice_id IN (?) AND i.order_id IN (?)
+          ORDER BY i.id`,
+        [retainedInvoiceIds, movingOrderIds],
+      );
+      if (linkedRows.some(r => r.settled_at)) {
+        issues.add('关联订单已结清，达泰出口发票保留在达泰时不能将订单转入滔远。');
+      }
+      if (linkedRows.some(r => r.order_currency && r.invoice_currency && r.order_currency !== r.invoice_currency)) {
+        issues.add('订单与保留在达泰的出口发票币种不一致，请先核对。');
+      }
+    }
+    const domesticReceipts = await manager.query(
+      'SELECT id FROM domestic_receipt WHERE export_invoice_id IN (?) AND voided_at IS NULL LIMIT 1',
+      [retainedInvoiceIds],
+    );
+    if (domesticReceipts.length) {
+      issues.add('保留在达泰的出口发票已用于内销美元抵减，请先核实内销归属，不能将关联订单转入滔远。');
+    }
+    for (const invoiceId of retainedInvoiceIds) {
+      try {
+        await checkReceiptRoute(manager, invoiceId, fromId, false);
+      } catch (err) {
+        if (!(err instanceof BadRequestException)) throw err;
+        issues.add(err.message);
+      }
+    }
+  }
   if (pendingReview.size) {
     issues.add('请先在工作台「历史单据待归类」核实以下单据，再更正主体。' + [...pendingReview].sort().join('、'));
   }
-  return { documents, blockers: [...issues].sort(), signature: [nodes.sort(), [...edges].sort()] };
+  return {
+    documents,
+    blockers: [...issues].sort(),
+    retainedInvoices: retainedInvoiceNos.length ? retainedInvoiceNos : undefined,
+    signature: [nodes.sort(), [...edges].sort(), retainedInvoiceNos],
+  };
 }

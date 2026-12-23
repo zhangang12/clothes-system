@@ -195,4 +195,26 @@ describe('修改公司主体', () => {
     expect(apply).toHaveBeenCalledTimes(1);
     expect(wrapper.emitted('transferred')).toBeUndefined();
   });
+
+  it('达泰订单改到滔远时展示保留在达泰的出口发票提示，正常确认提交不传 keepOrderCompany', async () => {
+    const orderTransfer: TransferPreview = {
+      ...original,
+      documents: [{ kind: 'order_main', id: 7, label: '订单', no: 'O-20261204-018' }],
+      retainedInvoices: ['S26DTX0110'],
+    };
+    const preview = vi.spyOn(companyScopeApi, 'previewTransfer').mockResolvedValue({ data: orderTransfer });
+    const apply = vi.spyOn(companyScopeApi, 'transfer').mockResolvedValue({ data: { count: 1 } });
+    const { wrapper } = await fixture('order_main');
+    await wrapper.get('button').trigger('click');
+    await flushPromises();
+    expect(preview).toHaveBeenCalledWith('order_main', 7, 2);
+    expect(wrapper.text()).toContain('关联的达泰出口发票保留在达泰，不会随本次修改转入滔远');
+    expect(wrapper.text()).toContain('S26DTX0110');
+    const confirm = wrapper.findAll('button').find(b => b.text() === '确认修改')!;
+    expect(confirm.attributes('disabled')).toBeUndefined();
+    await confirm.trigger('click');
+    await flushPromises();
+    expect(apply).toHaveBeenCalledWith('order_main', 7, 2, orderTransfer.version, undefined);
+    wrapper.unmount();
+  });
 });

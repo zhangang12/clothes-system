@@ -5,7 +5,7 @@ import { currentCompanyId } from '../../common/company-scope';
 import { CustomerService } from '../customer/customer.service';
 import { auditType, canRead, DocRef, InternalUser, keyOf, kinds, parseKind } from './company-document';
 import { inspectTransferDependencies, applyTransferDependencies } from './company-transfer-dependencies';
-import { datexOrderPair } from '../settlement/settlement-access';
+import { datexOrderPair, financePair } from '../settlement/settlement-access';
 import { buildInvoiceOnlyGraph, buildTransferGraph, TransferDocument } from './company-transfer-graph';
 
 interface Company { id: number; name: string }
@@ -52,10 +52,13 @@ export class CompanyTransferService {
     if (keepOrderCompany && !canKeepOrderCompany) {
       throw new ForbiddenException('仅有两家公司结算权限的财务、主管或管理员可将滔远出口发票转至达泰并保留原订单。');
     }
+    const [exportId, costId] = financePair(profiles);
+    const preserveExportInvoice = !keepOrderCompany && ref.kind !== 'export_invoice' && exportId === fromId && costId === toId;
     const graph = keepOrderCompany
       ? await buildInvoiceOnlyGraph(manager, ref, actor, fromId, toId)
-      : await buildTransferGraph(manager, ref, actor, visible, fromId, toId);
+      : await buildTransferGraph(manager, ref, actor, visible, fromId, toId, preserveExportInvoice);
     const retainedOrders = 'retainedOrders' in graph ? graph.retainedOrders : undefined;
+    const retainedInvoices = 'retainedInvoices' in graph ? graph.retainedInvoices : undefined;
     const { documents, blockers } = graph;
     let dependencySignature = '';
     if (!blockers.length || keepOrderCompany) {
@@ -68,7 +71,10 @@ export class CompanyTransferService {
     const token = createHash('sha256').update(JSON.stringify([
       actor.id, keyOf(ref), fromId, from.name, toId, to.name, keepOrderCompany, graph.signature, dependencySignature, blockers,
     ])).digest('hex');
-    return { fromCompanyId: fromId, fromCompanyName: from.name, toCompanyId: toId, toCompanyName: to.name, documents, blockers, token, canKeepOrderCompany, retainedOrders };
+    return {
+      fromCompanyId: fromId, fromCompanyName: from.name, toCompanyId: toId, toCompanyName: to.name,
+      documents, blockers, token, canKeepOrderCompany, retainedOrders, retainedInvoices,
+    };
   }
 
   async preview(actor: InternalUser, ref: DocRef, targetCompanyId: number, keepOrderCompany = false) {
@@ -89,7 +95,9 @@ export class CompanyTransferService {
       if (plan.token !== token) throw new ConflictException('单据或关联范围已变化，请重新预览并确认');
       await applyTransferDependencies(manager, plan.documents, fromId, targetCompanyId);
       const root = plan.documents.find(d => keyOf(d) === keyOf(ref))!;
-      const scopeNote = keepOrderCompany ? ' · 仅转出口发票及所属记录，订单与成本保留在原公司' : '';
+      const scopeNote = keepOrderCompany
+        ? ' · 仅转出口发票及所属记录，订单与成本保留在原公司'
+        : (plan.retainedInvoices?.length ? ` · 关联出口发票 ${plan.retainedInvoices.join('、')} 保留在原公司` : '');
       const description = `${plan.toCompanyName} · ${root.label} ${root.no}${scopeNote}${reason?.trim() ? ' · ' + reason.trim() : ''}`;
       const fullDescription = `${plan.fromCompanyName} → ${description}`;
       // 旧主体另存于 old_value。遇到长公司名时优先完整保留原单号及经办说明。
