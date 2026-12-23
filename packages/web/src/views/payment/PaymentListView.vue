@@ -39,6 +39,9 @@
         </div>
         <el-table class="business-list-table" ref="prepayTableRef" :data="prepayList" v-loading="prepayLoading" border stripe @header-dragend="onPrepayHeaderDragend">
           <el-table-column v-if="prepayCols.isVisible('id')" prop="id" label="ID" width="72" align="center" />
+          <el-table-column v-if="prepayCols.isVisible('payer')" label="我方抬头" min-width="180" show-overflow-tooltip>
+            <template #default="{ row }">{{ payerName(row) || '—' }}</template>
+          </el-table-column>
           <el-table-column label="工厂" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">{{ row.factory_name || ('工厂#' + row.factory_id) }}</template>
           </el-table-column>
@@ -246,9 +249,9 @@
           <el-table-column v-if="prCols.isVisible('prepay_offset')" prop="prepay_offset" label="冲抵预付" width="108" align="right">
             <template #default="{ row }"><span class="num-nowrap">{{ (+row.prepay_offset).toFixed(2) }}</span></template>
           </el-table-column>
-          <el-table-column prop="actual_pay" label="应付总额" width="116" align="right">
+          <el-table-column label="已付/余额" width="152" align="right">
             <template #default="{ row }">
-              <strong class="num-nowrap">{{ row.approval_status === 'VOIDED' ? '0.00' : row.actual_pay != null ? (+row.actual_pay).toFixed(2) : '--' }}</strong>
+              <span class="num-nowrap">{{ (+(row.paid_total ?? 0)).toFixed(2) }} / <b :class="{ 'text-danger': prBalance(row) > 0 && row.approval_status === 'APPROVED' }">{{ prBalance(row).toFixed(2) }}</b></span>
             </template>
           </el-table-column>
           <el-table-column v-if="prCols.isVisible('account_period')" label="账期" width="76" align="center">
@@ -258,11 +261,6 @@
             <template #default="{ row }">
               <span class="num-nowrap" :class="{ 'text-danger': isOverdue(row) }">{{ row.due_date ? String(row.due_date).slice(0, 10) : '—' }}</span>
               <el-tag v-if="isOverdue(row)" type="danger" size="small" style="margin-left:4px">逾期</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="已付/余额" width="152" align="right">
-            <template #default="{ row }">
-              <span class="num-nowrap">{{ (+(row.paid_total ?? 0)).toFixed(2) }} / <b :class="{ 'text-danger': prBalance(row) > 0 && row.approval_status === 'APPROVED' }">{{ prBalance(row).toFixed(2) }}</b></span>
             </template>
           </el-table-column>
           <el-table-column v-if="prCols.isVisible('supplier_invoice')" label="供应商发票" min-width="150">
@@ -350,7 +348,7 @@
     <!-- 创建 / 编辑预付款弹窗（#220 支持编辑调整） -->
     <el-dialog v-model="createPrepayVisible" :title="editingPrepayId ? `编辑预付款 #${editingPrepayId}` : '创建预付款'" width="min(950px, 96vw)" :show-close="!saving" :close-on-press-escape="!saving" :close-on-click-modal="!saving" destroy-on-close @closed="resetPrepayForm">
       <el-form scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" ref="prepayFormRef" :disabled="saving" :model="prepayForm" :rules="prepayRules" label-width="90px">
-        <el-form-item label="付款主体">{{ currentCompany?.name }}</el-form-item>
+        <el-form-item label="我方抬头">{{ currentCompany?.name }}</el-form-item>
         <el-form-item label="工厂" prop="factory_id">
           <factory-select :model-value="prepayForm.factory_id" :disabled="editingPrepayLockedFactory" @update:model-value="changePrepayFactory" />
           <div v-if="editingPrepayLockedFactory" class="small-tip">已上传水单或已有冲抵记录，工厂不可更换</div>
@@ -1074,6 +1072,7 @@ const prepayCols = useTableColumns(
   'payments.prepayments',
   [
     { key: 'id', label: 'ID' },
+    { key: 'payer', label: '我方抬头' },
     { key: 'contracts', label: '关联合同' },
     { key: 'pay_status', label: '付款状态' },
     { key: 'bank_serial_no', label: '水单流水号' },

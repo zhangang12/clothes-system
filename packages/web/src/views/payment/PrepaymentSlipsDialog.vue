@@ -7,7 +7,7 @@
     </template>
     <div v-loading="loading" class="slips">
       <p>
-        预付款 #{{ target?.id }}　登记金额 ¥{{ money(target?.amount) }}　已分摊 ¥{{
+        <template v-if="payerName">我方抬头 {{ payerName }}　</template>预付款 #{{ target?.id }}　登记金额 ¥{{ money(target?.amount) }}　已分摊 ¥{{
           money(data.allocated)
         }}　待补 ¥{{ money(data.pending) }}
         <!-- #214：付款水单 OCR 识别的流水号（存在预付款单头，随列表带出） -->
@@ -109,11 +109,12 @@
 import DialogHeading from '@/components/DialogHeading.vue';
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import CompanyAssignmentHistory from '@/components/CompanyAssignmentHistory.vue';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import FileUpload from '@/components/FileUpload.vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
 import { prepaymentApi } from '@/api/payment';
+import { companyOptions } from '@/utils/companyScope';
 
 defineProps<{ editable: boolean }>();
 const emit = defineEmits<{ changed: []; transferred: [] }>();
@@ -125,6 +126,7 @@ const visible = ref(false),
 const uploading = ref(false);
 const target = ref<any>(null),
   form = ref<any>(null);
+const payerName = computed(() => companyOptions.value.find((c) => c.id === Number(target.value?.company_id))?.name || '');
 const blank = () => ({ items: [] as any[], history: [] as any[], allocated: 0, pending: 0 });
 const data = ref(blank());
 const money = (n: unknown) =>

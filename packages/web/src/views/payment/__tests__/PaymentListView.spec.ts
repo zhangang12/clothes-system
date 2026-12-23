@@ -5,6 +5,7 @@ import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus';
 import PaymentListView from '../PaymentListView.vue';
 import { paymentStubs } from '@/test-utils/el-stubs';
 import { useAuthStore } from '@/stores/auth';
+import { companyOptions } from '@/utils/companyScope';
 import { UserRole } from '@i9/types';
 
 // ── Mock vue-router ─────────────────────────────────────────────────────────
@@ -2095,5 +2096,42 @@ describe('PaymentListView · #220 预付款编辑与删除', () => {
     vm.prDetail = { ...contractPR, lines: [{ id: 117, line_no: 1, invoice_no: '26322000008844278761', amount: 1439.9 }] };
     expect(vm.showDetailLines).toBeTruthy();
     w.unmount();
+  });
+
+  it('付款申请列表去掉「应付总额」并将「已付/余额」前移至「账期」前；预付款列表展示「我方抬头」', async () => {
+    const prevCompanies = companyOptions.value;
+    try {
+      mockPrepayList.mockResolvedValue({
+        data: [makePrepay({ id: 501, company_id: 1, factory_name: '测试工厂A' })],
+        total: 1,
+      });
+      mockPRList.mockResolvedValue({
+        data: [makePR({ id: 601, pr_no: 'PR-COL-001', company_id: 3, amount: '5000.00', prepay_offset: '0.00', actual_pay: '5000.00', paid_total: '1000.00' })],
+        total: 1,
+      });
+      const w = mountView(UserRole.ADMIN);
+      companyOptions.value = [
+        { id: 1, name: '南京达泰服装有限公司' } as any,
+        { id: 3, name: '江苏滔远体育户外用品有限公司' } as any,
+      ];
+      await vi.waitFor(() => expect(w.text()).toContain('PR-COL-001'));
+      await flushPromises();
+
+      const tables = w.findAllComponents({ name: 'ElTable' });
+      // 预付款管理表：含「我方抬头」列并显示公司名称
+      const prepayLabels = tables[0].findAllComponents({ name: 'ElTableColumn' }).map((c) => c.props('label'));
+      expect(prepayLabels).toContain('我方抬头');
+      expect(tables[0].text()).toContain('南京达泰服装有限公司');
+
+      // 付款申请表：去掉「应付总额」列，且「已付/余额」排在「冲抵预付」后、「账期」「到期日」前
+      const prLabels = tables[1].findAllComponents({ name: 'ElTableColumn' }).map((c) => c.props('label'));
+      expect(prLabels).not.toContain('应付总额');
+      expect(prLabels.indexOf('已付/余额')).toBeGreaterThan(prLabels.indexOf('冲抵预付'));
+      expect(prLabels.indexOf('已付/余额')).toBeLessThan(prLabels.indexOf('账期'));
+      expect(prLabels.indexOf('已付/余额')).toBeLessThan(prLabels.indexOf('到期日'));
+      w.unmount();
+    } finally {
+      companyOptions.value = prevCompanies;
+    }
   });
 });
