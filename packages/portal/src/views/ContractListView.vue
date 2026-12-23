@@ -383,7 +383,7 @@ function onTabChange() {
 .upload-label { font-size: 14px; color: #646566; width: 6.2em; flex-shrink: 0; }
 .merge-form { max-height: 60vh; overflow-y: auto; padding-bottom: 8px; }
 .merge-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 16px; gap: 8px; }
-.merge-label { font-size: 13px; }
+.merge-label { display: block; font-size: 13px; line-height: 1.4; }
 .merge-sub { color: #999; font-size: 11px; }
 .merge-input { width: 100px; flex: none; padding: 0; }
 .rec-hint { font-size: 12px; color: #999; padding: 8px 16px 4px; }
