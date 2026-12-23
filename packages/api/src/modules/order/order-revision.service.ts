@@ -89,8 +89,8 @@ export class OrderRevisionService {
   }
 
   private async process(m: EntityManager, o: OrderMain, dto: ReviseOrderDto, user: Actor, approving = false) {
-    if (!['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(o.status) || o.settled_at)
-      throw new BadRequestException('仅未结清的已下单、已生成合同或生产中订单可变更');
+    if (!['CONFIRMED', 'CONTRACTED', 'PRODUCING', 'DONE'].includes(o.status) || o.settled_at)
+      throw new BadRequestException('仅未结清的已下单、已生成合同、生产中或已完成订单可变更');
     const id = +o.id;
     const oldMx = await m.findOne(OrderSizeMatrix, {
       where: { order_id: id },
@@ -152,6 +152,7 @@ export class OrderRevisionService {
      OR EXISTS(SELECT 1 FROM reconciliation r WHERE r.contract_id=c.id AND r.deleted=0)
      OR EXISTS(SELECT 1 FROM payment_request p WHERE p.contract_id=c.id AND p.deleted=0)
      OR EXISTS(SELECT 1 FROM prepayment p WHERE p.contract_id=c.id)
+     OR EXISTS(SELECT 1 FROM prepayment_contract pc WHERE pc.contract_id=c.id)
     ) AS protected FROM contract c WHERE c.company_id <=> ? AND c.deleted=0 AND c.status='ACTIVE'
     AND (c.order_id=? OR EXISTS(SELECT 1 FROM contract_material cm JOIN order_material om ON om.id=cm.order_material_id
         WHERE cm.contract_id=c.id AND om.order_id=?)) ORDER BY c.id FOR UPDATE`,

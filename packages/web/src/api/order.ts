@@ -17,9 +17,20 @@ export const orderApi = {
     http.post<unknown, { data: any }>('/orders', dto),
   update: (id: number, dto: Record<string, unknown>) =>
     http.put<unknown, { data: any }>(`/orders/${id}`, dto),
-  // #172：已生成合同/生产中的订单只改还没下合同的材料行（已订行后端原样保留）
-  updateMaterials: (id: number, materials: Array<Record<string, unknown>>, expectEmpty = false) =>
-    http.put<unknown, { data: { saved: number } }>(`/orders/${id}/materials`, { materials, ...(expectEmpty && { expect_empty_materials: true }) }),
+  // 非草稿未结清订单保存材料明细（放开已订行编辑，支持合同影响预览与未签合同同步）
+  updateMaterials: (
+    id: number,
+    materials: Array<Record<string, unknown>>,
+    expectEmpty = false,
+    extra?: { preview?: boolean; token?: string; sync?: number[] },
+  ) =>
+    http.put<unknown, { data: any }>(`/orders/${id}/materials`, {
+      materials,
+      ...(expectEmpty && { expect_empty_materials: true }),
+      ...(extra?.preview ? { preview: true } : {}),
+      ...(extra?.token ? { token: extra.token } : {}),
+      ...(extra?.sync ? { sync: extra.sync } : {}),
+    }),
   // #176：已生成合同/生产中的订单单独改客户 PO（其余抬头仍锁）
   updateCustomerPo: (id: number, customerPo: string) =>
     http.patch<unknown, { data: { customer_po: string } }>(`/orders/${id}/customer-po`, { customer_po: customerPo }),

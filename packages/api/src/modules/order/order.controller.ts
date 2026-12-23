@@ -142,12 +142,17 @@ export class OrderController {
     return this.service.addShipment(id, dto, req.user.id);
   }
 
-  // 10-23 #172（老板拍板 A）：已生成合同/生产中的订单，改还没下合同的材料行；已下合同的行原样保留
+  // 非草稿未结清订单保存材料明细：放开已订行编辑，改到已订行时返回影响预览并支持勾选同步未签合同（方案 B）
   @Put(':id/materials')
   @Roles(UserRole.ADMIN, UserRole.BUSINESS)
-  @ApiOperation({ summary: '改订单里还没下合同的材料行（已生成合同/生产中）' })
-  updateOpenMaterials(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateOrderMaterialsDto) {
-    return this.service.updateOpenMaterials(id, dto.materials, dto.expect_empty_materials);
+  @ApiOperation({ summary: '保存订单材料明细（含已订材料变更预览与未签合同同步）' })
+  updateOpenMaterials(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateOrderMaterialsDto, @Request() req?: any) {
+    return this.service.updateOpenMaterials(id, dto.materials, dto.expect_empty_materials, {
+      preview: dto.preview,
+      token: dto.token,
+      sync: dto.sync,
+      user: req?.user ? { id: req.user.id, username: req.user.username } : undefined,
+    });
   }
 
   // 11-04 #177（老板拍板）：已生成合同/生产中的订单调整 PO 分配（每个款·色·码合计不变）；角色同编辑订单

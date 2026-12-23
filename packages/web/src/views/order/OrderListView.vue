@@ -1,6 +1,6 @@
 <template>
   <div class="list-page">
-    <RuleHint>下单后点击「编辑」可修改 PO 号、单价、交期和尺码数量。修改未订材料后点击「保存用料」，勾选本批材料可分批生成合同。已盖章、已发货或已付款的合同保留原记录。</RuleHint>
+    <RuleHint>未结清的订单（含已生成合同、生产中、已完成）点击「编辑」均可修改 PO 号、单价、交期、尺码数量及全部材料参数。改动已订材料时可预览并勾选同步未签采购合同，已盖章、已发货或已付款的合同保留原记录；勾选未订材料可分批生成合同。</RuleHint>
     <div class="toolbar-card">
       <div class="toolbar">
         <div class="tools-left">
@@ -249,7 +249,7 @@ function goEdit(row: any) { router.push({ name: 'OrderEdit', params: { id: row.i
 // 双击与行内编辑按钮使用同一权限和状态判断（B026）。
 function canEditRow(row: any) {
   return canEdit.value && !row.settled_at && (row.status === 'DRAFT' ||
-    (row.approval_status !== 'PENDING' && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(row.status)));
+    (row.approval_status !== 'PENDING' && ['CONFIRMED', 'CONTRACTED', 'PRODUCING', 'DONE'].includes(row.status)));
 }
 function onRowDblclick(row: any) {
   if (canEditRow(row)) goEdit(row);

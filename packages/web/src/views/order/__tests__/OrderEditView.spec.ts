@@ -544,25 +544,24 @@ describe('#172 已生成合同的订单改未下合同的材料行', () => {
   const inputByValue = (w: any, v: string) => w.findAll('input').find((i: any) => (i.element as HTMLInputElement).value === v);
   const btn = (w: any, t: string) => w.findAll('button').filter((b: any) => b.text() === t);
 
-  it('业务打开已生成合同的订单：有「保存用料」没有「保存」；已订行锁、未下合同的行可改；抬头仍锁', async () => {
+  it('业务打开已生成合同的订单：有「保存用料」没有「保存」；已订行和未订行均可修改参数（已订行不可删除）；查看页抬头仍锁', async () => {
     mockGet.mockResolvedValue({ data: detail() });
     const w: any = mountAs(UserRole.BUSINESS);
     await vi.waitFor(() => expect(w.vm.form.materials.length).toBe(2));
     await flushPromises();
     expect(btn(w, '保存用料')).toHaveLength(1);
     expect(btn(w, '保存')).toHaveLength(0);
-    expect((inputByValue(w, '面料A').element as HTMLInputElement).disabled).toBe(true);
+    expect((inputByValue(w, '面料A').element as HTMLInputElement).disabled).toBe(false);
     expect((inputByValue(w, '里布B').element as HTMLInputElement).disabled).toBe(false);
     expect((inputByValue(w, 'PO-1').element as HTMLInputElement).disabled).toBe(true);
-    expect(w.text()).toContain('已生成合同：绿色「已订」的行锁定');
+    expect(w.text()).toContain('绿色「已订」行已生成合同：可修改参数');
     expect(btn(w, '添加行')).toHaveLength(1);
     // 用料区的按钮跟用料区走，不跟抬头一起锁
     expect((btn(w, '添加行')[0].element as HTMLButtonElement).disabled).toBe(false);
   });
 
-  // 11-03：料合进了挂在别的订单名下的合同，详情接口现在也标已订——这行要锁（原来能改、保存后被后端悄悄换回），
-  // 提示里点明合同挂在哪张订单，业务在本订单的合同里找不到它
-  it('合进别的订单合同的行：显示已订并锁住，提示写明合同挂在哪张订单名下', async () => {
+  // 11-03：料合进了挂在别的订单名下的合同，详情接口标已订；提示写明合同挂在哪张订单名下，且方案 B 允许编辑参数
+  it('合进别的订单合同的行：显示已订提示并写明合同挂在哪张订单名下', async () => {
     const d = detail();
     d.materials[1] = { ...d.materials[1], contracted: true,
       contracts: [{ id: 386, contract_no: 'HT-20261102-008', order_id: 157, order_no: 'O-20261028-005' }] } as any;
@@ -571,7 +570,7 @@ describe('#172 已生成合同的订单改未下合同的材料行', () => {
     const w: any = mountAs(UserRole.BUSINESS);
     await vi.waitFor(() => expect(w.vm.form.materials.length).toBe(2));
     await flushPromises();
-    expect((inputByValue(w, '里布B').element as HTMLInputElement).disabled).toBe(true);
+    expect((inputByValue(w, '里布B').element as HTMLInputElement).disabled).toBe(false);
     expect(w.vm.contractedTip(w.vm.form.materials[1])).toBe('已生成合同：HT-20261102-008（挂在订单 O-20261028-005 名下）');
     expect(w.vm.contractedTip(w.vm.form.materials[0])).toBe('已生成合同：HT-1'); // 本订单名下的合同照旧只写合同号
   });
@@ -596,21 +595,53 @@ describe('#172 已生成合同的订单改未下合同的材料行', () => {
     expect(mockGet.mock.calls.length).toBe(gets + 1);
   });
 
-  it('批量设置跳过已订行', async () => {
+  it('批量设置应用到所有可编辑行（方案 B 放开已订行编辑）', async () => {
     mockGet.mockResolvedValue({ data: detail() });
     const w: any = mountAs(UserRole.BUSINESS);
     await vi.waitFor(() => expect(w.vm.form.materials.length).toBe(2));
     const st = w.vm.$.setupState;
     st.selMats = [...st.form.materials];
-    st.batchField.supplier = '义乌辅料';
+    st.batchField.loss = '5';
     const ok = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ id: '' } as any));
     st.applyBatchMats();
-    expect(st.form.materials.map((m: any) => m.supplier)).toEqual(['坤业', '义乌辅料']);
-    expect(ok).toHaveBeenCalledWith('已批量设置 1 行（1 行已生成合同，未改）');
+    expect(st.form.materials.map((m: any) => m.lossRate)).toEqual(['5', '5']);
+    expect(ok).toHaveBeenCalledWith('已批量设置 2 行');
     ok.mockRestore();
   });
 
-  it('生产中同样放开；财务/已完成/草稿不走这条：财务与已完成全锁，草稿可整单编辑、已订材料保持锁定', async () => {
+  it('方案 B：修改已订行后点保存用料 → 弹出合同影响预览与同步勾选框，确认后带 token+sync 提交并刷新', async () => {
+    mockGet.mockResolvedValue({ data: detail() });
+    mockUpdateMaterials
+      .mockResolvedValueOnce({
+        data: {
+          needs_confirm: true,
+          token: 'a'.repeat(64),
+          changed_materials: [{ id: 11, item_name: '面料A', contracts: ['HT-1'], changes: [{ field: 'net_usage', label: '单件耗用', before: '1.2', after: '1.5' }] }],
+          effects: [
+            { id: 3, no: 'HT-1', currency: 'CNY', status: 'DRAFT', safe: true, total: 11124, changes: [{ id: 101, name: '面料A', before: 741.6, after: 927, priceBefore: 12, priceAfter: 12, unit: '米', amount: 11124 }], suggestions: [] },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({ data: { saved: 2, synced_contracts: 1, synced_contract_nos: ['HT-1'] } });
+
+    const w: any = mountAs(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(w.vm.form.materials.length).toBe(2));
+    const st = w.vm.$.setupState;
+    st.form.materials[0].netUsage = '1.5';
+    await st.saveMaterials();
+    await flushPromises();
+    expect(mockUpdateMaterials).toHaveBeenCalledTimes(1);
+    expect(w.text()).toContain('核对已订材料变更与合同同步');
+    expect(w.text()).toContain('HT-1');
+    expect(w.text()).toContain('确认保存并同步 1 份合同');
+    await w.findAll('button').find((b: any) => b.text().includes('确认保存并同步 1 份合同'))!.trigger('click');
+    await flushPromises();
+    expect(mockUpdateMaterials).toHaveBeenCalledTimes(2);
+    expect(mockUpdateMaterials.mock.calls[1][3]).toEqual({ token: 'a'.repeat(64), sync: [3] });
+    w.unmount();
+  });
+
+  it('生产中/已完成（未结清）同样放开；财务与已结清全锁；草稿可整单编辑、已订材料保持锁定', async () => {
     mockGet.mockResolvedValue({ data: detail('PRODUCING') });
     const p: any = mountAs(UserRole.BUSINESS);
     await vi.waitFor(() => expect(p.vm.form.materials.length).toBe(2));
@@ -626,7 +657,12 @@ describe('#172 已生成合同的订单改未下合同的材料行', () => {
     mockGet.mockResolvedValue({ data: detail('DONE') });
     const d: any = mountAs(UserRole.BUSINESS);
     await vi.waitFor(() => expect(d.vm.form.materials.length).toBe(2));
-    expect(d.vm.$.setupState.matOpen).toBe(false);
+    expect(d.vm.$.setupState.matOpen).toBe(true);
+
+    mockGet.mockResolvedValue({ data: { ...detail('DONE'), settled_at: '2026-12-20 10:00:00' } });
+    const ds: any = mountAs(UserRole.BUSINESS);
+    await vi.waitFor(() => expect(ds.vm.form.materials.length).toBe(2));
+    expect(ds.vm.$.setupState.matOpen).toBe(false);
 
     mockRoute.meta = {};
     mockGet.mockResolvedValue({ data: detail('DRAFT') });
@@ -772,7 +808,7 @@ describe('#176 已生成合同的订单单独改客户PO', () => {
     expect(st.draft.isDirty()).toBe(true);
   });
 
-  it('只给已生成合同/生产中 + 管理员/业务：财务、已完成都没有「修改」；草稿照旧整栏可编辑、有「从 PO 列带入」', async () => {
+  it('只给未结清的已生成合同/生产中/已完成 + 管理员/业务：财务、已结清都没有「修改」；草稿照旧整栏可编辑、有「从 PO 列带入」', async () => {
     mockGet.mockResolvedValue({ data: detail('PRODUCING') });
     const p: any = mountAs(UserRole.ADMIN);
     await loaded(p);
@@ -786,7 +822,12 @@ describe('#176 已生成合同的订单单独改客户PO', () => {
     mockGet.mockResolvedValue({ data: detail('DONE') });
     const d: any = mountAs(UserRole.BUSINESS);
     await loaded(d);
-    expect(btn(d, '修改')).toHaveLength(0);
+    expect(btn(d, '修改')).toHaveLength(1);
+
+    mockGet.mockResolvedValue({ data: { ...detail('DONE'), settled_at: '2026-12-20 10:00:00' } });
+    const ds: any = mountAs(UserRole.BUSINESS);
+    await loaded(ds);
+    expect(btn(ds, '修改')).toHaveLength(0);
 
     mockRoute.meta = {};
     mockGet.mockResolvedValue({ data: detail('DRAFT') });
@@ -1341,8 +1382,10 @@ describe('OrderEditView · 保存不退出 / 推进后仍可编辑与分批生�
       await flushPromises();
       expect(mockGenerate).toHaveBeenCalledWith(1, [11]);
       expect(st.selMats).toHaveLength(0);
-      expect(st.rowLocked(st.form.materials[0])).toBe(true);
-      expect(st.rowLocked(st.form.materials[1])).toBe(false);
+      expect(st.form.materials[0].contracted).toBe(true);
+      expect(st.form.materials[1].contracted).toBe(false);
+      // 方案 B：已订行可编辑参数，但再次选它点「为勾选行生成材料合同」仍自动跳过
+      expect(st.rowLocked(st.form.materials[0])).toBe(false);
       st.selMats = [st.form.materials[0]];
       await st.onGenContract('material-selected');
       expect(mockGenerate).toHaveBeenCalledTimes(1);
@@ -1351,7 +1394,7 @@ describe('OrderEditView · 保存不退出 / 推进后仍可编辑与分批生�
       await btn(w, '为勾选的 1 行生成材料合同')[0].trigger('click');
       await flushPromises();
       expect(mockGenerate).toHaveBeenNthCalledWith(2, 1, [12]);
-      expect(st.form.materials.every(st.rowLocked)).toBe(true);
+      expect(st.form.materials.every((m: any) => m.contracted)).toBe(true);
       expect(mockPush).not.toHaveBeenCalled();
       expect(st.revising).toBe(true);
     } finally { confirm.mockRestore(); w.unmount(); }

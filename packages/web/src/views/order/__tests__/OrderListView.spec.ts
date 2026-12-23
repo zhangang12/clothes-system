@@ -247,40 +247,39 @@ describe('OrderListView · 2026-09-20 审查', () => {
     expect(mockPush).not.toHaveBeenCalledWith({ name: 'OrderEdit', params: { id: 7 } });
   });
 
-  it('B026 双击与编辑按钮一致，可编辑的在办订单直接编辑，其余只查看', async () => {
+  it('B026 双击与编辑按钮一致，未结清订单（含已完成）直接编辑，待审或已结清只查看', async () => {
     const w: any = await mountView();
-    for (const status of ['DRAFT', 'CONFIRMED', 'CONTRACTED', 'PRODUCING']) {
+    for (const status of ['DRAFT', 'CONFIRMED', 'CONTRACTED', 'PRODUCING', 'DONE']) {
       w.vm.onRowDblclick({ id: 7, status });
       expect(mockPush).toHaveBeenLastCalledWith({ name: 'OrderEdit', params: { id: 7 } });
     }
-    for (const row of [{ status: 'DONE' }, { status: 'CONFIRMED', approval_status: 'PENDING' },
+    for (const row of [{ status: 'DONE', settled_at: '2026-12-20' }, { status: 'CONFIRMED', approval_status: 'PENDING' },
       { status: 'CONTRACTED', settled_at: '2026-12-15' }]) {
       w.vm.onRowDblclick({ id: 8, ...row });
       expect(mockPush).toHaveBeenLastCalledWith({ name: 'OrderView', params: { id: 8 } });
     }
   });
 
-  it('原单编辑适用于未结清的在办订单，待审、完成和结清时不可改',async()=>{
+  it('原单编辑适用于未结清的订单（含已完成），待审和已结清时不可改',async()=>{
     const w:any=await mountView(UserRole.BUSINESS);
     const editable=(row:any)=>w.vm.orderActions(row).some((a:any)=>a.label==='编辑'&&!a.hidden);
-    for(const status of ['CONFIRMED','CONTRACTED','PRODUCING'])expect(editable({status})).toBe(true);
-    expect(editable({status:'DONE'})).toBe(false);
+    for(const status of ['CONFIRMED','CONTRACTED','PRODUCING','DONE'])expect(editable({status})).toBe(true);
+    expect(editable({status:'DONE',settled_at:'2026-12-20'})).toBe(false);
     expect(editable({status:'CONTRACTED',settled_at:'2026-12-15'})).toBe(false);
     expect(editable({status:'PRODUCING',approval_status:'PENDING'})).toBe(false);
   });
 
-  it('材料合同和加工合同仅在已下单、已生成合同或生产中开放，待审批或已结清时隐藏', async () => {
+  it('材料合同和加工合同在未结清非草稿订单开放，待审批或已结清时隐藏', async () => {
     const w: any = await mountView(UserRole.BUSINESS);
     try {
       const generate = (row: any) => w.vm.orderActions(row)
         .filter((action: any) => !action.hidden && action.label.startsWith('生成')).map((action: any) => action.label);
-      for (const status of ['CONFIRMED', 'CONTRACTED', 'PRODUCING']) {
+      for (const status of ['CONFIRMED', 'CONTRACTED', 'PRODUCING', 'DONE']) {
         expect(generate({ status })).toEqual(['生成材料合同', '生成加工合同']);
         expect(generate({ status, approval_status: 'PENDING' })).toEqual([]);
         expect(generate({ status, settled_at: '2026-12-15' })).toEqual([]);
       }
       expect(generate({ status: 'DRAFT' })).toEqual([]);
-      expect(generate({ status: 'DONE' })).toEqual([]);
       useAuthStore().setAuth({ access_token: 'tok', role: UserRole.BUSINESS, real_name: '测试', menu_keys: ['orders'] });
       expect(generate({ status: 'CONFIRMED' })).toEqual([]);
     } finally { w.unmount(); }

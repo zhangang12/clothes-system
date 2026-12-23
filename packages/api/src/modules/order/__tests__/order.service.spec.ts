@@ -1143,16 +1143,18 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
     expect(m.delete).not.toHaveBeenCalled();
   });
 
-  it('草稿/已完成走不了这里；已下单（还没生成合同）可以改未订用料；订单不存在 404；锁订单行再判', async () => {
-    for (const st of [OrderStatus.DRAFT, OrderStatus.DONE]) {
-      tx(makeOrder({ status: st }));
-      await expect(svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }] as any))
-        .rejects.toThrow(/只有已下单、已生成合同或生产中/);
-    }
-    // 推进到已下单但还没生成合同：材料仍需允许修改，否则「订单不要锁死」在已下单后立刻失效
+  it('草稿走不了这里；已下单/已生成合同/生产中/已完成（未结清）均可改用料；订单不存在 404；锁订单行再判', async () => {
+    tx(makeOrder({ status: OrderStatus.DRAFT }));
+    await expect(svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }] as any))
+      .rejects.toThrow(/只有已下单、已生成合同、生产中或已完成/);
+    // 推进到已下单但还没生成合同：材料仍需允许修改
     const confirmed = tx(makeOrder({ status: OrderStatus.CONFIRMED, qty_total: 600 }), { query: jest.fn().mockResolvedValue([]) });
     await svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }] as any);
     expect(confirmed.save).toHaveBeenCalled();
+    // 已完成（未结清）同样放开
+    const done = tx(makeOrder({ status: OrderStatus.DONE, qty_total: 600 }));
+    await svc.updateOpenMaterials(1, [{ id: 11, item_name: '面料A' }, { id: 12, item_name: '里布B' }] as any);
+    expect(done.save).toHaveBeenCalled();
     tx(null);
     await expect(svc.updateOpenMaterials(1, [])).rejects.toThrow(NotFoundException);
     const m = tx(makeOrder({ status: OrderStatus.PRODUCING, qty_total: 600 }));
@@ -1160,10 +1162,11 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
     expect(m.findOne).toHaveBeenCalledWith(OrderMain, expect.objectContaining({ where: { id: 1, deleted: 0 }, lock: { mode: 'pessimistic_write' } }));
   });
 
-  it('没下合同的行按提交改（供应商/颜色/耗用，采购量重算）、可新增；已下合同的行一个字段都不写', async () => {
+  it('未改动已订行时走快路径直接保存未订行与新增行；改了已订行时不直接写库，先返回影响预览与 token', async () => {
+    // 仅改未订行 12 + 新增辅料C，已订行 11 未变 → 快路径直接落库
     const m = tx(contracted());
     const res = await svc.updateOpenMaterials(1, [
-      { id: 11, item_name: '面料A改', supplier: '别家', net_usage: 9, sort_order: 0 },     // 已下合同：改动应被忽略
+      { id: 11, item_name: '面料A', sort_order: 0 },
       { id: 12, item_name: '里布B', supplier: '吴江丝绸', color: '藏青', net_usage: 1.5, loss_rate: 3, unit: '米', sort_order: 1 },
       { item_name: '辅料C', supplier: '义乌辅料', net_usage: 2, unit: '个', sort_order: 2 },
     ] as any);
@@ -1182,6 +1185,95 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
     expect(JSON.stringify(del.id)).toContain('12');
     // 订单抬头不动
     expect(m.save.mock.calls.some((c: any[]) => c[0] === OrderMain)).toBe(false);
+  });
+
+  it('方案 B：修改已订行单耗与单价 → 预览并勾选同步未签合同（含撤回已推送合同）、受保护合同拒同步、写审计日志与结算待重算', async () => {
+    const draftContract = { id: 31, contract_no: 'HT-DRAFT', portal_status: 'DRAFT', type: 'MATERIAL', parent_id: null, currency: 'CNY', total_amount: '8899.2000', updated_at: '2026-12-20', approval_status: 'NONE', protected: '0' };
+    const pushedContract = { id: 32, contract_no: 'HT-PUSHED', portal_status: 'PUSHED', type: 'MATERIAL', parent_id: null, currency: 'CNY', total_amount: '8899.2000', updated_at: '2026-12-20', approval_status: 'NONE', protected: '0' };
+    const stampedContract = { id: 33, contract_no: 'HT-STAMPED', portal_status: 'STAMPED', type: 'MATERIAL', parent_id: null, currency: 'CNY', total_amount: '8899.2000', updated_at: '2026-12-20', approval_status: 'NONE', protected: '1' };
+    const makeTx = (contractList: any[], lineList: any[]) => tx(contracted(), {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT DISTINCT cm.order_material_id')) return contractList.map((c) => ({ omid: '11', contract_no: c.contract_no }));
+        if (sql.includes('FROM contract c')) return contractList;
+        if (sql.includes('FROM contract_material WHERE contract_id IN')) return lineList;
+        return [];
+      }),
+    });
+    const lineFor = (cid: number, lid: number, price = 12) => ({
+      id: lid, contract_id: cid, order_material_id: '11', item_name: '面料A', color: '黑', size: '', unit: '米', qty: '741.6000', unit_price: String(price), amount: String(741.6 * price),
+    });
+
+    // 1. 预览：草稿可同步，已盖章受保护不可同步；只改单耗(1.2→1.5)不改单价时，保留原合同谈判价 11.5
+    const mPreview = makeTx([draftContract, stampedContract], [lineFor(31, 101, 11.5), lineFor(33, 103, 12)]);
+    const preview = await svc.updateOpenMaterials(1, [
+      { id: 11, item_name: '面料A', net_usage: 1.5, loss_rate: 3, unit: '米', sort_order: 0 },
+      { id: 12, item_name: '里布B', sort_order: 1 },
+    ] as any);
+    expect(preview.needs_confirm).toBe(true);
+    expect(preview.token).toHaveLength(64);
+    expect(preview.changed_materials).toHaveLength(1);
+    expect(preview.changed_materials[0].changes.some((c: any) => c.field === 'net_usage')).toBe(true);
+    expect(mPreview.save).not.toHaveBeenCalled();
+    // 注意：合同 31 和 33 共用 order_material_id=11（sharedSources）→ 两者都保护；单合同测试见下
+    expect(preview.effects).toHaveLength(2);
+
+    // 2. 单份已推送合同同步数量 + 单价（单耗 1.2→1.5 → 927 米，单价 12→14）
+    const mPreview2 = makeTx([pushedContract], [lineFor(32, 102, 12)]);
+    const matsWithPrice = [
+      { id: 11, item_name: '面料A', net_usage: 1.5, loss_rate: 3, unit_price: 14, unit: '米', sort_order: 0 },
+      { id: 12, item_name: '里布B', sort_order: 1 },
+    ] as any;
+    const p2 = await svc.updateOpenMaterials(1, matsWithPrice);
+    expect(p2.needs_confirm).toBe(true);
+    expect(p2.effects).toHaveLength(1);
+    expect(p2.effects[0]).toMatchObject({ id: 32, safe: true, total: 12978 }); // 927 × 14
+    expect(p2.effects[0].changes[0]).toMatchObject({ before: 741.6, after: 927, priceBefore: 12, priceAfter: 14 });
+    expect(mPreview2.save).not.toHaveBeenCalled();
+
+    // 3. 错误 token → 409 冲突
+    makeTx([pushedContract], [lineFor(32, 102, 12)]);
+    await expect(svc.updateOpenMaterials(1, matsWithPrice, false, { token: '0'.repeat(64), sync: [32] }))
+      .rejects.toThrow(/已有变化/);
+
+    // 4. 正确 token 确认同步：原行保留 ID 保存、合同明细更新 qty+unit_price+amount、PUSHED 撤回为 DRAFT 标 revised=1、记日志并标结算待重算
+    const mApply = makeTx([pushedContract], [lineFor(32, 102, 12)]);
+    const applied = await svc.updateOpenMaterials(1, matsWithPrice, false, {
+      token: p2.token,
+      sync: [32],
+      user: { id: 7, username: 'daisy' },
+    });
+    expect(applied).toMatchObject({ saved: 2, synced_contracts: 1, synced_contract_nos: ['HT-PUSHED'] });
+    const savedRows = mApply.save.mock.calls.find((c: any[]) => c[0] === OrderMaterial)[1];
+    expect(savedRows.find((r: any) => String(r.id) === '11')).toMatchObject({ id: '11', net_usage: 1.5, unit_price: 14, final_purchase: 927 });
+    expect(mApply.query).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE contract_material SET qty=?,unit_price=?,amount=?'),
+      [927, 14, 12978, 102, 32],
+    );
+    expect(mApply.query).toHaveBeenCalledWith(
+      expect.stringContaining("portal_status='DRAFT'"),
+      [12978, true, 32],
+    );
+    expect(mApply.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO contract_portal_log'),
+      expect.arrayContaining([32, 'RECALL', 'daisy']),
+    );
+    expect(mApply.query).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE settlement SET needs_recalc=1'),
+      [1, null],
+    );
+    expect(mApply.query).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value,operator_id) VALUES ('ORDER',?,'已订材料变更'"),
+      expect.arrayContaining([1, 7]),
+    );
+
+    // 5. 受保护合同强行传进 sync → 400 拒绝
+    const mProtPreview = makeTx([stampedContract], [lineFor(33, 103, 12)]);
+    const p3 = await svc.updateOpenMaterials(1, matsWithPrice);
+    expect(p3.effects[0].safe).toBe(false);
+    expect(mProtPreview.save).not.toHaveBeenCalled();
+    makeTx([stampedContract], [lineFor(33, 103, 12)]);
+    await expect(svc.updateOpenMaterials(1, matsWithPrice, false, { token: p3.token, sync: [33] }))
+      .rejects.toThrow(/不允许同步/);
   });
 
   it('11-04 没下合同的行改了单耗：页面原样回传的旧最终采购量（=旧系统量）跟着重算，不再停在 618', async () => {
@@ -1241,7 +1333,7 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
     expect(m.save).not.toHaveBeenCalled();
   });
 
-  it('已订行按库里原值参与校验：提交里把它改成非法值（按色单行选了矩阵里没有的颜色）也不影响保存', async () => {
+  it('已订行改非法按色单行颜色 → 校验拦截 400 不落库', async () => {
     const lockedPerColor = rows();
     Object.assign(lockedPerColor[0], { split_mode: 'PER_COLOR', color: '黑' });
     const m = tx(contracted(), {
@@ -1249,12 +1341,11 @@ describe('OrderService.updateOpenMaterials（#172）', () => {
       findOne: jest.fn().mockImplementation((entity: any) => Promise.resolve(entity === OrderMain ? contracted()
         : (entity === OrderSizeMatrix ? { matrix_data: { rows: [{ style_no: 'X', color: '黑', size: 'S', qtys: [600] }] } } : null))),
     });
-    await svc.updateOpenMaterials(1, [
+    await expect(svc.updateOpenMaterials(1, [
       { id: 11, item_name: '面料A', split_mode: 'PER_COLOR', color: '紫' },
       { id: 12, item_name: '里布B', supplier: '吴江丝绸' },
-    ] as any);
-    const saved = m.save.mock.calls.find((c: any[]) => c[0] === OrderMaterial)[1];
-    expect(saved.map((r: any) => r.item_name)).toEqual(['里布B']);
+    ] as any)).rejects.toThrow(/颜色/);
+    expect(m.save).not.toHaveBeenCalled();
   });
 
   it('别单的行 ID 当新增处理，不能借这里改绑别人的料', async () => {
@@ -1310,17 +1401,22 @@ describe('OrderService.updateCustomerPo（#176）', () => {
       [{ field: 'customer_po', old: 'Q-20260915-013', new: '4200549853, 4200549989' }], 15);
   });
 
-  it('草稿/已下单/已完成走不了这里；订单不存在 404；空值 400；都不写库不留痕', async () => {
-    for (const st of [OrderStatus.DRAFT, OrderStatus.CONFIRMED, OrderStatus.DONE]) {
+  it('草稿/已下单/已结清走不了这里；已完成未结清可改；订单不存在 404；空值 400；都不写库不留痕', async () => {
+    for (const st of [OrderStatus.DRAFT, OrderStatus.CONFIRMED]) {
       repo.findOne.mockResolvedValueOnce(order({ status: st }));
-      await expect(svc.updateCustomerPo(148, 'PO-1', 15)).rejects.toThrow(/只有已生成合同或生产中/);
+      await expect(svc.updateCustomerPo(148, 'PO-1', 15)).rejects.toThrow(/只有未结清的已生成合同/);
     }
+    repo.findOne.mockResolvedValueOnce(order({ status: OrderStatus.DONE, settled_at: new Date() }));
+    await expect(svc.updateCustomerPo(148, 'PO-1', 15)).rejects.toThrow(/只有未结清的已生成合同/);
     repo.findOne.mockResolvedValueOnce(null);
     await expect(svc.updateCustomerPo(148, 'PO-1', 15)).rejects.toThrow(NotFoundException);
     repo.findOne.mockResolvedValueOnce(order());
     await expect(svc.updateCustomerPo(148, '   ', 15)).rejects.toThrow(BadRequestException);
     expect(repo.update).not.toHaveBeenCalled();
     expect(mockChangeLog.record).not.toHaveBeenCalled();
+    // 已完成但未结清放开
+    repo.findOne.mockResolvedValueOnce(order({ status: OrderStatus.DONE }));
+    await expect(svc.updateCustomerPo(148, 'PO-DONE', 15)).resolves.toEqual({ customer_po: 'PO-DONE' });
   });
 
   it('跟原来一样就不写库也不留痕', async () => {
@@ -1377,12 +1473,15 @@ describe('OrderService.updatePoAllocation（#177）', () => {
     return m;
   };
 
-  it('草稿/已下单/已完成不走这里；锁订单行', async () => {
-    for (const st of [OrderStatus.DRAFT, OrderStatus.CONFIRMED, OrderStatus.DONE]) {
+  it('草稿/已下单不走这里；已完成未结清放开；锁订单行', async () => {
+    for (const st of [OrderStatus.DRAFT, OrderStatus.CONFIRMED]) {
       const m = tx(st);
-      await expect(svc.updatePoAllocation(148, OLD)).rejects.toThrow(/只有已生成合同或生产中/);
+      await expect(svc.updatePoAllocation(148, OLD)).rejects.toThrow(/只有已生成合同、生产中或已完成/);
       expect(m.save).not.toHaveBeenCalled();
     }
+    const md = tx(OrderStatus.DONE);
+    await svc.updatePoAllocation(148, OLD);
+    expect(md.save).toHaveBeenCalled();
     const m = tx(OrderStatus.CONTRACTED);
     await svc.updatePoAllocation(148, OLD);
     expect(m.findOne).toHaveBeenCalledWith(OrderMain, expect.objectContaining({ lock: { mode: 'pessimistic_write' } }));

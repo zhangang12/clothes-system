@@ -1,13 +1,20 @@
 import { orderLines, poTotals } from './order-po-lines';
 import { orderPricing, approvalAmounts, hasPoPrices, poPricingChanged } from './order-po-pricing';
 import { alignOrderRefs } from './order-po-refs';
-import { checkPoMeta, poMeta, revisionKey } from './order-revision';
+import { checkPoMeta, impact, poMeta, revisionKey, revisionToken } from './order-revision';
+import {
+  ContractedMaterialDiff,
+  diffContractedMaterial,
+  formatMaterialAuditSummary,
+  mergeContractedInput,
+  preserveUntouchedHistoricalPurchase,
+} from './order-material-sync';
 import { calcPurchase, resolveFinalPurchase, recalcFinalPurchase } from './purchase';
 import { addOrderPoDetails, matrixPoSearch, OrderListActor } from './order-list-po';
 export { calcPurchase } from './purchase';
 import { sampleCompanyWhere, companyWhere, currentCompanyId, companySql, sharedCompanyWhere } from '../../common/company-scope';
 import {
-  Injectable, NotFoundException, BadRequestException, ForbiddenException,
+  Injectable, NotFoundException, BadRequestException, ForbiddenException, ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere, Like, DataSource, EntityManager, Not, In } from 'typeorm';
@@ -375,31 +382,218 @@ export class OrderService {
   }
 
   /**
-   * 已生成合同 / 生产中的订单改「还没下合同」的材料行（10-23 #172 daisy，老板拍板 A）。
-   *
-   * 【为什么要有】先下面料合同、里辅料还没确认是常态；原来订单一生成合同就整单锁死（update 只认草稿），
-   * 后面确认的里辅料改不了供应商/数量/颜色，只能到合同草稿里改，订单上的用料和合同对不上。
-   *
-   * 【规则】整张用料表原样提交：
-   *  - 已下合同的行（有未删除合同挂着它的 order_material_id）一律按库里原样保留，提交里的改动忽略，
-   *    只认排序；从提交里拿掉 = 想删 → 400（同 update 的 B007 口径）。要改去合同里调或走补料。
-   *  - 其余行照草稿编辑的口径：带 id 原地更新、不带 id 新增、没回传的删掉；采购量按库里的大货总数与矩阵重算。
-   *  - 订单抬头、尺码矩阵、审批状态都不动；也不刷 content_updated_at（已有合同的行没变，别让合同侧误报「源订单已变更」）。
+   * 非草稿（未结清）订单保存材料明细（方案 B：已订材料行放开编辑 + 合同影响预览与勾选同步）。
+   *  - 允许状态：已下单 / 已生成合同 / 生产中 / 已完成（均须未结清、无待审订单变更）。
+   *  - 已订行禁止删除（droppedLocked → 400，保护合同溯源与结算成本链路）。
+   *  - 若未改动任何已订行：走快路径直接保存未订行与排序变更，返回 { saved }。
+   *  - 若改动了已订行：
+   *    - 未传 token（或 preview=true）时只预览不写库，返回 { needs_confirm: true, changed_materials, effects, token }；
+   *    - 传入 token 校验通过后，同事务保存全部材料行（保留原 ID）、按勾选 sync 同步未签安全合同的数量/单价/总额、
+   *      刷新 content_updated_at、标记已确认结算单待重算，并写入 change_log 与 contract_portal_log。
    */
-  async updateOpenMaterials(id: number, materials: CreateOrderMaterialDto[], expectEmpty = false): Promise<{ saved: number }> {
+  async updateOpenMaterials(
+    id: number,
+    materials: CreateOrderMaterialDto[],
+    expectEmpty = false,
+    options?: { preview?: boolean; token?: string; sync?: number[]; user?: { id: number; username?: string } },
+  ): Promise<any> {
     return this.dataSource.transaction(async (manager) => {
       // 锁订单行：与「生成合同」并发时，别一边按旧行生成合同、一边把这些行改掉或删掉
       const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
-      if (![OrderStatus.CONFIRMED, OrderStatus.CONTRACTED, OrderStatus.PRODUCING].includes(order.status)) {
-        throw new BadRequestException('只有已下单、已生成合同或生产中的订单在这里改材料；草稿订单请直接编辑保存');
+      if (![OrderStatus.CONFIRMED, OrderStatus.CONTRACTED, OrderStatus.PRODUCING, OrderStatus.DONE].includes(order.status)) {
+        throw new BadRequestException('只有已下单、已生成合同、生产中或已完成的订单在这里改材料；草稿订单请直接编辑保存');
       }
       if (order.settled_at) throw new BadRequestException('已结清订单不可修改用料');
       if (order.approval_status === ApprovalStatus.PENDING) throw new BadRequestException('请先处理订单变更审批');
-      const existing = await manager.find(OrderMaterial, { where: { order_id: id } });
+      const existing = await manager.find(OrderMaterial, {
+        where: { order_id: id },
+        order: { id: 'ASC' },
+        lock: { mode: 'pessimistic_write' },
+      });
       if (expectEmpty && existing.length) throw new BadRequestException('本单已有其他人补入的材料，请刷新后核对，原材料已保留。');
       const mxRows: any[] = ((await manager.findOne(OrderSizeMatrix, { where: { order_id: id } }))?.matrix_data as any)?.rows ?? [];
-      return this.saveMaterialRows(manager, id, order.qty_total, existing, materials, mxRows);
+
+      const lockedNos = await this.materialContractNos(manager, existing);
+      const byId = new Map(existing.map((r) => [String(r.id), r]));
+      const incoming = materials.map((m) => (m.id && byId.has(String(m.id)) ? m : { ...m, id: undefined }));
+      const sentIds = new Set(incoming.filter((m) => m.id).map((m) => String(m.id)));
+      const droppedLocked = existing.filter((r) => lockedNos.has(String(r.id)) && !sentIds.has(String(r.id)));
+      if (droppedLocked.length) {
+        const nos = [...new Set(droppedLocked.flatMap((r) => lockedNos.get(String(r.id)) ?? []))];
+        throw new BadRequestException(
+          `材料「${droppedLocked.map((r) => r.item_name).join('、')}」已生成合同（${nos.join('、')}），不能从订单里删除；如需调整请先处理相关合同`,
+        );
+      }
+
+      const effective: CreateOrderMaterialDto[] = incoming.map((m, idx) => {
+        const r = m.id ? byId.get(String(m.id)) : undefined;
+        if (!r || !lockedNos.has(String(r.id))) return m;
+        return { ...mergeContractedInput(r, m), sort_order: m.sort_order ?? idx };
+      });
+      const built = this.buildMaterials(id, order.qty_total, effective, mxRows, byId);
+      if (built.some((x) => [x.budget, x.total_purchase, x.final_purchase].some((n) => n != null && Number(n) >= 1e11))) {
+        throw new BadRequestException('用料或金额超出范围，请检查订单耗用和单价');
+      }
+
+      const isLocked = (r: OrderMaterial) => r.id != null && lockedNos.has(String(r.id));
+      const changedContracted: ContractedMaterialDiff[] = [];
+      const changedLockedIds = new Set<string>();
+      for (let i = 0; i < built.length; i++) {
+        const row = built[i];
+        if (!isLocked(row)) continue;
+        const orig = byId.get(String(row.id))!;
+        preserveUntouchedHistoricalPurchase(orig, effective[i], row);
+        const diff = diffContractedMaterial(orig, row, lockedNos.get(String(orig.id)) ?? []);
+        if (diff) {
+          changedContracted.push(diff);
+          changedLockedIds.add(String(orig.id));
+        }
+      }
+
+      // 快路径：未改动任何已订行 → 零额外弹窗，直接保存未订行与排序变更
+      if (!changedContracted.length) {
+        if (options?.preview) {
+          return { needs_confirm: false, changed_materials: [], effects: [], token: null };
+        }
+        const keep = built.map((r) => r.id).filter((v): v is number => v != null);
+        await manager.delete(OrderMaterial, keep.length ? { order_id: id, id: Not(In(keep)) } : { order_id: id });
+        const open = built.filter((r) => !isLocked(r));
+        await manager.save(OrderMaterial, open);
+        for (const r of built.filter(isLocked)) {
+          const orig = byId.get(String(r.id))!;
+          if (Number(orig.sort_order) !== Number(r.sort_order)) {
+            await manager.update(OrderMaterial, { id: orig.id }, { sort_order: r.sort_order });
+          }
+        }
+        return { saved: open.length };
+      }
+
+      // 方案 B：已订行发生改动 → 锁定受影响合同，计算合同影响与确认 token
+      const changedIdsNum = [...changedLockedIds].map(Number);
+      const contracts: any[] = await manager.query(
+        `SELECT c.id,c.contract_no,c.portal_status,c.type,c.parent_id,c.currency,c.total_amount,c.updated_at,c.approval_status,
+          (c.stamped_at IS NOT NULL OR c.stamp_mode IS NOT NULL OR c.type='SUPPLEMENT' OR c.shipped_qty>0 OR c.snapshot_json IS NOT NULL
+           OR EXISTS(SELECT 1 FROM contract_shipment sh WHERE sh.contract_id=c.id)
+           OR EXISTS(SELECT 1 FROM reconciliation r WHERE r.contract_id=c.id AND r.deleted=0)
+           OR EXISTS(SELECT 1 FROM payment_request p WHERE p.contract_id=c.id AND p.deleted=0)
+           OR EXISTS(SELECT 1 FROM prepayment p WHERE p.contract_id=c.id)
+           OR EXISTS(SELECT 1 FROM prepayment_contract pc WHERE pc.contract_id=c.id)
+          ) AS protected
+         FROM contract c
+        WHERE c.company_id <=> ? AND c.deleted=0 AND c.status='ACTIVE'
+          AND EXISTS(SELECT 1 FROM contract_material cm WHERE cm.contract_id=c.id AND cm.order_material_id IN (?))
+        ORDER BY c.id FOR UPDATE`,
+        [order.company_id ?? null, changedIdsNum],
+      );
+      const lines: any[] = contracts.length
+        ? await manager.query('SELECT * FROM contract_material WHERE contract_id IN (?) ORDER BY id FOR UPDATE', [
+            contracts.map((c: any) => c.id),
+          ])
+        : [];
+      const owners = new Map<string, string>();
+      const sharedSources = new Set<string>();
+      for (const l of lines) {
+        if (l.order_material_id) {
+          const prev = owners.get(String(l.order_material_id));
+          if (prev && prev !== String(l.contract_id)) {
+            sharedSources.add(prev);
+            sharedSources.add(String(l.contract_id));
+          }
+          owners.set(String(l.order_material_id), String(l.contract_id));
+        }
+      }
+      for (const c of contracts) if (sharedSources.has(String(c.id))) c.protected = 1;
+
+      const priceChangedIds = new Set(changedContracted.filter((d) => d.priceChanged).map((d) => String(d.id)));
+      const supplierChangedIds = new Set(changedContracted.filter((d) => d.supplierChanged).map((d) => String(d.id)));
+      const effects = contracts
+        .map((c: any) =>
+          impact(
+            c,
+            lines.filter((l) => +l.contract_id === +c.id),
+            built,
+            mxRows,
+            order.qty_total,
+            order.qty_total,
+            { syncPrice: true, onlyMaterialIds: changedLockedIds, priceChangedIds, supplierChangedIds },
+          ),
+        )
+        .filter((e): e is NonNullable<typeof e> => Boolean(e));
+
+      const changedSummary = changedContracted.map(({ id: mid, item_name, contracts: cnos, changes }) => ({
+        id: mid, item_name, contracts: cnos, changes,
+      }));
+      const token = revisionToken({ changed: changedSummary, effects }, contracts, lines, existing);
+      if (options?.preview || !options?.token) {
+        return { needs_confirm: true, changed_materials: changedSummary, effects, token };
+      }
+      if (options.token !== token) {
+        throw new ConflictException('订单材料或相关合同已有变化，请重新核对后再保存');
+      }
+
+      const sync = options.sync ?? [];
+      if (effects.some((e) => sync.includes(e.id) && e.total >= 1e11)) {
+        throw new BadRequestException('合同金额超出范围');
+      }
+      if (!sync.every((cid) => effects.some((e) => e.id === cid && e.safe))) {
+        throw new BadRequestException('所选合同不允许同步，请重新核对');
+      }
+
+      const keep = built.map((r) => r.id).filter((v): v is number => v != null);
+      await manager.delete(OrderMaterial, keep.length ? { order_id: id, id: Not(In(keep)) } : { order_id: id });
+      const toSave = built.filter((r) => !isLocked(r) || changedLockedIds.has(String(r.id)));
+      await manager.save(OrderMaterial, toSave);
+      for (const r of built.filter((x) => isLocked(x) && !changedLockedIds.has(String(x.id)))) {
+        const orig = byId.get(String(r.id))!;
+        if (Number(orig.sort_order) !== Number(r.sort_order)) {
+          await manager.update(OrderMaterial, { id: orig.id }, { sort_order: r.sort_order });
+        }
+      }
+
+      const syncedNos: string[] = [];
+      const actorId = options.user?.id ?? null;
+      const actorName = options.user?.username || (actorId ? String(actorId) : 'system');
+      for (const c of effects) {
+        if (!sync.includes(c.id)) continue;
+        syncedNos.push(c.no);
+        for (const line of c.changes) {
+          await manager.query(
+            'UPDATE contract_material SET qty=?,unit_price=?,amount=? WHERE id=? AND contract_id=?',
+            [line.after, line.priceAfter, line.amount, line.id, c.id],
+          );
+        }
+        const recall = c.status === 'PUSHED';
+        await manager.query(
+          `UPDATE contract SET total_amount=?,revised=IF(?,1,revised),portal_status='DRAFT',approval_status='NONE',approved_at=NULL,approved_by=NULL WHERE id=?`,
+          [c.total, recall, c.id],
+        );
+        await manager.query(
+          "INSERT INTO contract_portal_log (contract_id,action,operator,operator_type,remark) VALUES (?,?,?,'INTERNAL',?)",
+          [c.id, recall ? 'RECALL' : 'UPDATE', actorName, '按订单 ' + order.order_no + ' 同步材料耗用/单价，待核对后推送'],
+        );
+        const origContract = contracts.find((x: any) => +x.id === c.id);
+        await manager.query(
+          "INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value,operator_id) VALUES ('CONTRACT',?,'total_amount',?,?,?)",
+          [c.id, String(origContract?.total_amount ?? ''), String(c.total), actorId],
+        );
+      }
+
+      await manager.update(OrderMain, { id }, { content_updated_at: new Date() });
+      await manager.query(
+        "UPDATE settlement SET needs_recalc=1 WHERE order_id=? AND company_id <=> ? AND deleted=0 AND status='CONFIRMED'",
+        [id, order.company_id ?? null],
+      );
+      await manager.query(
+        "INSERT INTO change_log(biz_type,biz_id,field,old_value,new_value,operator_id) VALUES ('ORDER',?,'已订材料变更',?,?,?)",
+        [
+          id,
+          formatMaterialAuditSummary(changedContracted, 'before'),
+          formatMaterialAuditSummary(changedContracted, 'after', syncedNos),
+          actorId,
+        ],
+      );
+      return { saved: toSave.length, synced_contracts: syncedNos.length, synced_contract_nos: syncedNos };
     });
   }
 
@@ -482,8 +676,8 @@ export class OrderService {
     const old = await this.dataSource.transaction(async manager => {
       const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
-      if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING || order.settled_at)
-        throw new BadRequestException('只有已生成合同或生产中的订单在这里单独改客户PO；草稿订单请直接编辑保存');
+      if (![OrderStatus.CONTRACTED, OrderStatus.PRODUCING, OrderStatus.DONE].includes(order.status) || order.settled_at)
+        throw new BadRequestException('只有未结清的已生成合同、生产中或已完成订单在这里单独改客户PO；草稿订单请直接编辑保存');
       if (order.approval_status===ApprovalStatus.PENDING) throw new BadRequestException('请先处理订单变更审批');
       if (!next) throw new BadRequestException('客户PO号不能为空');
       if (order.customer_po === next) return next;
@@ -508,8 +702,8 @@ export class OrderService {
     const result = await this.dataSource.transaction(async (manager) => {
       const order = await manager.findOne(OrderMain, { where: { ...companyWhere(), id, deleted: 0 }, lock: { mode: 'pessimistic_write' } });
       if (!order) throw new NotFoundException(`订单 #${id} 不存在`);
-      if (order.status !== OrderStatus.CONTRACTED && order.status !== OrderStatus.PRODUCING) {
-        throw new BadRequestException('只有已生成合同或生产中的订单在这里调整 PO 分配；草稿订单请直接编辑保存');
+      if (![OrderStatus.CONTRACTED, OrderStatus.PRODUCING, OrderStatus.DONE].includes(order.status)) {
+        throw new BadRequestException('只有已生成合同、生产中或已完成的订单在这里调整 PO 分配；草稿订单请直接编辑保存');
       }
       const existing = await manager.findOne(OrderSizeMatrix, { where: { order_id: id } });
       const oldMx: any = existing?.matrix_data ?? { pos: [], rows: [] };

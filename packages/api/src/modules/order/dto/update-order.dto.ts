@@ -1,6 +1,6 @@
 import { ValidPoPricing } from '../order-po-pricing';
 import { PartialType } from '@nestjs/swagger';
-import { IsBoolean, IsOptional, IsArray, IsNotEmpty, IsObject, Validate, IsString, MaxLength, ValidateNested } from 'class-validator';
+import { ArrayUnique, IsBoolean, IsInt, IsOptional, IsArray, IsNotEmpty, IsObject, Validate, IsString, Length, MaxLength, ValidateNested } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 import { CreateOrderDto, CreateOrderMaterialDto } from './create-order.dto';
@@ -23,10 +23,12 @@ export class UpdateMatrixDto {
   matrix_data: Record<string, unknown>;
 }
 
-// 10-23 #172 daisy（老板拍板 A）：已生成合同/生产中的订单，只改「还没下合同」的材料行。
-// 整张用料表原样提交（与编辑页 buildDto().materials 同形状），已下合同的行后端原样保留
+// 非草稿（未结清）订单保存材料明细：支持修改未订行与已订行；改到已订行时先返回合同影响预览与确认 token，确认时可勾选同步未签合同
 export class UpdateOrderMaterialsDto {
   @IsOptional() @IsBoolean() expect_empty_materials?: boolean;
+  @IsOptional() @IsBoolean() preview?: boolean;
+  @IsOptional() @IsString() @Length(64, 64) token?: string;
+  @IsOptional() @IsArray() @ArrayUnique() @IsInt({ each: true }) sync?: number[];
 
   @ApiProperty({ type: [CreateOrderMaterialDto] })
   @IsArray()

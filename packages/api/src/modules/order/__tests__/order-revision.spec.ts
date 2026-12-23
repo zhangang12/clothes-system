@@ -87,4 +87,40 @@ describe('订单变更', () => {
       expect(revisionToken(view, [c], lines, [{ ...mat, final_purchase_manual: mode }])).not.toBe(old);
     expect(revisionToken({ ...view, after: 13 }, [c], lines, [mat])).not.toBe(old);
   });
+
+  it('方案 B 材料同步选项：仅对改单价的行同步单价，非人民币或换供应商自动降级为手工核对', () => {
+    const updatedMat = { ...mat, unit_price: 4.5 };
+    // 只在 onlyMaterialIds 中且 priceChangedIds 命中 → 数量和单价一起算
+    const withPrice = impact(
+      { ...c, currency: 'CNY' }, lines, [updatedMat], rows, 1500, 1500,
+      { syncPrice: true, onlyMaterialIds: new Set(['15']), priceChangedIds: new Set(['15']) },
+    )!;
+    expect(withPrice.safe).toBe(true);
+    expect(withPrice.total).toBe(6750); // (800 + 700) × 4.5
+    expect(withPrice.changes[0]).toMatchObject({ priceBefore: 2, priceAfter: 4.5 });
+
+    // 未改单价（priceChangedIds 为空）→ 保留合同原价 2
+    const qtyOnly = impact(
+      { ...c, currency: 'CNY' }, lines, [updatedMat], rows, 1500, 1500,
+      { syncPrice: true, onlyMaterialIds: new Set(['15']), priceChangedIds: new Set() },
+    )!;
+    expect(qtyOnly.safe).toBe(true);
+    expect(qtyOnly.total).toBe(3000);
+
+    // 非人民币合同改单价 → safe=false 提示手工核对
+    const usdContract = impact(
+      { ...c, currency: 'USD' }, lines, [updatedMat], rows, 1500, 1500,
+      { syncPrice: true, onlyMaterialIds: new Set(['15']), priceChangedIds: new Set(['15']) },
+    )!;
+    expect(usdContract.safe).toBe(false);
+    expect(usdContract.suggestions.some((s) => s.includes('USD'))).toBe(true);
+
+    // 换供应商 → safe=false 提示原合同工厂不变
+    const supplierChanged = impact(
+      { ...c, currency: 'CNY' }, lines, [{ ...updatedMat, supplier: '新供应商' }], rows, 1500, 1500,
+      { syncPrice: true, onlyMaterialIds: new Set(['15']), supplierChangedIds: new Set(['15']) },
+    )!;
+    expect(supplierChanged.safe).toBe(false);
+    expect(supplierChanged.suggestions.some((s) => s.includes('原合同签约工厂不变'))).toBe(true);
+  });
 });

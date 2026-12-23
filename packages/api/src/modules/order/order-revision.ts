@@ -156,6 +156,13 @@ export function recalcMaterials(rows: OrderMaterial[], qty: number, matrix: any[
 }
 
 // 只按可追溯的材料行匹配，拆分方式变化、手工拆单和补料保留原合同。
+export interface ImpactOptions {
+  syncPrice?: boolean;
+  onlyMaterialIds?: Set<string>;
+  priceChangedIds?: Set<string>;
+  supplierChangedIds?: Set<string>;
+}
+
 export function impact(
   c: any,
   lines: any[],
@@ -163,6 +170,7 @@ export function impact(
   rows: any[],
   oldQty: number,
   newQty: number,
+  options?: ImpactOptions,
 ) {
   const changes: {
     id: number;
@@ -171,12 +179,18 @@ export function impact(
     after: number | null;
     unit: string;
     amount: number;
+    priceBefore?: number;
+    priceAfter?: number;
   }[] = [];
   let safe =
     !!lines.length && Number(c.protected) === 0 && !c.parent_id && ['DRAFT', 'PUSHED'].includes(c.portal_status);
   const suggestions: string[] = [];
-  const record = (line: any, after: number | null) => {
-    if (after === +line.qty) return;
+  const record = (line: any, after: number | null, afterPrice?: number) => {
+    const curPrice = Number(line.unit_price);
+    const nextPrice = afterPrice !== undefined ? afterPrice : curPrice;
+    const qtyChanged = after !== +line.qty;
+    const priceChanged = !!options?.syncPrice && Math.abs(nextPrice - curPrice) > 1e-6;
+    if (!qtyChanged && !priceChanged) return;
     if (after == null || after <= 0) safe = false;
     changes.push({
       id: +line.id,
@@ -184,11 +198,12 @@ export function impact(
       before: +line.qty,
       after,
       unit: line.unit || '',
-      amount: +((after ?? +line.qty) * Number(line.unit_price)).toFixed(4),
+      amount: +((after ?? +line.qty) * nextPrice).toFixed(4),
+      ...(options?.syncPrice ? { priceBefore: curPrice, priceAfter: nextPrice } : {}),
     });
   };
   if (c.type === 'PROCESS') {
-    if (oldQty === newQty) return;
+    if (options?.onlyMaterialIds || oldQty === newQty) return;
     if (lines.length === 1 && (!+lines[0].qty || +lines[0].qty === oldQty || +lines[0].qty === newQty))
       record(lines[0], newQty);
     else {
@@ -204,6 +219,13 @@ export function impact(
         safe = false;
         suggestions.push('含其他订单或缺少用料来源，请逐行核对');
         continue;
+      }
+      if (options?.onlyMaterialIds && !options.onlyMaterialIds.has(key)) continue;
+      if (options?.supplierChangedIds?.has(key)) {
+        safe = false;
+        suggestions.push(
+          m.item_name + ' 供应商已改为「' + (m.supplier || '未填') + '」，原合同签约工厂不变；如需换厂采购请复制行另建合同',
+        );
       }
       const next = expandMaterialLines(m, rows, null, null);
       const dim = (l: any) => JSON.stringify([l.color || '', l.size || '']);
@@ -221,7 +243,16 @@ export function impact(
             next.map((n) => [n.color, n.size, n.qty, n.unit].filter((x) => x != null).join(' ')).join('、'),
         );
         group.forEach((l) => record(l, null));
-      } else group.forEach((l, i) => record(l, +match[i][0].qty));
+      } else {
+        const wantPriceSync = !!options?.syncPrice && !!options?.priceChangedIds?.has(key);
+        const nonCny = wantPriceSync && c.currency && String(c.currency).toUpperCase() !== 'CNY';
+        if (nonCny) {
+          safe = false;
+          suggestions.push(m.item_name + ' 单价已变更，但合同币种为 ' + c.currency + '，请手工核对合同单价');
+        }
+        const canApplyPrice = wantPriceSync && !nonCny && m.unit_price != null && Number.isFinite(+m.unit_price) && +m.unit_price >= 0;
+        group.forEach((l, i) => record(l, +match[i][0].qty, canApplyPrice ? +m.unit_price : undefined));
+      }
     }
   }
   if (!changes.length && !suggestions.length) return;

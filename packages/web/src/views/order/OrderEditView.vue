@@ -62,6 +62,7 @@
     </div>
 
     <OrderRevisionDialog v-if="showHistory && editId" ref="revisionDialog" :order-id="editId" :can-review="reviewer" :factories="factories" @saved="afterRevision" />
+    <OrderMaterialSyncDialog v-if="matOpen && editId" ref="materialSyncDialog" :order-id="editId" @saved="afterMaterialsSaved" />
     <CompanyAssignmentHistory v-if="editId && form.orderNo" kind="order_main" :doc-id="editId" />
 
     <!-- 单据间快速跳转:上游报价 + 下游合同/结算/发票;只读查看时同样要显示(查看时更需跳转) -->
@@ -78,8 +79,8 @@
       title="单耗为预估——关联样衣未填实测耗用，用料核算基于预估值，请在实测后复核"
     />
 
-    <el-alert v-if="revising" type="info" :closable="false" title="订单仍可编辑。修改订单信息或尺码数量后，点击「保存变更」。修改未订材料后，点击「保存用料」。"/>
-    <RuleHint v-else><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;只有草稿状态可保存整单;<b>已生成合同后,还没下合同的材料行仍可改</b>(点「保存用料」),绿色「已订」的行锁定;客户PO号可点「修改」单独改。</RuleHint>
+    <el-alert v-if="revising" type="info" :closable="false" title="订单仍可编辑。修改订单信息或尺码数量后，点击「保存变更」。修改材料明细（含已订材料耗用/单价等）后，点击「保存用料」。"/>
+    <RuleHint v-else><b>报价数量不导入订单</b>,请在「尺码数量搭配」矩阵补录,矩阵合计自动回填大货总数;材料供应商只能<b>从工厂库选(限面/辅料)</b>;最终采购量偏离系统值超±10%需二次确认;未结清订单可点击「编辑」修改订单信息与全部材料参数,改动已订材料时可预览并勾选同步未签合同,已订行不可删除。</RuleHint>
     <div class="form-stack">
     <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="104px" :disabled="headerLocked" class="form-body">
       <!-- 基础信息 -->
@@ -294,7 +295,7 @@
         <div v-if="materialCount && matOpen" class="material-note">
           <span v-if="pendingMaterialSource">已从 {{ pendingMaterialSource }} 填入，请核对单位、供应商和采购量后点击「保存用料」。</span>
           <span v-else-if="hasAutoChanges">最终采购量已按新规则预填，保存用料后生效。</span>
-          <span v-else-if="form.materials.some((m:any) => m.contracted)">已生成合同：绿色「已订」的行锁定，其余材料可修改。</span>
+          <span v-else-if="form.materials.some((m:any) => m.contracted)">绿色「已订」行已生成合同：可修改参数（不可删除），保存用料时可预览并勾选同步未签合同。</span>
           <span v-else>修改后请点击「保存用料」。</span>
         </div>
         <div v-if="!matReadonly" class="subtable-ops">
@@ -533,6 +534,7 @@ import type { FormInstance, FormRules } from 'element-plus';
 import { Back, Check, Plus, Minus, Download, Promotion, ArrowDown, Printer, RefreshLeft, CopyDocument, Setting } from '@element-plus/icons-vue';
 import {checkPoPrices, mergePo, paymentRoutes, poAmounts, poPrice, type CustomerPo, type PoPrice} from './customerPo';
 import CustomerPoDialog from './CustomerPoDialog.vue';
+import OrderMaterialSyncDialog from './OrderMaterialSyncDialog.vue';
 import { orderApi } from '@/api/order';
 import QuoteMaterialsPicker from './QuoteMaterialsPicker.vue';
 import DictSelect from '@/components/DictSelect.vue';
@@ -657,24 +659,24 @@ const { optionalMatColumns, hiddenMatCount, matVisible, toggleMatColumn, showAll
 // #172（10-23 老板拍板 A）：已生成合同/生产中的订单，还没下合同的材料行仍可改（抬头/矩阵照旧锁）。
 // 角色与后端 PUT /orders/:id/materials 同一批（管理员/业务）；非草稿订单从列表进的是查看页，这里同样放开
 const revisionDialog=ref<InstanceType<typeof OrderRevisionDialog>>();
+const materialSyncDialog = ref<InstanceType<typeof OrderMaterialSyncDialog>>();
 const pendingRevision=ref(false);
 const reviewer=computed(()=>authStore.hasRole(UserRole.ADMIN)||authStore.hasRole(UserRole.SUPERVISOR));
 const editor=computed(()=>authStore.hasRole(UserRole.ADMIN)||authStore.hasRole(UserRole.BUSINESS));
 const showHistory=computed(()=>!!editId.value && !!form.status && form.status!=='DRAFT' && (editor.value||reviewer.value));
 const matOpen = computed(() => !!editId.value && !loadFailed.value && editor.value && !settledAt.value
-  && !pendingRevision.value && ['CONFIRMED', 'CONTRACTED', 'PRODUCING'].includes(form.status));
+  && !pendingRevision.value && ['CONFIRMED', 'CONTRACTED', 'PRODUCING', 'DONE'].includes(form.status));
 const canGenContract = computed(() => matOpen.value && authStore.canMenu('contracts'));
 const revising=computed(()=>route.name==='OrderEdit' && matOpen.value);
 const headerLocked=computed(()=>readonly.value&&!revising.value);
 const matReadonly = computed(() => readonly.value && !matOpen.value);
-// #176（10-28 老板拍板 A）：已生成合同/生产中、管理员/业务客户 PO 可单独改；已下单（未生成合同）走订单变更一起保存
-const poEditable = computed(() => !revising.value && matOpen.value && ['CONTRACTED', 'PRODUCING'].includes(form.status));
+// #176：未结清的已生成合同/生产中/已完成订单，查看页客户 PO 可单独改
+const poEditable = computed(() => !revising.value && matOpen.value && ['CONTRACTED', 'PRODUCING', 'DONE'].includes(form.status));
 /**
- * 这一行能不能改：整块只读时全锁；放开模式下已下合同的行锁（草稿编辑照旧，已订行不锁）。
- * 【必须把 matReadonly 算进来】element-plus 2.14 的 useFormDisabled 是 `控件自己的 disabled ?? 表单的 disabled`：
- * 控件上写了 :disabled="false" 就压过外层表单的禁用——只写「已订才锁」，只读查看时其余格子反倒能改
+ * 这一行能不能改：整块只读时全锁；方案 B 放开未结清非草稿订单里已订材料行的编辑（删除仍拦截），
+ * 草稿状态下若存在已订行继续保持锁定。
  */
-const rowLocked = (row: any) => matReadonly.value || !!row?.contracted;
+const rowLocked = (row: any) => matReadonly.value || (form.status === 'DRAFT' && !!row?.contracted);
 const modeLabel = computed(() => (headerLocked.value ? '查看' : editId.value ? '编辑' : '新建'));
 
 // 报价下拉：远程搜索（口径与理由见 utils/remoteOptions.ts）。
@@ -884,9 +886,14 @@ function sysPurchase(row: any) {
 // 只把手填值放进表单。自动值随件数、损耗或单耗变化，不触发「有用料未保存」。
 const editingFinal = shallowRef<any>(null);
 const hasManual = (row: any) => row.finalPurchase != null && String(row.finalPurchase).trim() !== '';
+const matFormulaKey = (r: any) =>
+  [Number(r.netUsage ?? 0), Number(r.lossRate ?? 0), r.unit ?? '', r.splitMode ?? 'NONE', r.color ?? '', r.roundUp ?? ''].join('|');
 function finalValue(row: any) {
   if (rowLocked(row)) return row.savedFinal ?? row.finalPurchase ?? '';
   if (editingFinal.value === row || hasManual(row)) return row.finalPurchase;
+  if (row.contracted && row.savedFinal != null && row.savedFormula === matFormulaKey(row)) {
+    return row.savedFinal;
+  }
   const system = sysPurchase(row);
   return system > 0 ? (row.roundUp === 0 ? system : Math.ceil(system)) : '';
 }
@@ -904,7 +911,7 @@ function savedOverride(m: any) {
   return manual ? m.final_purchase : '';
 }
 const hasAutoChanges = computed(() => form.materials.some((row: any) =>
-  row.id && row.savedFinal !== undefined && !rowLocked(row) && !hasManual(row) && Number(finalValue(row)) !== Number(row.savedFinal || 0)));
+  row.id && row.savedFinal !== undefined && !row.contracted && !rowLocked(row) && !hasManual(row) && Number(finalValue(row)) !== Number(row.savedFinal || 0)));
 function deviated(row: any) {
   const sys = sysPurchase(row); const fin = Number(row.finalPurchase);
   return row.finalPurchase !== '' && sys > 0 && Math.abs(fin - sys) / sys > 0.1;
@@ -1106,6 +1113,7 @@ function cloneMatRow(src: any) {
     id: undefined,
     finalPurchase: '',
     savedFinal: undefined,
+    savedFormula: undefined,
     shippedQty: undefined,
     contracted: false,
     contracts: [],
@@ -1310,6 +1318,10 @@ async function load(materialsOnly = false) {
     supplier: m.supplier, unit: m.unit, unitPrice: m.unit_price ?? '', netUsage: m.net_usage, lossRate: m.loss_rate, splitMode: m.split_mode ?? 'NONE',
     quoteItemId: m.quote_item_id, savedFinal: m.final_purchase, finalPurchase: savedOverride(m),
     roundUp: m.round_up == null ? null : Number(m.round_up), remark: m.remark,
+    savedFormula: matFormulaKey({
+      netUsage: m.net_usage, lossRate: m.loss_rate, unit: m.unit, splitMode: m.split_mode ?? 'NONE',
+      color: m.color, roundUp: m.round_up == null ? null : Number(m.round_up),
+    }),
     sizeSpecs: m.size_specs ?? {},
     contracted: !!m.contracted, contracts: m.contracts ?? [],
   })) : [emptyMat()];
@@ -1457,9 +1469,9 @@ function buildDto() {
     },
     materials: form.materials.filter((m: any) => m.itemName).map((m: any, i: number) => ({
       id: m.id ?? undefined,
-      item_name: m.itemName, part: m.part, width: m.width, color: m.color, composition: m.composition,
-      puller: m.puller || undefined, zipper_teeth: m.zipperTeeth || undefined, code_band: m.codeBand || undefined,
-      supplier: m.supplier, unit: m.unit, unit_price: num(m.unitPrice), net_usage: num(m.netUsage), loss_rate: num(m.lossRate) ?? 3,
+      item_name: m.itemName, part: m.part ?? '', width: m.width ?? '', color: m.color ?? '', composition: m.composition ?? '',
+      puller: m.puller ?? '', zipper_teeth: m.zipperTeeth ?? '', code_band: m.codeBand ?? '',
+      supplier: m.supplier ?? '', unit: m.unit ?? '', unit_price: num(m.unitPrice) ?? null, net_usage: num(m.netUsage), loss_rate: num(m.lossRate) ?? 3,
       split_mode: m.splitMode, quote_item_id: m.quoteItemId ?? undefined,
       final_purchase_manual: hasManual(m) && Number(m.finalPurchase) > 0 ? 1 : 0,
       final_purchase: hasManual(m) && Number(m.finalPurchase) > 0 ? num(m.finalPurchase) : undefined,
@@ -1535,18 +1547,29 @@ async function save() {
  * 整张材料表原样提交，后端对「已订」行按库里原样保留、只认排序；抬头与矩阵不提交也不会被改。
  * 存完留在本页重新装载（拿回新行的 ID 与最新「已订」标记），并把草稿基线校准到新数据上
  */
+async function afterMaterialsSaved(data?: any) {
+  const synced = Number(data?.synced_contracts ?? 0);
+  ElMessage.success(synced ? `用料已保存，并同步更新 ${synced} 份采购合同` : '用料已保存');
+  const hasOrderEdits = (revising.value || poAllocEditing.value) && (
+    JSON.stringify(form.matrix) !== originalMatrix || Object.entries(revisionFields()).some(([k, v]) => v !== originalValues[k])
+  );
+  await load(hasOrderEdits);
+  if (synced) void loadDocLinks();
+}
 async function saveMaterials() {
   if (saving.value || !editId.value) return;
   const numErr = checkOrderNumbers();
   if (numErr) { ElMessage.error(numErr); return; }
   saving.value = true;
   try {
-    await orderApi.updateMaterials(editId.value, buildDto().materials, initiallyEmpty.value);
-    ElMessage.success('用料已保存');
-    const hasOrderEdits = (revising.value || poAllocEditing.value) && (
-      JSON.stringify(form.matrix) !== originalMatrix || Object.entries(revisionFields()).some(([k, v]) => v !== originalValues[k])
-    );
-    await load(hasOrderEdits);
+    const mats = buildDto().materials;
+    const res: any = await orderApi.updateMaterials(editId.value, mats, initiallyEmpty.value);
+    const data = res?.data ?? res;
+    if (data?.needs_confirm) {
+      materialSyncDialog.value?.open(mats, initiallyEmpty.value, data);
+      return;
+    }
+    await afterMaterialsSaved(data);
   } catch (e: any) {
     errToast(e?.response?.data?.msg ?? '保存失败');
   } finally { saving.value = false; }
