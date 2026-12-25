@@ -493,12 +493,121 @@ export class ReconciliationService {
         'SELECT COALESCE(short_name, name) nm FROM factory WHERE id = ?', [reconciliation.factory_id]);
       factory_name = rows?.[0]?.nm ?? null;
     }
+    // 出货明细附带「合同数量」与各批次真实合同号（方便对账逐行核对合同量 vs 实发量）：
+    // 口径与 confirm() 超发闸门（B071）一致——优先取合同材料行数量；加工合同无材料行时回退订单大货数。
+    // 仅在存在 shipments 时查询，既避免空查询也不影响无出货单据（非合同/工时）的性能。
+    let contract_qty: number | null = null;
+    if (shipments.length) {
+      const contractIds = Array.from(new Set(
+        shipments.map((s) => Number(s.contract_id || reconciliation.contract_id)).filter((n) => n > 0),
+      ));
+      if (contractIds.length) {
+        const contractRows: any[] = (await this.dataSource.query(
+          'SELECT id, contract_no, type, order_id FROM contract WHERE id IN (?) AND deleted = 0' + companySql(),
+          [contractIds],
+        )) ?? [];
+        const materialRows: any[] = (await this.dataSource.query(
+          'SELECT id, contract_id, item_name, qty FROM contract_material WHERE contract_id IN (?)',
+          [contractIds],
+        )) ?? [];
+        const contractById = new Map<number, { id: number; contract_no: string | null; type: string; order_id: number | null }>();
+        for (const c of contractRows) {
+          contractById.set(Number(c.id), {
+            id: Number(c.id),
+            contract_no: c.contract_no ?? null,
+            type: String(c.type ?? ''),
+            order_id: c.order_id != null ? Number(c.order_id) : null,
+          });
+        }
+        const matById = new Map<number, { id: number; contract_id: number; item_name: string; qty: number }>();
+        const matsByContract = new Map<number, Array<{ id: number; item_name: string; qty: number }>>();
+        for (const m of materialRows) {
+          const item = { id: Number(m.id), contract_id: Number(m.contract_id), item_name: String(m.item_name ?? ''), qty: Number(m.qty || 0) };
+          matById.set(item.id, item);
+          if (!matsByContract.has(item.contract_id)) matsByContract.set(item.contract_id, []);
+          matsByContract.get(item.contract_id)!.push({ id: item.id, item_name: item.item_name, qty: item.qty });
+        }
+        const contractQtyById = new Map<number, number>();
+        for (const cid of contractIds) {
+          const mats = matsByContract.get(cid) ?? [];
+          const sumQty = r4(mats.reduce((acc, m) => acc + Number(m.qty || 0), 0));
+          if (sumQty > 0) contractQtyById.set(cid, sumQty);
+        }
+        const processOrderIds = Array.from(new Set(
+          Array.from(contractById.values())
+            .filter((c) => c.type === ContractType.PROCESS && !(contractQtyById.get(c.id)! > 0) && c.order_id)
+            .map((c) => c.order_id as number),
+        ));
+        if (processOrderIds.length) {
+          const orderRows: any[] = (await this.dataSource.query(
+            'SELECT id, qty_total FROM order_main WHERE id IN (?) AND deleted = 0' + companySql(),
+            [processOrderIds],
+          )) ?? [];
+          const orderQtyById = new Map<number, number>(orderRows.map((o) => [Number(o.id), r4(Number(o.qty_total || 0))]));
+          for (const c of contractById.values()) {
+            if (c.type === ContractType.PROCESS && !(contractQtyById.get(c.id)! > 0) && c.order_id) {
+              const oq = orderQtyById.get(c.order_id) ?? 0;
+              if (oq > 0) contractQtyById.set(c.id, oq);
+            }
+          }
+        }
+        for (const s of shipments as any[]) {
+          const cid = Number(s.contract_id || reconciliation.contract_id) || 0;
+          const c = cid ? contractById.get(cid) : undefined;
+          s.contract_no = c?.contract_no ?? (cid && cid === Number(reconciliation.contract_id) ? contract_no : null);
+          const mats = cid ? (matsByContract.get(cid) ?? []) : [];
+          const items: any[] = s.items ?? [];
+          if (items.length) {
+            const seenMatIds = new Set<number>();
+            let matchedSum = 0;
+            let allMatched = true;
+            for (const it of items) {
+              const byId = it.material_id != null ? matById.get(Number(it.material_id)) : undefined;
+              if (byId && (!cid || byId.contract_id === cid)) {
+                it.contract_qty = r4(byId.qty);
+                if (!seenMatIds.has(byId.id)) {
+                  seenMatIds.add(byId.id);
+                  matchedSum = r4(matchedSum + byId.qty);
+                }
+              } else {
+                const nm = String(it.item_name ?? '').trim();
+                const matched = nm ? mats.filter((m) => m.item_name.trim() === nm) : [];
+                if (matched.length) {
+                  it.contract_qty = r4(matched.reduce((acc, m) => acc + m.qty, 0));
+                  for (const m of matched) {
+                    if (!seenMatIds.has(m.id)) {
+                      seenMatIds.add(m.id);
+                      matchedSum = r4(matchedSum + m.qty);
+                    }
+                  }
+                } else {
+                  it.contract_qty = null;
+                  allMatched = false;
+                }
+              }
+            }
+            s.contract_qty = allMatched && matchedSum > 0 ? matchedSum : (cid ? (contractQtyById.get(cid) ?? null) : null);
+          } else {
+            const nm = String(s.item_name ?? '').trim();
+            const matched = nm ? mats.filter((m) => m.item_name.trim() === nm) : [];
+            if (matched.length) {
+              s.contract_qty = r4(matched.reduce((acc, m) => acc + m.qty, 0));
+            } else {
+              s.contract_qty = cid ? (contractQtyById.get(cid) ?? null) : null;
+            }
+          }
+        }
+        if (reconciliation.contract_id) {
+          contract_qty = contractQtyById.get(Number(reconciliation.contract_id)) ?? null;
+        }
+      }
+    }
     // #178：复核人、审批人显示名字，别给裸 ID
     const names = await userNames(this.dataSource, [reconciliation.created_by, reconciliation.reviewed_by, reconciliation.confirmed_by]);
     const created_by_name = names.get(Number(reconciliation.created_by)) ?? null;
     const reviewed_by_name = reconciliation.reviewed_by != null ? names.get(Number(reconciliation.reviewed_by)) ?? null : null;
     const confirmed_by_name = reconciliation.confirmed_by != null ? names.get(Number(reconciliation.confirmed_by)) ?? null : null;
-    return { ...reconciliation, shipments, laborItems, expenseItems, contract_no, factory_name, created_by_name, reviewed_by_name, confirmed_by_name };
+    return { ...reconciliation, shipments, laborItems, expenseItems, contract_no, contract_qty, factory_name, created_by_name, reviewed_by_name, confirmed_by_name };
   }
 
   // 业务员提交：草稿→待主管审批（#178 两级：后台业务自建的单，提交即算业务复核，复核人记提交人）

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   buildSampleHtml, printSample, resolveMatCols, resolveMetaFields,
   SAMPLE_MAT_COLS, SAMPLE_META_FIELDS, SAMPLE_BLOCKS, DEFAULT_SAMPLE_LAYOUT,
-  defaultColWidth,
+  defaultColWidth, computeAutoColWidths, printableWidthPx,
 } from '../samplePrint';
 import { loadLayout, saveLayout, resetLayout, type PrintLayout } from '../printLayout';
 import { withPrintToolbar } from '../printToolbar';
@@ -331,5 +331,69 @@ describe('打印排版·行高与列宽', () => {
     // CSS 里还有 max-width 之类，那样断言等于没断言）
     const html2 = buildSampleHtml(base, L({ matCols: ['item_name'], colWidths: {} }), false);
     expect(html2).toContain('<th>品名</th>');
+  });
+});
+
+describe('打印排版·按内容自适应列宽、页边距与防右侧裁切', () => {
+  const sampleLikePhoto = {
+    sample_no: 'S-2026-01',
+    garment_remark: '务必用丝光线做，领子做油边不需要裁，版子和面料寄油边厂直接做好成品，肩缝做无缝压胶工艺。',
+    materials: [
+      { item_name: '麂皮底PU 420gsm-米白', part: '前拼，后片下截，袖拼', colors: '', composition: '', qty: '' },
+      { item_name: '8#金属挂镀哑银拉链开尾-双拉头', part: '前中', colors: '', composition: '', qty: '' },
+      { item_name: 'TC布纺60G薄棉对角线10*15cm', part: '大身里，袖里一', colors: '', composition: '', qty: '' },
+    ],
+  };
+
+  it('computeAutoColWidths：总宽精确等于目标纸宽，空列自动收窄，长品名和部位获得宽敞空间', () => {
+    const cols = resolveMatCols(['idx', 'item_name', 'part', 'width', 'colors', 'composition', 'qty', 'remark']);
+    const target = printableWidthPx('A4', 10);
+    const w = computeAutoColWidths(cols, sampleLikePhoto.materials, target, 12);
+    const sum = Object.values(w).reduce((a, b) => a + b, 0);
+    expect(sum).toBe(target);
+    expect(w.item_name).toBeGreaterThan(w.colors);
+    expect(w.part).toBeGreaterThan(w.composition);
+    expect(w.idx).toBeLessThanOrEqual(40);
+    expect(w.colors).toBeLessThanOrEqual(60); // 全空列不浪费版面
+  });
+
+  it('autoFitCols=true + 自定义页边距：@page 边距落到样式，总列宽绝不超可打印纸宽，成衣备注自动换行不裁切', () => {
+    const html = buildSampleHtml(sampleLikePhoto, L({ autoFitCols: true, marginMm: 8 }), false);
+    expect(html).toContain('margin: 8mm');
+    const thWidths = [...html.split('材料明细')[1].split('<tbody>')[0].matchAll(/width:(\d+)px/g)].map((m) => Number(m[1]));
+    const sum = thWidths.reduce((a, b) => a + b, 0);
+    expect(sum).toBe(printableWidthPx('A4', 8));
+    expect(html).toContain('white-space:pre-wrap; word-break:break-word; overflow-wrap:break-word');
+    expect(html).toContain('@media print { body { width:100%; max-width:100%; margin:0; } }');
+  });
+
+  it('手动列宽总和超过纸宽时，渲染自动按比例收缩进纸内，杜绝右侧裁切', () => {
+    const html = buildSampleHtml(sampleLikePhoto, L({
+      autoFitCols: false,
+      marginMm: 14,
+      matCols: ['idx', 'item_name', 'part', 'width', 'colors', 'remark'],
+      colWidths: { idx: 50, item_name: 400, part: 250, width: 150, colors: 150, remark: 250 }, // 合计 1250px > 688px
+    }), false);
+    const thWidths = [...html.split('材料明细')[1].split('<tbody>')[0].matchAll(/width:(\d+)px/g)].map((m) => Number(m[1]));
+    const sum = thWidths.reduce((a, b) => a + b, 0);
+    expect(sum).toBeLessThanOrEqual(printableWidthPx('A4', 14));
+  });
+
+  it('loadLayout/saveLayout 正确持久化 marginMm、autoFitCols 与 photoHeight，越界值自动忽略', () => {
+    saveLayout('sample', { ...DEFAULT_SAMPLE_LAYOUT, marginMm: 8, autoFitCols: true, photoHeight: 240 });
+    const loaded = loadLayout('sample', DEFAULT_SAMPLE_LAYOUT);
+    expect(loaded.marginMm).toBe(8);
+    expect(loaded.autoFitCols).toBe(true);
+    expect(loaded.photoHeight).toBe(240);
+
+    const html = buildSampleHtml(detail, loaded, false);
+    expect(html).toContain('height:240px');
+    expect(html).toContain('max-height:240px');
+
+    localStorage.setItem('i9.printLayout.sample', JSON.stringify({ marginMm: 99, autoFitCols: 'yes', photoHeight: 9999 }));
+    const bad = loadLayout('sample', DEFAULT_SAMPLE_LAYOUT);
+    expect(bad.marginMm).toBeUndefined();
+    expect(bad.autoFitCols).toBeUndefined();
+    expect(bad.photoHeight).toBeUndefined();
   });
 });

@@ -81,4 +81,19 @@ describe('对账单导出·费用/扣款调整（#74 打折退货 · #86 #88 运
     });
     expect(html).not.toContain('private%2Fx.jpg');
   });
+
+  it('出货明细导出含「合同数量」与「发货数量」两列，多批同合同时合同数量不在合计行重复累加', () => {
+    const html = exportAndRead({
+      ...base,
+      shipments: [
+        { shipment_id: 1, contract_id: 10, contract_no: 'HT-001', item_name: '批次1', snapshot_unit_price: 10, contract_qty: 500, qty: 200, amount: 2000 },
+        { shipment_id: 2, contract_id: 10, contract_no: 'HT-001', item_name: '批次2', snapshot_unit_price: 10, contract_qty: 500, qty: 300, amount: 3000 },
+      ],
+    });
+    expect(html).toContain('合同数量');
+    expect(html).toContain('发货数量');
+    expect(html).toContain('HT-001');
+    expect(html).toContain('>500<');
+    expect(html).not.toContain('>1000<'); // 合同数量不重复合计，仅合计发货数量 500
+  });
 });

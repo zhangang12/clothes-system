@@ -10,14 +10,16 @@ export interface LayoutBlock { key: string; on: boolean }
 export interface PrintLayout {
   paper: 'A4' | 'A4L';   // 竖版 / 横版
   fontSize: number;      // 正文字号(px)
+  marginMm?: number;     // 页边距(mm)，范围 4~25；缺省 14mm（兼容历史配置）
+  autoFitCols?: boolean; // 按实际内容自动分配各列宽（空列收窄、长文本加宽、永不超纸）
   blocks: LayoutBlock[]; // 数组顺序 = 打印顺序
   metaFields: string[];  // 基本信息里印哪些字段（有序）
   matCols: string[];     // 材料明细印哪些列（有序）
   // 行高（表格单元格上下内边距，px）。2026-08-12 YSM：「打印面的行高不能调整吗？很浪费纸」
   rowPad?: number;
-  // 逐列宽度覆盖（px）。「一个字一行」的根因就是列宽：内置宽度是写死的 px，
-  // 列一多，固定宽度加起来超过纸宽，品名/备注这种没设宽度的列被挤到十几 px，
-  // 一个汉字就占一行。给业务一个能自己调的口子，比我们猜多宽合适更可靠。
+  // 样衣照片高度（px，80~380）；缺省 190px（兼容历史样式），支持左侧快捷档位/滑块及预览图直接拖角缩放
+  photoHeight?: number;
+  // 逐列宽度覆盖（px），支持在预览表直接拖拽边线调整；渲染层自带超宽保护，不会撑出纸张右侧。
   colWidths?: Record<string, number>;
 }
 
@@ -27,6 +29,11 @@ const LEGACY_COLS_KEY = 'i9.printCols.';
 
 const isStrArr = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((x) => typeof x === 'string');
+
+/** 判断当前浏览器是否保存过自定义排版方案（用于首次打开时默认启用按内容自适应） */
+export function hasSavedLayout(docKey: string): boolean {
+  try { return !!localStorage.getItem(KEY + docKey); } catch { return false; }
+}
 
 /**
  * 读排版方案，并与传入的默认值合并。
@@ -57,15 +64,18 @@ export function loadLayout(docKey: string, defaults: PrintLayout): PrintLayout {
     if (!v || typeof v !== 'object') return out;
     if (v.paper === 'A4' || v.paper === 'A4L') out.paper = v.paper;
     if (Number.isFinite(+v.fontSize) && +v.fontSize >= 8 && +v.fontSize <= 20) out.fontSize = +v.fontSize;
+    if (Number.isFinite(+v.marginMm) && +v.marginMm >= 4 && +v.marginMm <= 25) out.marginMm = Math.round(+v.marginMm);
+    if (typeof v.autoFitCols === 'boolean') out.autoFitCols = v.autoFitCols;
     if (isStrArr(v.metaFields) && v.metaFields.length) out.metaFields = v.metaFields;
     if (isStrArr(v.matCols) && v.matCols.length) out.matCols = v.matCols;
     if (Number.isFinite(+v.rowPad) && +v.rowPad >= 0 && +v.rowPad <= 20) out.rowPad = +v.rowPad;
+    if (Number.isFinite(+v.photoHeight) && +v.photoHeight >= 80 && +v.photoHeight <= 380) out.photoHeight = Math.round(+v.photoHeight);
     if (v.colWidths && typeof v.colWidths === 'object' && !Array.isArray(v.colWidths)) {
-      // 只收「数字且在合理范围」的项：存坏一项不该让整份配置作废
+      // 只收「数字且在合理范围」的项：存坏一项不该让整份配置作废（横版宽列可达 900px）
       const w: Record<string, number> = {};
       for (const [k, val] of Object.entries(v.colWidths)) {
         const n = Number(val);
-        if (typeof k === 'string' && Number.isFinite(n) && n >= 20 && n <= 400) w[k] = Math.round(n);
+        if (typeof k === 'string' && Number.isFinite(n) && n >= 20 && n <= 900) w[k] = Math.round(n);
       }
       if (Object.keys(w).length) out.colWidths = w;
     }

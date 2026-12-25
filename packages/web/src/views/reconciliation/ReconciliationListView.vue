@@ -127,7 +127,7 @@
     </el-card>
 
     <!-- 详情弹窗 -->
-    <el-dialog v-model="detailVisible" title="对账单详情" width="800px">
+    <el-dialog v-model="detailVisible" title="对账单详情" width="940px" style="max-width:96vw">
       <template #header="{ titleId, titleClass }">
         <DialogHeading :title-id="titleId" :title-class="titleClass" title="对账单详情">
           <RowActions v-if="detailData" toolbar :direct-count="2" :items="[{ label: '导出Excel', run: exportDetail }]"
@@ -250,22 +250,20 @@
           </template>
           <el-divider>出货明细（一单多合同·批次可跳来源合同）</el-divider>
           <el-table :data="shipmentDetailRows" border size="small" :row-class-name="shipRowClass">
-            <el-table-column prop="shipment_id" label="出货单ID" width="90" />
-            <el-table-column prop="contract_id" label="来源合同" min-width="140">
+            <el-table-column prop="shipment_id" label="出货单ID" width="82" />
+            <el-table-column prop="contract_id" label="来源合同" min-width="145">
               <template #default="{ row }">
-                <!-- 出货明细行没带 contract_no（后端未 join）：等于本单合同的显示合同号，
-                     跨合同的少数行才回退 #id。仍是可点链接，跳到对应合同。 -->
                 <el-link v-if="row.contract_id" type="primary" @click="goContract(row.contract_id)">
-                  {{ String(row.contract_id) === String(detailData.contract_id) && detailData.contract_no
-                    ? detailData.contract_no : ('#' + row.contract_id) }}
+                  {{ row.contract_no || (String(row.contract_id) === String(detailData.contract_id) && detailData.contract_no
+                    ? detailData.contract_no : ('#' + row.contract_id)) }}
                 </el-link>
                 <span v-else>—</span>
               </template>
             </el-table-column>
-            <el-table-column prop="style_no" label="款号" width="90">
-              <template #default="{ row }">{{ row.style_no ?? '—' }}</template>
+            <el-table-column prop="style_no" label="款号" min-width="120">
+              <template #default="{ row }">{{ row.style_no || '—' }}</template>
             </el-table-column>
-            <el-table-column prop="item_name" label="品名">
+            <el-table-column prop="item_name" label="品名" min-width="140">
               <template #default="{ row }">
                 <!-- 逐品名行缩进显示；批次没按行填报时仍是整批一行（品名即发货单号）-->
                 <span :style="row._sub ? 'padding-left:14px;color:var(--el-text-color-regular)' : ''">
@@ -273,14 +271,41 @@
                 </span>
               </template>
             </el-table-column>
-            <el-table-column prop="snapshot_unit_price" label="单价" width="100" align="right">
-              <template #default="{ row }">{{ (+row.snapshot_unit_price).toFixed(4) }}</template>
+            <el-table-column prop="snapshot_unit_price" label="单价" width="95" align="right">
+              <template #default="{ row }"><span class="num-cell">{{ (+row.snapshot_unit_price).toFixed(4) }}</span></template>
             </el-table-column>
-            <el-table-column prop="qty" label="数量" width="80" align="right" />
-            <el-table-column prop="amount" label="金额" width="110" align="right">
-              <template #default="{ row }">{{ (+row.amount).toFixed(2) }}</template>
+            <el-table-column prop="contract_qty" label="合同数量" width="100" align="right">
+              <template #default="{ row }">
+                <span class="num-cell contract-qty-cell">{{ fmtQty(row.contract_qty) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="qty" label="发货数量" width="108" align="right">
+              <template #default="{ row }">
+                <span
+                  class="num-cell"
+                  :class="{ 'qty-over': isOverContractQty(row) }"
+                  :title="isOverContractQty(row) ? `超出合同数量 +${fmtQty(+row.qty - +row.contract_qty)}` : ''"
+                >{{ fmtQty(row.qty) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="amount" label="金额" width="105" align="right">
+              <template #default="{ row }"><span class="num-cell">{{ (+row.amount).toFixed(2) }}</span></template>
             </el-table-column>
           </el-table>
+          <div v-if="shipmentQtySummary" class="labor-sum">
+            本次发货合计 <b>{{ fmtQty(shipmentQtySummary.shipped) }}</b>
+            <template v-if="shipmentQtySummary.contractQty != null">
+              <span class="muted" style="margin:0 6px">|</span>
+              合同数量 <b>{{ fmtQty(shipmentQtySummary.contractQty) }}</b>
+              <span v-if="shipmentQtySummary.diff > 0.0001" class="qty-over" style="margin-left:8px">
+                （超发 +{{ fmtQty(shipmentQtySummary.diff) }}）
+              </span>
+              <span v-else-if="shipmentQtySummary.diff < -0.0001" class="muted" style="margin-left:8px">
+                （差量 {{ fmtQty(shipmentQtySummary.diff) }}）
+              </span>
+              <span v-else style="color:var(--el-color-success);margin-left:8px">（与合同数量一致）</span>
+            </template>
+          </div>
         </template>
       </template>
       <template #footer>
@@ -650,6 +675,16 @@ async function doSaveDraft() {
  * 【两种都要兼容】门户发货时「按物料行填写实发数」是可选的，只有部分批次有 items；
  * 没有的批次照旧整批一行，不要因为摊开而把它们弄丢。
  */
+function fmtQty(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  return String(Number(n.toFixed(4)));
+}
+function isOverContractQty(row: any): boolean {
+  if (row?.contract_qty == null || row?.qty == null) return false;
+  return Number(row.qty) > Number(row.contract_qty) + 0.0001;
+}
 const shipRowClass = ({ row }: { row: any }) => (row?._sub ? 'ship-sub' : '');
 const shipmentDetailRows = computed(() => {
   const out: any[] = [];
@@ -664,12 +699,30 @@ const shipmentDetailRows = computed(() => {
         shipment_id: '', contract_id: null, style_no: '',
         item_name: it.item_name,
         snapshot_unit_price: it.unit_price,
+        contract_qty: it.contract_qty ?? null,
         qty: it.qty,
         amount: it.amount ?? (+it.unit_price || 0) * (+it.qty || 0),
       });
     }
   }
   return out;
+});
+// 汇总本次对账发货总量；单合同时同时展示合同总量与差量，方便一单多批核对
+const shipmentQtySummary = computed(() => {
+  const ships: any[] = detailData.value?.shipments ?? [];
+  if (!ships.length) return null;
+  const shipped = ships.reduce((acc, s) => acc + (Number(s.qty) || 0), 0);
+  const cids = new Set(ships.map((s) => Number(s.contract_id || detailData.value?.contract_id || 0)).filter(Boolean));
+  let contractQty: number | null = null;
+  if (cids.size <= 1) {
+    if (detailData.value?.contract_qty != null) contractQty = Number(detailData.value.contract_qty);
+    else if (ships.length === 1 && ships[0].contract_qty != null) contractQty = Number(ships[0].contract_qty);
+  }
+  return {
+    shipped,
+    contractQty,
+    diff: contractQty != null ? shipped - contractQty : 0,
+  };
 });
 const canCorrect = computed(() => authStore.canMenu('reconciliations') && authStore.hasRole(UserRole.ADMIN, UserRole.FINANCE));
 
@@ -1216,6 +1269,9 @@ function reconciliationActions(row: any): RowAction[] {
 .adj-hint { font-size: 12px; color: var(--el-text-color-secondary); margin: -4px 0 8px; line-height: 1.7; }
 .ded-minus { color: var(--el-color-danger); font-weight: 600; }
 .ded-plus { color: var(--el-color-success); font-weight: 600; }
+.num-cell { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.contract-qty-cell { color: var(--el-text-color-secondary); }
+.qty-over { color: var(--el-color-danger); font-weight: 600; }
 /* 逐品名行淡一点，跟批次汇总行区分开 */
 :deep(.el-table .ship-sub) > td { background: var(--el-fill-color-lighter); }
 

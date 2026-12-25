@@ -66,12 +66,13 @@ export function exportReconciliationExcel(detail: any): void {
     blocks.push({
       kind: 'table',
       title: '出货明细（一单多合同）',
-      head: ['#', '出货单ID', '来源合同', '款号', '品名', '单价', '数量', '金额', '备注'],
+      head: ['#', '出货单ID', '来源合同', '款号', '品名', '单价', '合同数量', '发货数量', '金额', '备注'],
       rows: ships.map((s, i) => [
-        i + 1, s.shipment_id, s.contract_id ? `#${s.contract_id}` : '', s.style_no,
-        s.item_name, n4(s.snapshot_unit_price), s.qty, n2(s.amount), s.remark,
+        i + 1, s.shipment_id, s.contract_no || (s.contract_id ? `#${s.contract_id}` : ''), s.style_no,
+        s.item_name, n4(s.snapshot_unit_price), s.contract_qty != null ? s.contract_qty : '', s.qty, n2(s.amount), s.remark,
       ]),
-      foot: ['合计', '', '', '', '', '', sum(ships, (r) => r.qty, 4), n2(sum(ships, (r) => r.amount)), ''],
+      // 同合同多批出货时合同数量不累加（避免重复加总），仅合计本次发货数量与金额
+      foot: ['合计', '', '', '', '', '', '', sum(ships, (r) => r.qty, 4), n2(sum(ships, (r) => r.amount)), ''],
     });
   }
 

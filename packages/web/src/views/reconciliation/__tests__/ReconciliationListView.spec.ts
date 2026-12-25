@@ -676,3 +676,60 @@ describe('#171 对账单按业务筛', () => {
     expect(w.findAll('.el-form-item__label').map((l: any) => l.text())).toContain('业务');
   });
 });
+
+describe('对账单详情 · 合同数量与发货数量对照', () => {
+  beforeEach(() => {
+    mockList.mockReset().mockResolvedValue({ data: [], total: 0 });
+    mockGet.mockReset();
+    mockSampleList.mockResolvedValue({ data: [], total: 0 });
+    mockOwners.mockResolvedValue({ data: [] });
+    localStorage.clear();
+  });
+
+  it('出货明细展示「合同数量」与「发货数量」，去除多余尾零并在超发时给出提示', async () => {
+    mockRoute.params = { id: '303' };
+    mockGet.mockResolvedValue({
+      data: makeItem({
+        id: 303,
+        reconcile_no: 'DZ-I27.115.08538-001',
+        contract_id: 10,
+        contract_no: 'HT-20261216-004',
+        contract_qty: 2000,
+        total_amount: '6720.00',
+        shipments: [{
+          shipment_id: 303,
+          contract_id: 10,
+          contract_no: 'HT-20261216-004',
+          style_no: 'I27.115.08538',
+          item_name: 'FH-I27.115.08538-002',
+          snapshot_unit_price: '3.2000',
+          contract_qty: '2000.0000',
+          qty: '2100.0000',
+          amount: '6720.0000',
+          items: [
+            { item_name: '主面料', unit_price: '3.2000', contract_qty: '2000.0000', qty: '2100.0000', amount: '6720.0000' },
+          ],
+        }],
+      }),
+    });
+
+    const w: any = mountView(UserRole.ADMIN);
+    await flushPromises();
+    const dlg = w.get('.el-dialog-stub');
+    const colLabels = dlg.findAllComponents({ name: 'ElTableColumn' }).map((c: any) => c.props('label'));
+    expect(colLabels).toContain('合同数量');
+    expect(colLabels).toContain('发货数量');
+    const dlgText = dlg.text();
+    expect(dlgText).toContain('本次发货合计 2100');
+    expect(dlgText).toContain('合同数量 2000');
+    expect(dlgText).toContain('超发 +100');
+    expect(dlgText).not.toContain('2100.0000');
+    const st = w.vm.$.setupState;
+    expect(st.fmtQty('2100.0000')).toBe('2100');
+    expect(st.fmtQty('12.5000')).toBe('12.5');
+    expect(st.fmtQty(null)).toBe('—');
+    expect(st.shipmentDetailRows).toHaveLength(2);
+    expect(st.shipmentDetailRows[1].contract_qty).toBe('2000.0000');
+    expect(st.isOverContractQty(st.shipmentDetailRows[0])).toBe(true);
+  });
+});

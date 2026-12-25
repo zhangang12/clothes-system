@@ -122,7 +122,7 @@ export function expandColorCols(cols: MatCol[], materials: any[]): MatCol[] {
   return [...cols.slice(0, at), ...made, ...cols.slice(at + 1)];
 }
 
-/** 某列的内置默认宽度（操作台里作为输入框的占位提示；0 = 自适应） */
+/** 某列的内置默认宽度（0 = 自适应） */
 export const defaultColWidth = (key: string): number =>
   SAMPLE_MAT_COLS.find((c) => c.key === key)?.width ?? 0;
 
@@ -130,6 +130,194 @@ export const resolveMatCols = (keys?: string[] | null): MatCol[] =>
   pick(SAMPLE_MAT_COLS, keys ?? undefined, DEFAULT_SAMPLE_LAYOUT.matCols);
 export const resolveMetaFields = (keys?: string[] | null): MetaField[] =>
   pick(SAMPLE_META_FIELDS, keys ?? undefined, DEFAULT_SAMPLE_LAYOUT.metaFields);
+
+/** 归一化页边距（mm，4~25，缺省 14mm 与历史样式一致） */
+export function resolveMarginMm(marginMm?: number): number {
+  const n = Number(marginMm);
+  return Number.isFinite(n) && n > 0 ? Math.max(4, Math.min(25, Math.round(n))) : 14;
+}
+
+/** 归一化照片高度（px，80~380，缺省 190px 与历史样式一致） */
+export function resolvePhotoHeight(photoHeight?: number): number {
+  const n = Number(photoHeight);
+  return Number.isFinite(n) && n > 0 ? Math.max(80, Math.min(380, Math.round(n))) : 190;
+}
+
+/** A4 纸张扣除左右页边距后的可打印正文宽度（px，按 CSS 96dpi 换算） */
+export function printableWidthPx(paper: 'A4' | 'A4L', marginMm = 14): number {
+  const pageMm = paper === 'A4L' ? 297 : 210;
+  const m = resolveMarginMm(marginMm);
+  return Math.max(240, Math.round((pageMm - m * 2) * (96 / 25.4)));
+}
+
+const unescText = (html: string): string =>
+  String(html ?? '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, '>')
+    .replace(/&lt;/g, '<')
+    .replace(/&amp;/g, '&')
+    .trim();
+
+/** 估算字符串在字号 1em 下的视觉宽度（中文约 1em，宽 ASCII/数字约 0.62em，窄标点约 0.38em） */
+function visualEm(text: string): number {
+  const lines = String(text ?? '').split(/\r?\n/);
+  let best = 0;
+  for (const line of lines) {
+    let em = 0;
+    for (const ch of line) {
+      const code = ch.codePointAt(0) ?? 0;
+      if (
+        (code >= 0x2e80 && code <= 0x9fff)
+        || (code >= 0xf900 && code <= 0xfaff)
+        || (code >= 0xfe30 && code <= 0xfe6f)
+        || (code >= 0xff00 && code <= 0xffef)
+      ) {
+        em += 1.0;
+      } else if (/[il1.,;:'"|!\\/ ]/.test(ch)) {
+        em += 0.38;
+      } else if (/[A-Z0-9MW@#%&*+=]/.test(ch)) {
+        em += 0.62;
+      } else {
+        em += 0.54;
+      }
+    }
+    if (em > best) best = em;
+  }
+  return best;
+}
+
+/**
+ * 按实际内容自动分配材料表各列宽度，使总宽精确等于可打印纸宽（永不超纸裁切）：
+ * - 全空 / 全「—」的列自动收窄至仅容得下表头，不浪费版面；
+ * - 品名、备注、部位等长文列优先拿剩余空间且抗压缩，避免挤成「一个字一行」；
+ * - 序号、数量等短列给刚好单行排下的紧凑宽度。
+ */
+export function computeAutoColWidths(
+  cols: MatCol[],
+  materials: any[],
+  targetWidthPx: number,
+  fontSize = 12,
+): Record<string, number> {
+  if (!cols.length) return {};
+  const target = Math.max(cols.length * 20, Math.round(targetWidthPx));
+  const fs = Math.max(8, Math.min(20, Number(fontSize) || 12));
+  const cellPad = 14; // 左右 6px padding + 边框与呼吸余量
+
+  interface Spec {
+    key: string;
+    min: number;
+    ideal: number;
+    grow: number;
+    resist: number;
+  }
+
+  const specs: Spec[] = cols.map((c) => {
+    const headerEm = visualEm(c.label);
+    const headerPx = Math.ceil(headerEm * fs + cellPad);
+    if (c.key === 'idx') {
+      const idxEm = Math.max(1, visualEm(String(Math.max(1, materials.length))));
+      const ideal = Math.max(26, Math.min(38, Math.ceil(idxEm * fs + cellPad)));
+      return { key: c.key, min: 24, ideal, grow: 0, resist: 0.2 };
+    }
+
+    const vals: number[] = [];
+    for (let i = 0; i < materials.length; i++) {
+      const txt = unescText(c.get(materials[i], i));
+      if (txt && txt !== '—' && txt !== '-') vals.push(visualEm(txt));
+    }
+
+    if (!vals.length) {
+      // 全空列：仅给表头宽，不占长文列的空间
+      const min = Math.max(28, Math.min(headerPx, 46));
+      const ideal = Math.max(min, Math.min(headerPx + 2, 54));
+      return { key: c.key, min, ideal, grow: 0.05, resist: 0.25 };
+    }
+
+    vals.sort((a, b) => a - b);
+    const maxEm = vals[vals.length - 1];
+    const p85Em = vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.85))];
+    const maxPx = Math.ceil(maxEm * fs + cellPad);
+    const p85Px = Math.ceil(p85Em * fs + cellPad);
+
+    if (c.key === 'item_name' || c.key === 'remark' || c.key === 'supplier_name') {
+      const min = Math.max(56, Math.min(headerPx, 82));
+      const cap = c.key === 'item_name' ? 300 : 220;
+      const ideal = Math.max(headerPx, Math.min(maxPx, cap));
+      const grow = Math.max(2.2, Math.min(8, maxEm / 3.5));
+      return { key: c.key, min, ideal, grow, resist: 3.2 };
+    }
+    if (c.key === 'part' || c.key === 'colors' || c.key.startsWith('colors_') || c.key === 'composition') {
+      const min = Math.max(40, Math.min(headerPx, 64));
+      const desired = Math.max(p85Px, Math.round(maxPx * 0.88));
+      const ideal = Math.max(headerPx, Math.min(desired, 170));
+      const grow = Math.max(0.8, Math.min(3.2, maxEm / 4.5));
+      return { key: c.key, min, ideal, grow, resist: 1.8 };
+    }
+    // 门幅 / 数量 / 克重 / 尺寸 / 码带 / 拉头 / 拉链长度 / 实际耗用
+    const min = Math.max(34, Math.min(headerPx, 58));
+    const ideal = Math.max(headerPx, Math.min(maxPx, 115));
+    return { key: c.key, min, ideal, grow: 0.25, resist: 1.0 };
+  });
+
+  const widths = specs.map((s) => s.ideal);
+  const totalIdeal = widths.reduce((a, b) => a + b, 0);
+
+  if (totalIdeal < target) {
+    const extra = target - totalIdeal;
+    const totalGrow = specs.reduce((a, s) => a + s.grow, 0);
+    if (totalGrow > 0) {
+      for (let i = 0; i < specs.length; i++) {
+        widths[i] += (extra * specs[i].grow) / totalGrow;
+      }
+    } else {
+      const share = extra / specs.length;
+      for (let i = 0; i < specs.length; i++) widths[i] += share;
+    }
+  } else if (totalIdeal > target) {
+    const totalMin = specs.reduce((a, s) => a + s.min, 0);
+    if (totalMin >= target) {
+      const scale = target / totalMin;
+      for (let i = 0; i < specs.length; i++) widths[i] = Math.max(20, specs[i].min * scale);
+    } else {
+      // 按 (ideal - min) / resist 加权回收溢出宽，优先保护长文列不被压扁
+      let remain = totalIdeal - target;
+      for (let round = 0; round < 4 && remain > 0.5; round++) {
+        const weights = specs.map((s, i) => {
+          const slack = Math.max(0, widths[i] - s.min);
+          return slack > 0 ? slack / s.resist : 0;
+        });
+        const wSum = weights.reduce((a, b) => a + b, 0);
+        if (wSum <= 0) break;
+        let cutTotal = 0;
+        for (let i = 0; i < specs.length; i++) {
+          if (weights[i] <= 0) continue;
+          const slack = widths[i] - specs[i].min;
+          const cut = Math.min(slack, (remain * weights[i]) / wSum);
+          widths[i] -= cut;
+          cutTotal += cut;
+        }
+        remain -= cutTotal;
+        if (cutTotal < 0.1) break;
+      }
+    }
+  }
+
+  const rounded = widths.map((w) => Math.max(20, Math.round(w)));
+  const diff = target - rounded.reduce((a, b) => a + b, 0);
+  if (diff !== 0) {
+    // 将取整零头补到最宽列（优先品名/备注），确保列宽总和精确等于目标纸宽
+    let bestIdx = 0;
+    for (let i = 1; i < rounded.length; i++) {
+      if (rounded[i] > rounded[bestIdx]) bestIdx = i;
+    }
+    rounded[bestIdx] = Math.max(20, rounded[bestIdx] + diff);
+  }
+
+  const out: Record<string, number> = {};
+  for (let i = 0; i < cols.length; i++) out[cols[i].key] = rounded[i];
+  return out;
+}
 
 // ── HTML 生成 ────────────────────────────────────────────────────
 
@@ -139,6 +327,15 @@ export function buildSampleHtml(detail: any, layout?: Partial<PrintLayout>, auto
   // 越界值钳到 0~20，别把离谱数字原样写进样式。
   const pad = Number.isFinite(Number(L.rowPad)) ? Math.max(0, Math.min(20, Number(L.rowPad))) : 4;
   const widths = L.colWidths ?? {};
+  const landscape = L.paper === 'A4L';
+  const fs = Number(L.fontSize) || 12;
+  const marginMm = resolveMarginMm(L.marginMm);
+  const maxTablePx = printableWidthPx(landscape ? 'A4L' : 'A4', marginMm);
+  const hasCustomPhotoHeight = L.photoHeight != null && Number.isFinite(Number(L.photoHeight)) && Number(L.photoHeight) > 0;
+  const photoH = resolvePhotoHeight(L.photoHeight);
+  const photoImgCss = hasCustomPhotoHeight
+    ? `height:${photoH}px; width:auto; max-width:100%; max-height:${photoH}px; object-fit:contain; border:1px solid #ddd; border-radius:4px;`
+    : 'max-width:250px; max-height:190px; object-fit:cover; border:1px solid #ddd; border-radius:4px;';
   const on = (k: string) => L.blocks.find((b) => b.key === k)?.on !== false;
   const order = L.blocks.length ? L.blocks : DEFAULT_SAMPLE_LAYOUT.blocks;
 
@@ -158,8 +355,8 @@ export function buildSampleHtml(detail: any, layout?: Partial<PrintLayout>, auto
     }</div>`;
   };
 
-  /** 列宽：用户在操作台里调过的优先，没调过用内置默认。0 视为「自适应」，不输出 width */
-  const colWidth = (c: MatCol): number => {
+  /** 手动/默认模式下的单列宽：用户调过的优先，没调过用内置默认。0 视为「自适应」，不输出 width */
+  const rawColWidth = (c: MatCol): number => {
     const w = Number(widths[c.key]);
     if (Number.isFinite(w) && w > 0) return Math.round(w);
     return c.width ?? 0;
@@ -168,8 +365,24 @@ export function buildSampleHtml(detail: any, layout?: Partial<PrintLayout>, auto
   const materialsBlock = () => {
     const mats: any[] = detail.materials ?? [];
     const cols = expandColorCols(resolveMatCols(L.matCols), mats);
-    const head = `<tr>${cols.map((c) =>
-      `<th${colWidth(c) ? ` style="width:${colWidth(c)}px"` : ''}>${esc(c.label)}</th>`).join('')}</tr>`;
+    let finalWidths: number[];
+    if (L.autoFitCols === true) {
+      const autoMap = computeAutoColWidths(cols, mats, maxTablePx, fs);
+      finalWidths = cols.map((c) => autoMap[c.key] ?? 0);
+    } else {
+      finalWidths = cols.map((c) => rawColWidth(c));
+      // 超纸保护：显式列宽合计若超过当前纸张可打印宽度，按比例收缩进纸张内，防止打印时表格及成衣备注被右侧裁切
+      const fixedSum = finalWidths.reduce((a, b) => a + b, 0);
+      const autoCount = finalWidths.filter((w) => w === 0).length;
+      const autoReserve = autoCount * 60;
+      if (fixedSum > 0 && fixedSum + autoReserve > maxTablePx) {
+        const budget = autoCount > 0 ? Math.max(Math.round(maxTablePx * 0.65), maxTablePx - autoReserve) : maxTablePx;
+        const scale = budget / fixedSum;
+        finalWidths = finalWidths.map((w) => (w > 0 ? Math.max(20, Math.floor(w * scale)) : 0));
+      }
+    }
+    const head = `<tr>${cols.map((c, idx) =>
+      `<th${finalWidths[idx] ? ` style="width:${finalWidths[idx]}px"` : ''}>${esc(c.label)}</th>`).join('')}</tr>`;
     const body = mats.length
       ? mats.map((m, i) => `<tr>${cols.map((c) =>
         `<td${c.align ? ` class="${c.align}"` : ''}>${c.get(m, i)}</td>`).join('')}</tr>`).join('')
@@ -212,14 +425,12 @@ export function buildSampleHtml(detail: any, layout?: Partial<PrintLayout>, auto
   };
   const body = order.filter((b) => on(b.key)).map((b) => RENDER[b.key]?.() ?? '').join('\n');
 
-  const landscape = L.paper === 'A4L';
-  const fs = Number(L.fontSize) || 12;
-
   return `<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <title>样衣制作单-${esc(detail.sample_no)}</title>
 <style>
-  @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 14mm; }
+  @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: ${marginMm}mm; }
   * { box-sizing: border-box; }
+  html, body { max-width: 100%; }
   body { font-family:"Microsoft YaHei","PingFang SC","Songti SC",sans-serif; color:#1a1a1a; font-size:${fs}px; }
   .head { text-align:center; border-bottom:2px solid #1E3A5F; padding-bottom:8px; }
   .title { font-size:${fs + 8}px; font-weight:700; letter-spacing:3px; color:#1E3A5F; }
@@ -227,22 +438,18 @@ export function buildSampleHtml(detail: any, layout?: Partial<PrintLayout>, auto
   .meta { display:grid; grid-template-columns:${landscape ? '1fr 1fr 1fr' : '1fr 1fr'}; gap:2px 16px; margin:12px 0; }
   .meta b { color:#555; font-weight:600; }
   h3 { font-size:${fs + 1}px; color:#1E3A5F; margin:14px 0 4px; border-left:3px solid #D17A40; padding-left:6px; }
-  table { width:100%; border-collapse:collapse; }
-  /* table-layout:fixed —— 让设定的列宽**说了算**。auto 布局下浏览器会按内容重新分配，
-     用户在操作台里调的宽度经常不生效，"能自己调"就成了空话。
-     注意：fixed 本身不解决「一个字一行」，那是列宽预算的问题（见 SAMPLE_MAT_COLS 的说明）；
-     它解决的是"调了没用"。两件事要一起做才有效。 */
+  table { width:100%; max-width:100%; border-collapse:collapse; }
+  /* table-layout:fixed —— 让设定的列宽**说了算**，配合自动按内容分配与超宽收缩，既不乱变宽也不撑出纸外。 */
   table { table-layout: fixed; }
-  th, td { border:1px solid #ccc; padding:${pad}px 6px; }
+  th, td { border:1px solid #ccc; padding:${pad}px 6px; word-break:break-word; overflow-wrap:break-word; }
   th { background:#f2f5f8; color:#1E3A5F; font-weight:600; }
-  /* 短值列（门幅/数量/克重这类）不折行，省得一条材料被挤成两行；
-     品名/备注这种长文本仍允许换行，否则会顶破表格宽度 */
-  td.c { text-align:center; white-space:nowrap; } td.r { text-align:right; white-space:nowrap; }
-  td { word-break:break-word; }
-  .remark { margin-top:8px; line-height:1.7; }
-  .photos { display:flex; flex-wrap:wrap; gap:8px; }
-  .photos img { max-width:250px; max-height:190px; object-fit:cover; border:1px solid #ddd; border-radius:4px; }
+  /* 居中列允许在窄宽下正常折行（防止长部位/颜色横向溢出撑破纸张）；右对齐数值列保持不折行 */
+  td.c { text-align:center; } td.r { text-align:right; white-space:nowrap; }
+  .remark { margin-top:8px; line-height:1.7; white-space:pre-wrap; word-break:break-word; overflow-wrap:break-word; }
+  .photos { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; }
+  .photos img { ${photoImgCss} }
   @media screen { body { max-width:${landscape ? '1120px' : '820px'}; margin:20px auto; } }
+  @media print { body { width:100%; max-width:100%; margin:0; } }
 </style></head><body${autoPrint ? ' onload="window.print()"' : ''}>
   <div class="head">
     <div class="title">样衣制作单</div>

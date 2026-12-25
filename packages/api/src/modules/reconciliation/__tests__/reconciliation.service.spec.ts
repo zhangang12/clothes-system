@@ -1013,4 +1013,80 @@ describe('ReconciliationService', () => {
       await expect(service.reject(1, 'x', BIZ)).rejects.toThrow('只有主管可以退回');
     });
   });
+
+  describe('对账单详情 · 合同数量回显', () => {
+    it('整批出货（无逐品名子行）：回显合同材料总数量与真实合同号', async () => {
+      mockReconciliationRepo.findOne.mockResolvedValue(makeReconciliation({ contract_id: 10, factory_id: 5 }));
+      mockShipmentRepo.find.mockResolvedValue([
+        { id: 1, reconcile_id: 1, shipment_id: 303, contract_id: 10, item_name: 'FH-I27-002', snapshot_unit_price: 3.2, qty: 2100, amount: 6720 },
+      ]);
+      mockDataSource.getRepository.mockReturnValueOnce({ find: jest.fn().mockResolvedValue([]) });
+      mockDataSource.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('SELECT contract_no FROM contract WHERE id = ?')) return [{ contract_no: 'HT-20261216-004' }];
+        if (sql.includes('FROM factory WHERE id = ?')) return [{ nm: '针织厂' }];
+        if (sql.includes('FROM contract WHERE id IN (?)')) return [{ id: 10, contract_no: 'HT-20261216-004', type: ContractType.MATERIAL, order_id: 100 }];
+        if (sql.includes('FROM contract_material WHERE contract_id IN (?)')) {
+          return [{ id: 501, contract_id: 10, item_name: '针织面料', qty: '2000.0000' }];
+        }
+        return [];
+      });
+
+      const res: any = await service.findOne(1);
+      expect(res.contract_qty).toBe(2000);
+      expect(res.shipments[0].contract_no).toBe('HT-20261216-004');
+      expect(res.shipments[0].contract_qty).toBe(2000);
+    });
+
+    it('逐品名子行：按 material_id 精确回显每条物料的合同数量，批次汇总行为各子行合同量之和', async () => {
+      mockReconciliationRepo.findOne.mockResolvedValue(makeReconciliation({ contract_id: 10, factory_id: 5 }));
+      mockShipmentRepo.find.mockResolvedValue([
+        { id: 1, reconcile_id: 1, shipment_id: 401, contract_id: 10, item_name: 'FH-001', snapshot_unit_price: 12, qty: 300, amount: 3600 },
+      ]);
+      mockDataSource.getRepository.mockReturnValueOnce({
+        find: jest.fn().mockResolvedValue([
+          { id: 1, shipment_id: 401, material_id: 501, item_name: '春亚纺', qty: 200, unit_price: 10, amount: 2000 },
+          { id: 2, shipment_id: 401, material_id: 502, item_name: '拉链', qty: 100, unit_price: 16, amount: 1600 },
+        ]),
+      });
+      mockDataSource.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('SELECT contract_no FROM contract WHERE id = ?')) return [{ contract_no: 'HT-MULTI' }];
+        if (sql.includes('FROM factory WHERE id = ?')) return [{ nm: '辅料厂' }];
+        if (sql.includes('FROM contract WHERE id IN (?)')) return [{ id: 10, contract_no: 'HT-MULTI', type: ContractType.MATERIAL, order_id: 100 }];
+        if (sql.includes('FROM contract_material WHERE contract_id IN (?)')) {
+          return [
+            { id: 501, contract_id: 10, item_name: '春亚纺', qty: '220.0000' },
+            { id: 502, contract_id: 10, item_name: '拉链', qty: '100.0000' },
+            { id: 503, contract_id: 10, item_name: '未发物料', qty: '500.0000' },
+          ];
+        }
+        return [];
+      });
+
+      const res: any = await service.findOne(1);
+      expect(res.contract_qty).toBe(820);
+      expect(res.shipments[0].contract_qty).toBe(320); // 本批所含两项物料的合同量 220+100
+      expect(res.shipments[0].items[0].contract_qty).toBe(220);
+      expect(res.shipments[0].items[1].contract_qty).toBe(100);
+    });
+
+    it('加工合同无材料行时回退订单大货数（与 confirm B071 同口径）', async () => {
+      mockReconciliationRepo.findOne.mockResolvedValue(makeReconciliation({ contract_id: 20, factory_id: 6 }));
+      mockShipmentRepo.find.mockResolvedValue([
+        { id: 2, reconcile_id: 1, shipment_id: 501, contract_id: 20, item_name: 'FH-PROC-1', snapshot_unit_price: 45, qty: 500, amount: 22500 },
+      ]);
+      mockDataSource.getRepository.mockReturnValueOnce({ find: jest.fn().mockResolvedValue([]) });
+      mockDataSource.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('SELECT contract_no FROM contract WHERE id = ?')) return [{ contract_no: 'HT-PROC-01' }];
+        if (sql.includes('FROM factory WHERE id = ?')) return [{ nm: '加工厂' }];
+        if (sql.includes('FROM contract WHERE id IN (?)')) return [{ id: 20, contract_no: 'HT-PROC-01', type: ContractType.PROCESS, order_id: 88 }];
+        if (sql.includes('FROM contract_material WHERE contract_id IN (?)')) return [];
+        if (sql.includes('FROM order_main WHERE id IN (?)')) return [{ id: 88, qty_total: 600 }];
+        return [];
+      });
+
+      const res: any = await service.findOne(1);
+      expect(res.contract_qty).toBe(600);
+      expect(res.shipments[0].contract_qty).toBe(600);
+    });
+  });
 });
