@@ -176,6 +176,22 @@ export class FileService implements OnModuleInit {
     return this.moveToPrivateFolder(file, 'supplier-invoices', String(companyId), String(factoryId));
   }
 
+  /** #236 供应商门户上传本厂电子章：仅限 magic-bytes 校验通过的图片，存 seals/<factoryId>/ 供两端合同 PDF 直接贴章 */
+  storeSupplierSeal(file: Express.Multer.File, factoryId: number): string {
+    if (!file) throw new BadRequestException('请选择电子章图片');
+    this.finalizeUpload(file);
+    if (!/\.(png|jpe?g|webp|gif)$/i.test(file.path) || !(Number(factoryId) > 0)) {
+      fs.unlinkSync(file.path);
+      throw new BadRequestException('电子章仅支持 PNG、JPG、WEBP 或 GIF 图片');
+    }
+    const dir = path.join(this.uploadRoot, 'seals', String(Number(factoryId)));
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, path.basename(file.path));
+    fs.renameSync(file.path, dest);
+    file.path = dest;
+    return '/api/v1/uploads/file?p=' + encodeURIComponent(path.relative(this.uploadRoot, dest).split(path.sep).join('/'));
+  }
+
   private moveToPrivateFolder(file: Express.Multer.File, ...folder: string[]): string {
     const dir = path.join(this.uploadRoot, 'private', ...folder);
     fs.mkdirSync(dir, {recursive:true});

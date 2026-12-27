@@ -1,11 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import Vant from 'vant';
-import { portalContractApi } from '../../api/contract';
+import { portalContractApi, portalProfileApi } from '../../api/contract';
+import { uploadApi } from '../../api/upload';
 import ContractDetailView from '../ContractDetailView.vue';
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: '1' } }) }));
-vi.mock('../../api/contract', () => ({ portalContractApi: { get: vi.fn() } }));
+vi.mock('../../api/contract', () => ({
+  portalContractApi: { get: vi.fn() },
+  portalProfileApi: { get: vi.fn(), updateSeal: vi.fn() },
+}));
+vi.mock('../../api/upload', () => ({
+  uploadApi: { upload: vi.fn(), uploadSeal: vi.fn() },
+}));
 
 async function openContract(status: string, extra = {}) {
   vi.mocked(portalContractApi.get).mockResolvedValue({ data: { id: 1, portal_status: status, ...extra } } as any);
@@ -109,6 +116,28 @@ describe('供应商合同操作入口', () => {
     try {
       const buttons = wrapper.get('#contract-actions').findAll('button.van-button');
       expect(buttons.map(b => b.text())).toEqual([...actions, '打印合同 / 存 PDF', '导出 Excel']);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  // #236 工厂门户自助上传本厂电子章，盖章后合同 PDF 自动贴章
+  it('#236 待盖章页上传本厂电子章后立即保存并展示预览', async () => {
+    vi.mocked(uploadApi.uploadSeal).mockResolvedValueOnce({
+      data: { url: '/api/v1/uploads/file?p=seals%2F10%2Fseal.png' },
+    } as any);
+    vi.mocked(portalProfileApi.updateSeal).mockResolvedValueOnce({
+      data: { factory_id: 10, factory_name: '测试厂', seal_url: '/api/v1/uploads/file?p=seals%2F10%2Fseal.png' },
+    } as any);
+    const wrapper = await openContract('PUSHED', { factory: { id: 10, name: '测试厂', seal_url: null } });
+    try {
+      expect(wrapper.text()).toContain('上传本厂电子章');
+      const st = (wrapper.vm as any).$.setupState;
+      await st.onFactorySealRead({ file: new File(['x'], 'seal.png', { type: 'image/png' }) });
+      await flushPromises();
+      expect(portalProfileApi.updateSeal).toHaveBeenCalledWith('/api/v1/uploads/file?p=seals%2F10%2Fseal.png');
+      expect(wrapper.text()).toContain('已配置 · 自动贴入合同 PDF');
+      expect(wrapper.find('img.eseal-thumb').attributes('src')).toBe('/api/v1/uploads/file?p=seals%2F10%2Fseal.png');
     } finally {
       wrapper.unmount();
     }

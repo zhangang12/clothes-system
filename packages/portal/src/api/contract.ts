@@ -33,3 +33,17 @@ export const portalContractApi = {
   withdrawShipment: (id: number, sid: number) =>
     http.delete(`/portal/contracts/${id}/shipments/${sid}`),
 };
+
+export interface PortalProfile {
+  account: string;
+  factory_id: number;
+  factory_name: string;
+  seal_url: string | null;
+}
+
+/** #236 供应商工厂资料与电子章管理 */
+export const portalProfileApi = {
+  get: () => http.get<unknown, { data: PortalProfile }>('/portal/profile'),
+  updateSeal: (seal_url: string | null) =>
+    http.patch<unknown, { data: { factory_id: number; factory_name: string; seal_url: string | null } }>('/portal/profile/seal', { seal_url }),
+};

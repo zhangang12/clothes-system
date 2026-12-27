@@ -1119,7 +1119,12 @@ async function doPrint() {
     const res: any = await contractApi.get(contractId.value);
     const detail = res.data ?? res;
     const { data: company } = await companyApi.currentPrint();
-    printContract(detail, selectedFactory.value ?? factories.value.find((f: any) => f.id === detail.factory_id), company ?? undefined);
+    let factory = selectedFactory.value ?? factories.value.find((f: any) => String(f.id) === String(detail.factory_id));
+    if (detail.factory_id && detail.stamped_at && detail.stamp_mode !== 'PAPER' && !factory?.seal_url) {
+      const fRes: any = await factoryApi.get(Number(detail.factory_id)).catch(() => null);
+      if (fRes) factory = { ...(factory ?? {}), ...(fRes.data ?? fRes) };
+    }
+    printContract(detail, factory, company ?? undefined);
   } catch (e: any) { ElMessage.error(e?.message ?? '生成失败'); }
 }
 // 导出 Excel(取详情含材料明细/发货批次;.xls)

@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
-  Repository, FindOptionsWhere, Like, IsNull, Between, MoreThanOrEqual, LessThanOrEqual, DataSource, EntityManager,
+  Repository, FindOptionsWhere, Like, IsNull, Not, Between, MoreThanOrEqual, LessThanOrEqual, DataSource, EntityManager,
 } from 'typeorm';
 import { SampleGarment } from './sample-garment.entity';
 import { SampleMaterial } from './sample-material.entity';
@@ -177,7 +177,7 @@ export class SampleService {
 
   async findAll(query: QuerySampleDto, user?: { id: number; role?: string }) {
     const {
-      page = 1, size = 20, keyword, status, customer_id, patternmaker_id,
+      page = 1, size = 20, keyword, status, exclude_abandoned, customer_id, patternmaker_id,
       style_no, middleman_name, patternmaker_name, maker, categories,
       make_start, make_end, ship_start, ship_end,
     } = query;
@@ -188,7 +188,11 @@ export class SampleService {
     const base: FindOptionsWhere<SampleGarment> = {
       ...(query.scope === 'shared' ? { company_id: IsNull() } : sampleCompanyWhere()),
       deleted: 0,
-      ...(status !== undefined && { status }),
+      ...(status !== undefined
+        ? { status }
+        : exclude_abandoned
+          ? { status: Not(SampleStatus.ABANDONED) }
+          : {}),
       ...(customer_id !== undefined && { customer_id }),
       ...(patternmaker_id !== undefined && { patternmaker_id }),
       // 高级筛选（设计稿 §C：款号/中间商/制版师/制单人/类别/日期范围）

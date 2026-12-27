@@ -139,7 +139,7 @@
       >
         <el-option v-for="s in sampleOptions" :key="s.id" :label="`${s.sample_no} · ${s.style_no}`" :value="s.id" />
       </el-select>
-      <p class="hint" style="margin-top:6px">全库按款号或样衣编号搜索，不只看最近 100 条。</p>
+      <p class="hint" style="margin-top:6px">全库按款号或样衣编号搜索，自动过滤已废弃样衣。</p>
       <p class="tip" style="margin-top:8px">将以该样衣的中间商/买家/款号新建报价（草稿），并自动导入样衣材料明细。</p>
       <template #footer>
         <el-button @click="fromSampleDialog = false">取消</el-button>
@@ -439,7 +439,10 @@ const fromSampleLoading = ref(false);
 // 选中那一刻就把整条样衣记下来（B113）：选项列表会被下一次远程搜索整体替换
 const selectedSample = ref<any>(null);
 const { options: sampleOptions, loading: sampleLoading, search: searchSamples } = useRemoteOptions<any>({
-  fetch: async (kw) => ((await sampleApi.list(listParams(kw))) as any).data ?? [],
+  fetch: async (kw) => {
+    const rows = ((await sampleApi.list({ ...listParams(kw), exclude_abandoned: 1 })) as any).data ?? [];
+    return rows.flatMap((s: any) => (s?.status === 'ABANDONED' ? [] : [s]));
+  },
 });
 function onPickSample(id?: number) {
   selectedSample.value = id == null ? null : (sampleOptions.value.find((s: any) => s.id === id) ?? null);

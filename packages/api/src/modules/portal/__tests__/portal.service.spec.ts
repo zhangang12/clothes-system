@@ -86,6 +86,7 @@ describe('PortalService', () => {
   let shipmentItemRepo: any;
   let orderRepo: any;
   let prRepo: any;
+  let factoryRepo: any;
   let mockManager: any;
 
   beforeEach(async () => {
@@ -97,6 +98,7 @@ describe('PortalService', () => {
     shipmentItemRepo = makeRepo();
     orderRepo = makeRepo();
     prRepo = makeRepo();
+    factoryRepo = makeRepo();
     // B012~B015 之后，门户所有写动作都在事务内经 manager 走。这里让 manager 按实体分派回同一批 repo 桩，
     // 既有用例的断言（contractRepo.save / logRepo.create / shipmentRepo.find…）不必改口径
     const byEntity = new Map<any, any>([
@@ -135,7 +137,7 @@ describe('PortalService', () => {
         { provide: getRepositoryToken(Reconciliation), useValue: reconcileRepo },
         { provide: getRepositoryToken(ReconciliationShipment), useValue: makeRepo() },
         { provide: getRepositoryToken(PaymentRequest), useValue: prRepo },
-        { provide: getRepositoryToken(Factory), useValue: makeRepo() },
+        { provide: getRepositoryToken(Factory), useValue: factoryRepo },
         { provide: getRepositoryToken(CompanyProfile), useValue: makeRepo() },
         { provide: NumberingService, useValue: { nextWithSegment: jest.fn().mockResolvedValue('DZ-K-001'), next: jest.fn().mockResolvedValue('PR-20260709-001') } },
         { provide: DataSource, useValue: { transaction: jest.fn().mockImplementation((cb: any) => cb(mockManager)), query: (...a: any[]) => mockDsQuery(...a) } },
@@ -728,6 +730,48 @@ describe('PortalService', () => {
       await expect(service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-001', invoice_amount: 5000 })).rejects.toThrow('已被对账单 DZ-55');
       forUpdate = [{ id: 7, reconcile_no: 'DZ-1' }];
       await expect(service.uploadInvoice(1, 'supplier_A', 10, { invoice_no: 'INV-001', invoice_amount: 5000 })).resolves.toBeUndefined();
+    });
+  });
+
+  // ── #236 供应商门户自助上传/管理本厂电子章 ──
+  describe('#236 本厂电子章配置（getProfile / updateSeal）', () => {
+    it('getProfile 返回当前供应商所属工厂名称与已保存电子章', async () => {
+      factoryRepo.findOne.mockResolvedValue({ id: 10, name: '测试针织厂', seal_url: '/api/v1/uploads/file?p=misc%2Fseal.png' });
+      const res = await service.getProfile(10, 'supplier_A');
+      expect(res).toEqual({
+        account: 'supplier_A',
+        factory_id: 10,
+        factory_name: '测试针织厂',
+        seal_url: '/api/v1/uploads/file?p=misc%2Fseal.png',
+      });
+    });
+
+    it('updateSeal 保存本厂 seals/<factoryId> 图片 URL 并支持置空清除', async () => {
+      factoryRepo.findOne.mockResolvedValue({ id: 10, name: '测试针织厂', seal_url: null });
+      const saved = await service.updateSeal(10, '/api/v1/uploads/file?p=seals%2F10%2Fseal.png');
+      expect(factoryRepo.update).toHaveBeenCalledWith(
+        { id: 10, deleted: 0 },
+        { seal_url: '/api/v1/uploads/file?p=seals%2F10%2Fseal.png' },
+      );
+      expect(saved.seal_url).toBe('/api/v1/uploads/file?p=seals%2F10%2Fseal.png');
+
+      const cleared = await service.updateSeal(10, '');
+      expect(factoryRepo.update).toHaveBeenLastCalledWith({ id: 10, deleted: 0 }, { seal_url: null });
+      expect(cleared.seal_url).toBeNull();
+    });
+
+    it('updateSeal 拒绝外链、跨厂路径、private 私有路径及非图片文件', async () => {
+      for (const bad of [
+        'https://evil.example/seal.png',
+        'javascript:alert(1)',
+        '/api/v1/uploads/file?p=seals%2F99%2Fseal.png',
+        '/api/v1/uploads/file?p=private%2F2026%2F12%2Fseal.png',
+        '/api/v1/uploads/file?p=seals%2F10%2Finvoice.pdf',
+        '/api/v1/uploads/file?p=..%2Fetc%2Fpasswd.png',
+      ]) {
+        await expect(service.updateSeal(10, bad)).rejects.toThrow(BadRequestException);
+      }
+      expect(factoryRepo.update).not.toHaveBeenCalled();
     });
   });
 });

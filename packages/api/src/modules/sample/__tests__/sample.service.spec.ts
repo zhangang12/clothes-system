@@ -603,4 +603,25 @@ describe('SampleService', () => {
       await expect(service.purchaseMaterial(1, 12, 1)).resolves.toBeDefined();
     });
   });
+
+  // ── #235 报价选样衣时屏蔽已废弃样衣 ──
+  describe('#235 findAll exclude_abandoned', () => {
+    it('传 exclude_abandoned=true 且未指定 status 时，where 带上 status != ABANDONED', async () => {
+      mockRepo.findAndCount.mockResolvedValueOnce([[], 0]);
+      await service.findAll({ exclude_abandoned: true, keyword: 'K-100' } as any);
+      const { where } = mockRepo.findAndCount.mock.calls.at(-1)[0];
+      expect(Array.isArray(where)).toBe(true);
+      expect(where[0].status).toMatchObject({ _type: 'not', _value: SampleStatus.ABANDONED });
+    });
+
+    it('未传 exclude_abandoned 或显式查 status=ABANDONED 时，不误过滤废弃样衣', async () => {
+      mockRepo.findAndCount.mockResolvedValueOnce([[], 0]);
+      await service.findAll({} as any);
+      expect(mockRepo.findAndCount.mock.calls.at(-1)[0].where.status).toBeUndefined();
+
+      mockRepo.findAndCount.mockResolvedValueOnce([[], 0]);
+      await service.findAll({ status: SampleStatus.ABANDONED, exclude_abandoned: true } as any);
+      expect(mockRepo.findAndCount.mock.calls.at(-1)[0].where.status).toBe(SampleStatus.ABANDONED);
+    });
+  });
 });

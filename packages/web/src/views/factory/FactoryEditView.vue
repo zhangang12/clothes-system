@@ -155,6 +155,18 @@
           <el-col :span="8"><el-form-item label="年销售额"><el-input v-model="form.annualSales" type="number" /></el-form-item></el-col>
           <el-col :span="16"><el-form-item label="代表客户"><el-input v-model="form.representativeCustomers" /></el-form-item></el-col>
           <el-col :span="24"><el-form-item label="质量证书"><el-input v-model="form.qualityCerts" type="textarea" :rows="2" /></el-form-item></el-col>
+          <el-col :span="24">
+            <el-form-item label="工厂电子章">
+              <FileUpload
+                v-model="form.sealUrl"
+                :limit="1"
+                accept="image/*"
+                list-type="picture-card"
+                :disabled="readonly"
+                tip="供应商也可在门户自助上传；配置后供应商点「确认盖章」会自动贴入合同 PDF 落款（支持透明 PNG 或白底红章图）"
+              />
+            </el-form-item>
+          </el-col>
           <el-col :span="24"><el-form-item label="备注"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item></el-col>
         </el-row>
       </section-block>
@@ -179,6 +191,7 @@ import { ElMessage } from 'element-plus';
 import type { FormInstance, FormRules } from 'element-plus';
 import { Back, Check, Plus, Minus, CopyDocument } from '@element-plus/icons-vue';
 import { factoryApi } from '@/api/factory';
+import FileUpload from '@/components/FileUpload.vue';
 import { todayStr } from '@/utils/format';
 import { FACTORY_TYPE_LABEL } from '@i9/types';
 import { PROVINCES, PROVINCE_CITIES } from '@/constants/regions';

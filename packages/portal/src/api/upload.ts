@@ -30,4 +30,18 @@ export const uploadApi = {
       timeout: UPLOAD_TIMEOUT_MS,
     });
   },
+  /** #236 上传本厂电子章（走专用图片通道，不落 private/，便于两端合同 PDF 直接贴章） */
+  uploadSeal: (file: File) => {
+    if (file.size > UPLOAD_MAX_BYTES) {
+      const msg = uploadOversizeMsg(file.name, file.size);
+      showToast({ message: msg, duration: 4000 });
+      return Promise.reject(new Error(msg));
+    }
+    const fd = new FormData();
+    fd.append('file', file);
+    return http.post<unknown, { data: { url: string } }>('/uploads/supplier-seal', fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: UPLOAD_TIMEOUT_MS,
+    });
+  },
 };

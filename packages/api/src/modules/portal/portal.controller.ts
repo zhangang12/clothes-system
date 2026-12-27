@@ -12,6 +12,7 @@ import { MergeInvoiceDto } from './dto/merge-invoice.dto';
 import { CreateReconcileDto } from './dto/create-reconcile.dto';
 import { SupplementInvoiceDto, UploadInvoiceDto } from './dto/upload-invoice.dto';
 import { StampDto } from './dto/stamp.dto';
+import { UpdateSealDto } from './dto/update-seal.dto';
 
 @ApiTags('供应商门户')
 @ApiBearerAuth()
@@ -114,5 +115,26 @@ export class PortalController {
     @Body() dto: UploadInvoiceDto,
   ) {
     return this.service.uploadInvoice(id, req.user.username, req.user.factory_id, dto);
+  }
+}
+
+/** #236 供应商门户个人与工厂配置（自助上传/更换本厂电子章） */
+@ApiTags('供应商门户')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, SupplierGuard)
+@Controller('portal/profile')
+export class PortalProfileController {
+  constructor(private readonly service: PortalService) {}
+
+  @Get()
+  @ApiOperation({ summary: '获取当前供应商所属工厂资料与电子章配置' })
+  getProfile(@Request() req: any) {
+    return this.service.getProfile(req.user.factory_id, req.user.username);
+  }
+
+  @Patch('seal')
+  @ApiOperation({ summary: '上传或更新本厂电子章（盖章后自动贴入合同 PDF 落款）' })
+  updateSeal(@Request() req: any, @Body() dto: UpdateSealDto) {
+    return this.service.updateSeal(req.user.factory_id, dto.seal_url);
   }
 }

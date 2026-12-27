@@ -413,7 +413,11 @@ async function printRow(row: any) {
     if (!factories.value.length) await loadRefs();
     const res: any = await contractApi.get(row.id);
     const detail = res.data ?? res;
-    const factory = factories.value.find((f: any) => f.id === detail.factory_id);
+    let factory = factories.value.find((f: any) => String(f.id) === String(detail.factory_id));
+    if (detail.factory_id && detail.stamped_at && detail.stamp_mode !== 'PAPER' && !factory?.seal_url) {
+      const fRes: any = await factoryApi.get(Number(detail.factory_id)).catch(() => null);
+      if (fRes) factory = { ...(factory ?? {}), ...(fRes.data ?? fRes) };
+    }
     const { data: company } = await companyApi.currentPrint();
     printContract(detail, factory, company);
   } catch (e: any) { errToast(e?.message ?? e?.response?.data?.msg ?? '打印失败'); }

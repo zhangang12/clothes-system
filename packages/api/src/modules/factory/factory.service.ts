@@ -263,7 +263,7 @@ export class FactoryService {
     const qb = this.repo
       .createQueryBuilder('f')
       .select(['f.id', 'f.factory_no', 'f.display_no', 'f.name', 'f.short_name', 'f.type', 'f.extra_types',
-        'f.address', 'f.contact_name', 'f.contact_phone'])
+        'f.address', 'f.contact_name', 'f.contact_phone', 'f.seal_url'])
       .where('f.status = 1 AND f.deleted = 0');
     // 工厂双身份：主身份 或 附加身份 命中即返回（设计稿 A4）；支持逗号分隔多类型(如 FABRIC,ACCESSORY)
     if (type) {

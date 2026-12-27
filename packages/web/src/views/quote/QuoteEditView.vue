@@ -302,7 +302,7 @@
       >
         <el-option v-for="s in importableSamples" :key="s.id" :label="`${s.sample_no} · ${s.style_no}`" :value="s.id" />
       </el-select>
-      <p class="hint" style="margin-top:6px">全库按款号或样衣编号搜索，不再只看最近 100 条。</p>
+      <p class="hint" style="margin-top:6px">全库按款号或样衣编号搜索，自动过滤已废弃样衣。</p>
       <p class="hint" style="margin-top:8px">将把样衣材料明细复制到报价明细（部位/品名/门幅/颜色/供应商/耗用），覆盖现有明细。</p>
       <template #footer>
         <el-button @click="importDialog = false">取消</el-button>
@@ -424,7 +424,10 @@ const buyers = ref<any[]>([]);
 const samples = ref<any[]>([]);
 // #218/#215 报价明细供应商下拉选项：复用样衣管理的供应商口径（/factories/select 已启用工厂，含面料/辅料/其他）
 const supplierFactories = ref<any[]>([]);
-const importableSamples = computed(() => sharedQuote.value ? samples.value.filter(s => s.company_id === null) : samples.value);
+const importableSamples = computed(() => {
+  const active = samples.value.filter((s) => s?.status !== 'ABANDONED');
+  return sharedQuote.value ? active.filter((s) => s.company_id === null) : active;
+});
 
 // 统一损耗%（用户反馈 2026-08-07 daisy：「需要在上面加一个统一的，不需要每行都填」）。
 // 它是「新行默认值 + 一键刷全表」，**不取消**每行那列——拉链/织带跟面料的损耗本就可能不同，
@@ -867,7 +870,11 @@ async function exportExcel() {
  * 结果直接写回 samples（三个下拉共用同一份），但要认 useRemoteOptions 的请求序号——
  * 快速连打几个字时，先发的慢响应后到不能覆盖后发的（B147）。
  */
-const sampleParams = (keyword: string) => ({ ...listParams(keyword), ...(sharedQuote.value && { scope: 'shared' }) });
+const sampleParams = (keyword: string) => ({
+  ...listParams(keyword),
+  exclude_abandoned: 1,
+  ...(sharedQuote.value && { scope: 'shared' }),
+});
 let sampleSeq = 0;
 const { loading: sampleSearching, search: searchSamples } = useRemoteOptions<any>({
   fetch: async (kw) => {

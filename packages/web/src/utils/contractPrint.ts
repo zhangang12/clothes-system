@@ -141,8 +141,8 @@ export function printContract(
     : '';
 
   const stampState = detail.stamped_at
-    ? `已盖章（${esc(detail.stamped_by_supplier)} · ${d10(detail.stamped_at)}${detail.stamp_mode === 'PAPER' ? ' · 纸质盖章照片留档' : ''}）`
-    : '（供应商门户「我要盖章」处加盖）';
+    ? `已盖章（${esc(detail.stamped_by_supplier)} · ${d10(detail.stamped_at)}${detail.stamp_mode === 'PAPER' ? ' · 纸质盖章照片留档' : ' · 电子章'}）`
+    : '（供应商门户「确认盖章」处加盖）';
   // 电子章贴图（A3）：供应商已电子盖章且工厂库配置章图→贴乙方/受托方落款；本司章有配置即贴
   const factorySeal = detail.stamped_at && detail.stamp_mode !== 'PAPER' && f.seal_url
     ? `<img class="seal-img" src="${esc(f.seal_url)}" alt="供应商电子章">` : '';
@@ -175,7 +175,7 @@ export function printContract(
   .sign { margin-top:36px; display:flex; justify-content:space-between; gap:12px; }
   .sign > div { flex:1; position:relative; }
   .stamp-hint { font-size:11px; color:#666; margin-top:4px; }
-  .seal-img { position:absolute; top:-34px; left:96px; width:110px; height:110px; object-fit:contain; opacity:.88; pointer-events:none; }
+  .seal-img { position:absolute; top:-34px; left:96px; width:110px; height:110px; object-fit:contain; opacity:.88; mix-blend-mode:multiply; pointer-events:none; }
   @media screen { body { max-width:820px; margin:20px auto; } }
 </style></head><body onload="window.print()">
   <div class="head">

@@ -677,9 +677,9 @@ describe('历史共享报价原单编辑', () => {
       expect(buttons).not.toContain('转销售合同');
       expect(vm.form.sampleId).toBe(777);
       expect(vm.importableSamples.map((s: any) => s.id)).toEqual([91]);
-      expect(mockSampleList).toHaveBeenCalledWith({ page: 1, size: 100, scope: 'shared' });
+      expect(mockSampleList).toHaveBeenCalledWith({ page: 1, size: 100, exclude_abandoned: 1, scope: 'shared' });
       await vm.searchSamples('S-091');
-      expect(mockSampleList).toHaveBeenLastCalledWith({ page: 1, size: 100, scope: 'shared', keyword: 'S-091' });
+      expect(mockSampleList).toHaveBeenLastCalledWith({ page: 1, size: 100, exclude_abandoned: 1, scope: 'shared', keyword: 'S-091' });
       vm.form.items[0].rmbPrice = 10;
       await vm.save();
       expect(mockQuoteUpdate).toHaveBeenCalledWith(7, expect.objectContaining({

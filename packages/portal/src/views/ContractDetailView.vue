@@ -202,6 +202,21 @@
       <van-cell title="盖章账号" :value="contract.stamped_by_supplier" />
       <van-cell title="盖章时间" :value="contract.stamped_at" />
       <van-cell title="盖章方式" :value="contract.stamp_mode === 'PAPER' ? '纸质盖章照片' : '电子章'" />
+      <van-cell v-if="contract.stamp_mode !== 'PAPER' && contract.factory?.seal_url" title="本厂电子章">
+        <template #value>
+          <div class="stamped-seal-row">
+            <img :src="contract.factory.seal_url" alt="本厂电子章" class="stamped-seal-thumb" />
+            <span class="stamped-seal-tip">已自动贴入合同 PDF</span>
+          </div>
+        </template>
+      </van-cell>
+      <van-cell v-else-if="contract.stamp_mode !== 'PAPER'" title="本厂电子章" label="补传后打印合同 PDF 自动贴章">
+        <template #value>
+          <van-uploader :after-read="onFactorySealRead" accept="image/*" :max-count="1" :disabled="sealUploading">
+            <span class="eseal-upload-btn">{{ sealUploading ? '上传中...' : '补传电子章' }}</span>
+          </van-uploader>
+        </template>
+      </van-cell>
     </van-cell-group>
 
     <!-- Operation Logs -->
@@ -222,9 +237,33 @@
         <van-checkbox v-model="agreedTerms" shape="square" icon-size="18px">
           我已阅读并同意合同条款
         </van-checkbox>
+        <!-- #236 本厂电子章：上传一次永久生效，后续点「确认盖章」自动贴入合同 PDF 落款 -->
+        <div class="eseal-card">
+          <div class="eseal-head">
+            <span class="eseal-title">本厂电子章</span>
+            <span class="eseal-badge" :class="contract.factory?.seal_url ? 'ready' : 'empty'">
+              {{ contract.factory?.seal_url ? '已配置 · 自动贴入合同 PDF' : '未上传' }}
+            </span>
+          </div>
+          <div v-if="contract.factory?.seal_url" class="eseal-body">
+            <img :src="contract.factory.seal_url" alt="本厂电子章" class="eseal-thumb" />
+            <div class="eseal-meta">
+              <div class="eseal-desc">点下方「确认盖章」后将自动贴入合同 PDF 落款，无需每次重传。</div>
+              <van-uploader :after-read="onFactorySealRead" accept="image/*" :max-count="1" :disabled="sealUploading">
+                <span class="eseal-upload-btn">{{ sealUploading ? '上传中...' : '更换电子章' }}</span>
+              </van-uploader>
+            </div>
+          </div>
+          <div v-else class="eseal-body">
+            <van-uploader :after-read="onFactorySealRead" accept="image/*" :max-count="1" :disabled="sealUploading">
+              <span class="eseal-upload-btn primary">{{ sealUploading ? '上传中...' : '上传本厂电子章' }}</span>
+            </van-uploader>
+            <div class="eseal-desc">上传一次即可，支持透明 PNG 或白底红章图，后续所有合同点盖章自动生成带章 PDF。</div>
+          </div>
+        </div>
         <!-- 纸质盖章照片(A3):上传则按纸质盖章留痕;不传则电子章(PDF 落款自动贴章) -->
         <div class="paper-stamp">
-          <span class="upload-label">纸质盖章照片(选填)</span>
+          <span class="upload-label">纸质盖章照片（选填，不传则按上方电子章自动生成）</span>
           <van-uploader
             v-model="stampPaperFiles"
             :after-read="onStampPaperRead"
@@ -473,8 +512,8 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import { showConfirmDialog, showSuccessToast } from 'vant';
-import { portalContractApi } from '../api/contract';
+import { showConfirmDialog, showSuccessToast, showToast } from 'vant';
+import { portalContractApi, portalProfileApi } from '../api/contract';
 import { uploadApi } from '../api/upload';
 import { useInvoiceOriginal, type InvoiceFile } from '../utils/invoiceOriginal';
 import { printContract } from '../utils/contractPrint';
@@ -711,6 +750,28 @@ watch(matrixRegion, (region, _, onCleanup) => {
 
 const stampPaperFiles = ref<any[]>([]);
 const stampPaperUrl = ref('');
+const sealUploading = ref(false);
+async function onFactorySealRead(item: any) {
+  const f = Array.isArray(item) ? item[0] : item;
+  if (!f?.file) return;
+  sealUploading.value = true;
+  try {
+    const up = await uploadApi.uploadSeal(f.file);
+    const url = ((up as any).data ?? up).url;
+    const saved = await portalProfileApi.updateSeal(url);
+    const finalUrl = ((saved as any).data ?? saved).seal_url ?? url;
+    contract.value = {
+      ...contract.value,
+      factory: { ...(contract.value.factory ?? {}), seal_url: finalUrl },
+    };
+    showSuccessToast('本厂电子章已保存，点确认盖章即可自动贴章');
+  } catch {
+    showToast('电子章上传失败，请重试');
+  } finally {
+    sealUploading.value = false;
+  }
+}
+
 async function onStampPaperRead(item: any) {
   const f = Array.isArray(item) ? item[0] : item;
   f.status = 'uploading';
@@ -729,11 +790,14 @@ async function doStamp() {
     return;
   }
   try {
+    const hasSeal = !!contract.value?.factory?.seal_url;
     await showConfirmDialog({
       title: '确认盖章',
       message: stampPaperUrl.value
         ? '将以「纸质盖章照片」留痕完成签约，盖章后合同材料明细将被锁定，确认？'
-        : '盖章即视为同意合同条款（电子章将贴入合同 PDF 落款），盖章后合同材料明细将被锁定，确认盖章？',
+        : hasSeal
+          ? '将使用已保存的本厂电子章完成签约（自动贴入合同 PDF 落款），盖章后合同材料明细将被锁定，确认盖章？'
+          : '盖章即视为同意合同条款（当前尚未上传电子章图片，可随时补传后自动贴入合同 PDF 落款），盖章后合同材料明细将被锁定，确认盖章？',
     });
   } catch { return; } // 点取消静默返回，避免 unhandled rejection(L32)
   actioning.value = true;
@@ -964,10 +1028,41 @@ onMounted(load);
 .line-name { flex: 1; font-size: 13px; }
 .line-sub { color: #999; font-size: 11px; }
 .line-input { width: 110px; flex: none; padding: 0; }
+.eseal-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #d5e6e0;
+  background: #f5fbf9;
+  display: grid;
+  gap: 8px;
+}
+.eseal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.eseal-title { font-size: 13px; font-weight: 600; color: #23343a; }
+.eseal-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; }
+.eseal-badge.ready { background: #e3f5ef; color: #1f7a67; font-weight: 600; }
+.eseal-badge.empty { background: #fff4e5; color: #b45309; }
+.eseal-body { display: flex; align-items: center; gap: 12px; }
+.eseal-thumb {
+  width: 64px; height: 64px; object-fit: contain; flex: none;
+  border: 1px dashed #cbd5e1; border-radius: 6px; background: #fff; padding: 3px;
+  mix-blend-mode: multiply;
+}
+.eseal-meta { display: grid; gap: 6px; flex: 1; min-width: 0; }
+.eseal-desc { font-size: 12px; color: #646566; line-height: 1.5; }
+.eseal-upload-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 500;
+  color: #2E8B78; background: #fff; border: 1px solid #2E8B78; cursor: pointer; white-space: nowrap;
+}
+.eseal-upload-btn.primary { padding: 6px 12px; font-size: 13px; background: #2E8B78; color: #fff; }
+.stamped-seal-row { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.stamped-seal-thumb { width: 42px; height: 42px; object-fit: contain; mix-blend-mode: multiply; }
+.stamped-seal-tip { font-size: 12px; color: #2E8B78; }
 .paper-stamp {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
+  gap: 6px;
 }
 .reject-remark {
   margin: 0 16px 10px;

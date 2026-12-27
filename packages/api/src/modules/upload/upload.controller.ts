@@ -26,6 +26,14 @@ export class UploadController {
     return { url: this.fileService.storeSupplierInvoice(file, companyId, req.user.factory_id) };
   }
 
+  @Post('supplier-seal')
+  @UseGuards(JwtAuthGuard, SupplierGuard)
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiOperation({ summary: '供应商门户上传本厂电子章图片（仅图片，用于合同 PDF 自动贴章）' })
+  supplierSeal(@UploadedFile() file: Express.Multer.File, @Req() req: any) {
+    return { url: this.fileService.storeSupplierSeal(file, req.user.factory_id) };
+  }
+
   @Post('invoice-image')
   @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
   @Roles(UserRole.ADMIN, UserRole.FINANCE, UserRole.BUSINESS)

@@ -58,6 +58,56 @@ export class PortalService {
     private readonly files: FileService,
   ) {}
 
+  /** 校验电子章 URL：须为当前工厂经 supplier-seal 接口上传的有效图片（按 factoryId 隔离，防跨厂引用或注入外链） */
+  private validateSealUrl(factoryId: number, raw?: string | null): string | null {
+    const val = String(raw ?? '').trim();
+    if (!val) return null;
+    if (!val.startsWith('/api/v1/uploads/file?')) {
+      throw new BadRequestException('电子章必须通过系统上传有效图片文件');
+    }
+    const qs = val.slice('/api/v1/uploads/file?'.length);
+    const p = new URLSearchParams(qs).get('p')?.trim() ?? '';
+    const prefix = `seals/${Number(factoryId)}/`;
+    if (!p || p.includes('..') || !p.startsWith(prefix) || p.slice(prefix.length).includes('/')) {
+      throw new BadRequestException('电子章图片路径无效，请重新上传');
+    }
+    if (!/\.(png|jpe?g|webp|gif)$/i.test(p)) {
+      throw new BadRequestException('电子章仅支持 PNG、JPG、WEBP 或 GIF 图片');
+    }
+    return `/api/v1/uploads/file?p=${encodeURIComponent(p)}`;
+  }
+
+  /** #236 供应商门户：查询本厂资料与电子章配置 */
+  async getProfile(factoryId: number, account: string) {
+    const factory = await this.factoryRepo.findOne({
+      where: { id: factoryId, deleted: 0 },
+      select: ['id', 'name', 'seal_url'],
+    });
+    if (!factory) throw new NotFoundException('工厂资料不存在');
+    return {
+      account,
+      factory_id: Number(factory.id),
+      factory_name: factory.name,
+      seal_url: factory.seal_url ?? null,
+    };
+  }
+
+  /** #236 供应商门户：上传/更新/清除本厂电子章（存 factory.seal_url，合同盖章后 PDF 自动贴章） */
+  async updateSeal(factoryId: number, sealUrl?: string | null) {
+    const clean = this.validateSealUrl(factoryId, sealUrl);
+    const factory = await this.factoryRepo.findOne({
+      where: { id: factoryId, deleted: 0 },
+      select: ['id', 'name', 'seal_url'],
+    });
+    if (!factory) throw new NotFoundException('工厂资料不存在');
+    await this.factoryRepo.update({ id: factoryId, deleted: 0 }, { seal_url: clean as any });
+    return {
+      factory_id: Number(factory.id),
+      factory_name: factory.name,
+      seal_url: clean,
+    };
+  }
+
   async getContracts(factoryId: number, page = 1, size = 20, portalStatus?: string) {
     size = Math.min(Math.max(Number(size) || 20, 1), 100); page = Math.max(Number(page) || 1, 1); // 分页钳制
     // B058：状态筛选只认门户可见白名单——此前传了 portal_status 就跳过白名单，供应商能列出本厂尚未推送的草稿合同头

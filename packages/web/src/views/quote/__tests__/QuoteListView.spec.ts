@@ -207,6 +207,22 @@ describe('QuoteListView 导出 CSV', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('请先在下拉里选一张样衣'));
     warn.mockRestore();
   });
+
+  it('#235 从样衣建报价搜样衣时传 exclude_abandoned=1 并过滤废弃样衣', async () => {
+    const { sampleApi } = await import('@/api/sample');
+    const spy = vi.spyOn(sampleApi, 'list').mockResolvedValueOnce({
+      data: [
+        { id: 1, sample_no: 'S-1', style_no: 'OK-1', status: 'SAMPLING' },
+        { id: 2, sample_no: 'S-2', style_no: 'OLD-1', status: 'ABANDONED' },
+      ],
+    } as any);
+    const wrapper: any = mountView();
+    await vi.waitFor(() => expect(mockList).toHaveBeenCalled());
+    await wrapper.vm.openFromSample();
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ exclude_abandoned: 1 }));
+    expect(wrapper.vm.sampleOptions.map((s: any) => s.id)).toEqual([1]);
+    spy.mockRestore();
+  });
 });
 
 describe('报价列表 · 本人已收起', () => {

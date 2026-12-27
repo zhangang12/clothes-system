@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { PortalController } from './portal.controller';
+import { PortalController, PortalProfileController } from './portal.controller';
 import { PortalService } from './portal.service';
 import { SupplierAccount } from '../auth/supplier-account.entity';
 import { Contract } from '../contract/contract.entity';
@@ -21,7 +21,7 @@ import { CompanyProfile } from '../company/company-profile.entity';
   imports: [TypeOrmModule.forFeature([
     SupplierAccount, Contract, ContractMaterial, ContractShipment, ContractShipmentItem, ContractPortalLog, OrderMain, OrderMaterial, OrderSizeMatrix, Reconciliation, ReconciliationShipment, PaymentRequest, Factory, CompanyProfile,
   ])],
-  controllers: [PortalController],
+  controllers: [PortalController, PortalProfileController],
   providers: [PortalService],
   exports: [PortalService],
 })
