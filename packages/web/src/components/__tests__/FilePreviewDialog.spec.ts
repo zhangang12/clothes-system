@@ -127,4 +127,35 @@ describe('FilePreviewDialog 按 URL 判类型（B021）', () => {
     expect(w.find('img.fp-img').exists()).toBe(true);           // 第二张（图片）仍在
     expect(w.find('iframe.fp-frame').exists()).toBe(false);     // 慢到的第一张没有盖回来
   });
+
+  it('图片水单默认「适宽清晰」展示，支持切换「1:1 原图 / 整图适配」、缩放、旋转与全屏', async () => {
+    const w = await openWith(PNG, '预付款水单');
+    const st = (w.vm as any).$.setupState;
+    expect(st.viewMode).toBe('fit-width');
+
+    // 模拟高分辨率银行回单（1653×1522）加载完成
+    const imgEl = w.get('img.fp-img').element as HTMLImageElement;
+    Object.defineProperty(imgEl, 'naturalWidth', { configurable: true, value: 1653 });
+    Object.defineProperty(imgEl, 'naturalHeight', { configurable: true, value: 1522 });
+    await w.get('img.fp-img').trigger('load');
+    expect(st.naturalW).toBe(1653);
+    expect(st.imgStyle.width).toBe('min(100%, 1653px)');
+
+    // 切换 1:1 原图 → 直接按 1653px 原分辨率显示
+    st.setMode('actual');
+    await flushPromises();
+    expect(st.imgStyle.width).toBe('1653px');
+    expect(st.imgStyle.maxWidth).toBe('none');
+
+    // 放大缩小 + 旋转 + 全屏
+    st.stepZoom(20);
+    expect(st.viewMode).toBe('custom');
+    expect(st.zoom).toBeGreaterThan(100);
+    st.rotate();
+    expect(st.rotateDeg).toBe(90);
+    expect(st.imgStyle.transform).toBe('rotate(90deg)');
+    st.isFullscreen = true;
+    await flushPromises();
+    expect(w.find('.fp-body--full').exists()).toBe(true);
+  });
 });
