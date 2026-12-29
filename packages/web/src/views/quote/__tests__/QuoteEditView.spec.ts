@@ -24,6 +24,7 @@ vi.mock('vue-router', () => ({
 }));
 
 // ── API mock ────────────────────────────────────────────────────────────────
+const mockQuoteList = vi.fn();
 const mockQuoteGet = vi.fn();
 const mockQuoteCreate = vi.fn();
 const mockQuoteUpdate = vi.fn();
@@ -31,6 +32,7 @@ const mockImportFromSample = vi.fn();
 const mockClaimCompany = vi.fn().mockResolvedValue({ data: { id: 7, company_id: 1 } });
 vi.mock('@/api/quote', () => ({
   quoteApi: {
+    list: (...a: any[]) => mockQuoteList(...a),
     get: (...a: any[]) => mockQuoteGet(...a),
     create: (...a: any[]) => mockQuoteCreate(...a),
     update: (...a: any[]) => mockQuoteUpdate(...a),
@@ -737,5 +739,109 @@ describe('历史共享报价原单编辑', () => {
       expect(mockClaimCompany).toHaveBeenCalledWith(7);
       await vi.waitFor(() => expect(mockQuoteGet).toHaveBeenCalledTimes(2));
     } finally { confirm.mockRestore(); w.unmount(); }
+  });
+});
+
+describe('QuoteEditView 从其它报价勾选导入明细与费用', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    mockCustomerList.mockResolvedValue({ data: [{ id: 1, customer_no: 'C-001', name: '在列客户' }], total: 1 });
+    mockSampleList.mockResolvedValue({ data: [{ id: 1, sample_no: 'S-001', style_no: 'ST-001' }], total: 1 });
+    mockQuoteList.mockResolvedValue({ data: [] });
+    mockQuoteGet.mockResolvedValue({
+      data: {
+        ...detail,
+        customer_id: 1,
+        buyer_id: null,
+        sample_id: null,
+        profit_rate: 10,
+        items: [],
+        fees: [],
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+    mockRoute.params = { id: '7' };
+    mockRoute.meta = {};
+  });
+
+  it('编辑态展示「从其它报价导入」与「从其它报价导入费用」，只读/已报价状态不显示', async () => {
+    const w = mountView(UserRole.BUSINESS);
+    try {
+      await vi.waitFor(() => expect((w.vm as any).form.status).toBe('DRAFT'));
+      const btnTexts = w.findAll('button').map((b) => b.text());
+      expect(btnTexts).toContain('从其它报价导入');
+      expect(btnTexts).toContain('从其它报价导入费用');
+    } finally { w.unmount(); }
+
+    mockQuoteGet.mockResolvedValue({ data: { ...detail, customer_id: 1, status: 'QUOTED', items: [], fees: [] } });
+    const wLocked = mountView(UserRole.BUSINESS);
+    try {
+      await vi.waitFor(() => expect((wLocked.vm as any).form.status).toBe('QUOTED'));
+      const btnTexts = wLocked.findAll('button').map((b) => b.text());
+      expect(btnTexts).not.toContain('从其它报价导入');
+      expect(btnTexts).not.toContain('从其它报价导入费用');
+    } finally { wLocked.unmount(); }
+  });
+
+  it('导入明细会替换初始空占位行、清理样衣关联并保留已填费用，同名空白费用自动填入不重复', async () => {
+    const msgSpy = vi.spyOn(ElMessage, 'success').mockImplementation(() => ({}) as any);
+    const w = mountView(UserRole.BUSINESS);
+    try {
+      const vm = w.vm as any;
+      await vi.waitFor(() => expect(vm.form.status).toBe('DRAFT'));
+      // 模拟业务先手动填了「加工费」28 元，其它预设费用为空
+      const procFee = vm.form.fees.find((f: any) => f.feeName === '加工费');
+      procFee.rmbPrice = 28;
+
+      vm.applyImportedQuoteLines({
+        sourceQuoteNo: 'Q-20261229-019',
+        items: [
+          {
+            item_name: '主标', part: '主标垫布上', supplier: '商标厂', unit: '个',
+            quote_usage: '1.0000', rmb_price: '0.7900', loss_rate: '3.00',
+            sample_material_id: 999, deviated_from_sample: true,
+          },
+          {
+            item_name: '胶袋', part: '1件1包装', supplier: '包装厂', unit: '个',
+            quote_usage: '1.0000', rmb_price: '0.5000', loss_rate: null,
+          },
+        ],
+        fees: [
+          { fee_name: '包装', rmb_price: '2.0000', quote_usage: '1.0000' },
+          { fee_name: '运费', rmb_price: '2.5000', quote_usage: '1.0000' },
+          { fee_name: '加工费', rmb_price: '30.0000', quote_usage: '1.0000' },
+          { fee_name: '验货费', rmb_price: '1.5000', quote_usage: '1.0000' },
+        ],
+      });
+
+      // 初始单条空行已被替换，不含空行；样衣关联键已剥离；数值去尾零
+      expect(vm.form.items).toHaveLength(2);
+      expect(vm.form.items[0]).toMatchObject({
+        itemName: '主标', part: '主标垫布上', supplier: '商标厂',
+        quoteUsage: 1, rmbPrice: 0.79, lossRate: 3,
+        sampleMaterialId: undefined, deviatedFromSample: false, usageIsEstimate: false,
+      });
+      expect(vm.form.items[1]).toMatchObject({ itemName: '胶袋', quoteUsage: 1, rmbPrice: 0.5, lossRate: 3 });
+
+      // 空白预设「包装」「运费」原地填入（不产生重复行）
+      const packRows = vm.form.fees.filter((f: any) => f.feeName === '包装');
+      expect(packRows).toHaveLength(1);
+      expect(packRows[0].rmbPrice).toBe(2);
+      const shipRows = vm.form.fees.filter((f: any) => f.feeName === '运费');
+      expect(shipRows).toHaveLength(1);
+      expect(shipRows[0].rmbPrice).toBe(2.5);
+
+      // 已填价格的「加工费 28」原样保留不被覆盖，新导入的另行追加；自定义「验货费」追加
+      const procRows = vm.form.fees.filter((f: any) => f.feeName === '加工费');
+      expect(procRows.map((r: any) => r.rmbPrice)).toEqual([28, 30]);
+      expect(vm.form.fees.some((f: any) => f.feeName === '验货费' && f.rmbPrice === 1.5)).toBe(true);
+
+      // 提示文案准确
+      expect(msgSpy).toHaveBeenCalledWith(expect.stringContaining('已从 Q-20261229-019 导入 2 行报价明细、4 行费用明细'));
+    } finally { msgSpy.mockRestore(); w.unmount(); }
   });
 });

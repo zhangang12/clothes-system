@@ -190,6 +190,7 @@
                不必先去建样衣再从样衣导入）。列名靠关键词自适应，不要求固定模板 -->
           <el-button size="small" type="primary" plain @click="xlsxInput?.click()">📥 Excel 导入</el-button>
           <input ref="xlsxInput" type="file" accept=".xlsx,.csv,.txt" style="display:none" @change="onXlsxPick" />
+          <el-button size="small" type="primary" plain :icon="Download" @click="copyLinesDialog?.open('items')">从其它报价导入</el-button>
           <el-button size="small" :icon="Bottom" :disabled="!selItems.length" @click="moveItemsToFees(selItems)">移入费用明细</el-button>
           <span class="bulk-loss">
             统一损耗%
@@ -259,6 +260,7 @@
         <div v-if="!contentDisabled" class="subtable-ops">
           <el-button size="small" :icon="Plus" @click="addFee">添加行</el-button>
           <el-button size="small" :icon="Minus" :disabled="!selFees.length" @click="delFees">删除</el-button>
+          <el-button size="small" type="primary" plain :icon="Download" @click="copyLinesDialog?.open('fees')">从其它报价导入费用</el-button>
           <span class="fee-drop-hint">{{ draggedItems.length ? '松开鼠标，移入费用明细' : '可从上表拖入费用行，也可直接填写。' }}</span>
         </div>
         <el-table :data="form.fees" size="small" border v-keynav style="max-width:640px" @selection-change="(v: any[]) => selFees = v">
@@ -309,6 +311,14 @@
         <el-button type="primary" :loading="importing" :disabled="!importSampleId" @click="doImport">导入</el-button>
       </template>
     </el-dialog>
+
+    <!-- 从其它报价勾选导入报价明细与费用明细 -->
+    <QuoteCopyLinesDialog
+      ref="copyLinesDialog"
+      :current-quote-id="editId"
+      :current-middleman-id="form.middlemanId"
+      @import="applyImportedQuoteLines"
+    />
   </div>
 </template>
 
@@ -342,6 +352,7 @@ import { parseSheetFile, guessMapping, rowsToMaterials, QUOTE_ITEM_FIELDS } from
 import { CLIPBOARD_CANCELLED } from '@/utils/clipboard';
 import { useFormDraft } from '@/utils/formDraft';
 import ColorGroupsInput from '@/components/ColorGroupsInput.vue';
+import QuoteCopyLinesDialog, { type QuoteImportPayload } from './QuoteCopyLinesDialog.vue';
 import { printQuote } from '@/utils/quotePrint';
 import { exportQuoteExcel } from '@/utils/quoteExcel';
 import FileUpload from '@/components/FileUpload.vue';
@@ -492,6 +503,7 @@ const statusLabel = computed(() => (QUOTE_STATUS_LABEL as any)[form.status] ?? '
 const formRef = ref<FormInstance>();
 const saving = ref(false);
 const selItems = ref<any[]>([]); const selFees = ref<any[]>([]);
+const copyLinesDialog = ref<InstanceType<typeof QuoteCopyLinesDialog> | null>(null);
 const importDialog = ref(false); const importSampleId = ref<number>();
 const importing = ref(false);         // 导入进行中（B110 同类）
 // 状态流转的进行中标志（B110）：同一时刻只跑一个，按钮 :loading
@@ -542,6 +554,91 @@ function copyItems() {
 function delItems() { form.items = form.items.filter((r: any) => !selItems.value.includes(r)); if (!form.items.length) form.items.push(emptyItem()); }
 function addFee() { form.fees.push(emptyFee()); }
 function delFees() { form.fees = form.fees.filter((r: any) => !selFees.value.includes(r)); }
+
+function applyImportedQuoteLines(payload: QuoteImportPayload) {
+  if (contentDisabled.value) return;
+  const cleanNum = (v: unknown) => {
+    if (v === '' || v == null) return '';
+    const n = Number(v);
+    return Number.isFinite(n) ? n : v;
+  };
+  const importedItems = (payload.items ?? [])
+    .filter((i: any) => String(i?.item_name ?? '').trim())
+    .map((i: any) => ({
+      ...emptyItem(),
+      part: i.part ?? '',
+      itemName: String(i.item_name ?? '').trim(),
+      width: i.width ?? '',
+      color: i.color ?? '',
+      supplier: i.supplier ?? '',
+      unit: i.unit ?? '',
+      puller: i.puller ?? '',
+      zipperTeeth: i.zipper_teeth ?? '',
+      codeBand: i.code_band ?? '',
+      quoteUsage: cleanNum(i.quote_usage),
+      rmbPrice: cleanNum(i.rmb_price),
+      lossRate: lossOrDefault(i.loss_rate),
+      remark: i.remark ?? '',
+      // 跨报价导入的明细不继承来源报价的样衣材料关联与偏离标记
+      usageIsEstimate: false,
+      deviatedFromSample: false,
+      sampleUsage: undefined,
+      sampleMaterialId: undefined,
+    }));
+
+  if (importedItems.length) {
+    const first = form.items[0];
+    const onlyEmptyRow = form.items.length === 1
+      && blankCell(first?.itemName)
+      && QUOTE_ITEM_TOUCHED.every((key) => blankCell(first?.[key]));
+    if (onlyEmptyRow) form.items = [];
+    form.items.push(...importedItems);
+  }
+
+  let filledFeeCount = 0;
+  let appendedFeeCount = 0;
+  const incomingFees = (payload.fees ?? []).filter((f: any) => String(f?.fee_name ?? '').trim());
+  if (incomingFees.length) {
+    // 优先填入当前费用表中同名的空白行（含默认预设 6 行），避免重复出现同名空行；已填价格的费用保留不覆盖
+    const blankSlots = new Map<string, any>();
+    for (const fee of form.fees) {
+      const key = String(fee?.feeName ?? '').trim();
+      if (key && blankCell(fee.rmbPrice) && !blankSlots.has(key)) {
+        blankSlots.set(key, fee);
+      }
+    }
+    for (const src of incomingFees) {
+      const feeName = String(src.fee_name).trim();
+      const rmbPrice = cleanNum(src.rmb_price);
+      const quoteUsage = blankCell(src.quote_usage) ? 1 : Number(src.quote_usage);
+      const slot = blankSlots.get(feeName);
+      if (slot) {
+        slot.rmbPrice = rmbPrice;
+        slot.quoteUsage = Number.isFinite(quoteUsage) ? quoteUsage : 1;
+        slot.defaultName = '';
+        blankSlots.delete(feeName);
+        filledFeeCount++;
+      } else {
+        form.fees.push({
+          feeName,
+          defaultName: '',
+          rmbPrice,
+          quoteUsage: Number.isFinite(quoteUsage) ? quoteUsage : 1,
+        });
+        appendedFeeCount++;
+      }
+    }
+  }
+
+  const totalFees = filledFeeCount + appendedFeeCount;
+  const parts: string[] = [];
+  if (importedItems.length) parts.push(`${importedItems.length} 行报价明细`);
+  if (totalFees) parts.push(`${totalFees} 行费用明细`);
+  if (!parts.length) return;
+  const srcTag = payload.sourceQuoteNo ? `从 ${payload.sourceQuoteNo} ` : '';
+  const slotHint = filledFeeCount ? `（其中 ${filledFeeCount} 行费用已填入对应空白项）` : '';
+  ElMessage.success(`已${srcTag}导入 ${parts.join('、')}${slotHint}`);
+}
 
 const blankCell = (value: unknown) => value == null || String(value).trim() === '';
 // 老报价表有时用单独一行作分隔。同行填有金额、耗用等资料时，仍按业务明细保留。
