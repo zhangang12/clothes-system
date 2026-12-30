@@ -34,7 +34,7 @@ export class FinanceVoucherController {
 
   @Get()
   @MenuAccess('finance-voucher')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '分页查询记账凭证（附完整分录行与往来名称）' })
   list(
     @Query('period') period?: string,
@@ -57,14 +57,14 @@ export class FinanceVoucherController {
   }
 
   @Get('counterparties')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '检索往来单位（客户、供应商与员工主档）' })
   counterparties(@Query('keyword') keyword?: string) {
     return this.service.listCounterparties(keyword);
   }
 
   @Get(':id')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '查询单张记账凭证详情（用于纸质凭证视图）' })
   getOne(@Param('id', ParseIntPipe) id: number) {
     return this.service.getVoucher(id);

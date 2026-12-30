@@ -34,28 +34,28 @@ export class FinancePayrollController {
   constructor(private readonly service: FinancePayrollService) {}
 
   @Get('fixed-roster')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '查询固定工资维护标准表' })
   listFixed() {
     return this.service.listFixedRoster();
   }
 
   @Put('fixed-roster')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '保存或更新固定工资维护标准表' })
   saveFixed(@Body() dto: SavePayrollFixedRosterDto, @Req() req: any) {
     return this.service.saveFixedRoster(dto, Number(req.user.id));
   }
 
   @Get('runs/:period')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '查询指定月份工资核算批次详情' })
   getRun(@Param('period') period: string) {
     return this.service.getRunDetail(period);
   }
 
   @Post('runs/:period/cashier-confirm')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '步骤一：出纳确认当月实际发放工资表' })
   cashierConfirm(
     @Param('period') period: string,
@@ -102,14 +102,14 @@ export class FinancePayrollController {
   }
 
   @Get('runs/:period/outputs')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '查询薪酬三项法定成果（工资条、成本表、正常工资薪金所得表）' })
   outputs(@Param('period') period: string) {
     return this.service.getOutputs(period);
   }
 
   @Get('runs/:period/export-xlsx')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '导出薪酬三项法定成果 Excel 工作簿（.xlsx）' })
   async exportXlsx(@Param('period') period: string, @Res() res: Response) {
     const { filename, buffer } = await this.service.exportOutputsXlsx(period);

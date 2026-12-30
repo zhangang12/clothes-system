@@ -135,7 +135,7 @@
             <div class="fin-reopen-text">{{ state.reopenReason }}</div>
           </div>
           <div v-else class="fin-reopen-empty">
-            当前会计期间无重开记录。当次月尚未存在已记账凭证时，管理员或主管可填写原因重开已结账期间。
+            当前会计期间无重开记录。当次月尚未存在已记账凭证时，管理员、主管或财务可填写原因重开已结账期间。
           </div>
           <div v-if="state?.status === 'CLOSED' && !state.canReopen" class="fin-reopen-warn">
             次月已存在 {{ state.nextMonthPostedCount }} 张已记账凭证，禁止重开 {{ period }}，如需调整请于次月办理红字冲销。
@@ -158,7 +158,7 @@
         </div>
         <div class="fin-rule-card ok">
           <h3>Q-10 受限重开规则</h3>
-          <p>仅管理员与主管可在次月不存在已记账凭证的前提下，填写重开原因后执行重开操作。系统将移除当期自动生成的结转凭证并将期间状态置为已重开；若次月已有已记账凭证，差错须在次月红字冲销调整。</p>
+          <p>仅管理员、主管与财务可在次月不存在已记账凭证的前提下，填写重开原因后执行重开操作。系统将移除当期自动生成的结转凭证并将期间状态置为已重开；若次月已有已记账凭证，差错须在次月红字冲销调整。</p>
         </div>
         <div class="fin-rule-card">
           <h3>外币调汇与跨月报销口径</h3>
@@ -184,7 +184,7 @@ import PaperVoucherDialog from './components/PaperVoucherDialog.vue';
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
-const canReopenRole = computed(() => auth.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR));
+const canReopenRole = computed(() => auth.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE));
 
 const period = ref(resolveFinancePeriod(route.query.period));
 const loading = ref(false);
@@ -222,7 +222,7 @@ const statusDesc = computed(() => {
   if (!state.value) return '正在汇总凭证、银行流水、退税批次及试算平衡数据。';
   if (state.value.status === 'CLOSED') {
     return state.value.canReopen
-      ? '期间已结账并生成损益结转凭证；次月尚未记账，管理员或主管可按需填写原因重开。'
+      ? '期间已结账并生成损益结转凭证；次月尚未记账，管理员、主管或财务可按需填写原因重开。'
       : `期间已结账；次月已有 ${state.value.nextMonthPostedCount} 张已记账凭证，本期已禁止重开。`;
   }
   if (state.value.status === 'REOPENED') {

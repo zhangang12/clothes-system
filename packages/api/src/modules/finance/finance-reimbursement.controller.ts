@@ -41,6 +41,7 @@ function toActor(req: any): AuthActor {
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
 @MenuAccess('finance-reimburse')
+@Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
 @Controller('finance/reimbursements')
 export class FinanceReimbursementController {
   constructor(private readonly service: FinanceReimbursementService) {}
@@ -109,15 +110,15 @@ export class FinanceReimbursementController {
   }
 
   @Patch(':id/approve')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR)
-  @ApiOperation({ summary: '主管审批通过报销单' })
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
+  @ApiOperation({ summary: '审批通过报销单' })
   approve(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
     return this.service.approve(toActor(req), id);
   }
 
   @Patch(':id/reject')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR)
-  @ApiOperation({ summary: '主管驳回报销单' })
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
+  @ApiOperation({ summary: '驳回报销单' })
   reject(
     @Req() req: any,
     @Param('id', ParseIntPipe) id: number,

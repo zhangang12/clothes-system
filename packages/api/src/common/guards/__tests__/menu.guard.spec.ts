@@ -59,4 +59,21 @@ describe('MenuGuard 按账号级菜单授权', () => {
   it('UT-MENU-09: 没有登录信息时不放行', () => {
     expect(() => guardWith(['feedbacks']).canActivate(ctxOf(undefined))).toThrow(ForbiddenException);
   });
+
+  it('UT-MENU-10: 财务核算全部菜单仅对管理员、主管与财务开放，其他角色即使手动配置也不放行', () => {
+    const finMenus = [
+      'finance-dashboard', 'finance-bank', 'finance-invoice', 'finance-wage',
+      'finance-reimburse', 'finance-voucher', 'finance-ledger', 'finance-close',
+      'finance-report', 'finance-setup',
+    ];
+    for (const mk of finMenus) {
+      expect(guardWith([mk]).canActivate(ctxOf({ role: UserRole.ADMIN, menu_keys: null }))).toBe(true);
+      expect(guardWith([mk]).canActivate(ctxOf({ role: UserRole.SUPERVISOR, menu_keys: null }))).toBe(true);
+      expect(guardWith([mk]).canActivate(ctxOf({ role: UserRole.FINANCE, menu_keys: null }))).toBe(true);
+      expect(() => guardWith([mk]).canActivate(ctxOf({ role: UserRole.BUSINESS, menu_keys: null }))).toThrow(ForbiddenException);
+      expect(() => guardWith([mk]).canActivate(ctxOf({ role: UserRole.BUSINESS, menu_keys: [mk] }))).toThrow(ForbiddenException);
+      expect(() => guardWith([mk]).canActivate(ctxOf({ role: UserRole.CASHIER, menu_keys: null }))).toThrow(ForbiddenException);
+      expect(() => guardWith([mk]).canActivate(ctxOf({ role: UserRole.CASHIER, menu_keys: [mk] }))).toThrow(ForbiddenException);
+    }
+  });
 });

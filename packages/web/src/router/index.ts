@@ -69,18 +69,18 @@ const routes: RouteRecordRaw[] = [
       { path: 'export-invoices', name: 'ExportInvoices', component: () => import('../views/invoice/ExportInvoiceView.vue'), meta: { title: '出口发票', menu: 'export-invoices' } },
       { path: 'export-invoices/:id/view', name: 'ExportInvoiceView', component: () => import('../views/invoice/ExportInvoiceView.vue'), meta: { title: '发票详情', menu: 'export-invoices' } },
       { path: 'export-tax', name: 'ExportTax', component: () => import('../views/export-tax/ExportTaxView.vue'), meta: { title: '出口退税', menu: 'export-tax' } },
-      // 财务总账与业务核算模块（全部 10 条正式路由已上线；切换主体跳回 /finance 时重定向至工作台）
-      { path: 'finance', redirect: '/finance/dashboard' },
-      { path: 'finance/dashboard', name: 'FinanceDashboard', component: () => import('../views/finance/FinanceDashboardView.vue'), meta: { title: '财务工作台', menu: 'finance-dashboard' } },
-      { path: 'finance/setup', name: 'FinanceSetup', component: () => import('../views/finance/FinanceSetupView.vue'), meta: { title: '账套与科目', menu: 'finance-setup' } },
-      { path: 'finance/bank', name: 'FinanceBank', component: () => import('../views/finance/FinanceBankView.vue'), meta: { title: '银行流水与出纳', menu: 'finance-bank' } },
-      { path: 'finance/invoice', name: 'FinanceInvoice', component: () => import('../views/finance/FinanceInvoiceView.vue'), meta: { title: '发票与抵扣', menu: 'finance-invoice' } },
-      { path: 'finance/wage', name: 'FinanceWage', component: () => import('../views/finance/FinanceWageView.vue'), meta: { title: '工资与个税', menu: 'finance-wage' } },
-      { path: 'finance/reimburse', name: 'FinanceReimburse', component: () => import('../views/finance/FinanceReimburseView.vue'), meta: { title: '员工报销', menu: 'finance-reimburse' } },
-      { path: 'finance/voucher', name: 'FinanceVoucher', component: () => import('../views/finance/FinanceVoucherView.vue'), meta: { title: '会计凭证', menu: 'finance-voucher' } },
-      { path: 'finance/ledger', name: 'FinanceLedger', component: () => import('../views/finance/FinanceLedgerView.vue'), meta: { title: '会计账簿', menu: 'finance-ledger' } },
-      { path: 'finance/close', name: 'FinanceClose', component: () => import('../views/finance/FinanceCloseView.vue'), meta: { title: '月末结账', menu: 'finance-close' } },
-      { path: 'finance/report', name: 'FinanceReport', component: () => import('../views/finance/FinanceReportView.vue'), meta: { title: '财务报表', menu: 'finance-report' } },
+      // 财务总账与业务核算模块（仅对管理员、主管与财务开放）
+      { path: 'finance', redirect: '/finance/dashboard', meta: { financeOnly: true } },
+      { path: 'finance/dashboard', name: 'FinanceDashboard', component: () => import('../views/finance/FinanceDashboardView.vue'), meta: { title: '财务工作台', menu: 'finance-dashboard', financeOnly: true } },
+      { path: 'finance/setup', name: 'FinanceSetup', component: () => import('../views/finance/FinanceSetupView.vue'), meta: { title: '账套与科目', menu: 'finance-setup', financeOnly: true } },
+      { path: 'finance/bank', name: 'FinanceBank', component: () => import('../views/finance/FinanceBankView.vue'), meta: { title: '银行流水与出纳', menu: 'finance-bank', financeOnly: true } },
+      { path: 'finance/invoice', name: 'FinanceInvoice', component: () => import('../views/finance/FinanceInvoiceView.vue'), meta: { title: '发票与抵扣', menu: 'finance-invoice', financeOnly: true } },
+      { path: 'finance/wage', name: 'FinanceWage', component: () => import('../views/finance/FinanceWageView.vue'), meta: { title: '工资与个税', menu: 'finance-wage', financeOnly: true } },
+      { path: 'finance/reimburse', name: 'FinanceReimburse', component: () => import('../views/finance/FinanceReimburseView.vue'), meta: { title: '员工报销', menu: 'finance-reimburse', financeOnly: true } },
+      { path: 'finance/voucher', name: 'FinanceVoucher', component: () => import('../views/finance/FinanceVoucherView.vue'), meta: { title: '会计凭证', menu: 'finance-voucher', financeOnly: true } },
+      { path: 'finance/ledger', name: 'FinanceLedger', component: () => import('../views/finance/FinanceLedgerView.vue'), meta: { title: '会计账簿', menu: 'finance-ledger', financeOnly: true } },
+      { path: 'finance/close', name: 'FinanceClose', component: () => import('../views/finance/FinanceCloseView.vue'), meta: { title: '月末结账', menu: 'finance-close', financeOnly: true } },
+      { path: 'finance/report', name: 'FinanceReport', component: () => import('../views/finance/FinanceReportView.vue'), meta: { title: '财务报表', menu: 'finance-report', financeOnly: true } },
       { path: 'reports', name: 'Reports', component: () => import('../views/report/ReportView.vue'), meta: { title: '报表统计', menu: 'reports' } },
       // AI 工具集：纯前端场景工具（不落库、不进单据链路），首页是卡片栅格，每个场景一条子路由
       { path: 'ai-tools', name: 'AiTools', component: () => import('../views/aitools/AiToolsView.vue'), meta: { title: 'AI工具集', menu: 'ai-tools' } },
@@ -112,6 +112,10 @@ router.beforeEach((to, from) => {
   // 前端直接拦回工作台并提示（与侧栏 canMenu 的口径一致）
   if (to.meta.admin && !auth.hasRole(UserRole.ADMIN)) {
     ElMessage.warning('该页面仅管理员可访问');
+    return { name: 'Dashboard' };
+  }
+  if (to.meta.financeOnly && !auth.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)) {
+    ElMessage.warning('财务核算模块仅对管理员、主管与财务开放');
     return { name: 'Dashboard' };
   }
   // 账号级菜单权限：手输 URL 同样拦截（侧栏隐藏只是 UX，这里是第二道）

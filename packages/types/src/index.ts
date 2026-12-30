@@ -88,19 +88,22 @@ const FINANCE_MENUS = [
   'finance-report', 'finance-setup',
 ];
 
-// 各岗位默认可见菜单（用户拍板「按岗位收窄」；版师/打样维持历史口径）
+// 各岗位默认可见菜单（财务核算模块全部 10 个菜单仅对管理员、主管、财务开放）
 export const ROLE_DEFAULT_MENUS: Record<UserRole, string[]> = {
   [UserRole.ADMIN]: ALL_MENUS,
   [UserRole.SUPERVISOR]: ALL_MENUS, // 主管权限视同 ADMIN
-  [UserRole.BUSINESS]: [...BIZ_MENUS.filter((k) => !FINANCE_MENUS.includes(k)), 'finance-reimburse'],
+  [UserRole.BUSINESS]: BIZ_MENUS.filter((k) => !FINANCE_MENUS.includes(k)),
   // 客户管理：2026-08-12 业务拍板「财务默认开通客户权限，其他角色仍需主管配置」。
   [UserRole.FINANCE]: ['dashboard', 'customers', 'reconciliations', 'payments', 'settlements', 'export-invoices', 'export-tax', 'reports', ...FINANCE_MENUS],
-  [UserRole.CASHIER]: ['dashboard', 'finance-dashboard', 'finance-bank', 'finance-wage', 'finance-reimburse', 'payments'],
-  [UserRole.PATTERNMAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices', 'finance-reimburse'],
-  [UserRole.SAMPLE_MAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices', 'finance-reimburse'],
+  [UserRole.CASHIER]: ['dashboard', 'payments'],
+  [UserRole.PATTERNMAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices'],
+  [UserRole.SAMPLE_MAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices'],
   // 船务默认带上 ai-tools：清关三件套（箱单/发票/装柜计划）本来就是船务的活
-  [UserRole.SHIPPING]: ['dashboard', 'orders', 'contracts', 'reconciliations', 'ai-tools', 'finance-reimburse'],
+  [UserRole.SHIPPING]: ['dashboard', 'orders', 'contracts', 'reconciliations', 'ai-tools'],
 };
+
+const FINANCE_ONLY_MENU_SET = new Set(FINANCE_MENUS);
+const FINANCE_ALLOWED_ROLES = new Set<string>([UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE]);
 
 /**
  * 可以「挂水单 / 登记回款」的岗位（2026-09-09 #130 qiao：让业务自己传收付款水单，老板拍板范围=业务+船务+财务+管理员/主管，
@@ -111,11 +114,12 @@ export const PAYMENT_SLIP_ROLES: readonly UserRole[] = [
   UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER, UserRole.BUSINESS, UserRole.SHIPPING,
 ];
 
-/** 解析某账号最终可见菜单：管理级角色（ADMIN/SUPERVISOR）恒全量；menuKeys 为 null/undefined 用角色默认；否则用配置 */
+/** 解析某账号最终可见菜单：管理级角色（ADMIN/SUPERVISOR）恒全量；财务菜单仅对管理员、主管与财务开放 */
 export function resolveMenuKeys(role: UserRole | string, menuKeys?: string[] | null): string[] {
   if (isAdminRole(role)) return ALL_MENUS;
-  if (menuKeys == null) return ROLE_DEFAULT_MENUS[role as UserRole] ?? ['dashboard'];
-  return menuKeys.filter((k) => ALL_MENUS.includes(k));
+  const base = menuKeys == null ? (ROLE_DEFAULT_MENUS[role as UserRole] ?? ['dashboard']) : menuKeys.filter((k) => ALL_MENUS.includes(k));
+  if (FINANCE_ALLOWED_ROLES.has(String(role))) return base;
+  return base.filter((k) => !FINANCE_ONLY_MENU_SET.has(k));
 }
 
 const transferDocumentMenus: Readonly<Record<string, string>> = {

@@ -38,7 +38,7 @@ export class FinanceBankController {
   constructor(private readonly service: FinanceBankService) {}
 
   @Get('statements')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '查询多户银行流水与各账户汇总统计' })
   listStatements(
     @Query('period') period?: string,
@@ -93,7 +93,7 @@ export class FinanceBankController {
   }
 
   @Post('statements/:id/return')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '出纳或财务退回银行流水并留存退回原因' })
   async returnStmt(
     @Param('id', ParseIntPipe) id: number,
@@ -124,7 +124,7 @@ export class FinanceBankController {
   }
 
   @Get('statements/:id/logs')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '查询银行流水推送、退回与核销协作日志' })
   logs(@Param('id', ParseIntPipe) id: number) {
     return this.service.getDispatchLogs(id);

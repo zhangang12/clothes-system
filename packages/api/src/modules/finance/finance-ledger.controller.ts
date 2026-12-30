@@ -17,7 +17,7 @@ function currentPeriod(): string {
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
 @MenuAccess('finance-ledger')
-@Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+@Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
 @Controller('finance/ledger')
 export class FinanceLedgerController {
   constructor(private readonly service: FinanceLedgerService) {}

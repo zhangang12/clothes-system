@@ -25,7 +25,7 @@ export class FinanceSetupController {
 
   @Get('overview')
   @MenuAccess('finance-dashboard')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '财务工作台总览（账套、银行账户与六步核算进度）' })
   overview(@Query('period') period?: string) {
     return this.service.getDashboardOverview(period);
@@ -48,7 +48,7 @@ export class FinanceSetupController {
   }
 
   @Get('bank-accounts')
-  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER)
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
   @ApiOperation({ summary: '查询银行账户清单（默认 6 户及自定义扩展户）' })
   listBankAccounts(@Query('period') period?: string) {
     return this.service.listBankAccounts(period);

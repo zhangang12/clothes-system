@@ -244,7 +244,7 @@ import PaperVoucherDialog from './components/PaperVoucherDialog.vue';
 
 const auth = useAuthStore();
 const canManageAll = computed(() => auth.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE));
-const canApprove = computed(() => auth.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR));
+const canApprove = computed(() => auth.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE));
 
 const scope = ref<'all' | 'mine'>(canManageAll.value ? 'all' : 'mine');
 const filterStatus = ref('');
