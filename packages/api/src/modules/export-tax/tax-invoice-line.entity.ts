@@ -79,6 +79,9 @@ export class TaxInvoiceLine {
   @Column({ length: 100, nullable: true })
   contract_no: string | null;
 
+  @Column({ type: 'bigint', nullable: true })
+  tax_invoice_id: number | null;
+
   @Column({ length: 20, default: 'UNMATCHED' })
   match_source: string;
 

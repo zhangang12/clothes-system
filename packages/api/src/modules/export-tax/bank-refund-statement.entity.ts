@@ -35,8 +35,11 @@ export class BankRefundStatement {
   @Column({ length: 200, nullable: true })
   counterparty_bank: string | null;
 
-  @Column({ length: 500, nullable: true })
+  @Column({ type: 'varchar', length: 500, nullable: true })
   remark: string | null;
+
+  @Column({ type: 'bigint', nullable: true })
+  fin_statement_id: number | null;
 
   @Column({ type: 'decimal', precision: 15, scale: 2, default: 0 })
   allocated_amount: number;

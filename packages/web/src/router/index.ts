@@ -69,6 +69,18 @@ const routes: RouteRecordRaw[] = [
       { path: 'export-invoices', name: 'ExportInvoices', component: () => import('../views/invoice/ExportInvoiceView.vue'), meta: { title: '出口发票', menu: 'export-invoices' } },
       { path: 'export-invoices/:id/view', name: 'ExportInvoiceView', component: () => import('../views/invoice/ExportInvoiceView.vue'), meta: { title: '发票详情', menu: 'export-invoices' } },
       { path: 'export-tax', name: 'ExportTax', component: () => import('../views/export-tax/ExportTaxView.vue'), meta: { title: '出口退税', menu: 'export-tax' } },
+      // 财务总账与业务核算模块（全部 10 条正式路由已上线；切换主体跳回 /finance 时重定向至工作台）
+      { path: 'finance', redirect: '/finance/dashboard' },
+      { path: 'finance/dashboard', name: 'FinanceDashboard', component: () => import('../views/finance/FinanceDashboardView.vue'), meta: { title: '财务工作台', menu: 'finance-dashboard' } },
+      { path: 'finance/setup', name: 'FinanceSetup', component: () => import('../views/finance/FinanceSetupView.vue'), meta: { title: '账套与科目', menu: 'finance-setup' } },
+      { path: 'finance/bank', name: 'FinanceBank', component: () => import('../views/finance/FinanceBankView.vue'), meta: { title: '银行流水与出纳', menu: 'finance-bank' } },
+      { path: 'finance/invoice', name: 'FinanceInvoice', component: () => import('../views/finance/FinanceInvoiceView.vue'), meta: { title: '发票与抵扣', menu: 'finance-invoice' } },
+      { path: 'finance/wage', name: 'FinanceWage', component: () => import('../views/finance/FinanceWageView.vue'), meta: { title: '工资与个税', menu: 'finance-wage' } },
+      { path: 'finance/reimburse', name: 'FinanceReimburse', component: () => import('../views/finance/FinanceReimburseView.vue'), meta: { title: '员工报销', menu: 'finance-reimburse' } },
+      { path: 'finance/voucher', name: 'FinanceVoucher', component: () => import('../views/finance/FinanceVoucherView.vue'), meta: { title: '会计凭证', menu: 'finance-voucher' } },
+      { path: 'finance/ledger', name: 'FinanceLedger', component: () => import('../views/finance/FinanceLedgerView.vue'), meta: { title: '会计账簿', menu: 'finance-ledger' } },
+      { path: 'finance/close', name: 'FinanceClose', component: () => import('../views/finance/FinanceCloseView.vue'), meta: { title: '月末结账', menu: 'finance-close' } },
+      { path: 'finance/report', name: 'FinanceReport', component: () => import('../views/finance/FinanceReportView.vue'), meta: { title: '财务报表', menu: 'finance-report' } },
       { path: 'reports', name: 'Reports', component: () => import('../views/report/ReportView.vue'), meta: { title: '报表统计', menu: 'reports' } },
       // AI 工具集：纯前端场景工具（不落库、不进单据链路），首页是卡片栅格，每个场景一条子路由
       { path: 'ai-tools', name: 'AiTools', component: () => import('../views/aitools/AiToolsView.vue'), meta: { title: 'AI工具集', menu: 'ai-tools' } },

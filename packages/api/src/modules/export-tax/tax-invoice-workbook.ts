@@ -92,9 +92,17 @@ export interface ContractExtraction {
   candidates: string[];
 }
 
+/** 提取主合同号（去除分批出口后缀，如 S26DTX0044-1 → S26DTX0044）。 */
+export function extractMainContractNo(contractNo: string | null | undefined): string | null {
+  const s = String(contractNo ?? '').trim();
+  if (!s) return null;
+  return s.replace(/-\d+$/, '');
+}
+
 /**
  * 从备注抽取出口合同号：优先精确子串匹配本司已有合同号（按长度降序，避免短号误截长号），
- * 未命中再用兜底正则。命中 1 个 → AUTO_REMARK，≥2 → MULTI（人工确认），0 → UNMATCHED。
+ * 未命中时按外销编号规则补充提取并兼容可选的分批后缀（如 -1 / -2）。
+ * 命中 1 个 → AUTO_REMARK，≥2 → MULTI（人工确认），0 → UNMATCHED。
  */
 export function extractContractNo(remark: string | null | undefined, knownContracts: string[]): ContractExtraction {
   const raw = String(remark ?? '');
@@ -105,7 +113,7 @@ export function extractContractNo(remark: string | null | undefined, knownContra
     hits.push(contract);
   }
   if (!hits.length) {
-    const fallback = raw.match(/\b[A-Z]\d{2}[A-Z]{2,5}\d{3,6}\b/gi) ?? [];
+    const fallback = raw.match(/\b[A-Z]\d{2}[A-Z]{2,5}\d{3,6}(?:-\d+)?\b/gi) ?? [];
     for (const value of fallback) {
       const hit = value.toUpperCase();
       if (!hits.includes(hit)) hits.push(hit);

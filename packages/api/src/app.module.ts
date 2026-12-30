@@ -18,6 +18,7 @@ import { ReconciliationModule } from './modules/reconciliation/reconciliation.mo
 import { PaymentModule } from './modules/payment/payment.module';
 import { SettlementModule } from './modules/settlement/settlement.module';
 import { ExportTaxModule } from './modules/export-tax/export-tax.module';
+import { FinanceModule } from './modules/finance/finance.module';
 import { ExportInvoiceModule } from './modules/invoice/export-invoice.module';
 import { ChangeLogModule } from './common/changelog/change-log.module';
 import { StatsModule } from './modules/stats/stats.module';
@@ -77,6 +78,7 @@ import { UploadModule } from './modules/upload/upload.module';
     SettlementModule,
     ExportInvoiceModule,
     ExportTaxModule,
+    FinanceModule,
     StatsModule,
     CustomsDocModule,
     CompanyModule,

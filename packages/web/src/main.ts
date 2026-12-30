@@ -5,6 +5,7 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import * as ElementPlusIcons from '@element-plus/icons-vue';
 import 'element-plus/dist/index.css';
 import './styles/theme.css';
+import './styles/finance.css';
 import './styles/tableFit.css';
 import RuleHint from './components/RuleHint.vue';
 import DocLinks from './components/DocLinks.vue';

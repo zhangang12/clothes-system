@@ -27,7 +27,7 @@ export class ErrorLogController {
    * ④前端自己还有"同错 30 秒一次、单页最多 5 条"的闸门。
    */
   @Post('client')
-  @Roles(UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE, UserRole.PATTERNMAKER,
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE, UserRole.CASHIER, UserRole.PATTERNMAKER,
     UserRole.SUPERVISOR, UserRole.SAMPLE_MAKER, UserRole.SHIPPING)
   @HttpCode(204)
   @ApiOperation({ summary: '前端错误上报（白屏/渲染异常等，任何登录用户可报）' })

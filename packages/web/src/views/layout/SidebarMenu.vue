@@ -18,6 +18,19 @@
     <el-menu-item v-if="canMenu('settlements')" index="/settlements"><el-icon><TrendCharts /></el-icon><template #title>结算清单</template></el-menu-item>
     <el-menu-item v-if="canMenu('export-invoices')" index="/export-invoices"><el-icon><Postcard /></el-icon><template #title>出口发票</template></el-menu-item>
     <el-menu-item v-if="canMenu('export-tax')" index="/export-tax"><el-icon><Document /></el-icon><template #title>出口退税</template></el-menu-item>
+    <el-sub-menu v-if="hasFinanceMenu" index="finance">
+      <template #title><el-icon><Wallet /></el-icon><span>财务核算</span></template>
+      <el-menu-item v-if="canMenu('finance-dashboard')" index="/finance/dashboard">财务工作台</el-menu-item>
+      <el-menu-item v-if="canMenu('finance-bank')" index="/finance/bank">银行流水与出纳</el-menu-item>
+      <el-menu-item v-if="canMenu('finance-invoice')" index="/finance/invoice">发票与抵扣</el-menu-item>
+      <el-menu-item v-if="canMenu('finance-wage')" index="/finance/wage">工资与个税</el-menu-item>
+      <el-menu-item v-if="canMenu('finance-reimburse')" index="/finance/reimburse">员工报销</el-menu-item>
+      <el-menu-item v-if="canMenu('finance-voucher')" index="/finance/voucher">会计凭证</el-menu-item>
+      <el-menu-item v-if="canMenu('finance-ledger')" index="/finance/ledger">会计账簿</el-menu-item>
+      <el-menu-item v-if="canMenu('finance-close')" index="/finance/close">月末结账</el-menu-item>
+      <el-menu-item v-if="canMenu('finance-report')" index="/finance/report">财务报表</el-menu-item>
+      <el-menu-item v-if="canMenu('finance-setup')" index="/finance/setup">账套与科目</el-menu-item>
+    </el-sub-menu>
     <el-menu-item v-if="canMenu('reports')" index="/reports"><el-icon><PieChart /></el-icon><template #title>报表统计</template></el-menu-item>
     <el-menu-item v-if="canMenu('ai-tools')" index="/ai-tools"><el-icon><MagicStick /></el-icon><template #title>AI工具集</template></el-menu-item>
     <el-menu-item v-if="canMenu('feedbacks')" index="/feedbacks"><el-icon><ChatDotRound /></el-icon><template #title>反馈管理</template></el-menu-item>
@@ -35,7 +48,15 @@ defineProps<{ collapsed?: boolean }>();
 const emit = defineEmits<{ select: [] }>();
 const route = useRoute();
 const canMenu = useAuthStore().canMenu;
-const activeModule = computed(() => route.name === 'PendingCompanyDocs' ? '/dashboard' : '/' + route.path.split('/')[1]);
+const hasFinanceMenu = computed(() => [
+  'finance-dashboard', 'finance-bank', 'finance-invoice', 'finance-wage', 'finance-reimburse',
+  'finance-voucher', 'finance-ledger', 'finance-close', 'finance-report', 'finance-setup',
+].some((k) => canMenu(k)));
+const activeModule = computed(() => {
+  if (route.name === 'PendingCompanyDocs') return '/dashboard';
+  if (route.path.startsWith('/finance/')) return route.path;
+  return '/' + route.path.split('/')[1];
+});
 </script>
 
 <style scoped>

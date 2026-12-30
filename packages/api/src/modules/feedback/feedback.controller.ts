@@ -12,8 +12,8 @@ import { FeedbackService } from './feedback.service';
 import { CreateFeedbackDto } from './dto/create-feedback.dto';
 
 const INTERNAL_ROLES = [
-  UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE,
-  UserRole.PATTERNMAKER, UserRole.SUPERVISOR, UserRole.SAMPLE_MAKER,
+  UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE, UserRole.CASHIER,
+  UserRole.PATTERNMAKER, UserRole.SUPERVISOR, UserRole.SAMPLE_MAKER, UserRole.SHIPPING,
 ];
 
 @ApiTags('用户反馈')

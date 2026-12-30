@@ -145,7 +145,7 @@ const loadingS = ref(false);
 
 const ALL_ROLES = [
   { value: 'ADMIN', label: '管理员' }, { value: 'BUSINESS', label: '业务员' },
-  { value: 'FINANCE', label: '财务' }, { value: 'PATTERNMAKER', label: '版师' },
+  { value: 'FINANCE', label: '财务' }, { value: 'CASHIER', label: '出纳' }, { value: 'PATTERNMAKER', label: '版师' },
   { value: 'SUPERVISOR', label: '主管' }, { value: 'SAMPLE_MAKER', label: '打样间' },
   { value: 'SHIPPING', label: '船务' },
 ];

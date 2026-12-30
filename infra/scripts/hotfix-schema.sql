@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS `sys_user` (
   `username`     VARCHAR(50)  NOT NULL COMMENT '登录用户名',
   `password`     VARCHAR(255) NOT NULL COMMENT '密码(bcrypt)',
   `real_name`    VARCHAR(50)  NOT NULL COMMENT '真实姓名',
-  `role`         ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS',
+  `role`         ENUM('ADMIN','BUSINESS','FINANCE','CASHIER','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS',
   `status`       TINYINT      NOT NULL DEFAULT 1 COMMENT '1=启用 0=停用',
   `menu_keys`    JSON         NULL COMMENT '账号级菜单权限(JSON数组);NULL=按角色默认菜单',
   `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1541,6 +1541,7 @@ CREATE TABLE IF NOT EXISTS `export_tax_invoice_line` (
   `is_positive`       TINYINT       NOT NULL DEFAULT 1 COMMENT '1=正数发票 0=负数',
   `remark`            VARCHAR(500)  DEFAULT NULL COMMENT '发票备注原文',
   `contract_no`       VARCHAR(100)  DEFAULT NULL COMMENT '自动提取或手工挂接的出口合同号',
+  `tax_invoice_id`    BIGINT        DEFAULT NULL COMMENT '关联财务整票台账fin_tax_invoice.id',
   `match_source`      VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'AUTO_REMARK/MANUAL/MULTI/UNMATCHED',
   `source_values`     JSON          NOT NULL COMMENT '原始行完整保留',
   `source_file`       VARCHAR(255)  NOT NULL COMMENT '来源文件名',
@@ -1550,7 +1551,8 @@ CREATE TABLE IF NOT EXISTS `export_tax_invoice_line` (
   UNIQUE KEY `uk_tax_inv_line` (`company_id`,`invoice_no`,`line_seq`),
   KEY `idx_tax_inv_company_contract` (`company_id`,`contract_no`),
   KEY `idx_tax_inv_company_date` (`company_id`,`issue_date`),
-  KEY `idx_tax_inv_company_match` (`company_id`,`match_source`)
+  KEY `idx_tax_inv_company_match` (`company_id`,`match_source`),
+  KEY `idx_etil_fin_inv` (`tax_invoice_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='电子税务局下载的退税进项发票明细';
 
 CREATE TABLE IF NOT EXISTS `bank_refund_statement` (
@@ -1565,6 +1567,7 @@ CREATE TABLE IF NOT EXISTS `bank_refund_statement` (
   `counterparty_account` VARCHAR(100)  DEFAULT NULL COMMENT '对方账号',
   `counterparty_bank`    VARCHAR(200)  DEFAULT NULL COMMENT '对方银行',
   `remark`               VARCHAR(500)  DEFAULT NULL COMMENT '备注信息(含电子退库/纳税人信息)',
+  `fin_statement_id`     BIGINT        DEFAULT NULL COMMENT '关联通用多户银行流水fin_bank_statement.id',
   `allocated_amount`     DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '已核销分配金额',
   `match_status`         VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'UNMATCHED/PARTIAL/MATCHED',
   `source_values`        JSON          NOT NULL COMMENT '原始行完整保留',
@@ -1573,6 +1576,7 @@ CREATE TABLE IF NOT EXISTS `bank_refund_statement` (
   `imported_at`          DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_bank_refund_serial` (`company_id`,`bank_serial_no`),
+  UNIQUE KEY `uk_brs_fin_stmt` (`fin_statement_id`),
   KEY `idx_bank_refund_company_status` (`company_id`,`match_status`,`tx_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='银行对账单筛出的电子退库流水';
 
@@ -1594,6 +1598,435 @@ CREATE TABLE IF NOT EXISTS `export_tax_refund_match` (
   KEY `idx_tax_match_company_contract` (`company_id`,`contract_no`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税三源核销记录';
 
+CREATE TABLE IF NOT EXISTS `fin_account` (
+  `id`            BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`    BIGINT        NOT NULL,
+  `code`          VARCHAR(20)   NOT NULL COMMENT '达泰现行4-2-2-2纯数字编码',
+  `name`          VARCHAR(80)   NOT NULL COMMENT '科目名称',
+  `parent_code`   VARCHAR(20)   DEFAULT NULL COMMENT '上级科目编码',
+  `category`      ENUM('ASSET','LIABILITY','EQUITY','PL') NOT NULL COMMENT '科目类别',
+  `normal_dir`    ENUM('DEBIT','CREDIT') NOT NULL COMMENT '余额方向',
+  `is_leaf`       TINYINT       NOT NULL DEFAULT 1 COMMENT '1=末级可记账 0=上级',
+  `aux_type`      ENUM('NONE','BANK','CUSTOMER','SUPPLIER','EMPLOYEE') NOT NULL DEFAULT 'NONE',
+  `currency_mode` VARCHAR(10)   NOT NULL DEFAULT 'CNY' COMMENT 'CNY或外币代码如USD',
+  `is_preset`     TINYINT       NOT NULL DEFAULT 1 COMMENT '1=系统预置 0=用户扩展',
+  `enabled`       TINYINT       NOT NULL DEFAULT 1,
+  `remark`        VARCHAR(200)  DEFAULT NULL,
+  `created_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_acct` (`company_id`,`code`),
+  KEY `idx_fin_acct_cat` (`company_id`,`category`,`enabled`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务会计科目表（达泰现行编码）';
+
+CREATE TABLE IF NOT EXISTS `fin_period` (
+  `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`           BIGINT        NOT NULL,
+  `period`               CHAR(7)       NOT NULL COMMENT 'YYYY-MM',
+  `status`               ENUM('OPEN','CLOSED','REOPENED') NOT NULL DEFAULT 'OPEN',
+  `closed_at`            DATETIME      DEFAULT NULL,
+  `closed_by`            BIGINT        DEFAULT NULL,
+  `reopen_reason`        VARCHAR(200)  DEFAULT NULL,
+  `reopened_at`          DATETIME      DEFAULT NULL,
+  `reopened_by`          BIGINT        DEFAULT NULL,
+  `transfer_voucher_ids` JSON          DEFAULT NULL COMMENT '结转凭证ID数组',
+  `created_at`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_period` (`company_id`,`period`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务会计期间与结账状态';
+
+CREATE TABLE IF NOT EXISTS `fin_bank_account` (
+  `id`                BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`        BIGINT        NOT NULL,
+  `account_code`      VARCHAR(20)   NOT NULL COMMENT '1002下8位末级编码',
+  `bank_name`         VARCHAR(100)  NOT NULL COMMENT '开户行及账户简称',
+  `account_no_masked` VARCHAR(64)   DEFAULT NULL COMMENT '脱敏银行账号',
+  `account_no_hash`   CHAR(64)      DEFAULT NULL COMMENT '完整账号SHA256用于自动匹配流水',
+  `currency`          CHAR(3)       NOT NULL DEFAULT 'CNY',
+  `parser_format`     ENUM('NJCB','CMBC','NBCB','GENERIC') NOT NULL DEFAULT 'GENERIC',
+  `purpose`           VARCHAR(120)  DEFAULT NULL COMMENT '主要用途说明',
+  `is_preset`         TINYINT       NOT NULL DEFAULT 0,
+  `enabled`           TINYINT       NOT NULL DEFAULT 1,
+  `created_by`        BIGINT        DEFAULT NULL,
+  `created_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_bank_code` (`company_id`,`account_code`),
+  KEY `idx_fin_bank_hash` (`company_id`,`account_no_hash`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务银行账户（默认6户支持扩展）';
+
+CREATE TABLE IF NOT EXISTS `fin_opening_balance` (
+  `id`                BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`        BIGINT        NOT NULL,
+  `period`            CHAR(7)       NOT NULL COMMENT '建账启用期间YYYY-MM',
+  `account_code`      VARCHAR(20)   NOT NULL,
+  `bank_account_id`   BIGINT        DEFAULT NULL,
+  `counterparty_type` VARCHAR(16)   NOT NULL DEFAULT 'NONE',
+  `counterparty_id`   BIGINT        DEFAULT NULL,
+  `counterparty_name` VARCHAR(120)  DEFAULT NULL,
+  `currency`          CHAR(3)       NOT NULL DEFAULT 'CNY',
+  `orig_debit`        DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `orig_credit`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `open_rate`         DECIMAL(15,6) DEFAULT NULL COMMENT '期初外币折算汇率',
+  `debit`             DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `credit`            DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `locked`            TINYINT       NOT NULL DEFAULT 0,
+  `updated_by`        BIGINT        DEFAULT NULL,
+  `updated_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_open` (`company_id`,`period`,`account_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务期初余额（含分户与外币原币汇率）';
+
+CREATE TABLE IF NOT EXISTS `fin_bank_statement` (
+  `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`           BIGINT        NOT NULL,
+  `bank_account_id`      BIGINT        NOT NULL,
+  `tx_date`              DATE          NOT NULL,
+  `tx_time`              DATETIME      DEFAULT NULL,
+  `serial_no`            VARCHAR(100)  NOT NULL,
+  `direction`            ENUM('IN','OUT') NOT NULL,
+  `amount`               DECIMAL(15,2) NOT NULL,
+  `currency`             CHAR(3)       NOT NULL DEFAULT 'CNY',
+  `balance_after`        DECIMAL(15,2) DEFAULT NULL,
+  `counterparty_name`    VARCHAR(160)  DEFAULT NULL,
+  `counterparty_account` VARCHAR(80)   DEFAULT NULL,
+  `summary`              VARCHAR(255)  DEFAULT NULL,
+  `biz_kind`             VARCHAR(30)   DEFAULT NULL,
+  `fx_pair_key`          VARCHAR(100)  DEFAULT NULL,
+  `fx_rate`              DECIMAL(15,6) DEFAULT NULL,
+  `fx_rate_source`       ENUM('SETTLEMENT','MANUAL','NONE') NOT NULL DEFAULT 'NONE',
+  `dispatch_status`      ENUM('UNPUSHED','PUSHED','RETURNED','DONE') NOT NULL DEFAULT 'UNPUSHED',
+  `match_status`         ENUM('UNMATCHED','PARTIAL','MATCHED') NOT NULL DEFAULT 'UNMATCHED',
+  `voucher_id`           BIGINT        DEFAULT NULL,
+  `source_file`          VARCHAR(255)  DEFAULT NULL,
+  `imported_by`          BIGINT        DEFAULT NULL,
+  `imported_at`          DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_bank_stmt` (`company_id`,`bank_account_id`,`serial_no`,`direction`,`amount`),
+  KEY `idx_fin_bk_cp` (`company_id`,`tx_date`,`counterparty_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='通用多户银行流水';
+
+CREATE TABLE IF NOT EXISTS `fin_bank_dispatch_log` (
+  `id`             BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`     BIGINT        NOT NULL,
+  `statement_id`   BIGINT        NOT NULL,
+  `action`         ENUM('PUSH','RETURN','MATCH','UNMATCH') NOT NULL,
+  `operator_id`    BIGINT        NOT NULL,
+  `target_user_id` BIGINT        DEFAULT NULL,
+  `remark`         VARCHAR(300)  DEFAULT NULL,
+  `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_disp_stmt` (`statement_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='银行流水出纳推送与退回日志';
+
+CREATE TABLE IF NOT EXISTS `fin_tax_invoice` (
+  `id`                      BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`              BIGINT        NOT NULL,
+  `invoice_no`              VARCHAR(40)   NOT NULL,
+  `invoice_code`            VARCHAR(30)   DEFAULT NULL,
+  `paper_no`                VARCHAR(30)   DEFAULT NULL,
+  `is_digital`              TINYINT       NOT NULL DEFAULT 1,
+  `issue_date`              DATE          NOT NULL,
+  `seller_name`             VARCHAR(160)  DEFAULT NULL,
+  `seller_tax_no`           VARCHAR(40)   DEFAULT NULL,
+  `buyer_name`              VARCHAR(160)  DEFAULT NULL,
+  `buyer_tax_no`            VARCHAR(40)   DEFAULT NULL,
+  `amount`                  DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `tax_amount`              DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `effective_tax_amount`    DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `total_amount`            DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `invoice_type`            VARCHAR(60)   DEFAULT NULL,
+  `biz_type`                VARCHAR(40)   DEFAULT NULL,
+  `invoice_status`          VARCHAR(20)   NOT NULL DEFAULT '正常',
+  `risk_level`              VARCHAR(20)   DEFAULT NULL,
+  `risk_status`             VARCHAR(20)   DEFAULT NULL,
+  `red_lock_flag`           VARCHAR(20)   DEFAULT NULL,
+  `contract_no`             VARCHAR(100)  DEFAULT NULL,
+  `main_contract_no`        VARCHAR(100)  DEFAULT NULL,
+  `usage_type`              ENUM('UNKNOWN','DEDUCT','REFUND','UNCHECKED','ABNORMAL') NOT NULL DEFAULT 'UNKNOWN',
+  `deduct_rule_class`       TINYINT       NOT NULL DEFAULT 0 COMMENT '1报销月 2一年银行流水 3系统供应商 0留待后期',
+  `deduct_tick_flag`        TINYINT       NOT NULL DEFAULT 0,
+  `deduct_confirmed_period` CHAR(7)       DEFAULT NULL,
+  `refund_confirmed_period` CHAR(7)       DEFAULT NULL,
+  `import_source_flags`     JSON          DEFAULT NULL,
+  `portal_reconcile_id`     BIGINT        DEFAULT NULL,
+  `reimb_id`                BIGINT        DEFAULT NULL,
+  `last_batch_no`           VARCHAR(60)   DEFAULT NULL,
+  `updated_at`              DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_tax_inv` (`company_id`,`invoice_no`),
+  KEY `idx_fin_inv_period` (`company_id`,`issue_date`,`usage_type`),
+  KEY `idx_fin_inv_contract` (`company_id`,`contract_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务整票税务发票台账';
+
+CREATE TABLE IF NOT EXISTS `fin_invoice_original` (
+  `id`            BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`    BIGINT        NOT NULL,
+  `invoice_no`    VARCHAR(40)   DEFAULT NULL,
+  `is_digital`    TINYINT       NOT NULL DEFAULT 1,
+  `source_type`   ENUM('FIN_BATCH','PORTAL_REUSE','EMPLOYEE_UPLOAD') NOT NULL,
+  `source_ref_id` BIGINT        DEFAULT NULL,
+  `file_url`      VARCHAR(500)  NOT NULL,
+  `original_name` VARCHAR(255)  DEFAULT NULL,
+  `file_hash`     CHAR(64)      NOT NULL,
+  `uploaded_by`   BIGINT        DEFAULT NULL,
+  `uploaded_at`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_inv_orig_hash` (`company_id`,`file_hash`),
+  KEY `idx_fin_inv_orig_no` (`company_id`,`invoice_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='发票原件台账（含门户复用与报销个人上传）';
+
+CREATE TABLE IF NOT EXISTS `fin_vat_tick_batch` (
+  `id`               BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`       BIGINT        NOT NULL,
+  `period`           CHAR(7)       NOT NULL,
+  `batch_no`         VARCHAR(40)   NOT NULL,
+  `direction`        ENUM('EXPORT_TICK','IMPORT_CONFIRM') NOT NULL,
+  `total_count`      INT           NOT NULL DEFAULT 0,
+  `tick_yes_count`   INT           NOT NULL DEFAULT 0,
+  `tick_yes_tax`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `file_url`         VARCHAR(500)  DEFAULT NULL,
+  `payload_snapshot` JSON          DEFAULT NULL,
+  `created_by`       BIGINT        DEFAULT NULL,
+  `created_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_vat_batch` (`company_id`,`batch_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='22列抵扣勾选表导出与用途确认回导批次';
+
+CREATE TABLE IF NOT EXISTS `fin_refund_filing_batch` (
+  `id`               BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`       BIGINT        NOT NULL,
+  `filing_period`    CHAR(6)       NOT NULL COMMENT 'YYYYMM',
+  `batch_no`         VARCHAR(20)   NOT NULL,
+  `line_count`       INT           NOT NULL DEFAULT 0,
+  `refundable_total` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `diff_cost_total`  DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `status`           ENUM('IMPORTED','PARTIAL','MATCHED') NOT NULL DEFAULT 'IMPORTED',
+  `matched_amount`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `cash_voucher_id`  BIGINT        DEFAULT NULL,
+  `source_file`      VARCHAR(255)  DEFAULT NULL,
+  `imported_by`      BIGINT        DEFAULT NULL,
+  `imported_at`      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_rf_batch` (`company_id`,`filing_period`,`batch_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税核准申报批次表';
+
+CREATE TABLE IF NOT EXISTS `fin_refund_filing_line` (
+  `id`               BIGINT        NOT NULL AUTO_INCREMENT,
+  `batch_id`         BIGINT        NOT NULL,
+  `company_id`       BIGINT        NOT NULL,
+  `link_no`          VARCHAR(40)   NOT NULL,
+  `invoice_no`       VARCHAR(40)   NOT NULL,
+  `contract_no`      VARCHAR(100)  DEFAULT NULL,
+  `declaration_no`   VARCHAR(21)   DEFAULT NULL,
+  `export_fob_rmb`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `decl_tax_base`    DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `refundable_tax`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `acq_total_amount` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `acq_tax_amount`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `cost_diff`        DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `diff_status`      VARCHAR(20)   NOT NULL DEFAULT 'OK',
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_rfl_batch` (`batch_id`),
+  KEY `idx_fin_rfl_inv` (`company_id`,`invoice_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税核准申报与双表尾差明细';
+
+CREATE TABLE IF NOT EXISTS `fin_payroll_fixed` (
+  `id`              BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`      BIGINT        NOT NULL,
+  `emp_no`          VARCHAR(30)   NOT NULL,
+  `emp_name`        VARCHAR(60)   NOT NULL,
+  `id_card_hash`    CHAR(64)      DEFAULT NULL,
+  `department`      VARCHAR(60)   DEFAULT NULL,
+  `base_salary`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fixed_allowance` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `est_net_salary`  DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `enabled`         TINYINT       NOT NULL DEFAULT 1,
+  `updated_by`      BIGINT        DEFAULT NULL,
+  `updated_at`      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_pay_fixed` (`company_id`,`emp_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='固定工资维护标准表';
+
+CREATE TABLE IF NOT EXISTS `fin_payroll_run` (
+  `id`                    BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`            BIGINT        NOT NULL,
+  `period`                CHAR(7)       NOT NULL,
+  `status`                ENUM('DRAFT','CASHIER_CONFIRMED','PAID_BOOKED','DEDUCT_VERIFIED','SETTLED') NOT NULL DEFAULT 'DRAFT',
+  `gross_total`           DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `net_paid_total`        DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `social_personal_total` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `social_unit_total`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fund_personal_total`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fund_unit_total`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `iit_total`             DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `total_cost`            DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `cashier_confirmed_by`  BIGINT        DEFAULT NULL,
+  `cashier_confirmed_at`  DATETIME      DEFAULT NULL,
+  `pay_bank_statement_id` BIGINT        DEFAULT NULL,
+  `pay_voucher_id`        BIGINT        DEFAULT NULL,
+  `settle_voucher_id`     BIGINT        DEFAULT NULL,
+  `settled_at`            DATETIME      DEFAULT NULL,
+  `created_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_pay_run` (`company_id`,`period`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='月度工资四步倒序核算批次';
+
+CREATE TABLE IF NOT EXISTS `fin_payroll_item` (
+  `id`                 BIGINT        NOT NULL AUTO_INCREMENT,
+  `run_id`             BIGINT        NOT NULL,
+  `company_id`         BIGINT        NOT NULL,
+  `emp_no`             VARCHAR(30)   NOT NULL,
+  `emp_name`           VARCHAR(60)   NOT NULL,
+  `gross_amount`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `pension_personal`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `medical_personal`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `unemploy_personal`  DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fund_personal`      DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `iit_amount`         DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `net_paid_amount`    DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `social_unit_amount` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fund_unit_amount`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `emp_total_cost`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `tax_period`         CHAR(7)       DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_pay_item` (`run_id`,`emp_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='月度工资明细（工资条/成本表/所得表数据源）';
+
+CREATE TABLE IF NOT EXISTS `fin_payroll_deduct_recon` (
+  `id`                BIGINT        NOT NULL AUTO_INCREMENT,
+  `run_id`            BIGINT        NOT NULL,
+  `company_id`        BIGINT        NOT NULL,
+  `deduct_kind`       ENUM('SOCIAL_MEDICAL','HOUSING_FUND','IIT') NOT NULL,
+  `personal_amount`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `unit_amount`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `expected_total`    DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `bank_actual_total` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `diff_amount`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `bank_statement_id` BIGINT        DEFAULT NULL,
+  `status`            ENUM('MATCHED','MISMATCH') NOT NULL DEFAULT 'MISMATCH',
+  `verified_by`       BIGINT        DEFAULT NULL,
+  `verified_at`       DATETIME      DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_pay_ded` (`run_id`,`deduct_kind`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='社保医疗及公积金银行扣款核对';
+
+CREATE TABLE IF NOT EXISTS `fin_reimbursement` (
+  `id`                    BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`            BIGINT        NOT NULL,
+  `reimb_no`              VARCHAR(40)   NOT NULL,
+  `applicant_user_id`     BIGINT        NOT NULL,
+  `applicant_name`        VARCHAR(60)   NOT NULL,
+  `department`            VARCHAR(60)   DEFAULT NULL,
+  `trip_start`            DATE          DEFAULT NULL,
+  `trip_end`              DATE          DEFAULT NULL,
+  `submit_date`           DATE          NOT NULL,
+  `travel_days`           INT           NOT NULL DEFAULT 0,
+  `subsidy_amount`        DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `claim_total`           DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `vat_tax_total`         DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `status`                ENUM('DRAFT','SUBMITTED','REJECTED','APPROVED','PAID','DEFERRED_NEXT','VOIDED') NOT NULL DEFAULT 'DRAFT',
+  `approver_id`           BIGINT        DEFAULT NULL,
+  `approved_at`           DATETIME      DEFAULT NULL,
+  `reject_reason`         VARCHAR(200)  DEFAULT NULL,
+  `pay_bank_statement_id` BIGINT        DEFAULT NULL,
+  `pay_date`              DATE          DEFAULT NULL,
+  `pay_month`             CHAR(7)       DEFAULT NULL,
+  `voucher_id`            BIGINT        DEFAULT NULL,
+  `created_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_reimb_no` (`company_id`,`reimb_no`),
+  KEY `idx_fin_reimb_paym` (`company_id`,`pay_month`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='员工报销主表';
+
+CREATE TABLE IF NOT EXISTS `fin_reimbursement_item` (
+  `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
+  `reimb_id`             BIGINT        NOT NULL,
+  `zone`                 ENUM('TRAVEL','EXPENSE') NOT NULL,
+  `category`             VARCHAR(40)   NOT NULL,
+  `account_code`         VARCHAR(20)   NOT NULL,
+  `route_or_desc`        VARCHAR(160)  DEFAULT NULL,
+  `is_tax_exempt_subsidy` TINYINT      NOT NULL DEFAULT 0,
+  `invoice_no`           VARCHAR(40)   DEFAULT NULL,
+  `invoice_date`         DATE          DEFAULT NULL,
+  `face_amount`          DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `claim_amount`         DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `vat_deductible_tax`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `orig_file_id`         BIGINT        DEFAULT NULL,
+  `dup_check_status`     VARCHAR(20)   NOT NULL DEFAULT 'PENDING',
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_reimb_item_inv` (`invoice_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='员工报销差旅与费用双区明细';
+
+CREATE TABLE IF NOT EXISTS `fin_voucher` (
+  `id`               BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`       BIGINT        NOT NULL,
+  `period`           CHAR(7)       NOT NULL,
+  `voucher_word`     VARCHAR(8)    NOT NULL DEFAULT '记',
+  `voucher_no`       INT           NOT NULL,
+  `voucher_date`     DATE          NOT NULL,
+  `memo`             VARCHAR(160)  NOT NULL,
+  `attachment_count` INT           NOT NULL DEFAULT 0,
+  `source_type`      VARCHAR(30)   NOT NULL DEFAULT 'MANUAL',
+  `source_id`        VARCHAR(80)   NOT NULL,
+  `debit_total`      DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `credit_total`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `status`           ENUM('DRAFT','POSTED','REVERSED') NOT NULL DEFAULT 'DRAFT',
+  `editable_lines`   TINYINT       NOT NULL DEFAULT 0,
+  `is_transfer`      TINYINT       NOT NULL DEFAULT 0,
+  `reversed_from_id` BIGINT        DEFAULT NULL,
+  `reverse_reason`   VARCHAR(200)  DEFAULT NULL,
+  `created_by`       BIGINT        DEFAULT NULL,
+  `posted_by`        BIGINT        DEFAULT NULL,
+  `posted_at`        DATETIME      DEFAULT NULL,
+  `created_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_vch_no` (`company_id`,`period`,`voucher_word`,`voucher_no`),
+  UNIQUE KEY `uk_fin_vch_src` (`company_id`,`source_type`,`source_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务记账凭证主表';
+
+CREATE TABLE IF NOT EXISTS `fin_voucher_line` (
+  `id`                BIGINT        NOT NULL AUTO_INCREMENT,
+  `voucher_id`        BIGINT        NOT NULL,
+  `company_id`        BIGINT        NOT NULL,
+  `period`            CHAR(7)       NOT NULL,
+  `line_no`           INT           NOT NULL,
+  `summary`           VARCHAR(160)  NOT NULL,
+  `account_code`      VARCHAR(20)   NOT NULL,
+  `bank_account_id`   BIGINT        DEFAULT NULL,
+  `counterparty_type` ENUM('NONE','CUSTOMER','SUPPLIER','EMPLOYEE') NOT NULL DEFAULT 'NONE',
+  `counterparty_id`   BIGINT        DEFAULT NULL,
+  `counterparty_name` VARCHAR(120)  DEFAULT NULL,
+  `currency`          CHAR(3)       NOT NULL DEFAULT 'CNY',
+  `orig_amount`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `exchange_rate`     DECIMAL(15,6) DEFAULT NULL,
+  `debit`             DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `credit`            DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `cash_flow_code`    VARCHAR(20)   DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_vl_acct` (`company_id`,`period`,`account_code`),
+  KEY `idx_fin_vl_bank` (`company_id`,`bank_account_id`,`period`),
+  KEY `idx_fin_vl_party` (`company_id`,`counterparty_type`,`counterparty_id`,`account_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务记账凭证明细行（含往来名称与原币汇率）';
+
+CREATE TABLE IF NOT EXISTS `fin_report_snapshot` (
+  `id`            BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`    BIGINT        NOT NULL,
+  `period`        CHAR(7)       NOT NULL,
+  `report_kind`   ENUM('MONTH','QUARTER','YEAR') NOT NULL DEFAULT 'MONTH',
+  `data_json`     JSON          NOT NULL,
+  `check_passed`  TINYINT       NOT NULL DEFAULT 1,
+  `xlsx_file_url` VARCHAR(500)  DEFAULT NULL,
+  `created_by`    BIGINT        DEFAULT NULL,
+  `created_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_rep_snap` (`company_id`,`period`,`report_kind`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务报表与税局6表导出快照';
+
 -- —— 逐列补齐 + 类型同步(缺列补列;列在但类型≠HEAD 则 MODIFY,含枚举扩值/列宽) ——
 -- sys_user
 CALL _i9_add_col('sys_user','username',"VARCHAR(50)  NOT NULL COMMENT '登录用户名'");
@@ -1602,8 +2035,8 @@ CALL _i9_add_col('sys_user','password',"VARCHAR(255) NOT NULL COMMENT '密码(bc
 CALL _i9_sync_col('sys_user','password',"VARCHAR(255)","VARCHAR(255) NOT NULL COMMENT '密码(bcrypt)'");
 CALL _i9_add_col('sys_user','real_name',"VARCHAR(50)  NOT NULL COMMENT '真实姓名'");
 CALL _i9_sync_col('sys_user','real_name',"VARCHAR(50)","VARCHAR(50)  NOT NULL COMMENT '真实姓名'");
-CALL _i9_add_col('sys_user','role',"ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS'");
-CALL _i9_sync_col('sys_user','role',"ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING')","ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS'");
+CALL _i9_add_col('sys_user','role',"ENUM('ADMIN','BUSINESS','FINANCE','CASHIER','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS'");
+CALL _i9_sync_col('sys_user','role',"ENUM('ADMIN','BUSINESS','FINANCE','CASHIER','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING')","ENUM('ADMIN','BUSINESS','FINANCE','CASHIER','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS'");
 CALL _i9_add_col('sys_user','status',"TINYINT      NOT NULL DEFAULT 1 COMMENT '1=启用 0=停用'");
 CALL _i9_sync_col('sys_user','status',"TINYINT","TINYINT      NOT NULL DEFAULT 1 COMMENT '1=启用 0=停用'");
 CALL _i9_add_col('sys_user','menu_keys',"JSON         NULL COMMENT '账号级菜单权限(JSON数组);NULL=按角色默认菜单'");
@@ -3572,6 +4005,8 @@ CALL _i9_add_col('export_tax_invoice_line','remark',"VARCHAR(500)  DEFAULT NULL 
 CALL _i9_sync_col('export_tax_invoice_line','remark',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL COMMENT '发票备注原文'");
 CALL _i9_add_col('export_tax_invoice_line','contract_no',"VARCHAR(100)  DEFAULT NULL COMMENT '自动提取或手工挂接的出口合同号'");
 CALL _i9_sync_col('export_tax_invoice_line','contract_no',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL COMMENT '自动提取或手工挂接的出口合同号'");
+CALL _i9_add_col('export_tax_invoice_line','tax_invoice_id',"BIGINT        DEFAULT NULL COMMENT '关联财务整票台账fin_tax_invoice.id'");
+CALL _i9_sync_col('export_tax_invoice_line','tax_invoice_id',"BIGINT","BIGINT        DEFAULT NULL COMMENT '关联财务整票台账fin_tax_invoice.id'");
 CALL _i9_add_col('export_tax_invoice_line','match_source',"VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'AUTO_REMARK/MANUAL/MULTI/UNMATCHED'");
 CALL _i9_sync_col('export_tax_invoice_line','match_source',"VARCHAR(20)","VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'AUTO_REMARK/MANUAL/MULTI/UNMATCHED'");
 CALL _i9_add_col('export_tax_invoice_line','source_values',"JSON          NOT NULL COMMENT '原始行完整保留'");
@@ -3604,6 +4039,8 @@ CALL _i9_add_col('bank_refund_statement','counterparty_bank',"VARCHAR(200)  DEFA
 CALL _i9_sync_col('bank_refund_statement','counterparty_bank',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL COMMENT '对方银行'");
 CALL _i9_add_col('bank_refund_statement','remark',"VARCHAR(500)  DEFAULT NULL COMMENT '备注信息(含电子退库/纳税人信息)'");
 CALL _i9_sync_col('bank_refund_statement','remark',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL COMMENT '备注信息(含电子退库/纳税人信息)'");
+CALL _i9_add_col('bank_refund_statement','fin_statement_id',"BIGINT        DEFAULT NULL COMMENT '关联通用多户银行流水fin_bank_statement.id'");
+CALL _i9_sync_col('bank_refund_statement','fin_statement_id',"BIGINT","BIGINT        DEFAULT NULL COMMENT '关联通用多户银行流水fin_bank_statement.id'");
 CALL _i9_add_col('bank_refund_statement','allocated_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '已核销分配金额'");
 CALL _i9_sync_col('bank_refund_statement','allocated_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '已核销分配金额'");
 CALL _i9_add_col('bank_refund_statement','match_status',"VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'UNMATCHED/PARTIAL/MATCHED'");
@@ -3640,6 +4077,642 @@ CALL _i9_add_col('export_tax_refund_match','created_by',"BIGINT        NOT NULL"
 CALL _i9_sync_col('export_tax_refund_match','created_by',"BIGINT","BIGINT        NOT NULL");
 CALL _i9_add_col('export_tax_refund_match','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 CALL _i9_sync_col('export_tax_refund_match','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- fin_account
+CALL _i9_add_col('fin_account','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_account','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_account','code',"VARCHAR(20)   NOT NULL COMMENT '达泰现行4-2-2-2纯数字编码'");
+CALL _i9_sync_col('fin_account','code',"VARCHAR(20)","VARCHAR(20)   NOT NULL COMMENT '达泰现行4-2-2-2纯数字编码'");
+CALL _i9_add_col('fin_account','name',"VARCHAR(80)   NOT NULL COMMENT '科目名称'");
+CALL _i9_sync_col('fin_account','name',"VARCHAR(80)","VARCHAR(80)   NOT NULL COMMENT '科目名称'");
+CALL _i9_add_col('fin_account','parent_code',"VARCHAR(20)   DEFAULT NULL COMMENT '上级科目编码'");
+CALL _i9_sync_col('fin_account','parent_code',"VARCHAR(20)","VARCHAR(20)   DEFAULT NULL COMMENT '上级科目编码'");
+CALL _i9_add_col('fin_account','category',"ENUM('ASSET','LIABILITY','EQUITY','PL') NOT NULL COMMENT '科目类别'");
+CALL _i9_sync_col('fin_account','category',"ENUM('ASSET','LIABILITY','EQUITY','PL')","ENUM('ASSET','LIABILITY','EQUITY','PL') NOT NULL COMMENT '科目类别'");
+CALL _i9_add_col('fin_account','normal_dir',"ENUM('DEBIT','CREDIT') NOT NULL COMMENT '余额方向'");
+CALL _i9_sync_col('fin_account','normal_dir',"ENUM('DEBIT','CREDIT')","ENUM('DEBIT','CREDIT') NOT NULL COMMENT '余额方向'");
+CALL _i9_add_col('fin_account','is_leaf',"TINYINT       NOT NULL DEFAULT 1 COMMENT '1=末级可记账 0=上级'");
+CALL _i9_sync_col('fin_account','is_leaf',"TINYINT","TINYINT       NOT NULL DEFAULT 1 COMMENT '1=末级可记账 0=上级'");
+CALL _i9_add_col('fin_account','aux_type',"ENUM('NONE','BANK','CUSTOMER','SUPPLIER','EMPLOYEE') NOT NULL DEFAULT 'NONE'");
+CALL _i9_sync_col('fin_account','aux_type',"ENUM('NONE','BANK','CUSTOMER','SUPPLIER','EMPLOYEE')","ENUM('NONE','BANK','CUSTOMER','SUPPLIER','EMPLOYEE') NOT NULL DEFAULT 'NONE'");
+CALL _i9_add_col('fin_account','currency_mode',"VARCHAR(10)   NOT NULL DEFAULT 'CNY' COMMENT 'CNY或外币代码如USD'");
+CALL _i9_sync_col('fin_account','currency_mode',"VARCHAR(10)","VARCHAR(10)   NOT NULL DEFAULT 'CNY' COMMENT 'CNY或外币代码如USD'");
+CALL _i9_add_col('fin_account','is_preset',"TINYINT       NOT NULL DEFAULT 1 COMMENT '1=系统预置 0=用户扩展'");
+CALL _i9_sync_col('fin_account','is_preset',"TINYINT","TINYINT       NOT NULL DEFAULT 1 COMMENT '1=系统预置 0=用户扩展'");
+CALL _i9_add_col('fin_account','enabled',"TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_sync_col('fin_account','enabled',"TINYINT","TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_add_col('fin_account','remark',"VARCHAR(200)  DEFAULT NULL");
+CALL _i9_sync_col('fin_account','remark',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL");
+CALL _i9_add_col('fin_account','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_account','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('fin_account','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_account','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- fin_period
+CALL _i9_add_col('fin_period','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_period','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_period','period',"CHAR(7)       NOT NULL COMMENT 'YYYY-MM'");
+CALL _i9_sync_col('fin_period','period',"CHAR(7)","CHAR(7)       NOT NULL COMMENT 'YYYY-MM'");
+CALL _i9_add_col('fin_period','status',"ENUM('OPEN','CLOSED','REOPENED') NOT NULL DEFAULT 'OPEN'");
+CALL _i9_sync_col('fin_period','status',"ENUM('OPEN','CLOSED','REOPENED')","ENUM('OPEN','CLOSED','REOPENED') NOT NULL DEFAULT 'OPEN'");
+CALL _i9_add_col('fin_period','closed_at',"DATETIME      DEFAULT NULL");
+CALL _i9_sync_col('fin_period','closed_at',"DATETIME","DATETIME      DEFAULT NULL");
+CALL _i9_add_col('fin_period','closed_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_period','closed_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_period','reopen_reason',"VARCHAR(200)  DEFAULT NULL");
+CALL _i9_sync_col('fin_period','reopen_reason',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL");
+CALL _i9_add_col('fin_period','reopened_at',"DATETIME      DEFAULT NULL");
+CALL _i9_sync_col('fin_period','reopened_at',"DATETIME","DATETIME      DEFAULT NULL");
+CALL _i9_add_col('fin_period','reopened_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_period','reopened_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_period','transfer_voucher_ids',"JSON          DEFAULT NULL COMMENT '结转凭证ID数组'");
+CALL _i9_sync_col('fin_period','transfer_voucher_ids',"JSON","JSON          DEFAULT NULL COMMENT '结转凭证ID数组'");
+CALL _i9_add_col('fin_period','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_period','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('fin_period','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_period','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- fin_bank_account
+CALL _i9_add_col('fin_bank_account','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_bank_account','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_bank_account','account_code',"VARCHAR(20)   NOT NULL COMMENT '1002下8位末级编码'");
+CALL _i9_sync_col('fin_bank_account','account_code',"VARCHAR(20)","VARCHAR(20)   NOT NULL COMMENT '1002下8位末级编码'");
+CALL _i9_add_col('fin_bank_account','bank_name',"VARCHAR(100)  NOT NULL COMMENT '开户行及账户简称'");
+CALL _i9_sync_col('fin_bank_account','bank_name',"VARCHAR(100)","VARCHAR(100)  NOT NULL COMMENT '开户行及账户简称'");
+CALL _i9_add_col('fin_bank_account','account_no_masked',"VARCHAR(64)   DEFAULT NULL COMMENT '脱敏银行账号'");
+CALL _i9_sync_col('fin_bank_account','account_no_masked',"VARCHAR(64)","VARCHAR(64)   DEFAULT NULL COMMENT '脱敏银行账号'");
+CALL _i9_add_col('fin_bank_account','account_no_hash',"CHAR(64)      DEFAULT NULL COMMENT '完整账号SHA256用于自动匹配流水'");
+CALL _i9_sync_col('fin_bank_account','account_no_hash',"CHAR(64)","CHAR(64)      DEFAULT NULL COMMENT '完整账号SHA256用于自动匹配流水'");
+CALL _i9_add_col('fin_bank_account','currency',"CHAR(3)       NOT NULL DEFAULT 'CNY'");
+CALL _i9_sync_col('fin_bank_account','currency',"CHAR(3)","CHAR(3)       NOT NULL DEFAULT 'CNY'");
+CALL _i9_add_col('fin_bank_account','parser_format',"ENUM('NJCB','CMBC','NBCB','GENERIC') NOT NULL DEFAULT 'GENERIC'");
+CALL _i9_sync_col('fin_bank_account','parser_format',"ENUM('NJCB','CMBC','NBCB','GENERIC')","ENUM('NJCB','CMBC','NBCB','GENERIC') NOT NULL DEFAULT 'GENERIC'");
+CALL _i9_add_col('fin_bank_account','purpose',"VARCHAR(120)  DEFAULT NULL COMMENT '主要用途说明'");
+CALL _i9_sync_col('fin_bank_account','purpose',"VARCHAR(120)","VARCHAR(120)  DEFAULT NULL COMMENT '主要用途说明'");
+CALL _i9_add_col('fin_bank_account','is_preset',"TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_bank_account','is_preset',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_bank_account','enabled',"TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_sync_col('fin_bank_account','enabled',"TINYINT","TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_add_col('fin_bank_account','created_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_account','created_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_bank_account','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_bank_account','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('fin_bank_account','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_bank_account','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- fin_opening_balance
+CALL _i9_add_col('fin_opening_balance','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_opening_balance','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_opening_balance','period',"CHAR(7)       NOT NULL COMMENT '建账启用期间YYYY-MM'");
+CALL _i9_sync_col('fin_opening_balance','period',"CHAR(7)","CHAR(7)       NOT NULL COMMENT '建账启用期间YYYY-MM'");
+CALL _i9_add_col('fin_opening_balance','account_code',"VARCHAR(20)   NOT NULL");
+CALL _i9_sync_col('fin_opening_balance','account_code',"VARCHAR(20)","VARCHAR(20)   NOT NULL");
+CALL _i9_add_col('fin_opening_balance','bank_account_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_opening_balance','bank_account_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_opening_balance','counterparty_type',"VARCHAR(16)   NOT NULL DEFAULT 'NONE'");
+CALL _i9_sync_col('fin_opening_balance','counterparty_type',"VARCHAR(16)","VARCHAR(16)   NOT NULL DEFAULT 'NONE'");
+CALL _i9_add_col('fin_opening_balance','counterparty_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_opening_balance','counterparty_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_opening_balance','counterparty_name',"VARCHAR(120)  DEFAULT NULL");
+CALL _i9_sync_col('fin_opening_balance','counterparty_name',"VARCHAR(120)","VARCHAR(120)  DEFAULT NULL");
+CALL _i9_add_col('fin_opening_balance','currency',"CHAR(3)       NOT NULL DEFAULT 'CNY'");
+CALL _i9_sync_col('fin_opening_balance','currency',"CHAR(3)","CHAR(3)       NOT NULL DEFAULT 'CNY'");
+CALL _i9_add_col('fin_opening_balance','orig_debit',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_opening_balance','orig_debit',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_opening_balance','orig_credit',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_opening_balance','orig_credit',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_opening_balance','open_rate',"DECIMAL(15,6) DEFAULT NULL COMMENT '期初外币折算汇率'");
+CALL _i9_sync_col('fin_opening_balance','open_rate',"DECIMAL(15,6)","DECIMAL(15,6) DEFAULT NULL COMMENT '期初外币折算汇率'");
+CALL _i9_add_col('fin_opening_balance','debit',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_opening_balance','debit',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_opening_balance','credit',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_opening_balance','credit',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_opening_balance','locked',"TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_opening_balance','locked',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_opening_balance','updated_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_opening_balance','updated_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_opening_balance','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_opening_balance','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- fin_bank_statement
+CALL _i9_add_col('fin_bank_statement','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_bank_statement','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_bank_statement','bank_account_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_bank_statement','bank_account_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_bank_statement','tx_date',"DATE          NOT NULL");
+CALL _i9_sync_col('fin_bank_statement','tx_date',"DATE","DATE          NOT NULL");
+CALL _i9_add_col('fin_bank_statement','tx_time',"DATETIME      DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','tx_time',"DATETIME","DATETIME      DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','serial_no',"VARCHAR(100)  NOT NULL");
+CALL _i9_sync_col('fin_bank_statement','serial_no',"VARCHAR(100)","VARCHAR(100)  NOT NULL");
+CALL _i9_add_col('fin_bank_statement','direction',"ENUM('IN','OUT') NOT NULL");
+CALL _i9_sync_col('fin_bank_statement','direction',"ENUM('IN','OUT')","ENUM('IN','OUT') NOT NULL");
+CALL _i9_add_col('fin_bank_statement','amount',"DECIMAL(15,2) NOT NULL");
+CALL _i9_sync_col('fin_bank_statement','amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL");
+CALL _i9_add_col('fin_bank_statement','currency',"CHAR(3)       NOT NULL DEFAULT 'CNY'");
+CALL _i9_sync_col('fin_bank_statement','currency',"CHAR(3)","CHAR(3)       NOT NULL DEFAULT 'CNY'");
+CALL _i9_add_col('fin_bank_statement','balance_after',"DECIMAL(15,2) DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','balance_after',"DECIMAL(15,2)","DECIMAL(15,2) DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','counterparty_name',"VARCHAR(160)  DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','counterparty_name',"VARCHAR(160)","VARCHAR(160)  DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','counterparty_account',"VARCHAR(80)   DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','counterparty_account',"VARCHAR(80)","VARCHAR(80)   DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','summary',"VARCHAR(255)  DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','summary',"VARCHAR(255)","VARCHAR(255)  DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','biz_kind',"VARCHAR(30)   DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','biz_kind',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','fx_pair_key',"VARCHAR(100)  DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','fx_pair_key',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','fx_rate',"DECIMAL(15,6) DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','fx_rate',"DECIMAL(15,6)","DECIMAL(15,6) DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','fx_rate_source',"ENUM('SETTLEMENT','MANUAL','NONE') NOT NULL DEFAULT 'NONE'");
+CALL _i9_sync_col('fin_bank_statement','fx_rate_source',"ENUM('SETTLEMENT','MANUAL','NONE')","ENUM('SETTLEMENT','MANUAL','NONE') NOT NULL DEFAULT 'NONE'");
+CALL _i9_add_col('fin_bank_statement','dispatch_status',"ENUM('UNPUSHED','PUSHED','RETURNED','DONE') NOT NULL DEFAULT 'UNPUSHED'");
+CALL _i9_sync_col('fin_bank_statement','dispatch_status',"ENUM('UNPUSHED','PUSHED','RETURNED','DONE')","ENUM('UNPUSHED','PUSHED','RETURNED','DONE') NOT NULL DEFAULT 'UNPUSHED'");
+CALL _i9_add_col('fin_bank_statement','match_status',"ENUM('UNMATCHED','PARTIAL','MATCHED') NOT NULL DEFAULT 'UNMATCHED'");
+CALL _i9_sync_col('fin_bank_statement','match_status',"ENUM('UNMATCHED','PARTIAL','MATCHED')","ENUM('UNMATCHED','PARTIAL','MATCHED') NOT NULL DEFAULT 'UNMATCHED'");
+CALL _i9_add_col('fin_bank_statement','voucher_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','voucher_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','source_file',"VARCHAR(255)  DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','source_file',"VARCHAR(255)","VARCHAR(255)  DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','imported_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_statement','imported_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_bank_statement','imported_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_bank_statement','imported_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- fin_bank_dispatch_log
+CALL _i9_add_col('fin_bank_dispatch_log','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_bank_dispatch_log','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_bank_dispatch_log','statement_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_bank_dispatch_log','statement_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_bank_dispatch_log','action',"ENUM('PUSH','RETURN','MATCH','UNMATCH') NOT NULL");
+CALL _i9_sync_col('fin_bank_dispatch_log','action',"ENUM('PUSH','RETURN','MATCH','UNMATCH')","ENUM('PUSH','RETURN','MATCH','UNMATCH') NOT NULL");
+CALL _i9_add_col('fin_bank_dispatch_log','operator_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_bank_dispatch_log','operator_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_bank_dispatch_log','target_user_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_dispatch_log','target_user_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_bank_dispatch_log','remark',"VARCHAR(300)  DEFAULT NULL");
+CALL _i9_sync_col('fin_bank_dispatch_log','remark',"VARCHAR(300)","VARCHAR(300)  DEFAULT NULL");
+CALL _i9_add_col('fin_bank_dispatch_log','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_bank_dispatch_log','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- fin_tax_invoice
+CALL _i9_add_col('fin_tax_invoice','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_tax_invoice','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_tax_invoice','invoice_no',"VARCHAR(40)   NOT NULL");
+CALL _i9_sync_col('fin_tax_invoice','invoice_no',"VARCHAR(40)","VARCHAR(40)   NOT NULL");
+CALL _i9_add_col('fin_tax_invoice','invoice_code',"VARCHAR(30)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','invoice_code',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','paper_no',"VARCHAR(30)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','paper_no',"VARCHAR(30)","VARCHAR(30)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','is_digital',"TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_sync_col('fin_tax_invoice','is_digital',"TINYINT","TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_add_col('fin_tax_invoice','issue_date',"DATE          NOT NULL");
+CALL _i9_sync_col('fin_tax_invoice','issue_date',"DATE","DATE          NOT NULL");
+CALL _i9_add_col('fin_tax_invoice','seller_name',"VARCHAR(160)  DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','seller_name',"VARCHAR(160)","VARCHAR(160)  DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','seller_tax_no',"VARCHAR(40)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','seller_tax_no',"VARCHAR(40)","VARCHAR(40)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','buyer_name',"VARCHAR(160)  DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','buyer_name',"VARCHAR(160)","VARCHAR(160)  DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','buyer_tax_no',"VARCHAR(40)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','buyer_tax_no',"VARCHAR(40)","VARCHAR(40)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_tax_invoice','amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_tax_invoice','tax_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_tax_invoice','tax_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_tax_invoice','effective_tax_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_tax_invoice','effective_tax_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_tax_invoice','total_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_tax_invoice','total_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_tax_invoice','invoice_type',"VARCHAR(60)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','invoice_type',"VARCHAR(60)","VARCHAR(60)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','biz_type',"VARCHAR(40)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','biz_type',"VARCHAR(40)","VARCHAR(40)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','invoice_status',"VARCHAR(20)   NOT NULL DEFAULT '正常'");
+CALL _i9_sync_col('fin_tax_invoice','invoice_status',"VARCHAR(20)","VARCHAR(20)   NOT NULL DEFAULT '正常'");
+CALL _i9_add_col('fin_tax_invoice','risk_level',"VARCHAR(20)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','risk_level',"VARCHAR(20)","VARCHAR(20)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','risk_status',"VARCHAR(20)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','risk_status',"VARCHAR(20)","VARCHAR(20)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','red_lock_flag',"VARCHAR(20)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','red_lock_flag',"VARCHAR(20)","VARCHAR(20)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','contract_no',"VARCHAR(100)  DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','contract_no',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','main_contract_no',"VARCHAR(100)  DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','main_contract_no',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','usage_type',"ENUM('UNKNOWN','DEDUCT','REFUND','UNCHECKED','ABNORMAL') NOT NULL DEFAULT 'UNKNOWN'");
+CALL _i9_sync_col('fin_tax_invoice','usage_type',"ENUM('UNKNOWN','DEDUCT','REFUND','UNCHECKED','ABNORMAL')","ENUM('UNKNOWN','DEDUCT','REFUND','UNCHECKED','ABNORMAL') NOT NULL DEFAULT 'UNKNOWN'");
+CALL _i9_add_col('fin_tax_invoice','deduct_rule_class',"TINYINT       NOT NULL DEFAULT 0 COMMENT '1报销月 2一年银行流水 3系统供应商 0留待后期'");
+CALL _i9_sync_col('fin_tax_invoice','deduct_rule_class',"TINYINT","TINYINT       NOT NULL DEFAULT 0 COMMENT '1报销月 2一年银行流水 3系统供应商 0留待后期'");
+CALL _i9_add_col('fin_tax_invoice','deduct_tick_flag',"TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_tax_invoice','deduct_tick_flag',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_tax_invoice','deduct_confirmed_period',"CHAR(7)       DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','deduct_confirmed_period',"CHAR(7)","CHAR(7)       DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','refund_confirmed_period',"CHAR(7)       DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','refund_confirmed_period',"CHAR(7)","CHAR(7)       DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','import_source_flags',"JSON          DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','import_source_flags',"JSON","JSON          DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','portal_reconcile_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','portal_reconcile_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','reimb_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','reimb_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','last_batch_no',"VARCHAR(60)   DEFAULT NULL");
+CALL _i9_sync_col('fin_tax_invoice','last_batch_no',"VARCHAR(60)","VARCHAR(60)   DEFAULT NULL");
+CALL _i9_add_col('fin_tax_invoice','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_tax_invoice','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- fin_invoice_original
+CALL _i9_add_col('fin_invoice_original','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_invoice_original','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_invoice_original','invoice_no',"VARCHAR(40)   DEFAULT NULL");
+CALL _i9_sync_col('fin_invoice_original','invoice_no',"VARCHAR(40)","VARCHAR(40)   DEFAULT NULL");
+CALL _i9_add_col('fin_invoice_original','is_digital',"TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_sync_col('fin_invoice_original','is_digital',"TINYINT","TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_add_col('fin_invoice_original','source_type',"ENUM('FIN_BATCH','PORTAL_REUSE','EMPLOYEE_UPLOAD') NOT NULL");
+CALL _i9_sync_col('fin_invoice_original','source_type',"ENUM('FIN_BATCH','PORTAL_REUSE','EMPLOYEE_UPLOAD')","ENUM('FIN_BATCH','PORTAL_REUSE','EMPLOYEE_UPLOAD') NOT NULL");
+CALL _i9_add_col('fin_invoice_original','source_ref_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_invoice_original','source_ref_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_invoice_original','file_url',"VARCHAR(500)  NOT NULL");
+CALL _i9_sync_col('fin_invoice_original','file_url',"VARCHAR(500)","VARCHAR(500)  NOT NULL");
+CALL _i9_add_col('fin_invoice_original','original_name',"VARCHAR(255)  DEFAULT NULL");
+CALL _i9_sync_col('fin_invoice_original','original_name',"VARCHAR(255)","VARCHAR(255)  DEFAULT NULL");
+CALL _i9_add_col('fin_invoice_original','file_hash',"CHAR(64)      NOT NULL");
+CALL _i9_sync_col('fin_invoice_original','file_hash',"CHAR(64)","CHAR(64)      NOT NULL");
+CALL _i9_add_col('fin_invoice_original','uploaded_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_invoice_original','uploaded_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_invoice_original','uploaded_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_invoice_original','uploaded_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- fin_vat_tick_batch
+CALL _i9_add_col('fin_vat_tick_batch','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_vat_tick_batch','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_vat_tick_batch','period',"CHAR(7)       NOT NULL");
+CALL _i9_sync_col('fin_vat_tick_batch','period',"CHAR(7)","CHAR(7)       NOT NULL");
+CALL _i9_add_col('fin_vat_tick_batch','batch_no',"VARCHAR(40)   NOT NULL");
+CALL _i9_sync_col('fin_vat_tick_batch','batch_no',"VARCHAR(40)","VARCHAR(40)   NOT NULL");
+CALL _i9_add_col('fin_vat_tick_batch','direction',"ENUM('EXPORT_TICK','IMPORT_CONFIRM') NOT NULL");
+CALL _i9_sync_col('fin_vat_tick_batch','direction',"ENUM('EXPORT_TICK','IMPORT_CONFIRM')","ENUM('EXPORT_TICK','IMPORT_CONFIRM') NOT NULL");
+CALL _i9_add_col('fin_vat_tick_batch','total_count',"INT           NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_vat_tick_batch','total_count',"INT","INT           NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_vat_tick_batch','tick_yes_count',"INT           NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_vat_tick_batch','tick_yes_count',"INT","INT           NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_vat_tick_batch','tick_yes_tax',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_vat_tick_batch','tick_yes_tax',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_vat_tick_batch','file_url',"VARCHAR(500)  DEFAULT NULL");
+CALL _i9_sync_col('fin_vat_tick_batch','file_url',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL");
+CALL _i9_add_col('fin_vat_tick_batch','payload_snapshot',"JSON          DEFAULT NULL");
+CALL _i9_sync_col('fin_vat_tick_batch','payload_snapshot',"JSON","JSON          DEFAULT NULL");
+CALL _i9_add_col('fin_vat_tick_batch','created_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_vat_tick_batch','created_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_vat_tick_batch','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_vat_tick_batch','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- fin_refund_filing_batch
+CALL _i9_add_col('fin_refund_filing_batch','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_refund_filing_batch','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_refund_filing_batch','filing_period',"CHAR(6)       NOT NULL COMMENT 'YYYYMM'");
+CALL _i9_sync_col('fin_refund_filing_batch','filing_period',"CHAR(6)","CHAR(6)       NOT NULL COMMENT 'YYYYMM'");
+CALL _i9_add_col('fin_refund_filing_batch','batch_no',"VARCHAR(20)   NOT NULL");
+CALL _i9_sync_col('fin_refund_filing_batch','batch_no',"VARCHAR(20)","VARCHAR(20)   NOT NULL");
+CALL _i9_add_col('fin_refund_filing_batch','line_count',"INT           NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_refund_filing_batch','line_count',"INT","INT           NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_refund_filing_batch','refundable_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_refund_filing_batch','refundable_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_refund_filing_batch','diff_cost_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_refund_filing_batch','diff_cost_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_refund_filing_batch','status',"ENUM('IMPORTED','PARTIAL','MATCHED') NOT NULL DEFAULT 'IMPORTED'");
+CALL _i9_sync_col('fin_refund_filing_batch','status',"ENUM('IMPORTED','PARTIAL','MATCHED')","ENUM('IMPORTED','PARTIAL','MATCHED') NOT NULL DEFAULT 'IMPORTED'");
+CALL _i9_add_col('fin_refund_filing_batch','matched_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_refund_filing_batch','matched_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_refund_filing_batch','cash_voucher_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_refund_filing_batch','cash_voucher_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_refund_filing_batch','source_file',"VARCHAR(255)  DEFAULT NULL");
+CALL _i9_sync_col('fin_refund_filing_batch','source_file',"VARCHAR(255)","VARCHAR(255)  DEFAULT NULL");
+CALL _i9_add_col('fin_refund_filing_batch','imported_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_refund_filing_batch','imported_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_refund_filing_batch','imported_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_refund_filing_batch','imported_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+
+-- fin_refund_filing_line
+CALL _i9_add_col('fin_refund_filing_line','batch_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_refund_filing_line','batch_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_refund_filing_line','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_refund_filing_line','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_refund_filing_line','link_no',"VARCHAR(40)   NOT NULL");
+CALL _i9_sync_col('fin_refund_filing_line','link_no',"VARCHAR(40)","VARCHAR(40)   NOT NULL");
+CALL _i9_add_col('fin_refund_filing_line','invoice_no',"VARCHAR(40)   NOT NULL");
+CALL _i9_sync_col('fin_refund_filing_line','invoice_no',"VARCHAR(40)","VARCHAR(40)   NOT NULL");
+CALL _i9_add_col('fin_refund_filing_line','contract_no',"VARCHAR(100)  DEFAULT NULL");
+CALL _i9_sync_col('fin_refund_filing_line','contract_no',"VARCHAR(100)","VARCHAR(100)  DEFAULT NULL");
+CALL _i9_add_col('fin_refund_filing_line','declaration_no',"VARCHAR(21)   DEFAULT NULL");
+CALL _i9_sync_col('fin_refund_filing_line','declaration_no',"VARCHAR(21)","VARCHAR(21)   DEFAULT NULL");
+CALL _i9_add_col('fin_refund_filing_line','export_fob_rmb',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_refund_filing_line','export_fob_rmb',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_refund_filing_line','decl_tax_base',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_refund_filing_line','decl_tax_base',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_refund_filing_line','refundable_tax',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_refund_filing_line','refundable_tax',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_refund_filing_line','acq_total_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_refund_filing_line','acq_total_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_refund_filing_line','acq_tax_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_refund_filing_line','acq_tax_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_refund_filing_line','cost_diff',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_refund_filing_line','cost_diff',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_refund_filing_line','diff_status',"VARCHAR(20)   NOT NULL DEFAULT 'OK'");
+CALL _i9_sync_col('fin_refund_filing_line','diff_status',"VARCHAR(20)","VARCHAR(20)   NOT NULL DEFAULT 'OK'");
+
+-- fin_payroll_fixed
+CALL _i9_add_col('fin_payroll_fixed','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_payroll_fixed','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_payroll_fixed','emp_no',"VARCHAR(30)   NOT NULL");
+CALL _i9_sync_col('fin_payroll_fixed','emp_no',"VARCHAR(30)","VARCHAR(30)   NOT NULL");
+CALL _i9_add_col('fin_payroll_fixed','emp_name',"VARCHAR(60)   NOT NULL");
+CALL _i9_sync_col('fin_payroll_fixed','emp_name',"VARCHAR(60)","VARCHAR(60)   NOT NULL");
+CALL _i9_add_col('fin_payroll_fixed','id_card_hash',"CHAR(64)      DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_fixed','id_card_hash',"CHAR(64)","CHAR(64)      DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_fixed','department',"VARCHAR(60)   DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_fixed','department',"VARCHAR(60)","VARCHAR(60)   DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_fixed','base_salary',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_fixed','base_salary',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_fixed','fixed_allowance',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_fixed','fixed_allowance',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_fixed','est_net_salary',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_fixed','est_net_salary',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_fixed','enabled',"TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_sync_col('fin_payroll_fixed','enabled',"TINYINT","TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_add_col('fin_payroll_fixed','updated_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_fixed','updated_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_fixed','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_payroll_fixed','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- fin_payroll_run
+CALL _i9_add_col('fin_payroll_run','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_payroll_run','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_payroll_run','period',"CHAR(7)       NOT NULL");
+CALL _i9_sync_col('fin_payroll_run','period',"CHAR(7)","CHAR(7)       NOT NULL");
+CALL _i9_add_col('fin_payroll_run','status',"ENUM('DRAFT','CASHIER_CONFIRMED','PAID_BOOKED','DEDUCT_VERIFIED','SETTLED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_sync_col('fin_payroll_run','status',"ENUM('DRAFT','CASHIER_CONFIRMED','PAID_BOOKED','DEDUCT_VERIFIED','SETTLED')","ENUM('DRAFT','CASHIER_CONFIRMED','PAID_BOOKED','DEDUCT_VERIFIED','SETTLED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_add_col('fin_payroll_run','gross_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_run','gross_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_run','net_paid_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_run','net_paid_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_run','social_personal_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_run','social_personal_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_run','social_unit_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_run','social_unit_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_run','fund_personal_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_run','fund_personal_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_run','fund_unit_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_run','fund_unit_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_run','iit_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_run','iit_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_run','total_cost',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_run','total_cost',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_run','cashier_confirmed_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_run','cashier_confirmed_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_run','cashier_confirmed_at',"DATETIME      DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_run','cashier_confirmed_at',"DATETIME","DATETIME      DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_run','pay_bank_statement_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_run','pay_bank_statement_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_run','pay_voucher_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_run','pay_voucher_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_run','settle_voucher_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_run','settle_voucher_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_run','settled_at',"DATETIME      DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_run','settled_at',"DATETIME","DATETIME      DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_run','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_payroll_run','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('fin_payroll_run','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_payroll_run','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- fin_payroll_item
+CALL _i9_add_col('fin_payroll_item','run_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_payroll_item','run_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_payroll_item','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_payroll_item','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_payroll_item','emp_no',"VARCHAR(30)   NOT NULL");
+CALL _i9_sync_col('fin_payroll_item','emp_no',"VARCHAR(30)","VARCHAR(30)   NOT NULL");
+CALL _i9_add_col('fin_payroll_item','emp_name',"VARCHAR(60)   NOT NULL");
+CALL _i9_sync_col('fin_payroll_item','emp_name',"VARCHAR(60)","VARCHAR(60)   NOT NULL");
+CALL _i9_add_col('fin_payroll_item','gross_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','gross_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','pension_personal',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','pension_personal',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','medical_personal',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','medical_personal',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','unemploy_personal',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','unemploy_personal',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','fund_personal',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','fund_personal',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','iit_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','iit_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','net_paid_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','net_paid_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','social_unit_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','social_unit_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','fund_unit_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','fund_unit_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','emp_total_cost',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_item','emp_total_cost',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_item','tax_period',"CHAR(7)       DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_item','tax_period',"CHAR(7)","CHAR(7)       DEFAULT NULL");
+
+-- fin_payroll_deduct_recon
+CALL _i9_add_col('fin_payroll_deduct_recon','run_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_payroll_deduct_recon','run_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_payroll_deduct_recon','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_payroll_deduct_recon','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_payroll_deduct_recon','deduct_kind',"ENUM('SOCIAL_MEDICAL','HOUSING_FUND','IIT') NOT NULL");
+CALL _i9_sync_col('fin_payroll_deduct_recon','deduct_kind',"ENUM('SOCIAL_MEDICAL','HOUSING_FUND','IIT')","ENUM('SOCIAL_MEDICAL','HOUSING_FUND','IIT') NOT NULL");
+CALL _i9_add_col('fin_payroll_deduct_recon','personal_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_deduct_recon','personal_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_deduct_recon','unit_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_deduct_recon','unit_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_deduct_recon','expected_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_deduct_recon','expected_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_deduct_recon','bank_actual_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_deduct_recon','bank_actual_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_deduct_recon','diff_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_payroll_deduct_recon','diff_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_payroll_deduct_recon','bank_statement_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_deduct_recon','bank_statement_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_deduct_recon','status',"ENUM('MATCHED','MISMATCH') NOT NULL DEFAULT 'MISMATCH'");
+CALL _i9_sync_col('fin_payroll_deduct_recon','status',"ENUM('MATCHED','MISMATCH')","ENUM('MATCHED','MISMATCH') NOT NULL DEFAULT 'MISMATCH'");
+CALL _i9_add_col('fin_payroll_deduct_recon','verified_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_deduct_recon','verified_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_payroll_deduct_recon','verified_at',"DATETIME      DEFAULT NULL");
+CALL _i9_sync_col('fin_payroll_deduct_recon','verified_at',"DATETIME","DATETIME      DEFAULT NULL");
+
+-- fin_reimbursement
+CALL _i9_add_col('fin_reimbursement','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_reimbursement','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_reimbursement','reimb_no',"VARCHAR(40)   NOT NULL");
+CALL _i9_sync_col('fin_reimbursement','reimb_no',"VARCHAR(40)","VARCHAR(40)   NOT NULL");
+CALL _i9_add_col('fin_reimbursement','applicant_user_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_reimbursement','applicant_user_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_reimbursement','applicant_name',"VARCHAR(60)   NOT NULL");
+CALL _i9_sync_col('fin_reimbursement','applicant_name',"VARCHAR(60)","VARCHAR(60)   NOT NULL");
+CALL _i9_add_col('fin_reimbursement','department',"VARCHAR(60)   DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','department',"VARCHAR(60)","VARCHAR(60)   DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','trip_start',"DATE          DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','trip_start',"DATE","DATE          DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','trip_end',"DATE          DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','trip_end',"DATE","DATE          DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','submit_date',"DATE          NOT NULL");
+CALL _i9_sync_col('fin_reimbursement','submit_date',"DATE","DATE          NOT NULL");
+CALL _i9_add_col('fin_reimbursement','travel_days',"INT           NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_reimbursement','travel_days',"INT","INT           NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_reimbursement','subsidy_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_reimbursement','subsidy_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_reimbursement','claim_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_reimbursement','claim_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_reimbursement','vat_tax_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_reimbursement','vat_tax_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_reimbursement','status',"ENUM('DRAFT','SUBMITTED','REJECTED','APPROVED','PAID','DEFERRED_NEXT','VOIDED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_sync_col('fin_reimbursement','status',"ENUM('DRAFT','SUBMITTED','REJECTED','APPROVED','PAID','DEFERRED_NEXT','VOIDED')","ENUM('DRAFT','SUBMITTED','REJECTED','APPROVED','PAID','DEFERRED_NEXT','VOIDED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_add_col('fin_reimbursement','approver_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','approver_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','approved_at',"DATETIME      DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','approved_at',"DATETIME","DATETIME      DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','reject_reason',"VARCHAR(200)  DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','reject_reason',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','pay_bank_statement_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','pay_bank_statement_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','pay_date',"DATE          DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','pay_date',"DATE","DATE          DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','pay_month',"CHAR(7)       DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','pay_month',"CHAR(7)","CHAR(7)       DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','voucher_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement','voucher_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_reimbursement','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('fin_reimbursement','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_reimbursement','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- fin_reimbursement_item
+CALL _i9_add_col('fin_reimbursement_item','reimb_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_reimbursement_item','reimb_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_reimbursement_item','zone',"ENUM('TRAVEL','EXPENSE') NOT NULL");
+CALL _i9_sync_col('fin_reimbursement_item','zone',"ENUM('TRAVEL','EXPENSE')","ENUM('TRAVEL','EXPENSE') NOT NULL");
+CALL _i9_add_col('fin_reimbursement_item','category',"VARCHAR(40)   NOT NULL");
+CALL _i9_sync_col('fin_reimbursement_item','category',"VARCHAR(40)","VARCHAR(40)   NOT NULL");
+CALL _i9_add_col('fin_reimbursement_item','account_code',"VARCHAR(20)   NOT NULL");
+CALL _i9_sync_col('fin_reimbursement_item','account_code',"VARCHAR(20)","VARCHAR(20)   NOT NULL");
+CALL _i9_add_col('fin_reimbursement_item','route_or_desc',"VARCHAR(160)  DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement_item','route_or_desc',"VARCHAR(160)","VARCHAR(160)  DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement_item','is_tax_exempt_subsidy',"TINYINT      NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_reimbursement_item','is_tax_exempt_subsidy',"TINYINT","TINYINT      NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_reimbursement_item','invoice_no',"VARCHAR(40)   DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement_item','invoice_no',"VARCHAR(40)","VARCHAR(40)   DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement_item','invoice_date',"DATE          DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement_item','invoice_date',"DATE","DATE          DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement_item','face_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_reimbursement_item','face_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_reimbursement_item','claim_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_reimbursement_item','claim_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_reimbursement_item','vat_deductible_tax',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_reimbursement_item','vat_deductible_tax',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_reimbursement_item','orig_file_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_reimbursement_item','orig_file_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_reimbursement_item','dup_check_status',"VARCHAR(20)   NOT NULL DEFAULT 'PENDING'");
+CALL _i9_sync_col('fin_reimbursement_item','dup_check_status',"VARCHAR(20)","VARCHAR(20)   NOT NULL DEFAULT 'PENDING'");
+
+-- fin_voucher
+CALL _i9_add_col('fin_voucher','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_voucher','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_voucher','period',"CHAR(7)       NOT NULL");
+CALL _i9_sync_col('fin_voucher','period',"CHAR(7)","CHAR(7)       NOT NULL");
+CALL _i9_add_col('fin_voucher','voucher_word',"VARCHAR(8)    NOT NULL DEFAULT '记'");
+CALL _i9_sync_col('fin_voucher','voucher_word',"VARCHAR(8)","VARCHAR(8)    NOT NULL DEFAULT '记'");
+CALL _i9_add_col('fin_voucher','voucher_no',"INT           NOT NULL");
+CALL _i9_sync_col('fin_voucher','voucher_no',"INT","INT           NOT NULL");
+CALL _i9_add_col('fin_voucher','voucher_date',"DATE          NOT NULL");
+CALL _i9_sync_col('fin_voucher','voucher_date',"DATE","DATE          NOT NULL");
+CALL _i9_add_col('fin_voucher','memo',"VARCHAR(160)  NOT NULL");
+CALL _i9_sync_col('fin_voucher','memo',"VARCHAR(160)","VARCHAR(160)  NOT NULL");
+CALL _i9_add_col('fin_voucher','attachment_count',"INT           NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_voucher','attachment_count',"INT","INT           NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_voucher','source_type',"VARCHAR(30)   NOT NULL DEFAULT 'MANUAL'");
+CALL _i9_sync_col('fin_voucher','source_type',"VARCHAR(30)","VARCHAR(30)   NOT NULL DEFAULT 'MANUAL'");
+CALL _i9_add_col('fin_voucher','source_id',"VARCHAR(80)   NOT NULL");
+CALL _i9_sync_col('fin_voucher','source_id',"VARCHAR(80)","VARCHAR(80)   NOT NULL");
+CALL _i9_add_col('fin_voucher','debit_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_voucher','debit_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_voucher','credit_total',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_voucher','credit_total',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_voucher','status',"ENUM('DRAFT','POSTED','REVERSED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_sync_col('fin_voucher','status',"ENUM('DRAFT','POSTED','REVERSED')","ENUM('DRAFT','POSTED','REVERSED') NOT NULL DEFAULT 'DRAFT'");
+CALL _i9_add_col('fin_voucher','editable_lines',"TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_voucher','editable_lines',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_voucher','is_transfer',"TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_sync_col('fin_voucher','is_transfer',"TINYINT","TINYINT       NOT NULL DEFAULT 0");
+CALL _i9_add_col('fin_voucher','reversed_from_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher','reversed_from_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_voucher','reverse_reason',"VARCHAR(200)  DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher','reverse_reason',"VARCHAR(200)","VARCHAR(200)  DEFAULT NULL");
+CALL _i9_add_col('fin_voucher','created_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher','created_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_voucher','posted_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher','posted_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_voucher','posted_at',"DATETIME      DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher','posted_at',"DATETIME","DATETIME      DEFAULT NULL");
+CALL _i9_add_col('fin_voucher','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_voucher','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_add_col('fin_voucher','updated_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_voucher','updated_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+
+-- fin_voucher_line
+CALL _i9_add_col('fin_voucher_line','voucher_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_voucher_line','voucher_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_voucher_line','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_voucher_line','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_voucher_line','period',"CHAR(7)       NOT NULL");
+CALL _i9_sync_col('fin_voucher_line','period',"CHAR(7)","CHAR(7)       NOT NULL");
+CALL _i9_add_col('fin_voucher_line','line_no',"INT           NOT NULL");
+CALL _i9_sync_col('fin_voucher_line','line_no',"INT","INT           NOT NULL");
+CALL _i9_add_col('fin_voucher_line','summary',"VARCHAR(160)  NOT NULL");
+CALL _i9_sync_col('fin_voucher_line','summary',"VARCHAR(160)","VARCHAR(160)  NOT NULL");
+CALL _i9_add_col('fin_voucher_line','account_code',"VARCHAR(20)   NOT NULL");
+CALL _i9_sync_col('fin_voucher_line','account_code',"VARCHAR(20)","VARCHAR(20)   NOT NULL");
+CALL _i9_add_col('fin_voucher_line','bank_account_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher_line','bank_account_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_voucher_line','counterparty_type',"ENUM('NONE','CUSTOMER','SUPPLIER','EMPLOYEE') NOT NULL DEFAULT 'NONE'");
+CALL _i9_sync_col('fin_voucher_line','counterparty_type',"ENUM('NONE','CUSTOMER','SUPPLIER','EMPLOYEE')","ENUM('NONE','CUSTOMER','SUPPLIER','EMPLOYEE') NOT NULL DEFAULT 'NONE'");
+CALL _i9_add_col('fin_voucher_line','counterparty_id',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher_line','counterparty_id',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_voucher_line','counterparty_name',"VARCHAR(120)  DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher_line','counterparty_name',"VARCHAR(120)","VARCHAR(120)  DEFAULT NULL");
+CALL _i9_add_col('fin_voucher_line','currency',"CHAR(3)       NOT NULL DEFAULT 'CNY'");
+CALL _i9_sync_col('fin_voucher_line','currency',"CHAR(3)","CHAR(3)       NOT NULL DEFAULT 'CNY'");
+CALL _i9_add_col('fin_voucher_line','orig_amount',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_voucher_line','orig_amount',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_voucher_line','exchange_rate',"DECIMAL(15,6) DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher_line','exchange_rate',"DECIMAL(15,6)","DECIMAL(15,6) DEFAULT NULL");
+CALL _i9_add_col('fin_voucher_line','debit',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_voucher_line','debit',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_voucher_line','credit',"DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_sync_col('fin_voucher_line','credit',"DECIMAL(15,2)","DECIMAL(15,2) NOT NULL DEFAULT 0.00");
+CALL _i9_add_col('fin_voucher_line','cash_flow_code',"VARCHAR(20)   DEFAULT NULL");
+CALL _i9_sync_col('fin_voucher_line','cash_flow_code',"VARCHAR(20)","VARCHAR(20)   DEFAULT NULL");
+
+-- fin_report_snapshot
+CALL _i9_add_col('fin_report_snapshot','company_id',"BIGINT        NOT NULL");
+CALL _i9_sync_col('fin_report_snapshot','company_id',"BIGINT","BIGINT        NOT NULL");
+CALL _i9_add_col('fin_report_snapshot','period',"CHAR(7)       NOT NULL");
+CALL _i9_sync_col('fin_report_snapshot','period',"CHAR(7)","CHAR(7)       NOT NULL");
+CALL _i9_add_col('fin_report_snapshot','report_kind',"ENUM('MONTH','QUARTER','YEAR') NOT NULL DEFAULT 'MONTH'");
+CALL _i9_sync_col('fin_report_snapshot','report_kind',"ENUM('MONTH','QUARTER','YEAR')","ENUM('MONTH','QUARTER','YEAR') NOT NULL DEFAULT 'MONTH'");
+CALL _i9_add_col('fin_report_snapshot','data_json',"JSON          NOT NULL");
+CALL _i9_sync_col('fin_report_snapshot','data_json',"JSON","JSON          NOT NULL");
+CALL _i9_add_col('fin_report_snapshot','check_passed',"TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_sync_col('fin_report_snapshot','check_passed',"TINYINT","TINYINT       NOT NULL DEFAULT 1");
+CALL _i9_add_col('fin_report_snapshot','xlsx_file_url',"VARCHAR(500)  DEFAULT NULL");
+CALL _i9_sync_col('fin_report_snapshot','xlsx_file_url',"VARCHAR(500)","VARCHAR(500)  DEFAULT NULL");
+CALL _i9_add_col('fin_report_snapshot','created_by',"BIGINT        DEFAULT NULL");
+CALL _i9_sync_col('fin_report_snapshot','created_by',"BIGINT","BIGINT        DEFAULT NULL");
+CALL _i9_add_col('fin_report_snapshot','created_at',"DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
+CALL _i9_sync_col('fin_report_snapshot','created_at',"DATETIME","DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP");
 
 -- —— 索引补齐(init.sql 里 KEY→_i9_add_index / UNIQUE KEY→_i9_add_unique;索引已存在则跳过) ——
 -- 判重只看索引名:同名但列不同的老索引不会被重建(保守,不动存量);同列不同名会多出一条冗余索引(无害)。
@@ -3894,14 +4967,87 @@ CALL _i9_add_unique('export_tax_invoice_line','uk_tax_inv_line','`company_id`,`i
 CALL _i9_add_index('export_tax_invoice_line','idx_tax_inv_company_contract','`company_id`,`contract_no`');
 CALL _i9_add_index('export_tax_invoice_line','idx_tax_inv_company_date','`company_id`,`issue_date`');
 CALL _i9_add_index('export_tax_invoice_line','idx_tax_inv_company_match','`company_id`,`match_source`');
+CALL _i9_add_index('export_tax_invoice_line','idx_etil_fin_inv','`tax_invoice_id`');
 
 -- bank_refund_statement
 CALL _i9_add_unique('bank_refund_statement','uk_bank_refund_serial','`company_id`,`bank_serial_no`');
+CALL _i9_add_unique('bank_refund_statement','uk_brs_fin_stmt','`fin_statement_id`');
 CALL _i9_add_index('bank_refund_statement','idx_bank_refund_company_status','`company_id`,`match_status`,`tx_date`');
 
 -- export_tax_refund_match
 CALL _i9_add_unique('export_tax_refund_match','uk_tax_match_bank_contract','`company_id`,`bank_statement_id`,`contract_no`');
 CALL _i9_add_index('export_tax_refund_match','idx_tax_match_company_contract','`company_id`,`contract_no`');
+
+-- fin_account
+CALL _i9_add_unique('fin_account','uk_fin_acct','`company_id`,`code`');
+CALL _i9_add_index('fin_account','idx_fin_acct_cat','`company_id`,`category`,`enabled`');
+
+-- fin_period
+CALL _i9_add_unique('fin_period','uk_fin_period','`company_id`,`period`');
+
+-- fin_bank_account
+CALL _i9_add_unique('fin_bank_account','uk_fin_bank_code','`company_id`,`account_code`');
+CALL _i9_add_index('fin_bank_account','idx_fin_bank_hash','`company_id`,`account_no_hash`');
+
+-- fin_opening_balance
+CALL _i9_add_index('fin_opening_balance','idx_fin_open','`company_id`,`period`,`account_code`');
+
+-- fin_bank_statement
+CALL _i9_add_unique('fin_bank_statement','uk_fin_bank_stmt','`company_id`,`bank_account_id`,`serial_no`,`direction`,`amount`');
+CALL _i9_add_index('fin_bank_statement','idx_fin_bk_cp','`company_id`,`tx_date`,`counterparty_name`');
+
+-- fin_bank_dispatch_log
+CALL _i9_add_index('fin_bank_dispatch_log','idx_fin_disp_stmt','`statement_id`');
+
+-- fin_tax_invoice
+CALL _i9_add_unique('fin_tax_invoice','uk_fin_tax_inv','`company_id`,`invoice_no`');
+CALL _i9_add_index('fin_tax_invoice','idx_fin_inv_period','`company_id`,`issue_date`,`usage_type`');
+CALL _i9_add_index('fin_tax_invoice','idx_fin_inv_contract','`company_id`,`contract_no`');
+
+-- fin_invoice_original
+CALL _i9_add_unique('fin_invoice_original','uk_fin_inv_orig_hash','`company_id`,`file_hash`');
+CALL _i9_add_index('fin_invoice_original','idx_fin_inv_orig_no','`company_id`,`invoice_no`');
+
+-- fin_vat_tick_batch
+CALL _i9_add_unique('fin_vat_tick_batch','uk_fin_vat_batch','`company_id`,`batch_no`');
+
+-- fin_refund_filing_batch
+CALL _i9_add_unique('fin_refund_filing_batch','uk_fin_rf_batch','`company_id`,`filing_period`,`batch_no`');
+
+-- fin_refund_filing_line
+CALL _i9_add_index('fin_refund_filing_line','idx_fin_rfl_batch','`batch_id`');
+CALL _i9_add_index('fin_refund_filing_line','idx_fin_rfl_inv','`company_id`,`invoice_no`');
+
+-- fin_payroll_fixed
+CALL _i9_add_unique('fin_payroll_fixed','uk_fin_pay_fixed','`company_id`,`emp_no`');
+
+-- fin_payroll_run
+CALL _i9_add_unique('fin_payroll_run','uk_fin_pay_run','`company_id`,`period`');
+
+-- fin_payroll_item
+CALL _i9_add_unique('fin_payroll_item','uk_fin_pay_item','`run_id`,`emp_no`');
+
+-- fin_payroll_deduct_recon
+CALL _i9_add_unique('fin_payroll_deduct_recon','uk_fin_pay_ded','`run_id`,`deduct_kind`');
+
+-- fin_reimbursement
+CALL _i9_add_unique('fin_reimbursement','uk_fin_reimb_no','`company_id`,`reimb_no`');
+CALL _i9_add_index('fin_reimbursement','idx_fin_reimb_paym','`company_id`,`pay_month`');
+
+-- fin_reimbursement_item
+CALL _i9_add_index('fin_reimbursement_item','idx_fin_reimb_item_inv','`invoice_no`');
+
+-- fin_voucher
+CALL _i9_add_unique('fin_voucher','uk_fin_vch_no','`company_id`,`period`,`voucher_word`,`voucher_no`');
+CALL _i9_add_unique('fin_voucher','uk_fin_vch_src','`company_id`,`source_type`,`source_id`');
+
+-- fin_voucher_line
+CALL _i9_add_index('fin_voucher_line','idx_fin_vl_acct','`company_id`,`period`,`account_code`');
+CALL _i9_add_index('fin_voucher_line','idx_fin_vl_bank','`company_id`,`bank_account_id`,`period`');
+CALL _i9_add_index('fin_voucher_line','idx_fin_vl_party','`company_id`,`counterparty_type`,`counterparty_id`,`account_code`');
+
+-- fin_report_snapshot
+CALL _i9_add_index('fin_report_snapshot','idx_fin_rep_snap','`company_id`,`period`,`report_kind`');
 
 -- ▲▲ AUTO-GENERATED COLUMN SYNC ▲▲
 

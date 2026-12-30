@@ -24,7 +24,7 @@ export class ChangePasswordDto {
 }
 
 const INTERNAL_ROLES = [
-  UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE,
+  UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE, UserRole.CASHIER,
   UserRole.PATTERNMAKER, UserRole.SUPERVISOR, UserRole.SAMPLE_MAKER, UserRole.SHIPPING,
 ];
 

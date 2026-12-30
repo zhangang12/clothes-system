@@ -350,3 +350,179 @@ export function pairRefundFiling(
     contracts,
   };
 }
+
+// =============================================================================
+// D-02 多批次申报表配对与明细持久化结构
+// 同时支持抬头单一批次与行级「申报年月」「申报批次」分组，关联键为 (filingPeriod, batchNo, linkNo)
+// =============================================================================
+
+export interface MultiBatchPairedLine {
+  linkNo: string;
+  invoiceNo: string;
+  contractNo: string;
+  declarationNo: string;
+  taxableAmount: number;
+  refundableAmount: number;
+  fobUsd: number;
+}
+
+export interface MultiBatchRefundGroup {
+  filingPeriod: string; // YYYYMM
+  batchNo: string;
+  refundableTotal: number;
+  lines: MultiBatchPairedLine[];
+}
+
+function normalizeFilingPeriod(raw: string | null | undefined): string {
+  const s = text(raw);
+  const m = s.match(/^(\d{4})[年./-]?(\d{1,2})月?$/);
+  if (m) return `${m[1]}${m[2].padStart(2, '0')}`;
+  const digits = s.replace(/\D/g, '');
+  if (digits.length >= 6) return digits.slice(0, 6);
+  const now = new Date();
+  return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function normalizeBatchNo(raw: string | null | undefined): string {
+  const s = text(raw).replace(/^0+(?=\d)/, '');
+  return s || '1';
+}
+
+export function pairRefundFilingMultiBatch(
+  purchaseRows: Cell[][],
+  exportRows: Cell[][],
+  company?: { name?: string | null; taxNo?: string | null },
+): {
+  meta: RefundFilingMeta;
+  batches: MultiBatchRefundGroup[];
+} {
+  const pMeta = extractMeta(purchaseRows);
+  const eMeta = extractMeta(exportRows);
+  assertCompanyMatch(pMeta, '进货明细申报表', company);
+  assertCompanyMatch(eMeta, '出口明细申报表', company);
+
+  let pCols: Record<string, number> | null = null;
+  const pLines: Array<{
+    filingPeriod: string;
+    batchNo: string;
+    linkNo: string;
+    invoiceNo: string;
+    taxableAmount: number;
+    refundableAmount: number;
+  }> = [];
+
+  for (const cells of purchaseRows) {
+    const hdr = isPurchaseHeaderRow(cells);
+    if (hdr) {
+      const normed = cells.map(normHeader);
+      pCols = {
+        ...hdr,
+        period: normed.indexOf('申报年月'),
+        batch: normed.indexOf('申报批次'),
+      };
+      continue;
+    }
+    if (!pCols) continue;
+    const linkNo = text(cells[pCols.linkNo]);
+    if (!isDataLinkNo(linkNo)) continue;
+    const refundableAmount = parseMoney(cells[pCols.refundableAmount]);
+    if (refundableAmount == null || !(refundableAmount > 0)) continue;
+    const periodVal = pCols.period >= 0 ? text(cells[pCols.period]) : '';
+    const batchVal = pCols.batch >= 0 ? text(cells[pCols.batch]) : '';
+    const taxableVal = pCols.taxableAmount >= 0 ? parseMoney(cells[pCols.taxableAmount]) : 0;
+    pLines.push({
+      filingPeriod: normalizeFilingPeriod(periodVal || pMeta.period || eMeta.period),
+      batchNo: normalizeBatchNo(batchVal || pMeta.batch || eMeta.batch),
+      linkNo,
+      invoiceNo: text(cells[pCols.invoiceNo]),
+      taxableAmount: r2(taxableVal ?? 0),
+      refundableAmount: r2(refundableAmount),
+    });
+  }
+
+  if (!pLines.length) {
+    throw new BadRequestException('进货明细申报表中未读取到有效退税明细行。');
+  }
+
+  let eCols: Record<string, number> | null = null;
+  const eMap = new Map<string, { contractNo: string; declarationNo: string; fobUsd: number }>();
+  const eFallbackByLink = new Map<string, { contractNo: string; declarationNo: string; fobUsd: number }>();
+
+  for (const cells of exportRows) {
+    const hdr = isExportHeaderRow(cells);
+    if (hdr) {
+      const normed = cells.map(normHeader);
+      eCols = {
+        ...hdr,
+        period: normed.indexOf('申报年月'),
+        batch: normed.indexOf('申报批次'),
+      };
+      continue;
+    }
+    if (!eCols) continue;
+    const linkNo = text(cells[eCols.linkNo]);
+    if (!isDataLinkNo(linkNo)) continue;
+    const periodVal = eCols.period >= 0 ? text(cells[eCols.period]) : '';
+    const batchVal = eCols.batch >= 0 ? text(cells[eCols.batch]) : '';
+    const fp = normalizeFilingPeriod(periodVal || eMeta.period || pMeta.period);
+    const bn = normalizeBatchNo(batchVal || eMeta.batch || pMeta.batch);
+    const rec = {
+      contractNo: text(cells[eCols.contractNo]),
+      declarationNo: text(cells[eCols.declarationNo]),
+      fobUsd: eCols.fobUsd >= 0 ? r2(parseMoney(cells[eCols.fobUsd]) ?? 0) : 0,
+    };
+    eMap.set(`${fp}|${bn}|${linkNo}`, rec);
+    if (!eFallbackByLink.has(linkNo)) eFallbackByLink.set(linkNo, rec);
+  }
+
+  const groupMap = new Map<string, MultiBatchRefundGroup>();
+  const missing: string[] = [];
+
+  for (const pl of pLines) {
+    const eRec = eMap.get(`${pl.filingPeriod}|${pl.batchNo}|${pl.linkNo}`) ?? eFallbackByLink.get(pl.linkNo);
+    if (!eRec) {
+      missing.push(pl.linkNo);
+      continue;
+    }
+    const gKey = `${pl.filingPeriod}|${pl.batchNo}`;
+    let grp = groupMap.get(gKey);
+    if (!grp) {
+      grp = {
+        filingPeriod: pl.filingPeriod,
+        batchNo: pl.batchNo,
+        refundableTotal: 0,
+        lines: [],
+      };
+      groupMap.set(gKey, grp);
+    }
+    grp.lines.push({
+      linkNo: pl.linkNo,
+      invoiceNo: pl.invoiceNo,
+      contractNo: eRec.contractNo,
+      declarationNo: eRec.declarationNo,
+      taxableAmount: pl.taxableAmount,
+      refundableAmount: pl.refundableAmount,
+      fobUsd: eRec.fobUsd,
+    });
+    grp.refundableTotal = r2(grp.refundableTotal + pl.refundableAmount);
+  }
+
+  if (missing.length > 0) {
+    throw new BadRequestException(
+      `进货明细中有 ${missing.length} 条关联号未在出口明细中找到对应记录（示例：${missing.slice(0, 5).join('、')}）。`,
+    );
+  }
+
+  return {
+    meta: {
+      taxNo: pMeta.taxNo ?? eMeta.taxNo,
+      taxpayerName: pMeta.taxpayerName ?? eMeta.taxpayerName,
+      period: pMeta.period ?? eMeta.period,
+      batch: pMeta.batch ?? eMeta.batch,
+      declaredTotal: pMeta.declaredTotal ?? eMeta.declaredTotal,
+    },
+    batches: [...groupMap.values()].sort(
+      (a, b) => a.filingPeriod.localeCompare(b.filingPeriod) || a.batchNo.localeCompare(b.batchNo, undefined, { numeric: true }),
+    ),
+  };
+}

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS `sys_user` (
   `username`     VARCHAR(50)  NOT NULL COMMENT '登录用户名',
   `password`     VARCHAR(255) NOT NULL COMMENT '密码(bcrypt)',
   `real_name`    VARCHAR(50)  NOT NULL COMMENT '真实姓名',
-  `role`         ENUM('ADMIN','BUSINESS','FINANCE','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS',
+  `role`         ENUM('ADMIN','BUSINESS','FINANCE','CASHIER','PATTERNMAKER','SUPERVISOR','SAMPLE_MAKER','SHIPPING') NOT NULL DEFAULT 'BUSINESS',
   `status`       TINYINT      NOT NULL DEFAULT 1 COMMENT '1=启用 0=停用',
   `menu_keys`    JSON         NULL COMMENT '账号级菜单权限(JSON数组);NULL=按角色默认菜单',
   `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1477,6 +1477,7 @@ CREATE TABLE IF NOT EXISTS `export_tax_invoice_line` (
   `is_positive`       TINYINT       NOT NULL DEFAULT 1 COMMENT '1=正数发票 0=负数',
   `remark`            VARCHAR(500)  DEFAULT NULL COMMENT '发票备注原文',
   `contract_no`       VARCHAR(100)  DEFAULT NULL COMMENT '自动提取或手工挂接的出口合同号',
+  `tax_invoice_id`    BIGINT        DEFAULT NULL COMMENT '关联财务整票台账fin_tax_invoice.id',
   `match_source`      VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'AUTO_REMARK/MANUAL/MULTI/UNMATCHED',
   `source_values`     JSON          NOT NULL COMMENT '原始行完整保留',
   `source_file`       VARCHAR(255)  NOT NULL COMMENT '来源文件名',
@@ -1486,7 +1487,8 @@ CREATE TABLE IF NOT EXISTS `export_tax_invoice_line` (
   UNIQUE KEY `uk_tax_inv_line` (`company_id`,`invoice_no`,`line_seq`),
   KEY `idx_tax_inv_company_contract` (`company_id`,`contract_no`),
   KEY `idx_tax_inv_company_date` (`company_id`,`issue_date`),
-  KEY `idx_tax_inv_company_match` (`company_id`,`match_source`)
+  KEY `idx_tax_inv_company_match` (`company_id`,`match_source`),
+  KEY `idx_etil_fin_inv` (`tax_invoice_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='电子税务局下载的退税进项发票明细';
 
 CREATE TABLE IF NOT EXISTS `bank_refund_statement` (
@@ -1501,6 +1503,7 @@ CREATE TABLE IF NOT EXISTS `bank_refund_statement` (
   `counterparty_account` VARCHAR(100)  DEFAULT NULL COMMENT '对方账号',
   `counterparty_bank`    VARCHAR(200)  DEFAULT NULL COMMENT '对方银行',
   `remark`               VARCHAR(500)  DEFAULT NULL COMMENT '备注信息(含电子退库/纳税人信息)',
+  `fin_statement_id`     BIGINT        DEFAULT NULL COMMENT '关联通用多户银行流水fin_bank_statement.id',
   `allocated_amount`     DECIMAL(15,2) NOT NULL DEFAULT 0.00 COMMENT '已核销分配金额',
   `match_status`         VARCHAR(20)   NOT NULL DEFAULT 'UNMATCHED' COMMENT 'UNMATCHED/PARTIAL/MATCHED',
   `source_values`        JSON          NOT NULL COMMENT '原始行完整保留',
@@ -1509,6 +1512,7 @@ CREATE TABLE IF NOT EXISTS `bank_refund_statement` (
   `imported_at`          DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_bank_refund_serial` (`company_id`,`bank_serial_no`),
+  UNIQUE KEY `uk_brs_fin_stmt` (`fin_statement_id`),
   KEY `idx_bank_refund_company_status` (`company_id`,`match_status`,`tx_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='银行对账单筛出的电子退库流水';
 
@@ -1529,6 +1533,439 @@ CREATE TABLE IF NOT EXISTS `export_tax_refund_match` (
   UNIQUE KEY `uk_tax_match_bank_contract` (`company_id`,`bank_statement_id`,`contract_no`),
   KEY `idx_tax_match_company_contract` (`company_id`,`contract_no`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税三源核销记录';
+
+-- ============================================================
+-- 财务总账与业务核算模块（fin_* 共 20 表，无 SQL 外键，应用事务保障一致性）
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS `fin_account` (
+  `id`            BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`    BIGINT        NOT NULL,
+  `code`          VARCHAR(20)   NOT NULL COMMENT '达泰现行4-2-2-2纯数字编码',
+  `name`          VARCHAR(80)   NOT NULL COMMENT '科目名称',
+  `parent_code`   VARCHAR(20)   DEFAULT NULL COMMENT '上级科目编码',
+  `category`      ENUM('ASSET','LIABILITY','EQUITY','PL') NOT NULL COMMENT '科目类别',
+  `normal_dir`    ENUM('DEBIT','CREDIT') NOT NULL COMMENT '余额方向',
+  `is_leaf`       TINYINT       NOT NULL DEFAULT 1 COMMENT '1=末级可记账 0=上级',
+  `aux_type`      ENUM('NONE','BANK','CUSTOMER','SUPPLIER','EMPLOYEE') NOT NULL DEFAULT 'NONE',
+  `currency_mode` VARCHAR(10)   NOT NULL DEFAULT 'CNY' COMMENT 'CNY或外币代码如USD',
+  `is_preset`     TINYINT       NOT NULL DEFAULT 1 COMMENT '1=系统预置 0=用户扩展',
+  `enabled`       TINYINT       NOT NULL DEFAULT 1,
+  `remark`        VARCHAR(200)  DEFAULT NULL,
+  `created_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_acct` (`company_id`,`code`),
+  KEY `idx_fin_acct_cat` (`company_id`,`category`,`enabled`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务会计科目表（达泰现行编码）';
+
+CREATE TABLE IF NOT EXISTS `fin_period` (
+  `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`           BIGINT        NOT NULL,
+  `period`               CHAR(7)       NOT NULL COMMENT 'YYYY-MM',
+  `status`               ENUM('OPEN','CLOSED','REOPENED') NOT NULL DEFAULT 'OPEN',
+  `closed_at`            DATETIME      DEFAULT NULL,
+  `closed_by`            BIGINT        DEFAULT NULL,
+  `reopen_reason`        VARCHAR(200)  DEFAULT NULL,
+  `reopened_at`          DATETIME      DEFAULT NULL,
+  `reopened_by`          BIGINT        DEFAULT NULL,
+  `transfer_voucher_ids` JSON          DEFAULT NULL COMMENT '结转凭证ID数组',
+  `created_at`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_period` (`company_id`,`period`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务会计期间与结账状态';
+
+CREATE TABLE IF NOT EXISTS `fin_bank_account` (
+  `id`                BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`        BIGINT        NOT NULL,
+  `account_code`      VARCHAR(20)   NOT NULL COMMENT '1002下8位末级编码',
+  `bank_name`         VARCHAR(100)  NOT NULL COMMENT '开户行及账户简称',
+  `account_no_masked` VARCHAR(64)   DEFAULT NULL COMMENT '脱敏银行账号',
+  `account_no_hash`   CHAR(64)      DEFAULT NULL COMMENT '完整账号SHA256用于自动匹配流水',
+  `currency`          CHAR(3)       NOT NULL DEFAULT 'CNY',
+  `parser_format`     ENUM('NJCB','CMBC','NBCB','GENERIC') NOT NULL DEFAULT 'GENERIC',
+  `purpose`           VARCHAR(120)  DEFAULT NULL COMMENT '主要用途说明',
+  `is_preset`         TINYINT       NOT NULL DEFAULT 0,
+  `enabled`           TINYINT       NOT NULL DEFAULT 1,
+  `created_by`        BIGINT        DEFAULT NULL,
+  `created_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_bank_code` (`company_id`,`account_code`),
+  KEY `idx_fin_bank_hash` (`company_id`,`account_no_hash`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务银行账户（默认6户支持扩展）';
+
+CREATE TABLE IF NOT EXISTS `fin_opening_balance` (
+  `id`                BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`        BIGINT        NOT NULL,
+  `period`            CHAR(7)       NOT NULL COMMENT '建账启用期间YYYY-MM',
+  `account_code`      VARCHAR(20)   NOT NULL,
+  `bank_account_id`   BIGINT        DEFAULT NULL,
+  `counterparty_type` VARCHAR(16)   NOT NULL DEFAULT 'NONE',
+  `counterparty_id`   BIGINT        DEFAULT NULL,
+  `counterparty_name` VARCHAR(120)  DEFAULT NULL,
+  `currency`          CHAR(3)       NOT NULL DEFAULT 'CNY',
+  `orig_debit`        DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `orig_credit`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `open_rate`         DECIMAL(15,6) DEFAULT NULL COMMENT '期初外币折算汇率',
+  `debit`             DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `credit`            DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `locked`            TINYINT       NOT NULL DEFAULT 0,
+  `updated_by`        BIGINT        DEFAULT NULL,
+  `updated_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_open` (`company_id`,`period`,`account_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务期初余额（含分户与外币原币汇率）';
+
+CREATE TABLE IF NOT EXISTS `fin_bank_statement` (
+  `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`           BIGINT        NOT NULL,
+  `bank_account_id`      BIGINT        NOT NULL,
+  `tx_date`              DATE          NOT NULL,
+  `tx_time`              DATETIME      DEFAULT NULL,
+  `serial_no`            VARCHAR(100)  NOT NULL,
+  `direction`            ENUM('IN','OUT') NOT NULL,
+  `amount`               DECIMAL(15,2) NOT NULL,
+  `currency`             CHAR(3)       NOT NULL DEFAULT 'CNY',
+  `balance_after`        DECIMAL(15,2) DEFAULT NULL,
+  `counterparty_name`    VARCHAR(160)  DEFAULT NULL,
+  `counterparty_account` VARCHAR(80)   DEFAULT NULL,
+  `summary`              VARCHAR(255)  DEFAULT NULL,
+  `biz_kind`             VARCHAR(30)   DEFAULT NULL,
+  `fx_pair_key`          VARCHAR(100)  DEFAULT NULL,
+  `fx_rate`              DECIMAL(15,6) DEFAULT NULL,
+  `fx_rate_source`       ENUM('SETTLEMENT','MANUAL','NONE') NOT NULL DEFAULT 'NONE',
+  `dispatch_status`      ENUM('UNPUSHED','PUSHED','RETURNED','DONE') NOT NULL DEFAULT 'UNPUSHED',
+  `match_status`         ENUM('UNMATCHED','PARTIAL','MATCHED') NOT NULL DEFAULT 'UNMATCHED',
+  `voucher_id`           BIGINT        DEFAULT NULL,
+  `source_file`          VARCHAR(255)  DEFAULT NULL,
+  `imported_by`          BIGINT        DEFAULT NULL,
+  `imported_at`          DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_bank_stmt` (`company_id`,`bank_account_id`,`serial_no`,`direction`,`amount`),
+  KEY `idx_fin_bk_cp` (`company_id`,`tx_date`,`counterparty_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='通用多户银行流水';
+
+CREATE TABLE IF NOT EXISTS `fin_bank_dispatch_log` (
+  `id`             BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`     BIGINT        NOT NULL,
+  `statement_id`   BIGINT        NOT NULL,
+  `action`         ENUM('PUSH','RETURN','MATCH','UNMATCH') NOT NULL,
+  `operator_id`    BIGINT        NOT NULL,
+  `target_user_id` BIGINT        DEFAULT NULL,
+  `remark`         VARCHAR(300)  DEFAULT NULL,
+  `created_at`     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_disp_stmt` (`statement_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='银行流水出纳推送与退回日志';
+
+CREATE TABLE IF NOT EXISTS `fin_tax_invoice` (
+  `id`                      BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`              BIGINT        NOT NULL,
+  `invoice_no`              VARCHAR(40)   NOT NULL,
+  `invoice_code`            VARCHAR(30)   DEFAULT NULL,
+  `paper_no`                VARCHAR(30)   DEFAULT NULL,
+  `is_digital`              TINYINT       NOT NULL DEFAULT 1,
+  `issue_date`              DATE          NOT NULL,
+  `seller_name`             VARCHAR(160)  DEFAULT NULL,
+  `seller_tax_no`           VARCHAR(40)   DEFAULT NULL,
+  `buyer_name`              VARCHAR(160)  DEFAULT NULL,
+  `buyer_tax_no`            VARCHAR(40)   DEFAULT NULL,
+  `amount`                  DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `tax_amount`              DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `effective_tax_amount`    DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `total_amount`            DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `invoice_type`            VARCHAR(60)   DEFAULT NULL,
+  `biz_type`                VARCHAR(40)   DEFAULT NULL,
+  `invoice_status`          VARCHAR(20)   NOT NULL DEFAULT '正常',
+  `risk_level`              VARCHAR(20)   DEFAULT NULL,
+  `risk_status`             VARCHAR(20)   DEFAULT NULL,
+  `red_lock_flag`           VARCHAR(20)   DEFAULT NULL,
+  `contract_no`             VARCHAR(100)  DEFAULT NULL,
+  `main_contract_no`        VARCHAR(100)  DEFAULT NULL,
+  `usage_type`              ENUM('UNKNOWN','DEDUCT','REFUND','UNCHECKED','ABNORMAL') NOT NULL DEFAULT 'UNKNOWN',
+  `deduct_rule_class`       TINYINT       NOT NULL DEFAULT 0 COMMENT '1报销月 2一年银行流水 3系统供应商 0留待后期',
+  `deduct_tick_flag`        TINYINT       NOT NULL DEFAULT 0,
+  `deduct_confirmed_period` CHAR(7)       DEFAULT NULL,
+  `refund_confirmed_period` CHAR(7)       DEFAULT NULL,
+  `import_source_flags`     JSON          DEFAULT NULL,
+  `portal_reconcile_id`     BIGINT        DEFAULT NULL,
+  `reimb_id`                BIGINT        DEFAULT NULL,
+  `last_batch_no`           VARCHAR(60)   DEFAULT NULL,
+  `updated_at`              DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_tax_inv` (`company_id`,`invoice_no`),
+  KEY `idx_fin_inv_period` (`company_id`,`issue_date`,`usage_type`),
+  KEY `idx_fin_inv_contract` (`company_id`,`contract_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务整票税务发票台账';
+
+CREATE TABLE IF NOT EXISTS `fin_invoice_original` (
+  `id`            BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`    BIGINT        NOT NULL,
+  `invoice_no`    VARCHAR(40)   DEFAULT NULL,
+  `is_digital`    TINYINT       NOT NULL DEFAULT 1,
+  `source_type`   ENUM('FIN_BATCH','PORTAL_REUSE','EMPLOYEE_UPLOAD') NOT NULL,
+  `source_ref_id` BIGINT        DEFAULT NULL,
+  `file_url`      VARCHAR(500)  NOT NULL,
+  `original_name` VARCHAR(255)  DEFAULT NULL,
+  `file_hash`     CHAR(64)      NOT NULL,
+  `uploaded_by`   BIGINT        DEFAULT NULL,
+  `uploaded_at`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_inv_orig_hash` (`company_id`,`file_hash`),
+  KEY `idx_fin_inv_orig_no` (`company_id`,`invoice_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='发票原件台账（含门户复用与报销个人上传）';
+
+CREATE TABLE IF NOT EXISTS `fin_vat_tick_batch` (
+  `id`               BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`       BIGINT        NOT NULL,
+  `period`           CHAR(7)       NOT NULL,
+  `batch_no`         VARCHAR(40)   NOT NULL,
+  `direction`        ENUM('EXPORT_TICK','IMPORT_CONFIRM') NOT NULL,
+  `total_count`      INT           NOT NULL DEFAULT 0,
+  `tick_yes_count`   INT           NOT NULL DEFAULT 0,
+  `tick_yes_tax`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `file_url`         VARCHAR(500)  DEFAULT NULL,
+  `payload_snapshot` JSON          DEFAULT NULL,
+  `created_by`       BIGINT        DEFAULT NULL,
+  `created_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_vat_batch` (`company_id`,`batch_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='22列抵扣勾选表导出与用途确认回导批次';
+
+CREATE TABLE IF NOT EXISTS `fin_refund_filing_batch` (
+  `id`               BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`       BIGINT        NOT NULL,
+  `filing_period`    CHAR(6)       NOT NULL COMMENT 'YYYYMM',
+  `batch_no`         VARCHAR(20)   NOT NULL,
+  `line_count`       INT           NOT NULL DEFAULT 0,
+  `refundable_total` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `diff_cost_total`  DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `status`           ENUM('IMPORTED','PARTIAL','MATCHED') NOT NULL DEFAULT 'IMPORTED',
+  `matched_amount`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `cash_voucher_id`  BIGINT        DEFAULT NULL,
+  `source_file`      VARCHAR(255)  DEFAULT NULL,
+  `imported_by`      BIGINT        DEFAULT NULL,
+  `imported_at`      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_rf_batch` (`company_id`,`filing_period`,`batch_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税核准申报批次表';
+
+CREATE TABLE IF NOT EXISTS `fin_refund_filing_line` (
+  `id`               BIGINT        NOT NULL AUTO_INCREMENT,
+  `batch_id`         BIGINT        NOT NULL,
+  `company_id`       BIGINT        NOT NULL,
+  `link_no`          VARCHAR(40)   NOT NULL,
+  `invoice_no`       VARCHAR(40)   NOT NULL,
+  `contract_no`      VARCHAR(100)  DEFAULT NULL,
+  `declaration_no`   VARCHAR(21)   DEFAULT NULL,
+  `export_fob_rmb`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `decl_tax_base`    DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `refundable_tax`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `acq_total_amount` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `acq_tax_amount`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `cost_diff`        DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `diff_status`      VARCHAR(20)   NOT NULL DEFAULT 'OK',
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_rfl_batch` (`batch_id`),
+  KEY `idx_fin_rfl_inv` (`company_id`,`invoice_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='出口退税核准申报与双表尾差明细';
+
+CREATE TABLE IF NOT EXISTS `fin_payroll_fixed` (
+  `id`              BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`      BIGINT        NOT NULL,
+  `emp_no`          VARCHAR(30)   NOT NULL,
+  `emp_name`        VARCHAR(60)   NOT NULL,
+  `id_card_hash`    CHAR(64)      DEFAULT NULL,
+  `department`      VARCHAR(60)   DEFAULT NULL,
+  `base_salary`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fixed_allowance` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `est_net_salary`  DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `enabled`         TINYINT       NOT NULL DEFAULT 1,
+  `updated_by`      BIGINT        DEFAULT NULL,
+  `updated_at`      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_pay_fixed` (`company_id`,`emp_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='固定工资维护标准表';
+
+CREATE TABLE IF NOT EXISTS `fin_payroll_run` (
+  `id`                    BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`            BIGINT        NOT NULL,
+  `period`                CHAR(7)       NOT NULL,
+  `status`                ENUM('DRAFT','CASHIER_CONFIRMED','PAID_BOOKED','DEDUCT_VERIFIED','SETTLED') NOT NULL DEFAULT 'DRAFT',
+  `gross_total`           DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `net_paid_total`        DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `social_personal_total` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `social_unit_total`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fund_personal_total`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fund_unit_total`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `iit_total`             DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `total_cost`            DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `cashier_confirmed_by`  BIGINT        DEFAULT NULL,
+  `cashier_confirmed_at`  DATETIME      DEFAULT NULL,
+  `pay_bank_statement_id` BIGINT        DEFAULT NULL,
+  `pay_voucher_id`        BIGINT        DEFAULT NULL,
+  `settle_voucher_id`     BIGINT        DEFAULT NULL,
+  `settled_at`            DATETIME      DEFAULT NULL,
+  `created_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_pay_run` (`company_id`,`period`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='月度工资四步倒序核算批次';
+
+CREATE TABLE IF NOT EXISTS `fin_payroll_item` (
+  `id`                 BIGINT        NOT NULL AUTO_INCREMENT,
+  `run_id`             BIGINT        NOT NULL,
+  `company_id`         BIGINT        NOT NULL,
+  `emp_no`             VARCHAR(30)   NOT NULL,
+  `emp_name`           VARCHAR(60)   NOT NULL,
+  `gross_amount`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `pension_personal`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `medical_personal`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `unemploy_personal`  DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fund_personal`      DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `iit_amount`         DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `net_paid_amount`    DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `social_unit_amount` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `fund_unit_amount`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `emp_total_cost`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `tax_period`         CHAR(7)       DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_pay_item` (`run_id`,`emp_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='月度工资明细（工资条/成本表/所得表数据源）';
+
+CREATE TABLE IF NOT EXISTS `fin_payroll_deduct_recon` (
+  `id`                BIGINT        NOT NULL AUTO_INCREMENT,
+  `run_id`            BIGINT        NOT NULL,
+  `company_id`        BIGINT        NOT NULL,
+  `deduct_kind`       ENUM('SOCIAL_MEDICAL','HOUSING_FUND','IIT') NOT NULL,
+  `personal_amount`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `unit_amount`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `expected_total`    DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `bank_actual_total` DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `diff_amount`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `bank_statement_id` BIGINT        DEFAULT NULL,
+  `status`            ENUM('MATCHED','MISMATCH') NOT NULL DEFAULT 'MISMATCH',
+  `verified_by`       BIGINT        DEFAULT NULL,
+  `verified_at`       DATETIME      DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_pay_ded` (`run_id`,`deduct_kind`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='社保医疗及公积金银行扣款核对';
+
+CREATE TABLE IF NOT EXISTS `fin_reimbursement` (
+  `id`                    BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`            BIGINT        NOT NULL,
+  `reimb_no`              VARCHAR(40)   NOT NULL,
+  `applicant_user_id`     BIGINT        NOT NULL,
+  `applicant_name`        VARCHAR(60)   NOT NULL,
+  `department`            VARCHAR(60)   DEFAULT NULL,
+  `trip_start`            DATE          DEFAULT NULL,
+  `trip_end`              DATE          DEFAULT NULL,
+  `submit_date`           DATE          NOT NULL,
+  `travel_days`           INT           NOT NULL DEFAULT 0,
+  `subsidy_amount`        DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `claim_total`           DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `vat_tax_total`         DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `status`                ENUM('DRAFT','SUBMITTED','REJECTED','APPROVED','PAID','DEFERRED_NEXT','VOIDED') NOT NULL DEFAULT 'DRAFT',
+  `approver_id`           BIGINT        DEFAULT NULL,
+  `approved_at`           DATETIME      DEFAULT NULL,
+  `reject_reason`         VARCHAR(200)  DEFAULT NULL,
+  `pay_bank_statement_id` BIGINT        DEFAULT NULL,
+  `pay_date`              DATE          DEFAULT NULL,
+  `pay_month`             CHAR(7)       DEFAULT NULL,
+  `voucher_id`            BIGINT        DEFAULT NULL,
+  `created_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_reimb_no` (`company_id`,`reimb_no`),
+  KEY `idx_fin_reimb_paym` (`company_id`,`pay_month`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='员工报销主表';
+
+CREATE TABLE IF NOT EXISTS `fin_reimbursement_item` (
+  `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
+  `reimb_id`             BIGINT        NOT NULL,
+  `zone`                 ENUM('TRAVEL','EXPENSE') NOT NULL,
+  `category`             VARCHAR(40)   NOT NULL,
+  `account_code`         VARCHAR(20)   NOT NULL,
+  `route_or_desc`        VARCHAR(160)  DEFAULT NULL,
+  `is_tax_exempt_subsidy` TINYINT      NOT NULL DEFAULT 0,
+  `invoice_no`           VARCHAR(40)   DEFAULT NULL,
+  `invoice_date`         DATE          DEFAULT NULL,
+  `face_amount`          DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `claim_amount`         DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `vat_deductible_tax`   DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `orig_file_id`         BIGINT        DEFAULT NULL,
+  `dup_check_status`     VARCHAR(20)   NOT NULL DEFAULT 'PENDING',
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_reimb_item_inv` (`invoice_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='员工报销差旅与费用双区明细';
+
+CREATE TABLE IF NOT EXISTS `fin_voucher` (
+  `id`               BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`       BIGINT        NOT NULL,
+  `period`           CHAR(7)       NOT NULL,
+  `voucher_word`     VARCHAR(8)    NOT NULL DEFAULT '记',
+  `voucher_no`       INT           NOT NULL,
+  `voucher_date`     DATE          NOT NULL,
+  `memo`             VARCHAR(160)  NOT NULL,
+  `attachment_count` INT           NOT NULL DEFAULT 0,
+  `source_type`      VARCHAR(30)   NOT NULL DEFAULT 'MANUAL',
+  `source_id`        VARCHAR(80)   NOT NULL,
+  `debit_total`      DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `credit_total`     DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `status`           ENUM('DRAFT','POSTED','REVERSED') NOT NULL DEFAULT 'DRAFT',
+  `editable_lines`   TINYINT       NOT NULL DEFAULT 0,
+  `is_transfer`      TINYINT       NOT NULL DEFAULT 0,
+  `reversed_from_id` BIGINT        DEFAULT NULL,
+  `reverse_reason`   VARCHAR(200)  DEFAULT NULL,
+  `created_by`       BIGINT        DEFAULT NULL,
+  `posted_by`        BIGINT        DEFAULT NULL,
+  `posted_at`        DATETIME      DEFAULT NULL,
+  `created_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_fin_vch_no` (`company_id`,`period`,`voucher_word`,`voucher_no`),
+  UNIQUE KEY `uk_fin_vch_src` (`company_id`,`source_type`,`source_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务记账凭证主表';
+
+CREATE TABLE IF NOT EXISTS `fin_voucher_line` (
+  `id`                BIGINT        NOT NULL AUTO_INCREMENT,
+  `voucher_id`        BIGINT        NOT NULL,
+  `company_id`        BIGINT        NOT NULL,
+  `period`            CHAR(7)       NOT NULL,
+  `line_no`           INT           NOT NULL,
+  `summary`           VARCHAR(160)  NOT NULL,
+  `account_code`      VARCHAR(20)   NOT NULL,
+  `bank_account_id`   BIGINT        DEFAULT NULL,
+  `counterparty_type` ENUM('NONE','CUSTOMER','SUPPLIER','EMPLOYEE') NOT NULL DEFAULT 'NONE',
+  `counterparty_id`   BIGINT        DEFAULT NULL,
+  `counterparty_name` VARCHAR(120)  DEFAULT NULL,
+  `currency`          CHAR(3)       NOT NULL DEFAULT 'CNY',
+  `orig_amount`       DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `exchange_rate`     DECIMAL(15,6) DEFAULT NULL,
+  `debit`             DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `credit`            DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  `cash_flow_code`    VARCHAR(20)   DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_vl_acct` (`company_id`,`period`,`account_code`),
+  KEY `idx_fin_vl_bank` (`company_id`,`bank_account_id`,`period`),
+  KEY `idx_fin_vl_party` (`company_id`,`counterparty_type`,`counterparty_id`,`account_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务记账凭证明细行（含往来名称与原币汇率）';
+
+CREATE TABLE IF NOT EXISTS `fin_report_snapshot` (
+  `id`            BIGINT        NOT NULL AUTO_INCREMENT,
+  `company_id`    BIGINT        NOT NULL,
+  `period`        CHAR(7)       NOT NULL,
+  `report_kind`   ENUM('MONTH','QUARTER','YEAR') NOT NULL DEFAULT 'MONTH',
+  `data_json`     JSON          NOT NULL,
+  `check_passed`  TINYINT       NOT NULL DEFAULT 1,
+  `xlsx_file_url` VARCHAR(500)  DEFAULT NULL,
+  `created_by`    BIGINT        DEFAULT NULL,
+  `created_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_fin_rep_snap` (`company_id`,`period`,`report_kind`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='财务报表与税局6表导出快照';
 
 SET FOREIGN_KEY_CHECKS = 1;
 

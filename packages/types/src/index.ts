@@ -27,6 +27,7 @@ export enum UserRole {
   ADMIN = 'ADMIN',
   BUSINESS = 'BUSINESS',
   FINANCE = 'FINANCE',
+  CASHIER = 'CASHIER',           // 出纳（仅负责银行流水配单、固定工资确认与实发回单核对）
   PATTERNMAKER = 'PATTERNMAKER',
   SUPERVISOR = 'SUPERVISOR',     // 业务主管（2026-07-22 用户拍板：权限视同 ADMIN，见 isAdminRole）
   SAMPLE_MAKER = 'SAMPLE_MAKER', // 打样间
@@ -61,6 +62,16 @@ export const MENU_REGISTRY: MenuDef[] = [
   { key: 'settlements', label: '结算清单' },
   { key: 'export-invoices', label: '出口发票' },
   { key: 'export-tax', label: '出口退税' },
+  { key: 'finance-dashboard', label: '财务工作台' },
+  { key: 'finance-bank', label: '银行流水与出纳' },
+  { key: 'finance-invoice', label: '发票与抵扣' },
+  { key: 'finance-wage', label: '工资与个税' },
+  { key: 'finance-reimburse', label: '员工报销' },
+  { key: 'finance-voucher', label: '会计凭证' },
+  { key: 'finance-ledger', label: '会计账簿' },
+  { key: 'finance-close', label: '月末结账' },
+  { key: 'finance-report', label: '财务报表' },
+  { key: 'finance-setup', label: '账套与科目' },
   { key: 'reports', label: '报表统计' },
   { key: 'ai-tools', label: 'AI工具集' },
   { key: 'feedbacks', label: '反馈管理', adminOnly: true },
@@ -71,27 +82,33 @@ export const MENU_REGISTRY: MenuDef[] = [
 const ALL_MENUS = MENU_REGISTRY.map((m) => m.key);
 const BIZ_MENUS = ALL_MENUS.filter((k) => !MENU_REGISTRY.find((m) => m.key === k)?.adminOnly);
 
+const FINANCE_MENUS = [
+  'finance-dashboard', 'finance-bank', 'finance-invoice', 'finance-wage',
+  'finance-reimburse', 'finance-voucher', 'finance-ledger', 'finance-close',
+  'finance-report', 'finance-setup',
+];
+
 // 各岗位默认可见菜单（用户拍板「按岗位收窄」；版师/打样维持历史口径）
 export const ROLE_DEFAULT_MENUS: Record<UserRole, string[]> = {
   [UserRole.ADMIN]: ALL_MENUS,
   [UserRole.SUPERVISOR]: ALL_MENUS, // 主管权限视同 ADMIN
-  [UserRole.BUSINESS]: BIZ_MENUS,
+  [UserRole.BUSINESS]: [...BIZ_MENUS.filter((k) => !FINANCE_MENUS.includes(k)), 'finance-reimburse'],
   // 客户管理：2026-08-12 业务拍板「财务默认开通客户权限，其他角色仍需主管配置」。
-  // 财务开票、核对收汇抬头都要查客户资料，每来一个财务都让主管配一次没有意义。
-  [UserRole.FINANCE]: ['dashboard', 'customers', 'reconciliations', 'payments', 'settlements', 'export-invoices', 'export-tax', 'reports'],
-  [UserRole.PATTERNMAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices'],
-  [UserRole.SAMPLE_MAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices'],
+  [UserRole.FINANCE]: ['dashboard', 'customers', 'reconciliations', 'payments', 'settlements', 'export-invoices', 'export-tax', 'reports', ...FINANCE_MENUS],
+  [UserRole.CASHIER]: ['dashboard', 'finance-dashboard', 'finance-bank', 'finance-wage', 'finance-reimburse', 'payments'],
+  [UserRole.PATTERNMAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices', 'finance-reimburse'],
+  [UserRole.SAMPLE_MAKER]: ['dashboard', 'factories', 'customers', 'samples', 'orders', 'contracts', 'reconciliations', 'payments', 'settlements', 'export-invoices', 'finance-reimburse'],
   // 船务默认带上 ai-tools：清关三件套（箱单/发票/装柜计划）本来就是船务的活
-  [UserRole.SHIPPING]: ['dashboard', 'orders', 'contracts', 'reconciliations', 'ai-tools'],
+  [UserRole.SHIPPING]: ['dashboard', 'orders', 'contracts', 'reconciliations', 'ai-tools', 'finance-reimburse'],
 };
 
 /**
  * 可以「挂水单 / 登记回款」的岗位（2026-09-09 #130 qiao：让业务自己传收付款水单，老板拍板范围=业务+船务+财务+管理员/主管，
- * 版师、打样间不开）。只管附件与收汇登记：付款的金额与状态仍由财务「确认付款」定，结算确认仍归财务/管理员。
+ * 版师、打样间不开；2026-12-29 增补独立出纳岗位 CASHIER）。只管附件与收汇登记：付款的金额与状态仍由财务「确认付款」定，结算确认仍归财务/管理员。
  * 后端 @Roles 与前端按钮共用这一份，别各写一套。
  */
 export const PAYMENT_SLIP_ROLES: readonly UserRole[] = [
-  UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.BUSINESS, UserRole.SHIPPING,
+  UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE, UserRole.CASHIER, UserRole.BUSINESS, UserRole.SHIPPING,
 ];
 
 /** 解析某账号最终可见菜单：管理级角色（ADMIN/SUPERVISOR）恒全量；menuKeys 为 null/undefined 用角色默认；否则用配置 */
@@ -928,3 +945,4 @@ export * from './invoice-fees';
 export * from './tax-declaration';
 
 export type * from './invoice-check';
+export * from './finance';
