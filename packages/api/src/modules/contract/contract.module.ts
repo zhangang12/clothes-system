@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ContractController } from './contract.controller';
 import { ContractService } from './contract.service';
+import { ContractRevisionService } from './contract-revision.service';
 import { Contract } from './contract.entity';
 import { ContractMaterial } from './contract-material.entity';
 import { ContractShipment } from './contract-shipment.entity';
@@ -17,7 +18,7 @@ import { SupplierAccount } from '../auth/supplier-account.entity';
     Contract, ContractMaterial, ContractShipment, ContractPortalLog, OrderMaterial, OrderMain, OrderSizeMatrix, Factory, SupplierAccount,
   ])],
   controllers: [ContractController],
-  providers: [ContractService],
-  exports: [ContractService],
+  providers: [ContractService, ContractRevisionService],
+  exports: [ContractService, ContractRevisionService],
 })
 export class ContractModule {}

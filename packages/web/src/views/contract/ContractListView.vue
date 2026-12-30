@@ -46,7 +46,7 @@
         <el-table-column v-if="listCols.isVisible('total_amount')" label="合同金额" width="144" align="right"><template #default="{ row }"><span v-if="row.total_amount == null">—</span><span v-else class="num-nowrap">{{ row.currency }} {{ (+row.total_amount).toFixed(2) }}</span></template></el-table-column>
         <el-table-column v-if="listCols.isVisible('ratios')" label="定金/中期/尾款" width="164" align="center"><template #default="{ row }"><span class="num-nowrap">{{ row.deposit_ratio }}/{{ row.mid_ratio }}/{{ row.final_ratio }}%</span></template></el-table-column>
         <el-table-column v-if="listCols.isVisible('account_period_days')" prop="account_period_days" label="账期(天)" width="90" align="right" />
-        <el-table-column v-if="listCols.isVisible('portal_status')" label="门户状态" width="156"><template #default="{ row }"><el-tag :type="portalTagType(row.portal_status)" size="small">{{ portalLabel(row.portal_status) }}</el-tag><el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag><el-tag v-if="Number(row.revised) === 1 && row.portal_status === 'PUSHED'" type="danger" size="small" style="margin-left:4px">已更新</el-tag></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('portal_status')" label="门户状态" width="180"><template #default="{ row }"><el-tag :type="portalTagType(row.portal_status)" size="small">{{ portalLabel(row.portal_status) }}</el-tag><el-tag v-if="row.approval_status === 'PENDING'" type="warning" size="small" style="margin-left:4px">待审批</el-tag><el-tag v-if="row.pending_revision_id" type="warning" size="small" style="margin-left:4px">变更待审</el-tag><el-tag v-else-if="Number(row.revision_count) > 0" type="info" size="small" style="margin-left:4px">已变更</el-tag><el-tag v-if="Number(row.revised) === 1 && row.portal_status === 'PUSHED'" type="danger" size="small" style="margin-left:4px">已更新</el-tag></template></el-table-column>
         <el-table-column v-if="listCols.isVisible('created_by_name')" prop="created_by_name" label="合同建单人" width="112" show-overflow-tooltip><template #default="{ row }">{{ row.created_by_name || '—' }}</template></el-table-column>
         <el-table-column v-if="listCols.isVisible('stamped_at')" prop="stamped_at" label="盖章时间" width="162"><template #default="{ row }"><span class="num-nowrap">{{ fmtDateTime(row.stamped_at) }}</span></template></el-table-column>
         <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
@@ -238,6 +238,7 @@
       </template>
     </el-drawer>
     <FilePreviewDialog ref="preview" />
+    <ContractRevisionDialog ref="revisionDialog" @done="onRevisionDone" />
   </div>
 </template>
 
@@ -246,6 +247,7 @@ import DialogHeading from '@/components/DialogHeading.vue';
 import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import BusinessListNotice from '@/components/BusinessListNotice.vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
+import ContractRevisionDialog from './ContractRevisionDialog.vue';
 import { useBusinessList } from '@/utils/useBusinessList';
 import TableColumnScroll from '@/components/TableColumnScroll.vue';
 import TableColumnConfig from '@/components/TableColumnConfig.vue';
@@ -320,7 +322,7 @@ const portalStatuses = [{ v: 'DRAFT', l: '草稿' }, { v: 'PUSHED', l: '已推�
 const typeLabel = (t: string) => ({ MATERIAL: '材料合同', PROCESS: '加工合同', SUPPLEMENT: '补料合同' } as any)[t] ?? t;
 const portalLabel = (s: string) => ({ DRAFT: '草稿', PUSHED: '已推送', STAMPED: '已盖章', SHIPPING: '出货中', RECONCILED: '已对账', COMPLETED: '已完成' } as any)[s] ?? s;
 const portalTagType = (s: string): any => ({ DRAFT: 'info', PUSHED: 'warning', STAMPED: 'primary', SHIPPING: 'success', RECONCILED: 'success', COMPLETED: 'success' } as any)[s] ?? 'info';
-const actionLabel = (a: string) => ({ PUSH: '推送门户', RECALL: '撤销推送', STAMP: '供应商盖章', PAPER_STAMP: '补传纸质盖章件', SHIP: '发货', SHIP_DONE: '发货完成', WITHDRAW_SHIP: '撤回发货批次', INVOICE: '上传发票', RECONCILE: '对账' } as any)[a] ?? a;
+const actionLabel = (a: string) => ({ PUSH: '推送门户', RECALL: '撤销推送', STAMP: '供应商盖章', PAPER_STAMP: '补传纸质盖章件', SHIP: '发货', SHIP_DONE: '发货完成', WITHDRAW_SHIP: '撤回发货批次', INVOICE: '上传发票', RECONCILE: '对账', REVISE_SUBMIT: '提交变更申请', REVISE: '明细/单价变更生效', REVISE_REJECT: '驳回变更申请', REVISE_CANCEL: '撤回变更申请' } as any)[a] ?? a;
 // 门户流水备注：抽取 附件:<url> 作可点击链接，剩余文本正常展示
 const remarkAttachments = (remark?: string) => attachmentUrls(remark?.match(/附件:(\S+)/)?.[1]);
 const remarkText = (remark?: string): string => (remark ? remark.replace(/\s*·?\s*附件:\S+/, '').trim() : '');
@@ -509,13 +511,22 @@ function factoryName(id: number): string {
   return factories.value.find((f: any) => Number(f.id) === Number(id))?.name ?? (id ? `工厂#${id}` : '—');
 }
 
+const revisionDialog = ref<InstanceType<typeof ContractRevisionDialog> | null>(null);
+async function onRevisionDone() {
+  await load();
+  if (detailVisible.value && detail.value?.id) await viewDetail(detail.value);
+}
+
 function contractActions(row: any): RowAction[] {
   const draft = row.portal_status === 'DRAFT';
+  const canRevise = canEdit.value && ['STAMPED', 'SHIPPING', 'RECONCILED'].includes(row.portal_status) && row.status !== 'CANCELLED' && !row.pending_revision_id;
   return [
     { label: draft && canEdit.value ? '编辑' : '查看', run: () => router.push(`/contracts/${row.id}/edit`) },
     { label: '详情', run: () => viewDetail(row) },
+    { label: '审批变更', hidden: !row.pending_revision_id || !canReview.value, run: () => revisionDialog.value?.openReview(Number(row.id)) },
     { label: '审批', hidden: row.approval_status !== 'PENDING' || !canReview.value, loading: acting.value === `approve:${row.id}`, run: () => doApprove(row) },
     { label: '推送门户', hidden: !draft || !canEdit.value, loading: acting.value === `push:${row.id}`, run: () => doPush(row) },
+    { label: '变更明细/单价', hidden: !canRevise, run: () => revisionDialog.value?.openSubmit(Number(row.id)) },
     { label: '补料', hidden: !canEdit.value || row.type !== 'MATERIAL', run: () => goSupplement(row) },
     { label: '复制', hidden: !canEdit.value, run: () => goCopy(row) },
     { label: 'PDF', run: () => printRow(row) },

@@ -65,6 +65,34 @@ function maskContractSnapshot(c: any): void {
   if (!snap || typeof snap !== 'object') return;
   strip(snap, ['total_amount']);
   (Array.isArray(snap.materials) ? snap.materials : []).forEach((m: any) => strip(m, LINE_PRICE_FIELDS));
+  if (snap.original_snapshot && typeof snap.original_snapshot === 'object') {
+    strip(snap.original_snapshot, ['total_amount']);
+    (Array.isArray(snap.original_snapshot.materials) ? snap.original_snapshot.materials : [])
+      .forEach((m: any) => strip(m, LINE_PRICE_FIELDS));
+  }
+  if (Array.isArray(snap.revisions)) {
+    snap.revisions.forEach((r: any) => strip(r, ['old_total', 'new_total']));
+  }
+}
+function maskContractRevision(rev: any): void {
+  if (!rev || typeof rev !== 'object') return;
+  const d = rev.details;
+  if (!d || typeof d !== 'object') return;
+  strip(d, ['old_total', 'new_total', 'diff_total']);
+  (Array.isArray(d.before_materials) ? d.before_materials : []).forEach((m: any) => strip(m, LINE_PRICE_FIELDS));
+  (Array.isArray(d.after_materials) ? d.after_materials : []).forEach((m: any) => strip(m, LINE_PRICE_FIELDS));
+  if (d.diff && typeof d.diff === 'object') {
+    (Array.isArray(d.diff.added) ? d.diff.added : []).forEach((m: any) => strip(m, LINE_PRICE_FIELDS));
+    (Array.isArray(d.diff.removed) ? d.diff.removed : []).forEach((m: any) => strip(m, LINE_PRICE_FIELDS));
+    (Array.isArray(d.diff.changed) ? d.diff.changed : []).forEach((ch: any) => {
+      strip(ch.before, LINE_PRICE_FIELDS);
+      strip(ch.after, LINE_PRICE_FIELDS);
+      if (Array.isArray(ch.changes)) ch.changes = ch.changes.filter((t: string) => !String(t).startsWith('单价'));
+    });
+  }
+  (Array.isArray(d.synced_shipments) ? d.synced_shipments : []).forEach((s: any) => {
+    strip(s, ['old_unit_price', 'new_unit_price', 'old_amount', 'new_amount']);
+  });
 }
 export function maskContract(payload: any, role: string): any {
   if (!MAKER_ROLES.includes(role)) return payload;
@@ -76,6 +104,8 @@ export function maskContract(payload: any, role: string): any {
       strip(s, SHIPMENT_PRICE_FIELDS);
       (s.items ?? []).forEach((it: any) => strip(it, LINE_PRICE_FIELDS));
     });
+    if (c.pending_revision) maskContractRevision(c.pending_revision);
+    (Array.isArray(c.revisions) ? c.revisions : []).forEach(maskContractRevision);
   });
 }
 

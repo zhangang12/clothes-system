@@ -130,7 +130,36 @@ export class PortalService {
       .skip((page - 1) * size)
       .take(size);
     const [items, total] = await qb.getManyAndCount();
-    return { items, total, page, size };
+    const revMap = new Map<number, { revision_count: number; latest_revision_at: any }>();
+    const ids = items.map((c) => Number(c.id)).filter((n) => n > 0);
+    if (ids.length && typeof this.dataSource?.query === 'function') {
+      const revRows = await this.dataSource.query(
+        `SELECT contract_id, COUNT(*) AS cnt, MAX(reviewed_at) AS latest_at
+           FROM contract_revision
+          WHERE contract_id IN (?) AND state = 'APPLIED'
+          GROUP BY contract_id`,
+        [ids],
+      );
+      if (Array.isArray(revRows)) {
+        for (const r of revRows) {
+          revMap.set(Number(r.contract_id), {
+            revision_count: Number(r.cnt ?? 0) || 0,
+            latest_revision_at: r.latest_at ?? null,
+          });
+        }
+      }
+    }
+    return {
+      items: items.map((c) => {
+        const rev = revMap.get(Number(c.id));
+        return rev && rev.revision_count > 0
+          ? { ...c, revision_count: rev.revision_count, latest_revision_at: rev.latest_revision_at }
+          : c;
+      }),
+      total,
+      page,
+      size,
+    };
   }
 
   async getContract(id: number, factoryId: number) {
@@ -224,7 +253,44 @@ export class PortalService {
       const sum = mine.reduce((t, a) => t + +a.amount, 0);
       return { ...r, total_amount: +(+r.total_amount - sum).toFixed(4), deductions: [] };
     });
-    return { ...contract, materials, logs, shipments, reconciliations: recsOut, orderDetail, factory, company };
+    let appliedRevisions: any[] = [];
+    if (typeof this.dataSource?.query === 'function') {
+      const revRows = await this.dataSource.query(
+        `SELECT id, reason, details, reviewed_at
+           FROM contract_revision
+          WHERE contract_id = ? AND state = 'APPLIED'
+          ORDER BY id DESC`,
+        [id],
+      );
+      if (Array.isArray(revRows)) {
+        appliedRevisions = revRows.map((r: any) => {
+          const d = typeof r.details === 'string'
+            ? (() => { try { return JSON.parse(r.details); } catch { return {}; } })()
+            : (r.details ?? {});
+          return {
+            id: Number(r.id),
+            reason: r.reason,
+            reviewed_at: r.reviewed_at ?? null,
+            old_total: d.old_total ?? null,
+            new_total: d.new_total ?? null,
+            diff_total: d.diff_total ?? null,
+            diff: d.diff ?? null,
+            synced_shipments: Array.isArray(d.synced_shipments) ? d.synced_shipments : [],
+          };
+        });
+      }
+    }
+    return {
+      ...contract,
+      materials,
+      logs,
+      shipments,
+      reconciliations: recsOut,
+      orderDetail,
+      factory,
+      company,
+      revisions: appliedRevisions,
+    };
   }
 
   async stamp(id: number, supplierAccount: string, factoryId: number, agreed = false, paperUrl?: string): Promise<Contract> {

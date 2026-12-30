@@ -1288,6 +1288,24 @@ CREATE TABLE IF NOT EXISTS `order_revision` (
   KEY `idx_order_revision` (`order_id`,`state`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单变更历史与待审批方案';
 
+CREATE TABLE IF NOT EXISTS `contract_revision` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `contract_id` BIGINT NOT NULL,
+  `company_id` BIGINT DEFAULT NULL,
+  `actor_id` BIGINT NOT NULL,
+  `state` VARCHAR(16) NOT NULL,
+  `reason` VARCHAR(300) NOT NULL,
+  `sync_unreconciled_shipments` TINYINT NOT NULL DEFAULT 1,
+  `details` JSON NOT NULL,
+  `reviewer_id` BIGINT DEFAULT NULL,
+  `review_remark` VARCHAR(300) DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `reviewed_at` DATETIME DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_contract_revision` (`contract_id`,`state`),
+  KEY `idx_contract_revision_company` (`company_id`,`state`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='已签合同明细与单价变更记录与审批';
+
 CREATE TABLE IF NOT EXISTS `change_log` (
   `id`           BIGINT       NOT NULL AUTO_INCREMENT,
   `biz_type`     VARCHAR(20)  NOT NULL COMMENT 'QUOTE/ORDER/CONTRACT/SETTLEMENT',

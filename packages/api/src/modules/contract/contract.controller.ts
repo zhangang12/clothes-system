@@ -1,6 +1,6 @@
 import {
   Controller, Get, Post, Delete, Patch, Body, Param, Query,
-  ParseIntPipe, UseGuards, Request,
+  ParseIntPipe, UseGuards, Request, Optional,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiProperty } from '@nestjs/swagger';
 import { IsEnum } from 'class-validator';
@@ -10,6 +10,7 @@ import { MenuGuard, MenuAccess } from '../../common/guards/menu.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole } from '@i9/types';
 import { ContractService } from './contract.service';
+import { ContractRevisionService } from './contract-revision.service';
 import { maskContract } from '../../common/masking/field-mask';
 import { ContractStatus } from './contract.entity';
 import { CreateContractDto } from './dto/create-contract.dto';
@@ -18,6 +19,7 @@ import { UpdateContractDto } from './dto/update-contract.dto';
 import { QueryContractDto } from './dto/query-contract.dto';
 import { ApproveShipmentDto } from './dto/approve-shipment.dto';
 import { PaperStampContractDto } from './dto/paper-stamp-contract.dto';
+import { CreateContractRevisionDto, ReviewContractRevisionDto } from './dto/revise-contract.dto';
 
 // 合同状态更新 DTO（2026-07-19 排查 L6）：status 必须过 class-validator 枚举校验，
 // 非法值在入口 400，不再裸打到 MySQL enum 列报 500
@@ -35,7 +37,10 @@ export class UpdateContractStatusDto {
 @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
 @Controller('contracts')
 export class ContractController {
-  constructor(private readonly service: ContractService) {}
+  constructor(
+    private readonly service: ContractService,
+    @Optional() private readonly revisions?: ContractRevisionService,
+  ) {}
 
   @Post()
   @Roles(UserRole.ADMIN, UserRole.BUSINESS)
@@ -105,6 +110,61 @@ export class ContractController {
   @ApiOperation({ summary: '合同门户操作日志' })
   getLogs(@Param('id', ParseIntPipe) id: number) {
     return this.service.getLogs(id);
+  }
+
+  @Get(':id/revisions')
+  @MenuAccess('contracts')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS, UserRole.FINANCE, UserRole.SUPERVISOR)
+  @ApiOperation({ summary: '合同明细/单价变更历史与待审批记录' })
+  async listRevisions(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+    const list = await this.revisions!.history(id);
+    return maskContract(list, req.user.role);
+  }
+
+  @Post(':id/revisions')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS)
+  @ApiOperation({ summary: '提交已签合同明细/单价变更申请（待主管审批生效）' })
+  submitRevision(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateContractRevisionDto,
+    @Request() req: any,
+  ) {
+    return this.revisions!.submit(id, dto, req.user);
+  }
+
+  @Patch(':id/revisions/:rid/approve')
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR)
+  @ApiOperation({ summary: '主管审批通过已签合同明细/单价变更并生效' })
+  approveRevision(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('rid', ParseIntPipe) rid: number,
+    @Body() dto: ReviewContractRevisionDto,
+    @Request() req: any,
+  ) {
+    return this.revisions!.approve(id, rid, req.user, dto?.remark);
+  }
+
+  @Patch(':id/revisions/:rid/reject')
+  @Roles(UserRole.ADMIN, UserRole.SUPERVISOR)
+  @ApiOperation({ summary: '主管驳回待审批的合同变更申请' })
+  rejectRevision(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('rid', ParseIntPipe) rid: number,
+    @Body() dto: ReviewContractRevisionDto,
+    @Request() req: any,
+  ) {
+    return this.revisions!.reject(id, rid, req.user, dto?.remark);
+  }
+
+  @Patch(':id/revisions/:rid/cancel')
+  @Roles(UserRole.ADMIN, UserRole.BUSINESS, UserRole.SUPERVISOR)
+  @ApiOperation({ summary: '撤回待审批的合同变更申请（提交人本人或主管/管理员）' })
+  cancelRevision(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('rid', ParseIntPipe) rid: number,
+    @Request() req: any,
+  ) {
+    return this.revisions!.cancel(id, rid, req.user);
   }
 
   @Patch(':id')

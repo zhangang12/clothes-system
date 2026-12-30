@@ -104,7 +104,10 @@
         <router-link v-for="c in list" :key="c.id" class="contract-card" :class="'edge-' + c.portal_status" :to="`/portal/contracts/${c.id}`">
           <div class="card-header">
             <span class="contract-no">{{ c.contract_no }}</span>
-            <span class="status-pill" :class="'st-' + c.portal_status">{{ statusLabel(c.portal_status) }}</span>
+            <span class="card-badges">
+              <span v-if="Number(c.revision_count) > 0" class="revised-pill">明细已变更</span>
+              <span class="status-pill" :class="'st-' + c.portal_status">{{ statusLabel(c.portal_status) }}</span>
+            </span>
           </div>
           <div class="card-body">
             <span class="type-label">{{ typeLabel(c.type) }}</span>
@@ -350,6 +353,17 @@ function onTabChange() {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 500;
+  flex: none;
+}
+.card-badges { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.revised-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #fff7ed;
+  color: #9a3412;
+  border: 1px solid #fed7aa;
   flex: none;
 }
 .st-PUSHED { background: #FBF1DA; color: #A87715; }

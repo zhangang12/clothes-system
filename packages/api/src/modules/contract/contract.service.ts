@@ -862,7 +862,41 @@ export class ContractService {
       order: { id: 'DESC' },
     });
     const names = await userNames(this.dataSource, items.map(row => row.created_by));
-    return { items: items.map(row => ({ ...row, created_by_name: names.get(Number(row.created_by)) ?? null })), total, page, size };
+    const revMap = new Map<number, { pending_revision_id: number | null; revision_count: number }>();
+    const pageIds = items.map((r) => Number(r.id)).filter((n) => n > 0);
+    if (pageIds.length && typeof this.dataSource?.query === 'function') {
+      const revRows = await this.dataSource.query(
+        `SELECT contract_id,
+                MAX(CASE WHEN state = 'PENDING' THEN id ELSE NULL END) AS pending_id,
+                SUM(CASE WHEN state = 'APPLIED' THEN 1 ELSE 0 END) AS applied_cnt
+           FROM contract_revision
+          WHERE contract_id IN (?) AND state IN ('PENDING', 'APPLIED')
+          GROUP BY contract_id`,
+        [pageIds],
+      );
+      if (Array.isArray(revRows)) {
+        for (const r of revRows) {
+          revMap.set(Number(r.contract_id), {
+            pending_revision_id: r.pending_id != null ? Number(r.pending_id) : null,
+            revision_count: Number(r.applied_cnt ?? 0) || 0,
+          });
+        }
+      }
+    }
+    return {
+      items: items.map((row) => {
+        const rev = revMap.get(Number(row.id));
+        return {
+          ...row,
+          created_by_name: names.get(Number(row.created_by)) ?? null,
+          pending_revision_id: rev?.pending_revision_id ?? null,
+          revision_count: rev?.revision_count ?? 0,
+        };
+      }),
+      total,
+      page,
+      size,
+    };
   }
 
   async findOne(id: number) {
@@ -893,9 +927,11 @@ export class ContractService {
     let source_order_changed = false;
     // 上游单据号（关联单据 chip 显示单据号而非裸 ID）：源订单号；关联单据已删→降级 null，不影响详情
     let order_no: string | null = null;
+    let order_settled = false;
     if (contract.order_id) {
       const order = await this.orderRepo.findOne({ where: { ...companyWhere(), id: contract.order_id, deleted: 0 } }); // B122：已删订单不带出
       order_no = order?.order_no ?? null;
+      order_settled = !!order?.settled_at;
       if (order?.content_updated_at) {
         source_order_changed = new Date(order.content_updated_at) > new Date(contract.created_at);
       }
@@ -906,8 +942,53 @@ export class ContractService {
       const parent = await this.repo.findOne({ where: { ...companyWhere(), id: +contract.parent_id, deleted: 0 } }); // B122
       parent_contract_no = parent?.contract_no ?? null;
     }
+    let revisions: any[] = [];
+    if (typeof this.dataSource?.query === 'function') {
+      const revRows = await this.dataSource.query(
+        `SELECT r.id, r.contract_id, r.actor_id, r.state, r.reason, r.sync_unreconciled_shipments,
+                r.details, r.reviewer_id, r.review_remark, r.created_at, r.reviewed_at,
+                COALESCE(u.real_name, u.username) AS actor_name,
+                COALESCE(v.real_name, v.username) AS reviewer_name
+           FROM contract_revision r
+           LEFT JOIN sys_user u ON u.id = r.actor_id
+           LEFT JOIN sys_user v ON v.id = r.reviewer_id
+          WHERE r.contract_id = ?
+          ORDER BY r.id DESC`,
+        [id],
+      );
+      if (Array.isArray(revRows)) {
+        revisions = revRows.map((r: any) => ({
+          id: Number(r.id),
+          contract_id: Number(r.contract_id),
+          actor_id: Number(r.actor_id),
+          actor_name: r.actor_name ?? null,
+          reviewer_id: r.reviewer_id != null ? Number(r.reviewer_id) : null,
+          reviewer_name: r.reviewer_name ?? null,
+          state: r.state,
+          reason: r.reason,
+          review_remark: r.review_remark ?? null,
+          sync_unreconciled_shipments: Number(r.sync_unreconciled_shipments) === 1,
+          details: typeof r.details === 'string' ? (() => { try { return JSON.parse(r.details); } catch { return {}; } })() : (r.details ?? {}),
+          created_at: r.created_at,
+          reviewed_at: r.reviewed_at ?? null,
+        }));
+      }
+    }
+    const pending_revision = revisions.find((r) => r.state === 'PENDING') ?? null;
     const names = await userNames(this.dataSource, [contract.created_by]);
-    return { ...contract, created_by_name: names.get(Number(contract.created_by)) ?? null, materials, shipments, qtyStats, source_order_changed, order_no, parent_contract_no };
+    return {
+      ...contract,
+      created_by_name: names.get(Number(contract.created_by)) ?? null,
+      materials,
+      shipments,
+      qtyStats,
+      source_order_changed,
+      order_no,
+      order_settled,
+      parent_contract_no,
+      revisions,
+      pending_revision,
+    };
   }
 
   // 合同编辑（设计稿 04 v1.3 编辑页 + E5 锁定规则）：

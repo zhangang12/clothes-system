@@ -20,6 +20,18 @@
       text="合同已更新，请重新核对材料明细与金额后再盖章"
     />
 
+    <!-- 已签合同主管审批通过的明细/单价变更通知（选项 2：审批即生效并显著通知工厂） -->
+    <van-notice-bar
+      v-if="latestRevision"
+      class="revision-notice"
+      wrapable
+      :scrollable="false"
+      left-icon="warning-o"
+      color="#9a3412"
+      background="#fff7ed"
+      :text="latestRevisionNotice"
+    />
+
     <!-- 状态徽标 + 四步顺序锁定进度（供应商门户设计稿 §B：🔖盖章→📦发货→🧾对账→💵开票）-->
     <div class="status-banner">当前状态：<b>{{ portalStatusLabel(contract.portal_status) }}</b></div>
     <van-steps :active="currentStep" active-color="#2E8B78" class="steps-bar">
@@ -64,6 +76,19 @@
           </div>
         </template>
       </van-cell>
+    </van-cell-group>
+
+    <!-- 已生效变更记录（供工厂核对最新单价与明细调整历史） -->
+    <van-cell-group v-if="appliedRevisions.length" title="明细/单价变更记录（已生效）" inset>
+      <van-cell
+        v-for="rev in appliedRevisions"
+        :key="rev.id"
+        :title="`总额 ${formatRevAmount(rev.old_total)} → ${formatRevAmount(rev.new_total)}`"
+        :value="rev.reviewed_at ? String(rev.reviewed_at).slice(0, 10) : ''"
+        :label="formatPortalRevisionLabel(rev)"
+        title-class="rev-title-cell"
+        value-class="rev-date-cell"
+      />
     </van-cell-group>
 
     <!-- 加工厂订单明细同步（加工合同，设计稿 门户 A2） -->
@@ -680,8 +705,41 @@ function portalStatusLabel(s: string) {
 
 function logActionLabel(action: string) {
   return (
-    { PUSH: '已推送', RECALL: '撤销推送', STAMP: '供应商盖章', SHIP: '确认出货', SHIP_DONE: '发货完成', WITHDRAW_SHIP: '撤回发货批次', INVOICE: '上传发票', INVOICE_FILE: '补传发票原件', RECONCILE: '对账完成' } as Record<string, string>
+    { PUSH: '已推送', RECALL: '撤销推送', STAMP: '供应商盖章', SHIP: '确认出货', SHIP_DONE: '发货完成', WITHDRAW_SHIP: '撤回发货批次', INVOICE: '上传发票', INVOICE_FILE: '补传发票原件', RECONCILE: '对账完成', REVISE: '合同明细/单价变更生效', REVISE_SUBMIT: '提交变更申请', REVISE_REJECT: '驳回变更申请', REVISE_CANCEL: '撤回变更申请' } as Record<string, string>
   )[action] ?? action;
+}
+
+const appliedRevisions = computed<any[]>(() => Array.isArray(contract.value?.revisions) ? contract.value.revisions : []);
+const latestRevision = computed<any | null>(() => appliedRevisions.value[0] ?? null);
+function formatRevAmount(v: unknown): string {
+  const n = Number(v);
+  return Number.isFinite(n) ? `${contract.value?.currency || 'CNY'} ${n.toFixed(2)}` : '—';
+}
+const latestRevisionNotice = computed(() => {
+  const rev = latestRevision.value;
+  if (!rev) return '';
+  const dt = rev.reviewed_at ? String(rev.reviewed_at).slice(0, 10) : '';
+  const reasonPart = rev.reason ? `，原因：${rev.reason}` : '';
+  return `合同明细/单价已变更${dt ? `（${dt}）` : ''}：原总额 ${formatRevAmount(rev.old_total)} → 现总额 ${formatRevAmount(rev.new_total)}${reasonPart}。请按最新明细核对发货与对账。`;
+});
+function formatPortalRevisionLabel(rev: any): string {
+  const parts: string[] = [];
+  if (rev.reason) parts.push(`原因：${rev.reason}`);
+  const diff = rev.diff;
+  if (diff) {
+    const lineNotes: string[] = [];
+    for (const ch of diff.changed ?? []) {
+      const c = Array.isArray(ch.changes) ? ch.changes.join('、') : '已调整';
+      lineNotes.push(`${ch.item_name}（${c}）`);
+    }
+    for (const ad of diff.added ?? []) lineNotes.push(`新增 ${ad.item_name}`);
+    for (const rm of diff.removed ?? []) lineNotes.push(`删除 ${rm.item_name}`);
+    if (lineNotes.length) parts.push(lineNotes.join('；'));
+  }
+  if (Array.isArray(rev.synced_shipments) && rev.synced_shipments.length) {
+    parts.push(`同步重算未对账批次：${rev.synced_shipments.map((s: any) => s.ship_no || `#${s.shipment_id}`).join('、')}`);
+  }
+  return parts.join(' ｜ ');
 }
 
 // 打开订单附件（纸板/尺寸表/填充量，取第一个 URL）
@@ -1074,4 +1132,6 @@ onMounted(load);
   line-height: 1.6;
 }
 .deduction-list { margin: 0 16px 8px; padding: 6px 10px; font-size: 12px; line-height: 1.7; color: #646566; background: #f7f8fa; border-radius: 4px; }
+:deep(.rev-title-cell) { flex: 1 1 auto; min-width: 0; }
+:deep(.rev-date-cell) { flex: 0 0 auto; margin-left: 10px; white-space: nowrap; font-size: 12px; color: #8c8c8c; }
 </style>

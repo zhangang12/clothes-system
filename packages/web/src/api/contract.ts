@@ -38,6 +38,17 @@ export const contractApi = {
   // 发货批次业务审批（通过后供应商门户方可勾选该批次对账，设计稿 门户 B2）
   approveShipment: (id: number, sid: number, approve: boolean) =>
     http.patch<unknown, { data: any }>(`/contracts/${id}/shipments/${sid}/approval`, { approve }),
+  // 已签合同明细与单价变更（业务提交 → 主管审批生效）
+  listRevisions: (id: number) =>
+    http.get<unknown, { data: any[] }>(`/contracts/${id}/revisions`),
+  submitRevision: (id: number, dto: { reason: string; sync_unreconciled_shipments: boolean; materials: any[] }) =>
+    http.post<unknown, { data: any }>(`/contracts/${id}/revisions`, dto),
+  approveRevision: (id: number, rid: number, remark?: string) =>
+    http.patch<unknown, { data: any }>(`/contracts/${id}/revisions/${rid}/approve`, remark ? { remark } : {}),
+  rejectRevision: (id: number, rid: number, remark: string) =>
+    http.patch<unknown, { data: any }>(`/contracts/${id}/revisions/${rid}/reject`, { remark }),
+  cancelRevision: (id: number, rid: number) =>
+    http.patch<unknown, { data: any }>(`/contracts/${id}/revisions/${rid}/cancel`),
   remove: (id: number) =>
     http.delete(`/contracts/${id}`),
 };

@@ -122,6 +122,18 @@ export function printContract(
   }
   if (!rows) rows = `<tr><td class="c" colspan="13">（无货物明细）</td></tr>`;
 
+  const appliedRevs: any[] = Array.isArray(detail.revisions)
+    ? detail.revisions.filter((r: any) => r.state === 'APPLIED')
+    : [];
+  const revisionBlock = appliedRevs.length
+    ? `<h3>合同变更记录</h3>
+       <div class="clause">${appliedRevs.map((r: any) => {
+         const oldT = r.details?.old_total ?? r.old_total;
+         const newT = r.details?.new_total ?? r.new_total;
+         return `<div>${d10(r.reviewed_at || r.created_at)}：原总额 ${n2(oldT)} → 变更为 ${n2(newT)}（原因：${esc(r.reason)}）</div>`;
+       }).join('')}</div>`
+    : '';
+
   // 价格包含项（加工合同，仅汇入文字不改金额 D4）
   const includes: string[] = Array.isArray(detail.price_includes) ? detail.price_includes : [];
   const priceIncludeBlock = isProcess
@@ -188,6 +200,7 @@ export function printContract(
   <h3>货物明细</h3>
   <table><thead>${tableHead}</thead><tbody>${rows}</tbody></table>
   <div class="totals">合同总金额：<b>${esc(detail.currency) || ''} ${n2(detail.total_amount)}</b></div>
+  ${revisionBlock}
   ${priceIncludeBlock}
 
   <h3>付款条件</h3>

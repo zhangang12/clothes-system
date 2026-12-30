@@ -15,6 +15,9 @@
           <el-button v-if="editable" type="primary" :loading="saving" @click="save">💾 保存</el-button>
           <!-- B023：没有编辑权限的账号连「保存备注」也不给——后端 PATCH 只放 ADMIN/BUSINESS，摆着点下去只会 403 -->
           <el-button v-if="!editable && contractId && canEdit" :loading="saving" @click="saveRemarkOnly">保存备注</el-button>
+          <el-button v-if="canReviseContract" type="primary" plain @click="revisionDialog?.openSubmit(contractId!)">变更明细/单价</el-button>
+          <el-button v-if="pendingRevision && canApproveRevision" type="warning" @click="revisionDialog?.openReview(contractId!)">审批变更</el-button>
+          <el-button v-else-if="pendingRevision && canCancelRevision" type="warning" plain @click="revisionDialog?.openReview(contractId!)">查看待审变更</el-button>
           <el-button v-if="editable" @click="importDialogVisible = true">{{ isProcess ? '🏭 选订单款号带入' : '🔵 选订单款号带入' }}</el-button>
           <el-button v-if="contractId && form.portal_status === 'DRAFT' && canEdit" type="warning" plain :loading="pushing" @click="doPush">
             📤 {{ isProcess ? '推送工厂' : '推送供应商' }}
@@ -30,6 +33,13 @@
         <el-step title="待推送" /><el-step title="待盖章" /><el-step title="待发货" /><el-step title="待对账" /><el-step title="待开票" />
       </el-steps>
       <el-alert v-if="!editable && (contractId || !canEdit)" type="warning" :closable="false" show-icon :title="lockHint" />
+      <el-alert v-if="pendingRevision" type="warning" :closable="false" show-icon style="margin-top:8px">
+        <template #title>
+          <span>本合同有一笔明细/单价变更待主管审批（原总额 {{ Number(pendingRevision.details?.old_total ?? 0).toFixed(2) }} → 拟变更为 {{ Number(pendingRevision.details?.new_total ?? 0).toFixed(2) }}，提交人：{{ pendingRevision.actor_name || '—' }}，原因：{{ pendingRevision.reason }}）</span>
+          <el-button v-if="canApproveRevision" type="primary" link size="small" style="margin-left:8px" @click="revisionDialog?.openReview(contractId!)">去审批</el-button>
+          <el-button v-else-if="canCancelRevision" type="primary" link size="small" style="margin-left:8px" @click="revisionDialog?.openReview(contractId!)">查看 / 撤回</el-button>
+        </template>
+      </el-alert>
     </div>
 
     <!-- 关联单据快速跳转:上游 订单/报价单/母合同、下游 对账单。各 chip 随反查数据到达陆续出现(不用 loading:
@@ -275,6 +285,47 @@
       </div>
     </div>
 
+    <!-- ▣ 历次明细/单价变更记录 -->
+    <div v-if="revisions.length" class="section-card">
+      <h3 class="sec-title" tabindex="-1" data-document-section="变更记录">▣ 合同明细与单价变更记录
+        <span class="sec-sub">已生效变更将同步反映在合同明细、打印件、供应商门户及翻单历史单价提示中</span>
+      </h3>
+      <el-table :data="revisions" border size="small">
+        <el-table-column label="状态" width="96" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.state === 'APPLIED'" size="small" type="success">已生效</el-tag>
+            <el-tag v-else-if="row.state === 'PENDING'" size="small" type="warning">待审批</el-tag>
+            <el-tag v-else-if="row.state === 'REJECTED'" size="small" type="danger">已驳回</el-tag>
+            <el-tag v-else size="small" type="info">已撤回</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="总额变化" width="180">
+          <template #default="{ row }">
+            <span v-if="row.details?.old_total == null || row.details?.new_total == null">—</span>
+            <span v-else>{{ Number(row.details.old_total).toFixed(2) }} → <b>{{ Number(row.details.new_total).toFixed(2) }}</b></span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="reason" label="变更原因" min-width="180" show-overflow-tooltip />
+        <el-table-column label="变更明细摘要" min-width="220">
+          <template #default="{ row }">{{ formatRevisionSummary(row) }}</template>
+        </el-table-column>
+        <el-table-column label="提交 / 审批" min-width="170">
+          <template #default="{ row }">
+            <div>提交：{{ row.actor_name || '—' }}（{{ fmtDateTime(row.created_at) }}）</div>
+            <div v-if="row.reviewed_at">处理：{{ row.reviewer_name || '—' }}（{{ fmtDateTime(row.reviewed_at) }}）{{ row.review_remark ? ' · ' + row.review_remark : '' }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="pendingRevision" label="操作" width="92" align="center">
+          <template #default="{ row }">
+            <el-button v-if="row.state === 'PENDING' && (canApproveRevision || canCancelRevision)" link type="primary" size="small" @click="revisionDialog?.openReview(contractId!)">
+              {{ canApproveRevision ? '审批' : '查看/撤回' }}
+            </el-button>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
     <!-- ▣ 价格包含项（加工合同，设计稿 D4） -->
     <div v-if="isProcess" class="section-card">
       <h3 class="sec-title" tabindex="-1" data-document-section="价格包含项">▣ 价格包含项（勾选） <span class="sec-sub">取自真实加工合同「以上价格包含…」写法；仅汇入 PDF 文字不改金额</span></h3>
@@ -411,12 +462,14 @@
 
     <!-- 纸质盖章件（图片/PDF）预览：复用应用内预览，自动换短时签名链接 -->
     <FilePreviewDialog ref="preview" />
+    <ContractRevisionDialog ref="revisionDialog" @done="onRevisionDone" />
   </div>
 </template>
 
 <script setup lang="ts">
 import CompanyTransferButton from '@/components/CompanyTransferButton.vue';
 import FilePreviewDialog from '@/components/FilePreviewDialog.vue';
+import ContractRevisionDialog from './ContractRevisionDialog.vue';
 import type { TransferSource } from '@/api/companyScope';
 import MaterialRowFinder from '@/components/MaterialRowFinder.vue';
 import TableColumnConfig from '@/components/TableColumnConfig.vue';
@@ -535,13 +588,51 @@ const isSupplement = computed(() => form.type === 'SUPPLEMENT');
 const isMaterial = computed(() => form.type === 'MATERIAL');
 // 与列表页同一份口径（后端 PATCH /contracts/:id 只放 ADMIN/BUSINESS；主管视同 ADMIN）
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS));
+const canApproveRevision = computed(() => authStore.hasRole(UserRole.ADMIN, UserRole.SUPERVISOR));
+const revisionDialog = ref<InstanceType<typeof ContractRevisionDialog> | null>(null);
+const revisions = ref<any[]>([]);
+const pendingRevision = ref<any>(null);
+const orderSettled = ref(false);
+const canCancelRevision = computed(() =>
+  !!pendingRevision.value && (canApproveRevision.value || Number(pendingRevision.value.actor_id) === Number(authStore.userId)),
+);
+const canReviseContract = computed(() =>
+  !!contractId.value
+  && canEdit.value
+  && !pendingRevision.value
+  && form.status !== 'CANCELLED'
+  && !orderSettled.value
+  && ['STAMPED', 'SHIPPING', 'RECONCILED'].includes(form.portal_status),
+);
 const statusLocked = computed(() => form.portal_status !== 'DRAFT');
 // B023：以前只看门户状态不看角色——无权账号从列表点「查看」进草稿合同，整张表单可改、保存按钮也在，填完点保存才 403
 const editable = computed(() => !statusLocked.value && canEdit.value);
 const lockHint = computed(() => {
   if (!canEdit.value) return '当前账号没有编辑合同的权限，本页仅供查看。';
-  return '合同已推送/盖章，关键字段已锁定（仅备注可改）；如需修改请先在列表「撤销推送」回草稿。';
+  if (form.portal_status === 'PUSHED') return '合同已推送等待供应商盖章，关键字段已锁定（仅备注可改）；如需修改请先在列表「撤销推送」回草稿。';
+  if (['STAMPED', 'SHIPPING', 'RECONCILED'].includes(form.portal_status)) {
+    if (orderSettled.value) return '关联订单已结清，合同明细与单价不可再变更（仅备注可改）。';
+    return '合同已盖章生效，基础信息已锁定（仅备注可改）；如需调整明细或单价，请点击右上角「变更明细/单价」提交主管审批。';
+  }
+  return '合同已推送/盖章，关键字段已锁定（仅备注可改）。';
 });
+function formatRevisionSummary(row: any): string {
+  const diff = row?.details?.diff;
+  if (!diff) return '—';
+  const parts: string[] = [];
+  for (const ch of diff.changed ?? []) {
+    const desc = Array.isArray(ch.changes) && ch.changes.length ? ch.changes.join('、') : '已调整';
+    parts.push(`${ch.item_name}（${desc}）`);
+  }
+  for (const ad of diff.added ?? []) parts.push(`新增 ${ad.item_name}`);
+  for (const rm of diff.removed ?? []) parts.push(`删除 ${rm.item_name}`);
+  const synced = row?.details?.synced_shipments ?? [];
+  if (synced.length) parts.push(`同步重算 ${synced.length} 批未对账发货`);
+  return parts.join('；') || '明细顺序调整';
+}
+async function onRevisionDone() {
+  if (contractId.value) await loadDetail(contractId.value);
+}
 const pageTitle = computed(() =>
   ({ MATERIAL: '材料合同 · 编辑（原料/辅料购销协议）', PROCESS: '生产加工合同 · 编辑（委托加工合同）', SUPPLEMENT: '补料合同 · 编辑' } as any)[form.type] ?? '合同编辑');
 const typeLabel = (t: string) => ({ MATERIAL: '材料合同', PROCESS: '生产加工合同', SUPPLEMENT: '补料合同' } as any)[t] ?? t;
@@ -1214,6 +1305,9 @@ async function loadDetail(id: number) {
   // 后端未回这两个单号时 docLinks 自动降级成「#id」
   relatedOrderNo.value = d.order_no ?? '';
   relatedParentNo.value = d.parent_contract_no ?? '';
+  revisions.value = Array.isArray(d.revisions) ? d.revisions : [];
+  pendingRevision.value = d.pending_revision ?? null;
+  orderSettled.value = !!d.order_settled;
 }
 onMounted(async () => {
   loading.value = true;
