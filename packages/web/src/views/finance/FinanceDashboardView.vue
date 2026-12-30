@@ -92,24 +92,24 @@
       </div>
     </section>
 
-    <div class="fin-rules-divider">下方为独立业务规则说明区（与上方操作界面分区展示）</div>
+    <div class="fin-rules-divider">业务规则与核算说明</div>
     <section class="fin-rules-zone">
       <div class="fin-rules-hd" @click="rulesOpen = !rulesOpen">
-        <h2>本模块已确认财务核算口径（Q-01～Q-19 及最新复核批注）</h2>
+        <h2>财务核算规则与口径说明</h2>
         <el-button link type="primary">{{ rulesOpen ? '收起说明' : '展开说明' }}</el-button>
       </div>
       <div v-show="rulesOpen" class="fin-rules-grid">
         <article class="fin-rule-card ok">
-          <h3>达泰现行末级科目与零新增 122105</h3>
-          <p>以《达2610发生额及余额表》4-2-2-2 纯数字编码为唯一基准。出口退税与待勾选采购进项统一记入 222102 待抵扣进项税，借方余额即为未退税余额，不增设 122105。</p>
+          <h3>统一会计科目与待抵扣进项核算</h3>
+          <p>系统采用 4-2-2-2 级纯数字会计科目编码，期初录入与日常制证均须落实至末级科目。待勾选采购进项与出口退税认证进项统一计入「222102 待抵扣进项税」，该科目借方余额即为尚未退税金额。</p>
         </article>
         <article class="fin-rule-card">
-          <h3>进项抵扣三类确认与 22 列勾选表</h3>
-          <p>取得发票导入后按报销付款月、一年内银行流水往来名称、系统供应商名称归类拟勾选，导出 sheet1（22 列）至税务局勾选，再回导《用途确认信息》生成认证转出与报销拆税凭证。</p>
+          <h3>进项发票归类与抵扣勾选流程</h3>
+          <p>取得发票导入后，系统依次按报销付款月份、近一年银行流水往来单位名称及系统供应商名称归类当期拟抵扣发票，导出符合电子税务局格式的 22 列勾选清单；在电子税务局完成勾选后，导入《用途确认信息》自动生成进项税额转出凭证并拆分报销进项税。</p>
         </article>
         <article class="fin-rule-card">
-          <h3>薪酬四步倒序与 14 列复币明细账</h3>
-          <p>工资按固定工资维护、出纳确认、先按实付记账（记-006）、银行社保医疗与公积金扣款核对后结算（记-005）顺序办理；外币银行与往来账簿统一采用 14 列复币式明细分类账。</p>
+          <h3>先发薪后结算流程与复币外币账簿</h3>
+          <p>工资按固定工资维护、出纳确认实发、先按银行代发回单生成实发工资凭证、待社保医疗及住房公积金银行扣款核对无误后再办理全月结算的顺序执行。外币银行账户及外销应收账款统一按标准十四列复币式明细分类账核算。</p>
         </article>
       </div>
     </section>
@@ -142,14 +142,14 @@ const canSetup = computed(() =>
 );
 
 const quickLinks = computed(() => [
-  { path: '/finance/bank', title: '银行流水与出纳', desc: '导入三行对账单并推送核销' },
-  { path: '/finance/invoice', title: '发票与三类抵扣', desc: '整票去重与 22 列勾选导出' },
-  { path: '/finance/wage', title: '工资与个税', desc: '先发记-006 再核平结算记-005' },
-  { path: '/finance/reimburse', title: '员工报销', desc: '个人上传原件四重查重' },
-  { path: '/finance/voucher', title: '会计凭证', desc: '审核记账、纸质打印与红冲' },
-  { path: '/finance/ledger', title: '会计账簿', desc: '五页签账簿与 14 列复币导出' },
-  { path: '/finance/close', title: '月末结账', desc: '六项核查、结转与 Q-10 重开' },
-  { path: '/finance/report', title: '财务报表', desc: '四大勾稽校验与税局 6 表导出' },
+  { path: '/finance/bank', title: '银行流水与出纳', desc: '导入银行对账单、协作核对并生成凭证' },
+  { path: '/finance/invoice', title: '发票与进项抵扣', desc: '取得发票去重、勾选清单导出与退税核销' },
+  { path: '/finance/wage', title: '工资与个税', desc: '实发工资制证、扣款核对与全月结算' },
+  { path: '/finance/reimburse', title: '员工报销', desc: '上传发票原件查重、按付款月份入账' },
+  { path: '/finance/voucher', title: '会计凭证', desc: '审核记账、纸质凭证打印与红字冲销' },
+  { path: '/finance/ledger', title: '会计账簿', desc: '总账明细账查询与复币明细账导出' },
+  { path: '/finance/close', title: '月末结账', desc: '结账前核查、损益结转与期间重开' },
+  { path: '/finance/report', title: '财务报表', desc: '表间勾稽校验与税务申报报表导出' },
 ]);
 
 const fmtMoney = (n: number) => `¥ ${Number(n ?? 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -163,7 +163,7 @@ const heroTitle = computed(() => {
 
 const heroDesc = computed(() => {
   if (!overview.value) return '';
-  return `当前已启用 ${overview.value.leafAccountCount} 个达泰末级会计科目与 ${overview.value.bankAccountCount} 个银行账户；所有业务数据按本司主体独立隔离。`;
+  return `当前已启用 ${overview.value.leafAccountCount} 个末级会计科目与 ${overview.value.bankAccountCount} 个银行账户，各核算主体账套数据独立管理。`;
 });
 
 const kpiItems = computed<FinKpiCardItem[]>(() => {
@@ -181,8 +181,8 @@ const kpiItems = computed<FinKpiCardItem[]>(() => {
     {
       label: '启用会计科目',
       value: `${o.leafAccountCount} 末级`,
-      sub: `总计 ${o.accountCount} 个科目（不含 122105）`,
-      badge: '达泰编码',
+      sub: `总计 ${o.accountCount} 个科目`,
+      badge: '标准编码',
       tagType: 'success',
       tone: 'ok',
       route: canSetup.value ? '/finance/setup?tab=accounts' : undefined,

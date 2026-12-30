@@ -3,7 +3,7 @@
     <div class="fin-head">
       <div class="fin-head-title">
         <h1>会计账簿</h1>
-        <span class="fin-head-sub">五页签独立核算账簿，外币银行户与 112202 外销应收均按 14 列复币格式展示并支持导出 Excel</span>
+        <span class="fin-head-sub">支持科目余额表、总账、银行分户、往来单位及末级明细账查询，外币账户按十四列复币式账页展示并支持导出 Excel</span>
       </div>
       <div class="fin-head-actions">
         <el-date-picker
@@ -310,7 +310,7 @@
     <div class="fin-rules-divider">业务规则与核算口径说明</div>
     <div class="fin-rules-zone">
       <div class="fin-rules-hd" @click="showRules = !showRules">
-        <h2>五页签账簿口径与 14 列复币外币明细账说明</h2>
+        <h2>会计账簿口径与十四列复币式外币明细账说明</h2>
         <span style="font-size: 12.5px; color: #64748B;">{{ showRules ? '收起说明' : '展开说明' }}</span>
       </div>
       <div v-show="showRules" class="fin-rules-grid">
@@ -319,12 +319,12 @@
           <p>正式账簿同时汇总已记账凭证与已红冲原凭证，并连同对应的负数红字冲销凭证一并列入明细账，完整保留审计轨迹且期末余额准确抵销。</p>
         </div>
         <div class="fin-rule-card ok">
-          <h3>14 列复币式外币明细账汇率</h3>
-          <p>美元等外币账户及 112202 外销应收按标准 A～N 十四列合并表头展示，逐行结余汇率、本期合计汇率及本年累计汇率均按加权平均法计算并保留四位小数。</p>
+          <h3>十四列复币式外币明细账汇率</h3>
+          <p>美元等外币银行账户及「112202 外销应收」按标准十四列复币式账页展示，逐行结余汇率、本期合计汇率及本年累计汇率均按加权平均法计算并保留四位小数。</p>
         </div>
         <div class="fin-rule-card">
-          <h3>分户独立成册与 Excel 导出</h3>
-          <p>银行分户与往来单位均按独立账卡展示，所有外币账卡均可直接导出标准 14 列合并表头 .xlsx 工作簿，用于线下复核、审计备查与归档。</p>
+          <h3>分户独立账页与 Excel 导出</h3>
+          <p>银行分户与往来单位均按独立账页展示，所有外币明细账均可直接导出标准十四列复币式 Excel 工作簿，便于线下复核、审计备查与归档。</p>
         </div>
       </div>
     </div>

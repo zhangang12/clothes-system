@@ -23,7 +23,7 @@
           :loading="reopening"
           @click="handleReopen"
         >
-          重开本月（Q-10）
+          重开本月
         </el-button>
         <el-button
           type="primary"
@@ -56,7 +56,7 @@
       </div>
 
       <div v-if="state" class="fin-close-meta">
-        <span>阻断项通过：<b>{{ blockingPassedCount }} / {{ blockingTotalCount }}</b></span>
+        <span>必过核查项：<b>{{ blockingPassedCount }} / {{ blockingTotalCount }}</b></span>
         <span>全部核查通过：<b>{{ passedCount }} / {{ state.checks.length }}</b></span>
         <span>次月已记账凭证：<b>{{ state.nextMonthPostedCount }}</b> 张</span>
         <span v-if="state.closedAt">结账时间：<b>{{ state.closedAt }}</b></span>
@@ -66,8 +66,8 @@
     <!-- 六项结账前核查 -->
     <div class="fin-panel">
       <div class="fin-panel-hd">
-        <div class="fin-panel-title">结账前六项核查清单</div>
-        <span style="font-size: 12.5px; color: #64748B;">阻断项须全部通过后方可结账，提示项供财务复核</span>
+        <div class="fin-panel-title">结账前核查清单</div>
+        <span style="font-size: 12.5px; color: #64748B;">必过项须全部通过后方可结账，提示项供财务人员复核</span>
       </div>
       <div class="fin-panel-body">
         <div v-if="state" class="fin-check-grid">
@@ -80,12 +80,12 @@
             <div class="fin-check-hd">
               <div class="fin-check-title">{{ item.label }}</div>
               <el-tag size="small" :type="item.ok ? 'success' : item.blocking ? 'danger' : 'warning'">
-                {{ item.ok ? '已通过' : item.blocking ? '阻断未过' : '提示复核' }}
+                {{ item.ok ? '已通过' : item.blocking ? '未通过' : '提示复核' }}
               </el-tag>
             </div>
             <div class="fin-check-detail">{{ item.detail }}</div>
             <div class="fin-check-ft">
-              <span class="fin-check-kind">{{ item.blocking ? '阻断核查' : '提示复核' }}</span>
+              <span class="fin-check-kind">{{ item.blocking ? '必过项' : '提示复核' }}</span>
               <el-button link type="primary" size="small" @click="router.push(withFinancePeriod(item.route, period))">
                 前往对应模块
               </el-button>
@@ -124,7 +124,7 @@
 
       <div class="fin-panel">
         <div class="fin-panel-hd">
-          <div class="fin-panel-title">期间重开记录（Q-10）</div>
+          <div class="fin-panel-title">期间重开记录</div>
           <el-tag size="small" :type="state?.canReopen ? 'warning' : 'info'">
             {{ state?.status === 'CLOSED' ? (state.canReopen ? '满足重开条件' : '次月已记账不可重开') : '未结账' }}
           </el-tag>
@@ -148,21 +148,21 @@
     <div class="fin-rules-divider">业务规则与核算口径说明</div>
     <div class="fin-rules-zone">
       <div class="fin-rules-hd" @click="showRules = !showRules">
-        <h2>月末结账、损益结转与重开规则</h2>
+        <h2>月末结账、损益结转与期间重开说明</h2>
         <span style="font-size: 12.5px; color: #64748B;">{{ showRules ? '收起说明' : '展开说明' }}</span>
       </div>
       <div v-show="showRules" class="fin-rules-grid">
         <div class="fin-rule-card">
-          <h3>结账阻断与损益结转顺序</h3>
-          <p>本期草稿凭证清零与总账明细账试算平衡为阻断项；银行未核销流水、退税待到账批次及跨月已批准未付报销为提示复核项。结账自动按损益末级科目余额生成 转-001 结转至 410301 本年利润，12 月同步生成 转-002 结转至 410406 未分配利润。</p>
+          <h3>结账前核查与损益结转顺序</h3>
+          <p>本期凭证草稿清零与总账明细账试算平衡为必过项；银行未核销流水、退税待到账批次及跨月已批准待付报销为提示复核项。结账时系统按损益末级科目余额自动生成损益结转凭证转入「410301 本年利润」，12 月同步生成年末利润结转凭证转入「410406 未分配利润」。</p>
         </div>
         <div class="fin-rule-card ok">
-          <h3>Q-10 受限重开规则</h3>
-          <p>仅管理员、主管与财务可在次月不存在已记账凭证的前提下，填写重开原因后执行重开操作。系统将移除当期自动生成的结转凭证并将期间状态置为已重开；若次月已有已记账凭证，差错须在次月红字冲销调整。</p>
+          <h3>会计期间重开条件</h3>
+          <p>仅管理员、主管与财务在次月尚未产生已记账凭证的前提下，填写重开原因后可执行重开操作。系统将移除当期自动生成的结转凭证并将期间恢复为已重开状态；若次月已有已记账凭证，差错须在次月通过红字冲销调整。</p>
         </div>
         <div class="fin-rule-card">
-          <h3>外币调汇与跨月报销口径</h3>
-          <p>按已确认口径（Q-08），月末不自动计提汇兑损益调汇凭证，有结汇按结汇汇率、无结汇按人工确认汇率核算。已批准未付报销（Q-01）留待次月付款时记账，不阻断当月结账。</p>
+          <h3>外币汇率核算与跨月报销处理</h3>
+          <p>月末不自动计提外币汇兑损益调汇凭证，已结汇业务按结汇汇率折算，未结汇业务按人工确认汇率核算。已批准但当月尚未付款的报销单延至实际付款月份入账，不影响当月结账。</p>
         </div>
       </div>
     </div>
@@ -214,8 +214,8 @@ const statusHeadline = computed(() => {
   if (state.value.status === 'CLOSED') return `${period.value} 已完成月末结账与损益结转`;
   if (state.value.status === 'REOPENED') return `${period.value} 当前处于重开调整状态`;
   return state.value.canClose
-    ? `${period.value} 阻断核查已全部通过，可执行结账`
-    : `${period.value} 存在阻断项未通过，请先处理后结账`;
+    ? `${period.value} 必过核查项已全部通过，可执行结账`
+    : `${period.value} 存在必过核查项未通过，请先处理后再结账`;
 });
 
 const statusDesc = computed(() => {
@@ -286,7 +286,7 @@ async function handleReopen() {
   try {
     const res = await ElMessageBox.prompt(
       `重开 ${period.value} 将移除本期自动生成的损益结转凭证，并将期间置为已重开状态。请填写重开原因。`,
-      '重开会计期间确认（Q-10）',
+      '重开会计期间确认',
       {
         inputPlaceholder: '例如：补录当月银行手续费凭证',
         confirmButtonText: '确认重开',

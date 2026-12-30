@@ -25,7 +25,7 @@
       >
         <div class="fin-step-top">
           <span class="fin-step-num">{{ s.code }}</span>
-          <span>{{ s.status === 'done' ? '已完成' : s.status === 'active' ? '办理中' : '待启动' }}</span>
+          <span>{{ s.status === 'done' ? '已完成' : s.status === 'active' ? '办理中' : '待办理' }}</span>
         </div>
         <div class="fin-step-name">{{ s.title }}</div>
         <div class="fin-step-meta">{{ s.metric }}</div>

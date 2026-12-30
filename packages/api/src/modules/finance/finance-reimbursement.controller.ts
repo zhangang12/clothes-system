@@ -37,7 +37,7 @@ function toActor(req: any): AuthActor {
   };
 }
 
-@ApiTags('财务员工报销与四重查重')
+@ApiTags('财务员工报销')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
 @MenuAccess('finance-reimburse')
@@ -72,7 +72,7 @@ export class FinanceReimbursementController {
   }
 
   @Post()
-  @ApiOperation({ summary: '新建双区员工报销草稿单' })
+  @ApiOperation({ summary: '新建员工报销草稿单' })
   create(@Req() req: any, @Body() dto: SaveReimbursementDto) {
     return this.service.create(toActor(req), dto);
   }
@@ -89,7 +89,7 @@ export class FinanceReimbursementController {
 
   @Post(':id/upload-invoice')
   @UseInterceptors(origUpload)
-  @ApiOperation({ summary: '个人上传报销发票原件并执行四重查重' })
+  @ApiOperation({ summary: '上传报销发票原件并执行重复报销与抬头核查' })
   uploadInvoice(
     @Req() req: any,
     @Param('id', ParseIntPipe) id: number,
@@ -129,14 +129,14 @@ export class FinanceReimbursementController {
 
   @Patch(':id/defer-next')
   @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
-  @ApiOperation({ summary: '已批准未付报销单转次月处理（Q-01 不阻断当月结账）' })
+  @ApiOperation({ summary: '已批准待付报销单转入次月处理' })
   deferNext(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
     return this.service.deferNext(toActor(req), id);
   }
 
   @Post(':id/pay-match')
   @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
-  @ApiOperation({ summary: '核销银行付款流水并按 Q-02 自动拆分已确认抵扣进项税' })
+  @ApiOperation({ summary: '核销银行付款流水并自动拆分已确认抵扣进项税额' })
   payMatch(
     @Req() req: any,
     @Param('id', ParseIntPipe) id: number,

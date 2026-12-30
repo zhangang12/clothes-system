@@ -3,7 +3,7 @@
     <div class="fin-head">
       <div class="fin-head-title">
         <h1>发票与抵扣中心</h1>
-        <span class="fin-head-sub">取得表整票去重、三类抵扣勾选 22 列导出、数电原件核对及出口退税方案 C 核销</span>
+        <span class="fin-head-sub">取得发票整票去重、进项抵扣勾选导出、数电原件核对与出口退税核销</span>
       </div>
       <div class="fin-head-actions">
         <el-date-picker
@@ -34,7 +34,7 @@
       </button>
     </div>
 
-    <!-- 页签 1：取得表与三类抵扣勾选 -->
+    <!-- 页签 1：取得发票与抵扣勾选 -->
     <div v-if="activeTab === 'deduct'" class="fin-panel" v-loading="loading">
       <div class="fin-panel-body">
         <div class="fin-filter-bar">
@@ -129,23 +129,23 @@
       </div>
     </div>
 
-    <!-- 页签 2：用途确认回导与拆税 -->
+    <!-- 页签 2：用途确认导入与拆税 -->
     <div v-else-if="activeTab === 'usage'" class="fin-panel" v-loading="loading">
       <div class="fin-panel-body">
         <div class="fin-filter-bar">
           <div style="font-size: 13.5px; color: #334155;">
-            上传电子税务局勾选完成后下载的《用途确认信息.xlsx》，系统主读「发票」页、跳过「发票 (2)」加工页，自动生成记-050 转出凭证并拆分员工报销进项税。
+            上传电子税务局勾选完成后下载的《用途确认信息.xlsx》，系统自动读取「发票」明细页，生成进项税额认证转出凭证并自动拆分员工报销单中的进项税额。
           </div>
-          <el-button type="primary" @click="openUsageDialog">回导用途确认信息</el-button>
+          <el-button type="primary" @click="openUsageDialog">导入用途确认信息</el-button>
         </div>
 
-        <el-table :data="batches" border stripe size="small" empty-text="暂无导出或回导批次记录">
+        <el-table :data="batches" border stripe size="small" empty-text="暂无导出或导入批次记录">
           <el-table-column prop="batch_no" label="批次编号" width="190" />
           <el-table-column prop="period" label="会计期间" width="100" align="center" />
           <el-table-column label="方向" width="128" align="center">
             <template #default="{ row }">
               <el-tag size="small" :type="row.direction === 'EXPORT_TICK' ? 'primary' : 'success'">
-                {{ row.direction === 'EXPORT_TICK' ? '导出 22 列勾选表' : '回导用途确认' }}
+                {{ row.direction === 'EXPORT_TICK' ? '导出 22 列勾选清单' : '导入用途确认信息' }}
               </el-tag>
             </template>
           </el-table-column>
@@ -227,18 +227,18 @@
       </div>
     </div>
 
-    <!-- 页签 4：出口退税方案 C 与年末暂估 -->
+    <!-- 页签 4：出口退税与年末暂估 -->
     <div v-else-if="activeTab === 'refund'" v-loading="loading">
       <div class="fin-panel" style="margin-bottom: 14px;">
         <div class="fin-panel-hd">
-          <div class="fin-panel-title">出口退税核准批次（方案 C：到账直冲 222102）</div>
+          <div class="fin-panel-title">出口退税核准批次（退税到账冲减待抵扣进项税）</div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
             <el-button @click="openRefundConfirmDialog">导入退税勾选确认表</el-button>
-            <el-button type="primary" @click="filingDialogVisible = true">双表导入核准申报表</el-button>
+            <el-button type="primary" @click="filingDialogVisible = true">导入核准退税申报表</el-button>
           </div>
         </div>
         <div class="fin-panel-body">
-          <el-table :data="refundBatches" border stripe size="small" empty-text="暂无已导入的退税核准申报批次，请双表上传进货与出口明细申报表">
+          <el-table :data="refundBatches" border stripe size="small" empty-text="暂无已导入的退税核准申报批次，请同时上传进货明细申报表与出口明细申报表">
             <el-table-column label="申报年月 / 批次" width="150" align="center">
               <template #default="{ row }"><b>{{ row.filing_period }}</b> · 第 {{ row.batch_no }} 批</template>
             </el-table-column>
@@ -330,21 +330,21 @@
     <div class="fin-rules-divider">业务规则与核算口径说明</div>
     <div class="fin-rules-zone">
       <div class="fin-rules-hd" @click="showRules = !showRules">
-        <h2>三类抵扣勾选、数电原件核对及出口退税方案 C 口径说明</h2>
+        <h2>进项抵扣归类、数电原件核对与出口退税核算说明</h2>
         <span style="font-size: 12.5px; color: #64748B;">{{ showRules ? '收起说明' : '展开说明' }}</span>
       </div>
       <div v-show="showRules" class="fin-rules-grid">
         <div class="fin-rule-card">
-          <h3>三类抵扣归类优先级与 22 列导出</h3>
-          <p>自动排除出口退税已认证票及异常票后，依次按「报销付款所在月 → 近一年银行流水对方名称 → 系统供应商名称」判定当期拟勾选（是），未命中保留「否」留待后期抵扣。导出文件固定工作表名为 sheet1，22 列文本格式防截断。</p>
+          <h3>进项抵扣归类顺序与勾选清单导出</h3>
+          <p>系统自动排除已确认用于出口退税及状态异常的发票后，依次按「报销付款月份 → 近一年银行流水往来单位名称 → 系统供应商名称」判定当期拟勾选发票，未命中发票保留为「否」留待后期抵扣。导出文件符合电子税务局 22 列导入格式，发票号码与税号自动保存为文本格式，防止长数字截断。</p>
         </div>
         <div class="fin-rule-card ok">
-          <h3>数电发票原件核对边界</h3>
-          <p>批量导入取得表时按 20 位数电号整票汇总去重，同步复用供应商门户原件。漏传原件提醒仅面向具备 20 位数电号码的发票，非数电票与免票补贴不列入漏传预警。</p>
+          <h3>数电发票原件归档与漏传提醒</h3>
+          <p>导入电子税务局《取得发票表》时按 20 位数电发票号码整票汇总去重，并自动关联供应商门户已上传的原件。漏传原件提醒仅针对具备 20 位数电号码的发票，非数电发票与免票出差补贴不列入漏传提醒。</p>
         </div>
         <div class="fin-rule-card">
-          <h3>出口退税方案 C 与尾差容差</h3>
-          <p>不增设 122105 科目，退库到账按核准申报批次直接贷记 222102 待抵扣进项税；正尾差与绝对值不超过 0.10 元的负尾差计入 640102 外销成本，超限负差阻断并提示人工复核。</p>
+          <h3>出口退税到账核销与尾差处理</h3>
+          <p>出口退税到账时，按核准申报批次直接贷记「222102 待抵扣进项税」冲减待抵扣余额，该科目借方余额即为尚未退税金额。申报表与取得表的税额差额为正差额或绝对值不超过 0.10 元的负差额时，自动计入「640102 外销成本」；负差额超过 0.10 元时暂停核销并提示人工复核。</p>
         </div>
       </div>
     </div>
@@ -388,8 +388,8 @@
       </template>
     </el-dialog>
 
-    <!-- 回导用途确认信息弹窗 -->
-    <el-dialog v-model="usageVisible" title="回导《用途确认信息》" width="880px" destroy-on-close>
+    <!-- 导入用途确认信息弹窗 -->
+    <el-dialog v-model="usageVisible" title="导入《用途确认信息》" width="880px" destroy-on-close>
       <el-form inline style="margin-bottom: 10px;">
         <el-form-item label="确认会计期间">
           <el-date-picker v-model="usagePeriod" type="month" value-format="YYYY-MM" :clearable="false" style="width: 140px;" />
@@ -407,14 +407,14 @@
         <el-alert :type="usagePreview.abnormalCount > 0 ? 'warning' : 'success'" :closable="false" show-icon style="margin-bottom: 10px;">
           <template #title>
             正常抵扣 {{ usagePreview.totalCount }} 票（税额 ¥ {{ fmtAmt(usagePreview.deductTaxTotal) }}）·
-            异常发票拦截 {{ usagePreview.abnormalCount }} 票 · 联动报销拆税 {{ usagePreview.reimbSplitCount }} 票 ·
+            异常发票提示 {{ usagePreview.abnormalCount }} 票 · 联动报销拆税 {{ usagePreview.reimbSplitCount }} 票 ·
             往期补勾 {{ usagePreview.pastPeriodCount }} 票
           </template>
         </el-alert>
       </div>
       <template #footer>
         <el-button @click="usageVisible = false">取消</el-button>
-        <el-button type="primary" :loading="confirmingUsage" :disabled="!usagePreview" @click="confirmUsage">确认回导并生成凭证草稿</el-button>
+        <el-button type="primary" :loading="confirmingUsage" :disabled="!usagePreview" @click="confirmUsage">确认导入并生成凭证草稿</el-button>
       </template>
     </el-dialog>
 
@@ -431,7 +431,7 @@
       >
         <div style="padding: 10px 0;">
           <div style="font-weight: 600; color: #1E3A5F;">拖拽上传最多 30 份发票原件</div>
-          <div style="font-size: 12px; color: #64748B; margin-top: 4px;">系统按文件哈希去重，自动提取 20 位数电发票号码核对漏传</div>
+          <div style="font-size: 12px; color: #64748B; margin-top: 4px;">系统自动识别重复上传的文件，并提取 20 位数电发票号码核对是否漏传</div>
         </div>
       </el-upload>
       <template #footer>
@@ -440,8 +440,8 @@
       </template>
     </el-dialog>
 
-    <!-- 导入退税勾选确认表弹窗（Q-18 强制确认主体与期间） -->
-    <el-dialog v-model="refundConfirmVisible" title="导入《出口退税用途确认发票明细》（Q-18）" width="680px" destroy-on-close>
+    <!-- 导入退税勾选确认表弹窗 -->
+    <el-dialog v-model="refundConfirmVisible" title="导入《出口退税用途确认发票明细》" width="680px" destroy-on-close>
       <el-upload drag :auto-upload="false" :limit="1" accept=".xlsx,.xls" :on-change="(f: UploadFile) => { refundConfirmFile = f.raw ?? null; refundConfirmPreview = null; }">
         <div style="padding: 10px 0; font-weight: 600; color: #1E3A5F;">上传含「专票类」与「缴款书类」的退税勾选确认明细</div>
       </el-upload>
@@ -462,12 +462,12 @@
       </div>
       <template #footer>
         <el-button @click="refundConfirmVisible = false">取消</el-button>
-        <el-button type="primary" :loading="confirmingRefundSheet" :disabled="!refundConfirmPreview" @click="submitRefundConfirmSheet">确认并锁定排除抵扣</el-button>
+        <el-button type="primary" :loading="confirmingRefundSheet" :disabled="!refundConfirmPreview" @click="submitRefundConfirmSheet">确认导入并排除进项抵扣</el-button>
       </template>
     </el-dialog>
 
-    <!-- 双表导入核准申报表弹窗 -->
-    <el-dialog v-model="filingDialogVisible" title="双表导入核准退税申报表（D-02 多批次）" width="600px" destroy-on-close>
+    <!-- 导入核准退税申报表弹窗 -->
+    <el-dialog v-model="filingDialogVisible" title="导入核准退税申报表（进货与出口明细）" width="600px" destroy-on-close>
       <el-upload
         drag
         multiple
@@ -488,8 +488,8 @@
       </template>
     </el-dialog>
 
-    <!-- 核销退库流水生成方案 C 凭证弹窗 -->
-    <el-dialog v-model="matchCashVisible" title="核销退库银行流水（方案 C：直冲 222102）" width="620px" destroy-on-close>
+    <!-- 核销出口退税到账流水弹窗 -->
+    <el-dialog v-model="matchCashVisible" title="核销出口退税到账流水" width="620px" destroy-on-close>
       <div v-if="matchingBatch" style="font-size: 13px; color: #334155; margin-bottom: 12px;">
         申报批次：<b>{{ matchingBatch.filing_period }} 第 {{ matchingBatch.batch_no }} 批</b> ·
         核准可退 ¥ {{ fmtAmt(matchingBatch.refundable_total) }} ·
@@ -550,10 +550,10 @@ type TabKey = 'deduct' | 'usage' | 'originals' | 'refund';
 
 const route = useRoute();
 const tabs: Array<{ key: TabKey; label: string }> = [
-  { key: 'deduct', label: '取得表与三类抵扣勾选' },
-  { key: 'usage', label: '用途确认回导与拆税' },
+  { key: 'deduct', label: '取得发票与抵扣勾选' },
+  { key: 'usage', label: '用途确认导入与拆税' },
   { key: 'originals', label: '数电发票原件核对' },
-  { key: 'refund', label: '出口退税方案 C 与年末暂估' },
+  { key: 'refund', label: '出口退税与年末暂估' },
 ];
 const initialTab = (['deduct', 'usage', 'originals', 'refund'].includes(String(route.query.tab))
   ? String(route.query.tab)
@@ -575,9 +575,9 @@ const origSubTab = ref<'missing' | 'archive'>('missing');
 
 const kpiItems = computed(() => [
   { label: '本期候选抵扣票数', value: `${candidates.value?.items.length ?? 0} 张`, sub: `拟勾选「是」${candidates.value?.tickYesCount ?? 0} 张`, tone: 'default' as const },
-  { label: '本期拟抵扣税额', value: `¥ ${fmtAmt(candidates.value?.tickYesTax ?? 0)}`, sub: `${period.value} 三类规则归集`, tone: 'ok' as const },
+  { label: '本期拟抵扣税额', value: `¥ ${fmtAmt(candidates.value?.tickYesTax ?? 0)}`, sub: `${period.value} 当期拟抵扣税额`, tone: 'ok' as const },
   { label: '数电原件漏传预警', value: `${origData.value?.missingDigitalCount ?? 0} 张`, sub: '仅检查有 20 位数电号票据', tone: (origData.value?.missingDigitalCount ?? 0) > 0 ? 'rust' as const : 'ok' as const },
-  { label: '退税待核销批次', value: `${refundBatches.value.filter((b) => b.status !== 'MATCHED').length} 批`, sub: '方案 C 到账直冲 222102', tone: 'warn' as const },
+  { label: '退税待核销批次', value: `${refundBatches.value.filter((b) => b.status !== 'MATCHED').length} 批`, sub: '到账冲减 222102 待抵扣进项税', tone: 'warn' as const },
 ]);
 
 const rulePills = computed(() => [
@@ -716,7 +716,7 @@ async function confirmAcquired() {
   }
 }
 
-// 用途确认回导
+// 用途确认导入
 const usageVisible = ref(false);
 const usagePeriod = ref(period.value);
 const usageFile = ref<File | null>(null);
@@ -750,7 +750,7 @@ async function confirmUsage() {
       usagePreview.value.rows,
       usagePreview.value.abnormalRows,
     );
-    ElMessage.success(`已回导 ${res.confirmedCount} 票，报销拆税 ${res.reimbSplitCount} 票，异常拦截 ${res.abnormalCount} 票`);
+    ElMessage.success(`已导入 ${res.confirmedCount} 票，拆分报销进项税 ${res.reimbSplitCount} 票，发现异常发票 ${res.abnormalCount} 票`);
     usageVisible.value = false;
     await reloadActive();
     if (res.voucher050Id) openVoucher(res.voucher050Id);
@@ -860,7 +860,7 @@ async function submitMatchCash() {
   matchingCash.value = true;
   try {
     const vch = await financeRefundApi.matchBatchCash(matchingBatch.value.id, selectedRefundStmtId.value);
-    ElMessage.success(`已生成方案 C 退税到账凭证 ${vch.voucher_word}-${String(vch.voucher_no).padStart(3, '0')}`);
+    ElMessage.success(`已生成出口退税到账凭证 ${vch.voucher_word}-${String(vch.voucher_no).padStart(3, '0')}`);
     matchCashVisible.value = false;
     await reloadActive();
   } finally {

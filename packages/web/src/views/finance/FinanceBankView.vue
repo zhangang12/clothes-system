@@ -4,7 +4,7 @@
     <div class="fin-head">
       <div class="fin-head-title">
         <h1>银行流水与出纳协作</h1>
-        <span class="fin-head-sub">多户对账单统一导入、自动分类识别、出纳退回核对及草稿凭证生成</span>
+        <span class="fin-head-sub">多银行对账单统一导入、业务自动分类、出纳协作核对与凭证生成</span>
       </div>
       <div class="fin-head-actions">
         <el-date-picker
@@ -273,21 +273,21 @@
     <div class="fin-rules-divider">业务规则与核算口径说明</div>
     <div class="fin-rules-zone">
       <div class="fin-rules-hd" @click="showRules = !showRules">
-        <h2>银行流水导入、出纳退回与退税桥接规则</h2>
+        <h2>银行流水导入、协作退回与退税同步说明</h2>
         <span style="font-size: 12.5px; color: #64748B;">{{ showRules ? '收起说明' : '展开说明' }}</span>
       </div>
       <div v-show="showRules" class="fin-rules-grid">
         <div class="fin-rule-card">
-          <h3>三行格式自动兼容与去重</h3>
-          <p>支持南京银行、民生银行、宁波银行及通用标准 .xlsx、.xls、.csv 原文件自动识别。同一银行账户按流水号、收支方向与金额联合去重，重复导入不产生冗余记录。</p>
+          <h3>多银行对账单自动识别与去重</h3>
+          <p>支持南京银行、民生银行、宁波银行及通用标准 .xlsx、.xls、.csv 网银对账单自动识别。同一银行账户按流水号、收支方向与金额联合去重，重复导入不会产生冗余记录。</p>
         </div>
         <div class="fin-rule-card ok">
-          <h3>国库电子退库自动桥接</h3>
-          <p>流入流水经关键词识别为国库退税后，确认入库时同步写入出口退税模块的银行退库流水表并建立关联编号，免除在出口退税页面重复上传。</p>
+          <h3>国库退税流水自动同步</h3>
+          <p>流入流水识别为国库出口退税后，确认入库时自动同步至出口退税核销台账并建立关联，无需在退税页面重复导入。</p>
         </div>
         <div class="fin-rule-card">
-          <h3>外币收汇汇率与手续费拆行</h3>
-          <p>外币户核销须填写大于零的结汇汇率或人工确认汇率。出口收汇存在在途扣费时，可填写外币手续费金额，系统自动生成借银行净额、借 660303 手续费、贷 112202 外销应收总额的三行凭证。</p>
+          <h3>外币收汇汇率与手续费核算</h3>
+          <p>外币账户核销须填写大于零的结汇汇率或人工确认汇率。出口收汇存在扣付银行手续费时，可同步录入外币手续费金额，系统自动生成借记银行存款净额、借记「660303 手续费」、贷记「112202 外销应收」的凭证。</p>
         </div>
       </div>
     </div>
@@ -405,8 +405,8 @@
       </div>
 
       <el-form label-width="115px">
-        <el-form-item label="对手末级科目" required>
-          <el-select v-model="matchForm.offsetAccountCode" filterable style="width: 100%;" placeholder="请选择末级科目">
+        <el-form-item label="对方会计科目" required>
+          <el-select v-model="matchForm.offsetAccountCode" filterable style="width: 100%;" placeholder="请选择末级会计科目">
             <el-option
               v-for="a in leafAccounts"
               :key="a.code"
@@ -823,7 +823,7 @@ function onMatchPartySelect(name: string) {
 async function submitMatch() {
   if (!matchingRow.value) return;
   if (!matchForm.offsetAccountCode) {
-    ElMessage.warning('请选择对手末级科目');
+    ElMessage.warning('请选择对方末级会计科目');
     return;
   }
   if (needMatchParty.value && !matchForm.counterpartyName.trim()) {

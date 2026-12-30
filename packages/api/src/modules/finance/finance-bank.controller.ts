@@ -80,7 +80,7 @@ export class FinanceBankController {
 
   @Post('statements/import/confirm')
   @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
-  @ApiOperation({ summary: '确认导入银行流水并自动桥接国库退税流水至退税模块' })
+  @ApiOperation({ summary: '确认导入银行流水并自动同步国库退税流水至退税模块' })
   confirmImport(@Body() dto: ConfirmBankImportDto, @Req() req: any) {
     return this.service.confirmImport(dto, Number(req.user.id));
   }

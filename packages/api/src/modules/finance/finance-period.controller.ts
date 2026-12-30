@@ -53,7 +53,7 @@ export class FinancePeriodController {
 
   @Post('reopen')
   @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
-  @ApiOperation({ summary: '次月未记账时重开上月会计期间（Q-10）' })
+  @ApiOperation({ summary: '次月尚未记账时重开已结账会计期间' })
   reopen(@Body() dto: ReopenPeriodDto, @Req() req: any) {
     return this.service.reopenPeriod(dto.period, dto.reason, Number(req.user.id));
   }

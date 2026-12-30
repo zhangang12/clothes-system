@@ -476,7 +476,7 @@ export class FinanceTaxInvoiceService {
           [Number(saved.id), companyId, r.invoiceNo],
         );
 
-        // 若供应商门户已上传原件，自动建立 PORTAL_REUSE 原件索引（Q-07）
+        // 若供应商门户已上传原件，自动建立 PORTAL_REUSE 原件索引
         if (portal?.invoiceUrl) {
           const hash = createHash('sha256').update(`PORTAL:${companyId}:${r.invoiceNo}:${portal.invoiceUrl}`).digest('hex');
           const dupOrig = await em.findOne(FinInvoiceOriginal, { where: { company_id: companyId, file_hash: hash } });
@@ -836,7 +836,7 @@ export class FinanceTaxInvoiceService {
         }
         confirmedCount++;
 
-        // Q-02 报销发票自动拆税
+        // 报销发票自动拆税
         const updatedReimb: any = await em.query(
           `UPDATE fin_reimbursement_item ri
            INNER JOIN fin_reimbursement rb ON rb.id = ri.reimb_id
@@ -909,7 +909,7 @@ export class FinanceTaxInvoiceService {
           companyId,
           voucherDate: periodEndDate(dto.period),
           voucherWord: '记',
-          memo: `${dto.period} 进项税额抵扣确认转出（记-050 模式）`,
+          memo: `${dto.period} 进项税额抵扣认证转出`,
           attachmentCount: 1,
           sourceType: 'VAT_TICK',
           sourceId: `VAT050-${batchNo}`,
@@ -930,7 +930,7 @@ export class FinanceTaxInvoiceService {
           companyId,
           voucherDate: periodEndDate(dto.period),
           voucherWord: '记',
-          memo: `${dto.period} 往期跨月补勾进项税调整（记-051 模式，可改科）`,
+          memo: `${dto.period} 往期跨月补勾进项税额调整`,
           attachmentCount: 1,
           sourceType: 'VAT_TICK',
           sourceId: `VAT051-${batchNo}`,

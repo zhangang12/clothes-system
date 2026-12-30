@@ -277,13 +277,13 @@ export class FinancePayrollService {
     return (await this.getRunDetail(period))!;
   }
 
-  /** 步骤二：先按实发金额核对银行代发并生成 记-006（不依赖 记-005） */
+  /** 步骤二：先按实发金额核对银行代发并生成实发工资凭证 */
   async verifyPaid(period: string, dto: VerifyPayrollPaidDto, userId: number): Promise<FinPayrollRunDetail> {
     const companyId = this.cid();
     await this.db.transaction(async (em) => {
       const run = await em.findOne(FinPayrollRun, { where: { company_id: companyId, period } });
       if (!run) throw new NotFoundException(`未找到 ${period} 实发工资确认记录，请先由出纳确认实发工资`);
-      if (run.pay_voucher_id) throw new ConflictException(`${period} 实发工资凭证（记-006 模式）已生成，请勿重复操作`);
+      if (run.pay_voucher_id) throw new ConflictException(`${period} 实发工资凭证已生成，请勿重复操作`);
 
       const stmt = await em.findOne(FinBankStatement, { where: { id: dto.bankStatementId, company_id: companyId } });
       if (!stmt) throw new NotFoundException('未找到指定的银行代发流水');
@@ -301,7 +301,7 @@ export class FinancePayrollService {
         );
       }
 
-      const summary = dto.summary?.trim() || `发放 ${period} 实发工资（记-006 模式）`;
+      const summary = dto.summary?.trim() || `发放 ${period} 实发工资`;
       const lines: SystemVoucherLineInput[] = [
         { summary, accountCode: '221101', debit: netPaid, credit: 0 },
         { summary, accountCode: bank.account_code, bankAccountId: Number(bank.id), debit: 0, credit: netPaid },
@@ -335,19 +335,19 @@ export class FinancePayrollService {
           statement_id: Number(stmt.id),
           action: 'MATCH',
           operator_id: userId,
-          remark: `核销 ${period} 实发工资，先生成记-006 模式凭证`,
+          remark: `核销 ${period} 实发工资并生成实发工资凭证`,
         }),
       );
     });
     return (await this.getRunDetail(period))!;
   }
 
-  /** 步骤三 A：录入全月社保、公积金及已核定个税（Q-06 拦截跨月旧表与漏人） */
+  /** 步骤三 A：录入全月社保、公积金及已核定个税（校验所属期及人员完整性） */
   async saveSocialFundIit(period: string, dto: SaveSocialFundIitDto): Promise<FinPayrollRunDetail> {
     const companyId = this.cid();
     if (dto.taxPeriod !== period) {
       throw new BadRequestException(
-        `个税表税款所属期（${dto.taxPeriod}）与当前核算月份（${period}）不一致，已拦截跨月旧表`,
+        `个税税款所属期（${dto.taxPeriod}）与当前核算月份（${period}）不一致，请核对后重新录入`,
       );
     }
 
@@ -501,7 +501,7 @@ export class FinancePayrollService {
     return (await this.getRunDetail(period))!;
   }
 
-  /** 步骤四：扣款双项核平后执行全月结算，生成 记-005 草稿凭证 */
+  /** 步骤四：社保公积金扣款核平后执行全月结算，生成结算凭证草稿 */
   async settlePayroll(period: string, userId: number): Promise<FinPayrollRunDetail> {
     const companyId = this.cid();
     await this.db.transaction(async (em) => {
@@ -509,7 +509,7 @@ export class FinancePayrollService {
       if (!run) throw new NotFoundException(`未找到 ${period} 工资核算批次`);
       if (run.status === 'SETTLED') throw new ConflictException(`${period} 工资已完成结算`);
       if (!run.pay_voucher_id) {
-        throw new BadRequestException('请先完成第二步实发工资银行核对并生成记-006 模式凭证');
+        throw new BadRequestException('请先完成第二步实发工资银行核对并生成实发工资凭证');
       }
 
       const recons = await em.find(FinPayrollDeductRecon, { where: { run_id: Number(run.id) } });
@@ -530,7 +530,7 @@ export class FinancePayrollService {
       const y = Number(period.slice(0, 4));
       const m = Number(period.slice(5, 7));
       const lastDay = `${period}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
-      const summary = `${period} 全月薪酬及社保公积金结算（记-005 模式）`;
+      const summary = `${period} 全月薪酬及社保公积金结算`;
 
       const lines: SystemVoucherLineInput[] = [
         { summary: `${period} 计提应发工资`, accountCode: '66020101', debit: gross, credit: 0 },

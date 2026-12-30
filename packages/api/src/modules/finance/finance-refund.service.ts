@@ -69,7 +69,7 @@ export class FinanceRefundService {
     return currentCompanyId();
   }
 
-  /** Q-18：预览《出口退税用途确认发票明细》（专票类 15 列 + 缴款书类 6 列） */
+  /** 预览《出口退税用途确认发票明细》（专票类 15 列 + 缴款书类 6 列） */
   async previewRefundConfirmSheet(file: Express.Multer.File | undefined): Promise<FinRefundConfirmPreview> {
     const companyId = this.cid();
     if (!file?.path) throw new BadRequestException('请选择《出口退税用途确认发票明细》文件');
@@ -167,7 +167,7 @@ export class FinanceRefundService {
     });
   }
 
-  /** D-02：多批次导入《进货明细申报表》+《出口明细申报表》并与取得表按数电号比对尾差 */
+  /** 多批次导入《进货明细申报表》+《出口明细申报表》并与取得表按数电号比对尾差 */
   async importFilingBatches(uploadedFiles: Express.Multer.File[], userId: number): Promise<FinRefundFilingBatchItem[]> {
     const companyId = this.cid();
     if (!uploadedFiles || uploadedFiles.length !== 2) {
@@ -354,7 +354,7 @@ export class FinanceRefundService {
     });
   }
 
-  /** 方案 C 退库到账核销（零新增 122105，直接贷记 222102 待抵扣进项税，尾差入 640102 外销成本） */
+  /** 出口退税到账核销（直接贷记 222102 待抵扣进项税，尾差计入 640102 外销成本） */
   async matchBatchCash(batchId: number, dto: MatchRefundBatchCashDto, userId: number): Promise<FinVoucherItem> {
     const companyId = this.cid();
     const voucherId = await this.db.transaction(async (em) => {
@@ -433,7 +433,7 @@ export class FinanceRefundService {
           statement_id: Number(stmt.id),
           action: 'MATCH',
           operator_id: userId,
-          remark: `出口退税方案 C 核销批次 ${batch.filing_period}/${batch.batch_no}，冲销 222102`,
+          remark: `出口退税到账核销批次 ${batch.filing_period}/${batch.batch_no}，冲减 222102 待抵扣进项税`,
         }),
       );
 

@@ -3,7 +3,7 @@
     <div class="fin-head">
       <div class="fin-head-title">
         <h1>员工报销</h1>
-        <span class="fin-head-sub">差旅与费用双区提报、个人上传原件四重查重、按付款月入账并联动拆税</span>
+        <span class="fin-head-sub">差旅与日常费用分类填报、上传发票原件查重、按实际付款月份入账并自动拆分进项税</span>
       </div>
       <div class="fin-head-actions">
         <el-button type="primary" @click="openCreate">新建报销单</el-button>
@@ -106,21 +106,21 @@
     <div class="fin-rules-divider">业务规则与核算口径说明</div>
     <div class="fin-rules-zone">
       <div class="fin-rules-hd" @click="showRules = !showRules">
-        <h2>员工报销个人上传原件、四重查重及付款月入账规则</h2>
+        <h2>员工报销发票核查、免票补贴与付款入账说明</h2>
         <span style="font-size: 12.5px; color: #64748B;">{{ showRules ? '收起说明' : '展开说明' }}</span>
       </div>
       <div v-show="showRules" class="fin-rules-grid">
         <div class="fin-rule-card">
-          <h3>个人上传原件与四重查重</h3>
-          <p>员工本人逐行上传 PDF/OFD/XML/图片发票原件并自动归集至财务原件台账；系统执行本单内、历史报销、采购对账登记表及购买方税号四重核查，重复或错抬头拦截退回。</p>
+          <h3>上传发票原件与重复报销核查</h3>
+          <p>报销人逐行上传 PDF、OFD、XML 或图片格式发票原件，系统自动归集至财务原件台账，并核查本单内重复、历史报销重复、采购与退税已登记发票重复以及购买方税号是否与本单位一致。</p>
         </div>
         <div class="fin-rule-card ok">
-          <h3>Q-03 缺票校验与免票补贴</h3>
-          <p>凡勾选为「免票出差补贴」的明细豁免上传发票原件；其余差旅及费用明细未上传原件时禁止提交审批。</p>
+          <h3>发票原件必传校验与免票补贴</h3>
+          <p>选择「出差补贴（免票）」的明细无需上传发票原件；其余差旅及费用明细未上传原件时不可提交审批。</p>
         </div>
         <div class="fin-rule-card">
-          <h3>Q-01 付款月入账与 Q-02 自动拆税</h3>
-          <p>已批准未付款单据可置为「转次月处理」，不挂应付且不阻断当月结账；实际付款核销月份即作为进项抵扣第一类确认月，并按《用途确认信息》自动分离进项税额。</p>
+          <h3>按付款月份入账与进项税自动拆分</h3>
+          <p>已批准但当月尚未付款的报销单可转入次月处理，不挂账应付且不影响当月结账；实际付款核销所在月份即作为进项抵扣归属月份，导入《用途确认信息》后自动分离可抵扣进项税额。</p>
         </div>
       </div>
     </div>
@@ -202,7 +202,7 @@
     </el-dialog>
 
     <!-- 核销付款流水弹窗 -->
-    <el-dialog v-model="payVisible" title="核销报销付款银行流水（按 Q-02 自动拆税）" width="580px" destroy-on-close>
+    <el-dialog v-model="payVisible" title="核销报销付款银行流水" width="580px" destroy-on-close>
       <div v-if="payingRow" style="font-size: 13px; color: #334155; margin-bottom: 12px;">
         报销单：<b>{{ payingRow.reimb_no }}</b>（{{ payingRow.applicant_name }}） · 金额 <b class="fin-num">¥ {{ fmtAmt(payingRow.claim_total) }}</b>
       </div>
@@ -319,7 +319,7 @@ const form = reactive<{ department: string; submitDate: string; travelDays: numb
 });
 
 const editable = computed(() => !editingId.value || ['DRAFT', 'REJECTED'].includes(editingStatus.value));
-const editorTitle = computed(() => (editingId.value ? `报销单详情（${editingStatus.value === 'DRAFT' ? '可编辑' : FIN_REIMB_STATUS_LABEL[editingStatus.value]}）` : '新建双区员工报销单'));
+const editorTitle = computed(() => (editingId.value ? `报销单详情（${editingStatus.value === 'DRAFT' ? '可编辑' : FIN_REIMB_STATUS_LABEL[editingStatus.value]}）` : '新建员工报销单'));
 const editorTotal = computed(() => Math.round(form.items.reduce((s, r) => s + Number(r.claimAmount || 0) * 100, 0)) / 100);
 
 function addLine() {
@@ -441,7 +441,7 @@ async function handleReject(row: FinReimbDetail) {
 }
 async function handleDefer(row: FinReimbDetail) {
   await financeReimburseApi.deferNext(row.id);
-  ElMessage.success('已转入次月处理，不阻断当月结账');
+  ElMessage.success('已转入次月处理，不影响当月结账');
   await loadList();
 }
 

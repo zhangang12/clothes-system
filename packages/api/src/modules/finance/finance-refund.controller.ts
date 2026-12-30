@@ -30,7 +30,7 @@ import {
 const singleExcel = FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024, files: 1 } });
 const filingPair = FilesInterceptor('files', 2, { limits: { fileSize: 20 * 1024 * 1024, files: 2 } });
 
-@ApiTags('财务出口退税方案C与年末暂估')
+@ApiTags('财务出口退税与年末暂估')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
 @MenuAccess('finance-invoice')
@@ -60,7 +60,7 @@ export class FinanceRefundController {
 
   @Post('filing-batches/import')
   @UseInterceptors(filingPair)
-  @ApiOperation({ summary: '双表导入进货与出口明细申报表并持久化多批次及尾差比对' })
+  @ApiOperation({ summary: '导入进货与出口明细申报表并比对退税尾差' })
   importBatches(@UploadedFiles() files: Express.Multer.File[], @Req() req: any) {
     if (!files || files.length !== 2) {
       throw new BadRequestException('请同时上传进货明细申报表与出口明细申报表');
@@ -69,7 +69,7 @@ export class FinanceRefundController {
   }
 
   @Post('filing-batches/:id/match-cash')
-  @ApiOperation({ summary: '方案 C 核销银行退库流水，直冲 222102 并将尾差记入 640102' })
+  @ApiOperation({ summary: '核销出口退税到账流水，冲减待抵扣进项税并将尾差计入外销成本' })
   matchCash(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: MatchRefundBatchCashDto,

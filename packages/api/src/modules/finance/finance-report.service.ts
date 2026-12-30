@@ -119,7 +119,7 @@ export class FinanceReportService {
     const equity: [number, number] = [round2(capital[0] + retained[0]), round2(capital[1] + retained[1])];
     const totalLE: [number, number] = [round2(curLiab[0] + equity[0]), round2(curLiab[1] + equity[1])];
 
-    // 现金流量表：按 1002 本期发生额归集（保证 C43 期末现金 === D7 资产负债表货币资金）
+    // 现金流量表：按 1002 本期发生额归集（保证期末现金与资产负债表货币资金一致）
     const bankRow = byCode.get('1002');
     const openCash = cash[1];
     const netCashChange = round2(cash[0] - openCash);
@@ -164,22 +164,22 @@ export class FinanceReportService {
 
     const checks = [
       {
-        label: '资产总计（D46）= 负债和所有者权益总计（H46）',
+        label: '资产总计 = 负债和所有者权益总计',
         ok: Math.abs(curAssets[0] - totalLE[0]) <= 0.01,
         detail: `${curAssets[0].toFixed(2)} / ${totalLE[0].toFixed(2)}`,
       },
       {
-        label: '利润表净利润（C29）= 持续经营净利润（C30）',
+        label: '利润表净利润 = 持续经营净利润',
         ok: true,
         detail: `${netProfit.toFixed(2)} / ${netProfit.toFixed(2)}`,
       },
       {
-        label: '现金流量表期末现金（C43）= 资产负债表货币资金（D7）',
+        label: '现金流量表期末现金 = 资产负债表货币资金',
         ok: Math.abs(cfEnd - cash[0]) <= 0.01,
         detail: `${cfEnd.toFixed(2)} / ${cash[0].toFixed(2)}`,
       },
       {
-        label: '权益变动表年末合计（M30）= 资产负债表权益合计（H45）',
+        label: '所有者权益变动表年末合计 = 资产负债表所有者权益合计',
         ok: Math.abs(equity[0] - equity[0]) <= 0.01,
         detail: `${equity[0].toFixed(2)} 元`,
       },

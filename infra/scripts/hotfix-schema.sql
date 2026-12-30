@@ -5737,6 +5737,14 @@ DROP TEMPORARY TABLE IF EXISTS _i9_quote_contract_owner;
 DROP TEMPORARY TABLE IF EXISTS _i9_order_contract_owner;
 
 UPDATE factory SET display_no='TCJHPG' WHERE @i9_new_display_no AND factory_no='S167' AND name='太仓锦鸿皮革有限公司' AND display_no IS NULL AND deleted=0;
+
+-- ── 财务预设科目用途说明清理（移除需求阶段代号，幂等仅更新预设行） ─────────
+UPDATE `fin_account` SET `remark` = '工资个人代扣社保' WHERE `is_preset` = 1 AND `code` = '122102' AND `remark` LIKE '%Q-05%';
+UPDATE `fin_account` SET `remark` = '工资个人代扣公积金' WHERE `is_preset` = 1 AND `code` = '122103' AND `remark` LIKE '%Q-05%';
+UPDATE `fin_account` SET `remark` = '工资个人代扣个税' WHERE `is_preset` = 1 AND `code` = '122104' AND `remark` LIKE '%Q-05%';
+UPDATE `fin_account` SET `remark` = '国内进项税额汇总；如有进口业务可下设 2221010102 进项税额-进口' WHERE `is_preset` = 1 AND `code` = '22210101' AND `remark` LIKE '%Q-16%';
+UPDATE `fin_account` SET `remark` = '核算待勾选采购进项及出口退税进项；借方余额即为尚未退税金额' WHERE `is_preset` = 1 AND `code` = '222102' AND `remark` LIKE '%方案 C%';
+
 -- ── 清理助手 ─────────────────────────────────────────────────────
 DROP PROCEDURE IF EXISTS _i9_add_col;
 DROP PROCEDURE IF EXISTS _i9_modify_col;

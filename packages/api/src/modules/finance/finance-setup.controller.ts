@@ -34,7 +34,7 @@ export class FinanceSetupController {
   @Get('accounts')
   @MenuAccess('finance-setup')
   @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
-  @ApiOperation({ summary: '查询达泰现行末级会计科目清册' })
+  @ApiOperation({ summary: '查询会计科目清册' })
   listAccounts(@Query('category') category?: FinAccountCategory) {
     return this.service.listAccounts(category);
   }

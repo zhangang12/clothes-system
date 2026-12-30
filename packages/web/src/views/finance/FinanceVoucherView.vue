@@ -3,7 +3,7 @@
     <div class="fin-head">
       <div class="fin-head-title">
         <h1>会计凭证</h1>
-        <span class="fin-head-sub">往来科目显性展示单位名称、支持标准纸质凭证打印与红字冲销更正</span>
+        <span class="fin-head-sub">往来科目同步列示客户与供应商名称，支持标准纸质凭证打印与红字冲销更正</span>
       </div>
       <div class="fin-head-actions">
         <el-date-picker
@@ -210,13 +210,13 @@
     <div class="fin-rules-divider">业务规则与核算口径说明</div>
     <div class="fin-rules-zone">
       <div class="fin-rules-hd" @click="showRules = !showRules">
-        <h2>凭证记账、往来显性标注与红字冲销规则</h2>
+        <h2>凭证记账、往来列示与红字冲销说明</h2>
         <span style="font-size: 12.5px; color: #64748B;">{{ showRules ? '收起说明' : '展开说明' }}</span>
       </div>
       <div v-show="showRules" class="fin-rules-grid">
         <div class="fin-rule-card">
           <h3>末级科目与往来单位校验</h3>
-          <p>所有凭证分录仅允许使用末级会计科目；涉及 1122 应收账款、2202 应付账款、1123 预付账款时，须明确选择客户或供应商名称，并在纸质凭证与行内明细中同步显性展示。</p>
+          <p>所有凭证分录仅允许使用末级会计科目；涉及 1122 应收账款、2202 应付账款、1123 预付账款时，须明确选择客户或供应商名称，并在纸质凭证与行内明细中同步清晰列示。</p>
         </div>
         <div class="fin-rule-card ok">
           <h3>记账锁定期间期初余额</h3>

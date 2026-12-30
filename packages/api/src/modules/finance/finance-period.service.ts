@@ -113,18 +113,18 @@ export class FinancePeriodService {
       },
       {
         key: 'reimb_deferred',
-        label: '已批准未付报销（Q-01）',
+        label: '已批准待付报销',
         ok: true,
         blocking: false,
-        detail: reimbApprovedDeferred === 0 ? '无跨月待付报销单' : `${reimbApprovedDeferred} 单已批准未付，转次月处理且不阻断当月结账`,
+        detail: reimbApprovedDeferred === 0 ? '无跨月待付报销单' : `${reimbApprovedDeferred} 单已批准待付，转次月实际付款时入账，不影响当月结账`,
         route: '/finance/reimburse',
       },
       {
         key: 'fx_reval',
-        label: '外币月末调汇（Q-08）',
+        label: '外币汇率核算说明',
         ok: true,
         blocking: false,
-        detail: '已确认月末免自动调汇，有结汇按结汇汇率，无结汇按人工确认汇率',
+        detail: '月末不自动计提汇兑损益调汇凭证，已结汇按结汇汇率，未结汇按人工确认汇率核算',
         route: '/finance/bank',
       },
       {
@@ -269,7 +269,7 @@ export class FinancePeriodService {
     return this.getChecks(period);
   }
 
-  /** Q-10：次月尚未存在已记账凭证时，允许填写原因重开上月并移除结转凭证 */
+  /** 次月尚未存在已记账凭证时，允许填写原因重开上月并移除结转凭证 */
   async reopenPeriod(period: string, reason: string, userId: number): Promise<FinPeriodChecksResult> {
     const companyId = this.cid();
     const cleanReason = reason?.trim();

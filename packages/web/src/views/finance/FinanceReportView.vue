@@ -3,7 +3,7 @@
     <div class="fin-head">
       <div class="fin-head-title">
         <h1>财务报表</h1>
-        <span class="fin-head-sub">生成会企 01 至 04 表及附注，支持导出电子税务局 6 表标准模板</span>
+        <span class="fin-head-sub">生成资产负债表、利润表、现金流量表及所有者权益变动表，支持导出电子税务局标准申报模板</span>
       </div>
       <div class="fin-head-actions">
         <el-date-picker
@@ -118,37 +118,35 @@
         <!-- 利润表 -->
         <el-table v-else-if="activeTab === 'pl'" :data="plRows" border size="small" :row-class-name="summaryRowClass">
           <el-table-column prop="label" label="项目" min-width="340" />
-          <el-table-column prop="ref" label="税表单元格" width="110" align="center" />
           <el-table-column label="本期金额" width="180" align="right">
             <template #default="{ row }">
               <span class="fin-num">{{ row.amount !== null ? fmtAmt(row.amount) : '' }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="note" label="口径说明" min-width="220" />
+          <el-table-column prop="note" label="取数与核算说明" min-width="240" />
         </el-table>
 
         <!-- 现金流量表 -->
         <el-table v-else-if="activeTab === 'cf'" :data="cfRows" border size="small" :row-class-name="summaryRowClass">
           <el-table-column prop="label" label="项目" min-width="360" />
-          <el-table-column prop="ref" label="税表单元格" width="110" align="center" />
           <el-table-column label="本期金额" width="180" align="right">
             <template #default="{ row }">
               <span class="fin-num">{{ row.amount !== null ? fmtAmt(row.amount) : '' }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="note" label="归集来源" min-width="220" />
+          <el-table-column prop="note" label="取数与核算说明" min-width="240" />
         </el-table>
 
         <!-- 所有者权益变动表 -->
         <el-table v-else :data="eqRows" border size="small" :row-class-name="summaryRowClass">
           <el-table-column prop="label" label="项目" min-width="260" />
-          <el-table-column label="实收资本（C列）" width="160" align="right">
+          <el-table-column label="实收资本" width="160" align="right">
             <template #default="{ row }"><span class="fin-num">{{ fmtAmt(row.capital) }}</span></template>
           </el-table-column>
-          <el-table-column label="未分配利润（L列）" width="160" align="right">
+          <el-table-column label="未分配利润" width="160" align="right">
             <template #default="{ row }"><span class="fin-num">{{ fmtAmt(row.retained) }}</span></template>
           </el-table-column>
-          <el-table-column label="所有者权益合计（M列）" width="190" align="right">
+          <el-table-column label="所有者权益合计" width="190" align="right">
             <template #default="{ row }"><b class="fin-num">{{ fmtAmt(row.total) }}</b></template>
           </el-table-column>
           <el-table-column prop="note" label="表间说明" min-width="220" />
@@ -160,21 +158,21 @@
     <div class="fin-rules-divider">业务规则与核算口径说明</div>
     <div class="fin-rules-zone">
       <div class="fin-rules-hd" @click="showRules = !showRules">
-        <h2>电子税务局 6 表模板与勾稽说明</h2>
+        <h2>电子税务局财务报表模板与表间勾稽说明</h2>
         <span style="font-size: 12.5px; color: #64748B;">{{ showRules ? '收起说明' : '展开说明' }}</span>
       </div>
       <div v-show="showRules" class="fin-rules-grid">
         <div class="fin-rule-card">
-          <h3>六工作表固定结构</h3>
-          <p>导出文件依次包含资产负债表、利润表、现金流量表、所有者权益变动表、企业会计准则附注以及隐藏识别页“一般企业_已执行”，保留 ROUND 汇总公式、表头跨表引用与附注 K3 校验标记。</p>
+          <h3>标准六工作表申报结构</h3>
+          <p>导出文件按电子税务局要求包含资产负债表、利润表、现金流量表、所有者权益变动表、财务报表附注及税务识别页，完整保留表内自动汇总公式、跨表表头引用及附注校验标识，可直接用于电子税务局申报导入。</p>
         </div>
         <div class="fin-rule-card ok">
-          <h3>四大勾稽公式校验</h3>
-          <p>生成与导出前自动校验资产总计等于负债和权益总计（D46=H46）、净利润等于持续经营净利润（C29=C30）、期末现金等于货币资金（C43=D7）以及权益变动表年末合计等于权益合计（M30=H45）。</p>
+          <h3>四项表间勾稽校验</h3>
+          <p>生成与导出前自动校验四项表间平衡关系：资产总计等于负债和所有者权益总计、净利润等于持续经营净利润、现金流量表期末现金等于资产负债表货币资金、所有者权益变动表年末合计等于资产负债表所有者权益合计。</p>
         </div>
         <div class="fin-rule-card">
-          <h3>导出快照归档留痕</h3>
-          <p>每次导出电子税务局模板时同步保存当期快照记录（期间、报表类型、勾稽通过状态及导出时间），便于后续月度、季度与年度申报核查追溯。</p>
+          <h3>导出快照归档记录</h3>
+          <p>每次导出电子税务局报表模板时自动保存当期快照记录（会计期间、报表类型、勾稽状态及导出时间），便于后续月度、季度与年度申报追溯核查。</p>
         </div>
       </div>
     </div>
@@ -256,7 +254,7 @@ const bsRows = computed(() => {
     { leftLabel: '非流动资产合计', leftNo: '33', leftEnd: 0, leftStart: 0, rightLabel: '实收资本（或股本）', rightNo: '61', rightEnd: bs.capital[0], rightStart: bs.capital[1] },
     { leftLabel: '', leftNo: '', leftEnd: 0, leftStart: 0, rightLabel: '未分配利润', rightNo: '70', rightEnd: bs.retained[0], rightStart: bs.retained[1] },
     { leftLabel: '', leftNo: '', leftEnd: 0, leftStart: 0, rightLabel: '所有者权益合计', rightNo: '71', rightEnd: bs.equity[0], rightStart: bs.equity[1], isSum: true },
-    { leftLabel: '资产总计（D46）', leftNo: '34', leftEnd: bs.curAssets[0], leftStart: bs.curAssets[1], rightLabel: '负债和所有者权益总计（H46）', rightNo: '72', rightEnd: bs.totalLE[0], rightStart: bs.totalLE[1], isSum: true },
+    { leftLabel: '资产总计', leftNo: '34', leftEnd: bs.curAssets[0], leftStart: bs.curAssets[1], rightLabel: '负债和所有者权益总计', rightNo: '72', rightEnd: bs.totalLE[0], rightStart: bs.totalLE[1], isSum: true },
   ];
 });
 
@@ -264,18 +262,18 @@ const plRows = computed(() => {
   if (!report.value) return [];
   const pl = report.value.pl;
   return [
-    { label: '一、营业收入', ref: 'C6', amount: pl.rev, note: '6001 科目本期贷方净发生' },
-    { label: '减：营业成本', ref: 'C7', amount: pl.cost, note: '6401 科目（含退税不可退差额）' },
-    { label: '销售费用', ref: 'C9', amount: pl.saleExp, note: '6601 科目发生额' },
-    { label: '管理费用', ref: 'C10', amount: pl.admExp, note: '6602 科目发生额' },
-    { label: '财务费用', ref: 'C12', amount: pl.finExp, note: '6603 科目发生额' },
-    { label: '  其中：利息费用', ref: 'C13', amount: pl.intExp, note: '660302 科目发生额' },
-    { label: '        利息收入', ref: 'C14', amount: pl.intInc, note: '660301 科目发生额' },
-    { label: '二、营业利润', ref: 'C24', amount: pl.opProfit, note: '模板保留 ROUND 公式计算', isSum: true },
-    { label: '三、利润总额', ref: 'C27', amount: pl.totalProfit, note: '模板保留 ROUND 公式计算', isSum: true },
-    { label: '四、净利润', ref: 'C29', amount: pl.netProfit, note: '模板保留 ROUND 公式计算', isSum: true },
-    { label: '（一）持续经营净利润', ref: 'C30', amount: pl.contProfit, note: '须与 C29 净利润一致' },
-    { label: '六、综合收益总额', ref: 'C45', amount: pl.netProfit, note: '模板保留 ROUND 公式计算', isSum: true },
+    { label: '一、营业收入', amount: pl.rev, note: '6001 科目本期贷方净发生' },
+    { label: '减：营业成本', amount: pl.cost, note: '6401 科目（含退税不可退差额）' },
+    { label: '销售费用', amount: pl.saleExp, note: '6601 科目发生额' },
+    { label: '管理费用', amount: pl.admExp, note: '6602 科目发生额' },
+    { label: '财务费用', amount: pl.finExp, note: '6603 科目发生额' },
+    { label: '  其中：利息费用', amount: pl.intExp, note: '660302 科目发生额' },
+    { label: '        利息收入', amount: pl.intInc, note: '660301 科目发生额' },
+    { label: '二、营业利润', amount: pl.opProfit, note: '由表内公式自动汇总计算', isSum: true },
+    { label: '三、利润总额', amount: pl.totalProfit, note: '由表内公式自动汇总计算', isSum: true },
+    { label: '四、净利润', amount: pl.netProfit, note: '由表内公式自动汇总计算', isSum: true },
+    { label: '（一）持续经营净利润', amount: pl.contProfit, note: '应与本表「四、净利润」金额一致' },
+    { label: '六、综合收益总额', amount: pl.netProfit, note: '由表内公式自动汇总计算', isSum: true },
   ];
 });
 
@@ -283,18 +281,18 @@ const cfRows = computed(() => {
   if (!report.value) return [];
   const cf = report.value.cf;
   return [
-    { label: '销售商品、提供劳务收到的现金', ref: 'C7', amount: cf.sales, note: '1002 关联 1122/6001 流入' },
-    { label: '收到的税费返还', ref: 'C8', amount: cf.refund, note: '出口退税到账凭证流入' },
-    { label: '收到其他与经营活动有关的现金', ref: 'C9', amount: cf.otherIn, note: '其他 1002 借方流入' },
-    { label: '经营活动现金流入小计', ref: 'C10', amount: cf.inSub, note: '模板保留 SUM 公式', isSum: true },
-    { label: '购买商品、接受劳务支付的现金', ref: 'C11', amount: cf.buy, note: '1002 贷方经营性支出' },
-    { label: '支付给职工以及为职工支付的现金', ref: 'C12', amount: cf.payroll, note: '薪酬核算凭证流出' },
-    { label: '经营活动现金流出小计', ref: 'C15', amount: cf.outSub, note: '模板保留 SUM 公式', isSum: true },
-    { label: '经营活动产生的现金流量净额', ref: 'C16', amount: cf.opNet, note: '流入小计减流出小计', isSum: true },
-    { label: '四、汇率变动对现金及现金等价物的影响', ref: 'C40', amount: cf.fx, note: '外币折算差额调节' },
-    { label: '五、现金及现金等价物净增加额', ref: 'C41', amount: cf.net, note: '净额与汇率影响合计', isSum: true },
-    { label: '加：期初现金及现金等价物余额', ref: 'C42', amount: cf.open, note: '1002 期初借方余额' },
-    { label: '六、期末现金及现金等价物余额', ref: 'C43', amount: cf.end, note: '须与资产负债表 D7 一致', isSum: true },
+    { label: '销售商品、提供劳务收到的现金', amount: cf.sales, note: '1002 关联 1122/6001 流入' },
+    { label: '收到的税费返还', amount: cf.refund, note: '出口退税到账凭证流入' },
+    { label: '收到其他与经营活动有关的现金', amount: cf.otherIn, note: '其他 1002 借方流入' },
+    { label: '经营活动现金流入小计', amount: cf.inSub, note: '由表内公式自动汇总计算', isSum: true },
+    { label: '购买商品、接受劳务支付的现金', amount: cf.buy, note: '1002 贷方经营性支出' },
+    { label: '支付给职工以及为职工支付的现金', amount: cf.payroll, note: '薪酬核算凭证流出' },
+    { label: '经营活动现金流出小计', amount: cf.outSub, note: '由表内公式自动汇总计算', isSum: true },
+    { label: '经营活动产生的现金流量净额', amount: cf.opNet, note: '流入小计减流出小计', isSum: true },
+    { label: '四、汇率变动对现金及现金等价物的影响', amount: cf.fx, note: '外币折算差额调节' },
+    { label: '五、现金及现金等价物净增加额', amount: cf.net, note: '净额与汇率影响合计', isSum: true },
+    { label: '加：期初现金及现金等价物余额', amount: cf.open, note: '1002 期初借方余额' },
+    { label: '六、期末现金及现金等价物余额', amount: cf.end, note: '应与资产负债表「货币资金」期末余额一致', isSum: true },
   ];
 });
 
@@ -305,11 +303,11 @@ const eqRows = computed(() => {
   const openTotal = bs.capital[1] + bs.retained[1];
   const endTotal = openTotal + pl.netProfit;
   return [
-    { label: '一、上年年末余额（行 7）', capital: bs.capital[1], retained: bs.retained[1], total: openTotal, note: '取自期初余额' },
-    { label: '二、本年年初余额（行 11）', capital: bs.capital[1], retained: bs.retained[1], total: openTotal, note: '模板保留 ROUND 公式', isSum: true },
-    { label: '（一）综合收益总额（行 13）', capital: 0, retained: pl.netProfit, total: pl.netProfit, note: '取自利润表净利润' },
-    { label: '三、本年增减变动金额（行 12）', capital: 0, retained: pl.netProfit, total: pl.netProfit, note: '模板保留 ROUND 公式', isSum: true },
-    { label: '四、本年年末余额（行 30）', capital: bs.capital[1], retained: bs.retained[1] + pl.netProfit, total: endTotal, note: 'M30 与资产负债表 H45 对照', isSum: true },
+    { label: '一、上年年末余额', capital: bs.capital[1], retained: bs.retained[1], total: openTotal, note: '取自期初余额' },
+    { label: '二、本年年初余额', capital: bs.capital[1], retained: bs.retained[1], total: openTotal, note: '由表内公式自动汇总计算', isSum: true },
+    { label: '（一）综合收益总额', capital: 0, retained: pl.netProfit, total: pl.netProfit, note: '取自利润表净利润' },
+    { label: '三、本年增减变动金额', capital: 0, retained: pl.netProfit, total: pl.netProfit, note: '由表内公式自动汇总计算', isSum: true },
+    { label: '四、本年年末余额', capital: bs.capital[1], retained: bs.retained[1] + pl.netProfit, total: endTotal, note: '应与资产负债表「所有者权益合计」期末余额一致', isSum: true },
   ];
 });
 

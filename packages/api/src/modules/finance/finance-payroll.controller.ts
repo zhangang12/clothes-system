@@ -25,7 +25,7 @@ import {
   VerifyPayrollPaidDto,
 } from './dto/finance-payroll.dto';
 
-@ApiTags('财务工资四步倒序核算')
+@ApiTags('财务工资核算与个税')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
 @MenuAccess('finance-wage')
@@ -67,7 +67,7 @@ export class FinancePayrollController {
 
   @Post('runs/:period/verify-paid')
   @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
-  @ApiOperation({ summary: '步骤二：核对银行代发回单并先生成记-006 模式实发凭证' })
+  @ApiOperation({ summary: '步骤二：核对银行代发回单并生成实发工资凭证' })
   verifyPaid(
     @Param('period') period: string,
     @Body() dto: VerifyPayrollPaidDto,
@@ -78,7 +78,7 @@ export class FinancePayrollController {
 
   @Post('runs/:period/social-fund-iit')
   @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
-  @ApiOperation({ summary: '步骤三 A：录入全月社保、公积金及已核定个税（含跨月拦截）' })
+  @ApiOperation({ summary: '步骤三 A：录入全月社保、公积金及已核定个税并校验所属期' })
   saveSocialFundIit(@Param('period') period: string, @Body() dto: SaveSocialFundIitDto) {
     return this.service.saveSocialFundIit(period, dto);
   }
@@ -96,7 +96,7 @@ export class FinancePayrollController {
 
   @Post('runs/:period/settle')
   @Roles(UserRole.ADMIN, UserRole.SUPERVISOR, UserRole.FINANCE)
-  @ApiOperation({ summary: '步骤四：全月工资结算并生成记-005 模式凭证及三项法定成果' })
+  @ApiOperation({ summary: '步骤四：全月工资结算并生成结算凭证及薪酬报表' })
   settle(@Param('period') period: string, @Req() req: any) {
     return this.service.settlePayroll(period, Number(req.user.id));
   }

@@ -451,7 +451,7 @@ export class FinanceBankService {
         );
         insertedCount++;
 
-        // 电子退库流入自动桥接至存量 bank_refund_statement，避免在出口退税页重复导入
+        // 电子退库流入自动同步至 bank_refund_statement，避免在出口退税页重复导入
         if (r.bizKind === 'TAX_REFUND' && r.direction === 'IN') {
           const dupByFin = await em.findOne(BankRefundStatement, {
             where: { fin_statement_id: Number(saved.id) },
@@ -478,7 +478,7 @@ export class FinanceBankService {
                 allocated_amount: 0,
                 match_status: 'UNMATCHED',
                 source_values: {
-                  来源: '财务银行流水自动桥接',
+                  来源: '财务银行流水自动同步',
                   开户银行: bank.bank_name,
                   交易日期: r.txDate,
                   银行流水号: r.serialNo,

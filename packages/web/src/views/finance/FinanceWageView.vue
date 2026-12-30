@@ -2,8 +2,8 @@
   <div class="fin-page">
     <div class="fin-head">
       <div class="fin-head-title">
-        <h1>工资与个税（四步倒序核算）</h1>
-        <span class="fin-head-sub">出纳先确认实发并核对银行记 记-006，待社保公积金扣款核平后再结算生成 记-005 与三表</span>
+        <h1>工资与个税</h1>
+        <span class="fin-head-sub">出纳确认实发工资后即可先核对银行代发制证，待社保与住房公积金扣款核对无误后办理全月结算并输出工资报表</span>
       </div>
       <div class="fin-head-actions">
         <el-date-picker
@@ -18,7 +18,7 @@
       </div>
     </div>
 
-    <!-- 四步倒序进度条横幅 -->
+    <!-- 薪酬核算进度条横幅 -->
     <div class="fin-hero">
       <div class="fin-hero-top">
         <div>
@@ -32,10 +32,10 @@
         </div>
         <div class="fin-hero-cta">
           <el-button v-if="run?.pay_voucher_id" size="small" @click="openVoucher(run.pay_voucher_id)">
-            查看记-006（{{ run.payVoucherWord }}-{{ padNo(run.payVoucherNo || 0) }}）
+            查看实发凭证（{{ run.payVoucherWord }}-{{ padNo(run.payVoucherNo || 0) }}）
           </el-button>
           <el-button v-if="run?.settle_voucher_id" size="small" type="success" @click="openVoucher(run.settle_voucher_id)">
-            查看记-005（{{ run.settleVoucherWord }}-{{ padNo(run.settleVoucherNo || 0) }}）
+            查看结算凭证（{{ run.settleVoucherWord }}-{{ padNo(run.settleVoucherNo || 0) }}）
           </el-button>
         </div>
       </div>
@@ -43,23 +43,23 @@
       <div class="fin-steps" style="grid-template-columns: repeat(4, minmax(0, 1fr));">
         <div class="fin-step" :class="stepClass(1)">
           <div class="fin-step-top"><span class="fin-step-num">01</span><span>{{ stepDone(1) ? '已完成' : '待办' }}</span></div>
-          <div class="fin-step-name">出纳确认实发工资表</div>
-          <div class="fin-step-meta">基于固定工资表调整确认</div>
+          <div class="fin-step-name">确认实发工资表</div>
+          <div class="fin-step-meta">按固定工资标准调整当月实发</div>
         </div>
         <div class="fin-step" :class="stepClass(2)">
           <div class="fin-step-top"><span class="fin-step-num">02</span><span>{{ stepDone(2) ? '已完成' : '待办' }}</span></div>
-          <div class="fin-step-name">先按实发记账 记-006</div>
-          <div class="fin-step-meta">不依赖 记-005 先行制证</div>
+          <div class="fin-step-name">实发工资银行核销</div>
+          <div class="fin-step-meta">核对代发回单并生成实发凭证</div>
         </div>
         <div class="fin-step" :class="stepClass(3)">
           <div class="fin-step-top"><span class="fin-step-num">03</span><span>{{ stepDone(3) ? '已核平' : '待核' }}</span></div>
-          <div class="fin-step-name">社保公积金扣款双核</div>
-          <div class="fin-step-meta">含 Q-06 个税跨月拦截</div>
+          <div class="fin-step-name">社保公积金与个税核对</div>
+          <div class="fin-step-meta">校验个税所属期并核对扣款回单</div>
         </div>
         <div class="fin-step" :class="stepClass(4)">
           <div class="fin-step-top"><span class="fin-step-num">04</span><span>{{ stepDone(4) ? '已结算' : '待结算' }}</span></div>
-          <div class="fin-step-name">全月结算 记-005 与三表</div>
-          <div class="fin-step-meta">工资条 / 成本 / 所得表</div>
+          <div class="fin-step-name">全月薪酬结算与出表</div>
+          <div class="fin-step-meta">生成结算凭证与三项薪酬报表</div>
         </div>
       </div>
     </div>
@@ -91,7 +91,7 @@
 
       <div class="fin-panel">
         <div class="fin-panel-hd">
-          <div class="fin-panel-title">第二步 · 核对银行代发并先记 记-006</div>
+          <div class="fin-panel-title">第二步 · 核对银行代发流水并生成实发凭证</div>
           <el-tag size="small" :type="run?.pay_voucher_id ? 'success' : 'warning'">
             {{ run?.pay_voucher_id ? '已制证' : '待核销' }}
           </el-tag>
@@ -121,7 +121,7 @@
             :loading="verifyingPaid"
             @click="submitVerifyPaid"
           >
-            核销代发流水并生成记-006
+            核销代发流水并生成实发凭证
           </el-button>
           <div v-else-if="run?.pay_voucher_id" style="font-size: 13px; color: #196B5B;">
             已优先生成实发凭证：
@@ -137,12 +137,12 @@
     <!-- 步骤 3：社保公积金与已核定个税录入 + 银行扣款双项核对 -->
     <div v-if="canFinance && run" class="fin-panel">
       <div class="fin-panel-hd">
-        <div class="fin-panel-title">第三步 · 社保、公积金与个税录入及银行扣款双项核对</div>
+        <div class="fin-panel-title">第三步 · 录入社保、公积金与个税并核对银行扣款</div>
         <div style="display: flex; gap: 8px; align-items: center;">
           <span style="font-size: 12.5px; color: #64748B;">个税所属期：</span>
           <el-date-picker v-model="taxPeriod" type="month" value-format="YYYY-MM" :clearable="false" style="width: 125px;" />
           <el-button size="small" type="primary" :loading="savingSocial" :disabled="run.status === 'SETTLED'" @click="submitSocialFundIit">
-            保存并校验 Q-06
+            保存并校验个税所属期
           </el-button>
         </div>
       </div>
@@ -192,7 +192,7 @@
     <!-- 步骤 4：全月结算与三项法定成果 -->
     <div v-if="run" class="fin-panel">
       <div class="fin-panel-hd">
-        <div class="fin-panel-title">第四步 · 全月结算与三项法定成果输出</div>
+        <div class="fin-panel-title">第四步 · 全月薪酬结算与报表输出</div>
         <div style="display: flex; gap: 8px;">
           <el-button
             v-if="canFinance && run.status !== 'SETTLED'"
@@ -201,7 +201,7 @@
             :loading="settling"
             @click="submitSettle"
           >
-            执行全月结算并生成记-005
+            执行全月结算并生成结算凭证
           </el-button>
           <el-button type="primary" plain :loading="exporting" @click="exportOutputs">
             导出三项成果 (.xlsx)
@@ -254,21 +254,21 @@
     <div class="fin-rules-divider">业务规则与核算口径说明</div>
     <div class="fin-rules-zone">
       <div class="fin-rules-hd" @click="showRules = !showRules">
-        <h2>工资四步倒序核算与代扣核对口径</h2>
+        <h2>工资发放、代扣核对与全月结算说明</h2>
         <span style="font-size: 12.5px; color: #64748B;">{{ showRules ? '收起说明' : '展开说明' }}</span>
       </div>
       <div v-show="showRules" class="fin-rules-grid">
         <div class="fin-rule-card">
-          <h3>先实发记账 记-006 再全月结算 记-005</h3>
-          <p>解除传统必须先计提后发薪的倒置约束：出纳确认实发并核对银行代发回单后即可先行生成 记-006（借 221101 / 贷银行存款），全月结算 记-005 贷记 221101 与其精确抵平。</p>
+          <h3>先发薪制证、后全月结算</h3>
+          <p>出纳确认当月实发工资并核对银行代发回单后，可先行生成实发工资凭证（借记「221101 应付工资」，贷记对应银行存款科目）；待全月社保、公积金与个税核对无误后，生成全月薪酬结算凭证贷记「221101 应付工资」予以结平。</p>
         </div>
         <div class="fin-rule-card ok">
-          <h3>Q-06 跨月旧表拦截与双项扣款勾稽</h3>
-          <p>个税税款所属期须等于当前核算月份且在册发薪员工不得遗漏。社保医疗（个人+单位）与住房公积金（个人+单位）均须与银行实际扣款回单零差额核平，方可进入全月结算。</p>
+          <h3>个税所属期校验与银行扣款核对</h3>
+          <p>录入个人所得税时，税款所属期须与当前核算月份一致，且在册发薪人员须全部覆盖。社保医疗（个人与单位合计）及住房公积金（个人与单位合计）均须与银行实际扣款回单金额一致后，方可办理全月结算。</p>
         </div>
         <div class="fin-rule-card">
-          <h3>三项法定成果同源输出</h3>
-          <p>结算完成后同步输出《应付工资条》、《员工成本表》与对接自然人电子税务局扣缴端的《正常工资薪金所得表》，支持导出三工作表 .xlsx 档案。</p>
+          <h3>薪酬三项报表同步输出</h3>
+          <p>全月结算完成后，系统同源生成《应付工资条》、《员工成本表》及对接自然人电子税务局扣缴端的《正常工资薪金所得表》，支持统一导出 Excel 归档。</p>
         </div>
       </div>
     </div>
@@ -467,7 +467,7 @@ async function submitVerifyPaid() {
   verifyingPaid.value = true;
   try {
     run.value = await financePayrollApi.verifyPaid(period.value, selectedPayStmtId.value);
-    ElMessage.success('已核销银行代发回单并生成记-006 实发凭证');
+    ElMessage.success('已核销银行代发回单并生成实发工资凭证');
     await reloadAll();
   } finally {
     verifyingPaid.value = false;
@@ -479,7 +479,7 @@ async function submitSocialFundIit() {
   savingSocial.value = true;
   try {
     run.value = await financePayrollApi.saveSocialFundIit(period.value, taxPeriod.value, socialRows.value);
-    ElMessage.success('已保存社保、公积金及个税明细并反算应发总额');
+    ElMessage.success('已保存社保、公积金及个税明细，并自动计算应发工资金额');
   } finally {
     savingSocial.value = false;
   }
@@ -495,7 +495,7 @@ async function submitSettle() {
   settling.value = true;
   try {
     run.value = await financePayrollApi.settle(period.value);
-    ElMessage.success('全月工资结算完成，已生成记-005 草稿凭证与三项成果');
+    ElMessage.success('全月工资结算完成，已生成结算凭证草稿及三项薪酬报表');
   } finally {
     settling.value = false;
   }

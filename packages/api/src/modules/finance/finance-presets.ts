@@ -20,7 +20,7 @@ export interface PresetBankDef {
   purpose: string;
 }
 
-/** 达泰现行 4-2-2-2 纯数字科目体系清册（零新增 122105；222102 借方余额即未退税余额） */
+/** 标准 4-2-2-2 纯数字会计科目清册（出口退税进项统一计入 222102 待抵扣进项税） */
 export const PRESET_FIN_ACCOUNTS: PresetAccountDef[] = [
   // 资产类
   { code: '1002', name: '银行存款', parent_code: null, category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 0, aux_type: 'NONE', currency_mode: 'CNY' },
@@ -42,9 +42,9 @@ export const PRESET_FIN_ACCOUNTS: PresetAccountDef[] = [
 
   { code: '1221', name: '其他应收款', parent_code: null, category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 0, aux_type: 'NONE', currency_mode: 'CNY' },
   { code: '122101', name: '员工往来', parent_code: '1221', category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'EMPLOYEE', currency_mode: 'CNY' },
-  { code: '122102', name: '代扣社保', parent_code: '1221', category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY', remark: '工资个人代扣社保（Q-05）' },
-  { code: '122103', name: '代扣公积金', parent_code: '1221', category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY', remark: '工资个人代扣公积金（Q-05）' },
-  { code: '122104', name: '代扣个税', parent_code: '1221', category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY', remark: '工资个人代扣个税（Q-05）' },
+  { code: '122102', name: '代扣社保', parent_code: '1221', category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY', remark: '工资个人代扣社保' },
+  { code: '122103', name: '代扣公积金', parent_code: '1221', category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY', remark: '工资个人代扣公积金' },
+  { code: '122104', name: '代扣个税', parent_code: '1221', category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY', remark: '工资个人代扣个税' },
 
   { code: '1405', name: '库存商品', parent_code: null, category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 0, aux_type: 'NONE', currency_mode: 'CNY' },
   { code: '140501', name: '内销库存', parent_code: '1405', category: 'ASSET', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY' },
@@ -63,11 +63,11 @@ export const PRESET_FIN_ACCOUNTS: PresetAccountDef[] = [
 
   { code: '2221', name: '应交税费', parent_code: null, category: 'LIABILITY', normal_dir: 'CREDIT', is_leaf: 0, aux_type: 'NONE', currency_mode: 'CNY' },
   { code: '222101', name: '应交增值税', parent_code: '2221', category: 'LIABILITY', normal_dir: 'CREDIT', is_leaf: 0, aux_type: 'NONE', currency_mode: 'CNY' },
-  { code: '22210101', name: '进项税额', parent_code: '222101', category: 'LIABILITY', normal_dir: 'DEBIT', is_leaf: 0, aux_type: 'NONE', currency_mode: 'CNY', remark: '预留扩展 2221010102 进项税额-进口（Q-16）' },
+  { code: '22210101', name: '进项税额', parent_code: '222101', category: 'LIABILITY', normal_dir: 'DEBIT', is_leaf: 0, aux_type: 'NONE', currency_mode: 'CNY', remark: '国内进项税额汇总；如有进口业务可下设 2221010102 进项税额-进口' },
   { code: '2221010101', name: '进项税额-国内', parent_code: '22210101', category: 'LIABILITY', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY' },
   { code: '22210102', name: '销项税额', parent_code: '222101', category: 'LIABILITY', normal_dir: 'CREDIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY' },
   { code: '22210108', name: '进项税额转出', parent_code: '222101', category: 'LIABILITY', normal_dir: 'CREDIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY' },
-  { code: '222102', name: '待抵扣进项税', parent_code: '2221', category: 'LIABILITY', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY', remark: '核算待勾选采购进项及出口退税进项；借方余额即为未退税余额（方案 C）' },
+  { code: '222102', name: '待抵扣进项税', parent_code: '2221', category: 'LIABILITY', normal_dir: 'DEBIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY', remark: '核算待勾选采购进项及出口退税进项；借方余额即为尚未退税金额' },
 
   { code: '2241', name: '其他应付款', parent_code: null, category: 'LIABILITY', normal_dir: 'CREDIT', is_leaf: 0, aux_type: 'NONE', currency_mode: 'CNY' },
   { code: '224103', name: '单位社保', parent_code: '2241', category: 'LIABILITY', normal_dir: 'CREDIT', is_leaf: 1, aux_type: 'NONE', currency_mode: 'CNY' },

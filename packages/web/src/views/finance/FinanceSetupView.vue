@@ -3,13 +3,13 @@
     <div class="fin-head">
       <div class="fin-head-title">
         <h1>账套与科目</h1>
-        <span class="fin-head-sub">达泰现行 4-2-2-2 末级科目 · 默认 6 户可扩展银行账户 · 期初试算建账</span>
+        <span class="fin-head-sub">标准 4-2-2-2 级会计科目 · 银行账户管理 · 期初余额建账</span>
       </div>
       <div class="fin-head-actions">
         <el-button @click="loadAll">刷新</el-button>
         <el-button v-if="canWrite" type="warning" @click="openBankDialog()">新增银行账户</el-button>
         <el-button v-if="canWrite && activeTab === 'accounts'" type="primary" @click="openAccountDialog">
-          扩展下级科目
+          新增下级科目
         </el-button>
       </div>
     </div>
@@ -17,7 +17,7 @@
     <section class="fin-panel">
       <div class="fin-panel-body" style="padding-top:10px">
         <el-tabs v-model="activeTab" @tab-change="onTabChange">
-          <el-tab-pane label="银行账户管理（可扩展）" name="banks">
+          <el-tab-pane label="银行账户管理" name="banks">
             <FinanceBankCardGrid
               :accounts="banks"
               :editable="canWrite"
@@ -26,7 +26,7 @@
             />
           </el-tab-pane>
 
-          <el-tab-pane label="达泰现行科目清册" name="accounts">
+          <el-tab-pane label="会计科目清册" name="accounts">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
               <el-radio-group v-model="catFilter" size="small">
                 <el-radio-button value="ALL">全部</el-radio-button>
@@ -78,7 +78,7 @@
             </el-table>
           </el-tab-pane>
 
-          <el-tab-pane label="期初余额试算录入" name="opening">
+          <el-tab-pane label="期初余额录入" name="opening">
             <div class="fin-balance-bar" :class="openingBalanced ? 'is-ok' : 'is-err'">
               <div class="fin-balance-nums">
                 <el-date-picker
@@ -198,7 +198,7 @@
           <el-input v-model="bankForm.accountCode" :disabled="!!editingBankId" placeholder="1002 开头的 8 位纯数字" class="fin-mono" />
         </el-form-item>
         <el-form-item label="完整银行账号">
-          <el-input v-model="bankForm.accountNo" maxlength="64" placeholder="系统脱敏展示并保存哈希用于自动匹配流水" />
+          <el-input v-model="bankForm.accountNo" maxlength="64" placeholder="账号仅显示首尾几位用于安全保护，并用于自动匹配银行对账单" />
         </el-form-item>
         <el-form-item label="银行流水格式" required>
           <el-select v-model="bankForm.parserFormat" style="width:100%">
@@ -225,12 +225,12 @@
     </el-dialog>
 
     <!-- 扩展下级明细科目弹窗 -->
-    <el-dialog v-model="acctDlgVisible" title="按需扩展下级明细科目" width="520px" destroy-on-close>
+    <el-dialog v-model="acctDlgVisible" title="新增下级明细科目" width="520px" destroy-on-close>
       <el-alert
         type="info"
         :closable="false"
         style="margin-bottom:14px"
-        title="已确认零新增 122105；如后续有进口业务，可在 22210101 进项税额下新增 2221010102 进项税额-进口。"
+        title="出口退税认证进项统一计入「222102 待抵扣进项税」核算；如后续开展进口业务，可在「22210101 进项税额」下新增「2221010102 进项税额-进口」。"
       />
       <el-form label-width="110px" :model="acctForm">
         <el-form-item label="上级科目编码" required>

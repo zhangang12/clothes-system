@@ -477,11 +477,11 @@ export class FinanceReimbursementService {
       issueDate: meta.issueDate ?? null,
       faceAmount: meta.totalAmount ?? null,
       dupCheckStatus: 'PASS',
-      dupMessage: invNo ? `四重查重通过，已识别票号 ${invNo}` : '原件已归档（未识别到 20 位数电票号）',
+      dupMessage: invNo ? `重复报销与抬头核查通过，已识别票号 ${invNo}` : '原件已归档（未识别到 20 位数电票号）',
     };
   }
 
-  /** 提交审批（Q-03：非免票明细必须上传有效原件） */
+  /** 提交审批（非免票明细必须上传有效原件） */
   async submit(actor: AuthActor, id: number): Promise<FinReimbDetail> {
     const companyId = this.cid();
     const reimb = await this.reimbRepo.findOne({ where: { id, company_id: companyId } });
@@ -530,7 +530,7 @@ export class FinanceReimbursementService {
     return this.getOne(actor, id);
   }
 
-  /** Q-01：已批准未付报销单转次月处理（不挂应付，不阻断当月结账） */
+  /** 已批准待付报销单转次月处理（不挂应付，不影响当月结账） */
   async deferNext(actor: AuthActor, id: number): Promise<FinReimbDetail> {
     const companyId = this.cid();
     const reimb = await this.reimbRepo.findOne({ where: { id, company_id: companyId } });
@@ -541,7 +541,7 @@ export class FinanceReimbursementService {
     return this.getOne(actor, id);
   }
 
-  /** 核销银行付款流水并按 Q-02 自动拆分已确认抵扣的进项税 */
+  /** 核销银行付款流水并自动拆分已确认抵扣的进项税 */
   async payMatch(actor: AuthActor, id: number, dto: PayMatchReimbursementDto): Promise<FinReimbDetail> {
     const companyId = this.cid();
     await this.db.transaction(async (em) => {

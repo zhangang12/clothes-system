@@ -106,7 +106,7 @@ export interface FinDashboardOverview {
   };
 }
 
-/** 14 列复币式外币明细分类账（严格对齐标准 A～N 合并表头样表） */
+/** 14 列复币式外币明细分类账（标准合并表头样表） */
 export interface FxLedgerRow {
   month: string;
   day: string;
@@ -563,7 +563,7 @@ export interface FinLeafLedgerBook {
 }
 
 // ============================================================
-// Phase 2：税务发票四表、三类抵扣勾选、数电原件与出口退税方案 C
+// Phase 2：税务发票台账、进项抵扣勾选、数电原件与出口退税
 // ============================================================
 
 export type FinInvoiceUsageType = 'UNKNOWN' | 'DEDUCT' | 'REFUND' | 'UNCHECKED' | 'ABNORMAL';
@@ -838,7 +838,7 @@ export const FIN_USAGE_TYPE_LABEL: Record<FinInvoiceUsageType, string> = {
   DEDUCT: '已确认抵扣',
   REFUND: '出口退税',
   UNCHECKED: '暂不勾选',
-  ABNORMAL: '异常拦截',
+  ABNORMAL: '异常待核查',
 };
 
 export const FIN_DEDUCT_CLASS_LABEL: Record<FinDeductRuleClass, string> = {
@@ -861,7 +861,7 @@ export const FIN_REFUND_BATCH_STATUS_LABEL: Record<FinRefundBatchStatus, string>
 };
 
 // ============================================================
-// Phase 3：工资四步倒序核算与员工报销
+// Phase 3：工资核算与员工报销
 // ============================================================
 
 export type FinPayrollRunStatus =
@@ -984,8 +984,8 @@ export interface FinPayrollOutputsResult {
 export const FIN_PAYROLL_STATUS_LABEL: Record<FinPayrollRunStatus, string> = {
   DRAFT: '待确认实发',
   CASHIER_CONFIRMED: '出纳已确认实发',
-  PAID_BOOKED: '已记记-006实发',
-  DEDUCT_VERIFIED: '扣款双项已核平',
+  PAID_BOOKED: '已生成实发工资凭证',
+  DEDUCT_VERIFIED: '社保公积金已核平',
   SETTLED: '已完成全月结算',
 };
 
@@ -1102,7 +1102,7 @@ export const FIN_REIMB_EXPENSE_CATEGORIES: Array<{ label: string; accountCode: s
 ];
 
 // ============================================================
-// Phase 4：月末结账（Q-10 重开）与电子税务局 6 表财务报表
+// Phase 4：月末结账与电子税务局财务报表
 // ============================================================
 
 export type FinReportKind = 'MONTH' | 'QUARTER' | 'YEAR';

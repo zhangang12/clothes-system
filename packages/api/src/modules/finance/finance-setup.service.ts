@@ -59,7 +59,7 @@ export class FinanceSetupService {
     return currentCompanyId();
   }
 
-  /** 首次访问主体账套时，原子初始化达泰现行末级科目、6 个默认银行账户及当月会计期间 */
+  /** 首次访问主体账套时，初始化标准末级科目、默认银行账户及当月会计期间 */
   async ensureInitialized(companyId = this.cid()): Promise<void> {
     const existingCount = await this.accountRepo.count({ where: { company_id: companyId } });
     if (existingCount > 0) return;
@@ -135,7 +135,7 @@ export class FinanceSetupService {
     await this.ensureInitialized(companyId);
 
     if (dto.code === '122105') {
-      throw new BadRequestException('已确认不增设 122105 科目，出口退税认证进项请沿用 222102 待抵扣进项税');
+      throw new BadRequestException('系统不单独设立 122105 科目，出口退税认证进项请统一计入「222102 待抵扣进项税」核算');
     }
     if (!dto.code.startsWith(dto.parentCode) || dto.code === dto.parentCode) {
       throw new BadRequestException('下级科目编码必须以上级科目编码为前缀');
@@ -535,12 +535,12 @@ export class FinanceSetupService {
         refundBatches,
       },
       steps: [
-        { code: '01', title: '银行多户对账', desc: '三行格式导入、出纳配单与结汇汇率', route: '/finance/bank', status: bankUnmatched > 0 ? 'active' : 'pending', metric: bankUnmatched > 0 ? `待核 ${bankUnmatched} 笔` : '待导入流水' },
-        { code: '02', title: '发票与三类抵扣', desc: '取得表整票去重、22 列勾选表导出', route: '/finance/invoice', status: taxInvoiceTotal > 0 ? 'active' : 'pending', metric: taxInvoiceTotal > 0 ? `在册 ${taxInvoiceTotal} 张` : '待导入取得表' },
-        { code: '03', title: '出口退税核销', desc: '多批次方案 C 冲销 222102 与年末暂估', route: '/finance/invoice?tab=refund', status: refundBatches > 0 ? 'active' : 'pending', metric: refundBatches > 0 ? `${refundBatches} 批已登记` : '存量退税可用' },
-        { code: '04', title: '薪酬与报销归集', desc: '固定工资先发记-006、扣款核对后结算', route: '/finance/wage', status: reimbPending > 0 ? 'active' : 'pending', metric: reimbPending > 0 ? `报销待办 ${reimbPending}` : '四步倒序可用' },
-        { code: '05', title: '凭证审核与账簿', desc: '往来名称显性展示、14 列复币明细账', route: '/finance/voucher', status: voucherDrafts > 0 ? 'active' : voucherPosted > 0 ? 'done' : 'pending', metric: voucherDrafts > 0 ? `草稿 ${voucherDrafts} 张` : voucherPosted > 0 ? `已记账 ${voucherPosted} 张` : '待填制凭证' },
-        { code: '06', title: '月末结账与出表', desc: '六项核查、Q-10 重开与税局 6 表导出', route: '/finance/close', status: periodRow?.status === 'CLOSED' ? 'done' : 'pending', metric: periodRow?.status === 'CLOSED' ? '已结账' : '待月结' },
+        { code: '01', title: '银行流水对账', desc: '导入银行对账单、出纳核对与外币汇率登记', route: '/finance/bank', status: bankUnmatched > 0 ? 'active' : 'pending', metric: bankUnmatched > 0 ? `待核销 ${bankUnmatched} 笔` : '待导入流水' },
+        { code: '02', title: '发票与进项抵扣', desc: '导入取得发票去重、导出 22 列抵扣勾选清单', route: '/finance/invoice', status: taxInvoiceTotal > 0 ? 'active' : 'pending', metric: taxInvoiceTotal > 0 ? `在册 ${taxInvoiceTotal} 张` : '待导入发票' },
+        { code: '03', title: '出口退税核销', desc: '核准申报批次尾差比对、退税到账核销与年末暂估', route: '/finance/invoice?tab=refund', status: refundBatches > 0 ? 'active' : 'pending', metric: refundBatches > 0 ? `已登记 ${refundBatches} 批` : '待导入申报表' },
+        { code: '04', title: '工资与员工报销', desc: '先登记实发工资、扣款核平后结算及报销付款入账', route: '/finance/wage', status: reimbPending > 0 ? 'active' : 'pending', metric: reimbPending > 0 ? `报销待办 ${reimbPending} 单` : '按月办理' },
+        { code: '05', title: '凭证审核与账簿', desc: '记账凭证审核打印、总账明细账与复币外币账簿', route: '/finance/voucher', status: voucherDrafts > 0 ? 'active' : voucherPosted > 0 ? 'done' : 'pending', metric: voucherDrafts > 0 ? `草稿 ${voucherDrafts} 张` : voucherPosted > 0 ? `已记账 ${voucherPosted} 张` : '待填制凭证' },
+        { code: '06', title: '月末结账与报表', desc: '结账前核查、损益结转与税务财务报表导出', route: '/finance/close', status: periodRow?.status === 'CLOSED' ? 'done' : 'pending', metric: periodRow?.status === 'CLOSED' ? '已结账' : '待结账' },
       ],
     };
   }

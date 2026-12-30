@@ -9,7 +9,7 @@ const FINANCE_ROUTES: Array<{ path: string; heading: string }> = [
   { path: '/finance/setup', heading: '账套与科目' },
   { path: '/finance/bank', heading: '银行流水与出纳协作' },
   { path: '/finance/invoice', heading: '发票与抵扣中心' },
-  { path: '/finance/wage', heading: '工资与个税（四步倒序核算）' },
+  { path: '/finance/wage', heading: '工资与个税' },
   { path: '/finance/reimburse', heading: '员工报销' },
   { path: '/finance/voucher', heading: '会计凭证' },
   { path: '/finance/ledger', heading: '会计账簿' },

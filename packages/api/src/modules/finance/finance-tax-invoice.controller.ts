@@ -37,7 +37,7 @@ function currentPeriod(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-@ApiTags('财务发票与三类抵扣勾选')
+@ApiTags('财务发票与进项抵扣')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard, MenuGuard)
 @MenuAccess('finance-invoice')
@@ -94,7 +94,7 @@ export class FinanceTaxInvoiceController {
   }
 
   @Post('deduct-candidates/export-xlsx')
-  @ApiOperation({ summary: '导出 22 列标准 sheet1《抵扣勾选增值税发票信息.xlsx》' })
+  @ApiOperation({ summary: '导出 22 列标准《抵扣勾选增值税发票信息.xlsx》' })
   async exportTickXlsx(
     @Body() dto: ExportDeductTickDto,
     @Req() req: any,
@@ -114,13 +114,13 @@ export class FinanceTaxInvoiceController {
   }
 
   @Post('usage-confirm/confirm')
-  @ApiOperation({ summary: '确认回导用途确认信息，生成记-050/记-051 草稿并拆分报销进项税' })
+  @ApiOperation({ summary: '确认导入用途确认信息，生成进项税额转出及补勾调整草稿并拆分报销进项税' })
   confirmUsage(@Body() dto: ConfirmUsageImportDto, @Req() req: any) {
     return this.service.confirmUsageImport(dto, Number(req.user.id));
   }
 
   @Get('batches')
-  @ApiOperation({ summary: '查询 22 列勾选表导出与用途确认回导批次记录' })
+  @ApiOperation({ summary: '查询抵扣勾选清单导出与用途确认导入批次记录' })
   batches(@Query('period') period?: string) {
     return this.service.listBatches(period);
   }
