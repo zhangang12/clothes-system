@@ -18,9 +18,9 @@ function notifyApprovalChanged<T>(response: T): T {
 
 export const reconciliationApi = {
   reviewInbox: () =>
-    http.get<unknown, { data: ApprovalItem[] }>('/reconciliations/review-inbox', { silent: true } as any),
+    http.get<unknown, { data: ApprovalItem[] }>('/reconciliations/review-inbox', { silent: true, silentProgress: true } as any),
   approvalInbox: () =>
-    http.get<unknown, { data: ApprovalItem[] }>('/reconciliations/approval-inbox', { silent: true } as any),
+    http.get<unknown, { data: ApprovalItem[] }>('/reconciliations/approval-inbox', { silent: true, silentProgress: true } as any),
   list: (params?: Record<string, unknown>) =>
     http.get<unknown, any>('/reconciliations', { params }),
   // #171 业务下拉选项（建过对账单的业务员）。附加信息：拉不到不弹红字，下拉空着

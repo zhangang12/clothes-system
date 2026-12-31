@@ -4,9 +4,9 @@
       <div class="toolbar">
         <div class="tools-left">
           <el-radio-group v-model="query.status" size="default" @change="reload">
-            <el-radio-button label="">全部</el-radio-button>
-            <el-radio-button label="PENDING">待处理</el-radio-button>
-            <el-radio-button label="HANDLED">已处理</el-radio-button>
+            <el-radio-button value="">全部</el-radio-button>
+            <el-radio-button value="PENDING">待处理</el-radio-button>
+            <el-radio-button value="HANDLED">已处理</el-radio-button>
           </el-radio-group>
         </div>
         <div class="tools-right">

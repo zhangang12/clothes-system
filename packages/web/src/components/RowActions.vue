@@ -2,11 +2,15 @@
   <div class="row-actions" :class="{ 'doc-toolbar-actions': toolbar }" @click.stop @dblclick.stop>
     <CompanyTransferButton v-if="transferKind" ref="transfer" :kind="transferKind" :source="source"
       hide-trigger @transferred="emit('transferred')" />
-    <button v-for="(item, index) in direct" :key="item.label" type="button" class="action-direct"
-      :class="{ 'is-main': index === 0, 'is-danger': item.danger }"
-      :disabled="unavailable(item)" :title="item.hint || item.label" @click="choose(item)">
-      <el-icon v-if="item.loading" class="is-loading"><Loading /></el-icon><span class="action-label">{{ item.label }}</span>
-    </button>
+    <el-tooltip v-for="(item, index) in direct" :key="item.label" :content="item.hint || item.label" placement="top" :show-after="450" :disabled="!item.hint">
+      <span class="action-direct-wrap">
+        <button type="button" class="action-direct"
+          :class="{ 'is-main': index === 0, 'is-danger': item.danger }"
+          :disabled="unavailable(item)" @click="choose(item)">
+          <el-icon v-if="item.loading" class="is-loading"><Loading /></el-icon><span class="action-label">{{ item.label }}</span>
+        </button>
+      </span>
+    </el-tooltip>
     <el-dropdown v-if="more.length" ref="dropdown" trigger="click" placement="bottom-end" :persistent="false"
       :max-height="'min(60vh, 380px)'" popper-class="doc-actions-popper" @visible-change="menuOpen = $event" @command="choose">
       <button type="button" class="action-more" @keydown.esc="closeFromTrigger" :aria-label="context ? context + '的更多操作' : '更多操作'">
@@ -92,7 +96,12 @@ async function choose(item: RowAction) {
     const context = props.context;
     confirming.value = true;
     try {
-      await ElMessageBox.confirm(item.confirm, context ? item.label + ' · ' + context : item.label, { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' });
+      await ElMessageBox.confirm(item.confirm, context ? item.label + ' · ' + context : item.label, {
+        type: item.danger ? 'error' : 'warning',
+        confirmButtonText: item.danger ? item.label : '确认',
+        cancelButtonText: '取消',
+        confirmButtonClass: item.danger ? 'el-button--danger' : undefined,
+      });
     } catch {
       return;
     } finally {

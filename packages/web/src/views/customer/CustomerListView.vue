@@ -10,9 +10,9 @@
           <el-dropdown trigger="click" @command="onMore">
             <el-button plain>···</el-button>
             <template #dropdown><el-dropdown-menu>
-              <el-dropdown-item command="print">🖨 打印当前列表</el-dropdown-item>
-              <el-dropdown-item command="copy">📋 复制到剪贴板</el-dropdown-item>
-              <el-dropdown-item command="cols">👁 自定义显示列</el-dropdown-item>
+              <el-dropdown-item command="print">打印当前列表</el-dropdown-item>
+              <el-dropdown-item command="copy">复制到剪贴板</el-dropdown-item>
+              <el-dropdown-item command="cols">自定义显示列</el-dropdown-item>
               <el-dropdown-item command="reset">↺ 重置筛选</el-dropdown-item>
             </el-dropdown-menu></template>
           </el-dropdown>
@@ -92,7 +92,7 @@
         <el-table-column v-if="listCols.isVisible('grade')" label="信用" width="76" align="center">
           <template #default="{ row }"><span v-if="row.grade">信用 {{ row.grade }}</span><span v-else>-</span></template>
         </el-table-column>
-        <el-table-column v-if="listCols.isVisible('confidential')" label="加密" width="78" align="center"><template #default>🔒 机密</template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('confidential')" label="加密" width="78" align="center"><template #default>机密</template></el-table-column>
         <el-table-column v-if="listCols.isVisible('status')" label="状态" width="74">
           <template #default="{ row }">
             <el-tag :type="row.status === 1 ? 'success' : 'info'" size="small"
@@ -113,20 +113,20 @@
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
           :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" @change="load" />
       </div>
-      <div class="tip">🔒 客户资料属机密单据：未授权用户看不到该客户行，且不会在报价/合同的客户下拉中列出。</div>
+      <div class="tip">客户资料属机密单据：未授权用户不可见对应客户行，且不会在报价或合同的客户下拉中列出。</div>
     </div>
 
     <csv-import-dialog v-model="showImport" title="客户资料"
       :template-headers="importHeaders" :parse-row="parseCustomerRow" :submit="submitImport" @done="load" />
 
-    <!-- 批量授权机密权限（设计稿 01 §D.3，仅管理员） -->
-    <el-dialog v-model="grantVisible" title="🔑 批量授权机密权限" width="560px">
+    <!-- 批量授权机密权限（仅管理员） -->
+    <el-dialog v-model="grantVisible" title="批量授权机密权限" width="560px">
       <div class="grant-hint">把选中的 <b>{{ selected.length }}</b> 个机密客户授权给以下用户（非授权用户在客户列表/下拉中均不可见这些客户）</div>
       <el-form label-width="90px">
         <el-form-item label="授权用户">
           <el-checkbox-group v-model="grantForm.user_ids">
             <el-checkbox v-for="u in grantUsers" :key="u.id" :value="u.id" :label="u.id" style="width:46%">
-              {{ u.real_name || u.username }}（{{ u.username }} · {{ u.role }}）
+              {{ u.real_name || u.username }}（{{ u.username }} · {{ roleLabel(u.role) }}）
             </el-checkbox>
           </el-checkbox-group>
         </el-form-item>
@@ -137,7 +137,7 @@
           </el-radio-group>
         </el-form-item>
         <el-form-item label="有效期至">
-          <el-date-picker v-model="grantForm.expire_at" type="date" value-format="YYYY-MM-DD" placeholder="留空=永久有效(过期自动失效)" style="width:100%" />
+          <el-date-picker v-model="grantForm.expire_at" type="date" value-format="YYYY-MM-DD" placeholder="留空表示永久有效" style="width:100%" />
         </el-form-item>
         <el-form-item label="授权备注">
           <el-input v-model="grantForm.remark" placeholder="选填" />
@@ -150,13 +150,11 @@
     </el-dialog>
 
     <!-- 单客户授权清单（查看 / 撤销） -->
-    <el-dialog v-model="grantListVisible" title="🔒 机密授权清单" width="520px">
-      <el-table :data="grantList" size="small" border>
+    <el-dialog v-model="grantListVisible" title="机密授权清单" width="560px">
+      <el-table :data="grantList" size="small" border empty-text="暂无授权记录（创建人与管理员默认可见）">
         <el-table-column label="用户" min-width="140"><template #default="{ row }">{{ row.real_name || row.username }}（{{ row.username }}）</template></el-table-column>
-        <el-table-column prop="role" label="角色" width="110" />
+        <el-table-column label="角色" width="96"><template #default="{ row }">{{ roleLabel(row.role) }}</template></el-table-column>
         <el-table-column label="权限" width="100" align="center"><template #default="{ row }"><el-tag size="small" :type="row.can_edit ? 'warning' : 'info'">{{ row.can_edit ? '查看+修改' : '仅查看' }}</el-tag></template></el-table-column>
-        <!-- B101：expire_at 来自裸 SQL，mysql2 按 +08:00 返回 Date，JSON 后是前一天 16:00Z，
-             直接 slice(0,10) 显示成前一天（填 09-20 清单显示 09-19）。走 fmtDate 转本地日历日 -->
         <el-table-column label="有效期至" width="104"><template #default="{ row }">{{ row.expire_at ? fmtDate(row.expire_at) : '永久' }}</template></el-table-column>
         <el-table-column label="备注" min-width="90"><template #default="{ row }">{{ row.remark || '—' }}</template></el-table-column>
         <el-table-column label="操作" class-name="doc-action-cell" width="80" align="center">
@@ -167,7 +165,9 @@
           </template>
         </el-table-column>
       </el-table>
-      <div v-if="!grantList.length" class="grant-hint">暂无授权记录（创建人与管理员天然可见）</div>
+      <template #footer>
+        <el-button @click="grantListVisible = false">关闭</el-button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="colsVisible" title="自定义显示列" width="420px">
@@ -209,6 +209,11 @@ const authStore = useAuthStore();
 const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 const canEdit = computed(() => authStore.hasRole(UserRole.ADMIN) || authStore.hasRole(UserRole.BUSINESS));
 const typeLabel = (t: string) => (CUSTOMER_TYPE_LABEL as any)[t] ?? t;
+const USER_ROLE_LABEL: Record<string, string> = {
+  ADMIN: '管理员', BUSINESS: '业务员', FINANCE: '财务', CASHIER: '出纳',
+  PATTERNMAKER: '版师', SUPERVISOR: '主管', SAMPLE_MAKER: '打样间', SHIPPING: '船务',
+};
+const roleLabel = (r: string) => USER_ROLE_LABEL[r] ?? r;
 
 const selected = ref<any[]>([]);
 const showAdvanced = ref(false);

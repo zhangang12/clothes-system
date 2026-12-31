@@ -93,7 +93,7 @@ describe('CustomerEditView', () => {
     const wrapper = mountView();
     await vi.waitFor(() => expect(mockCustomerGet).toHaveBeenCalledWith(5));
 
-    expect(wrapper.text()).toContain('🔒 机密');
+    expect(wrapper.text()).toContain('机密');
     expect(wrapper.text()).not.toContain('etSecret');
   });
 

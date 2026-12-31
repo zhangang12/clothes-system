@@ -7,10 +7,10 @@
         <el-form-item label="报价阈值(¥)">
           <el-input-number v-model="thresholds.quote" :min="0" :controls="false" style="width:140px" />
         </el-form-item>
-        <el-form-item label="订单阈值">
+        <el-form-item label="订单阈值(¥)">
           <el-input-number v-model="thresholds.order" :min="0" :controls="false" style="width:140px" />
         </el-form-item>
-        <el-form-item label="合同阈值">
+        <el-form-item label="合同阈值(¥)">
           <el-input-number v-model="thresholds.contract" :min="0" :controls="false" style="width:140px" />
         </el-form-item>
         <el-form-item>
@@ -24,11 +24,15 @@
       <template #header><div class="card-header"><span>转化漏斗（样衣 → 报价 → 订单成单）</span></div></template>
       <div class="funnel">
         <div class="funnel-step" v-for="(st, i) in funnelSteps" :key="st.label">
-          <div class="funnel-bar" :style="{ width: barWidth(st.value), background: st.color }">
-            <span class="funnel-num">{{ st.value }}</span>
+          <div class="funnel-meta">
+            <span class="funnel-label">{{ st.label }}</span>
+            <span v-if="i < funnelSteps.length - 1" class="funnel-rate">转化率 {{ st.nextRate }}%</span>
           </div>
-          <div class="funnel-label">{{ st.label }}</div>
-          <div v-if="i < funnelSteps.length - 1" class="funnel-rate">↓ {{ st.nextRate }}%</div>
+          <div class="funnel-track">
+            <div class="funnel-bar" :style="{ width: barWidth(st.value), background: st.color }">
+              <span class="funnel-num">{{ st.value }}</span>
+            </div>
+          </div>
         </div>
       </div>
       <div class="funnel-summary">
@@ -49,7 +53,7 @@
           </el-radio-group>
         </div>
       </template>
-      <el-table :data="winRows" border stripe size="small">
+      <el-table :data="winRows" border stripe size="small" max-height="360" empty-text="暂无成单率统计数据">
         <el-table-column prop="name" :label="winDim === 'customer' ? '客户' : '业务员'" />
         <el-table-column prop="total" label="报价数" width="100" align="right" />
         <el-table-column prop="won" label="成单数" width="100" align="right" />
@@ -76,7 +80,7 @@
           </div>
         </div>
       </template>
-      <el-table :data="profitRows" border stripe size="small" :row-class-name="lossRow">
+      <el-table :data="profitRows" border stripe size="small" max-height="420" :row-class-name="lossRow" empty-text="暂无利润汇总数据">
         <el-table-column prop="key" :label="profitDim === 'month' ? '月份' : profitDim === 'customer' ? '客户' : '款号'" />
         <el-table-column prop="count" label="结算单数" width="90" align="right" />
         <el-table-column prop="settleAmount" label="结算金额" width="120" align="right">
@@ -122,7 +126,7 @@
           </el-radio-group>
         </div>
       </template>
-      <el-table :data="orderRows" border stripe size="small">
+      <el-table :data="orderRows" border stripe size="small" max-height="420" empty-text="暂无订单统计数据">
         <el-table-column prop="key" :label="({ customer: '客户', po: 'PO号', factory: '加工厂', currency: '币种' } as any)[orderDim]" />
         <el-table-column v-if="orderDim !== 'currency'" prop="currency" label="币种" width="88" />
         <el-table-column prop="count" label="订单数" width="100" align="right" />
@@ -162,7 +166,7 @@ const unwrap = (res: any) => res?.data ?? res;
 const funnelSteps = computed(() => [
   { label: '样衣建档（含历史共享）', value: funnel.value.samples ?? 0, color: 'var(--indigo, #1E3A5F)', nextRate: funnel.value.sampleToQuoteRate ?? 0 },
   { label: '客户报价', value: funnel.value.quotes ?? 0, color: 'var(--rust, #D17A40)', nextRate: funnel.value.quoteToOrderRate ?? 0 },
-  { label: '订单成单', value: funnel.value.orders ?? 0, color: 'var(--weave, #3E8E7E)', nextRate: 0 },
+  { label: '订单成单', value: funnel.value.orders ?? 0, color: 'var(--teal, #3E8E7E)', nextRate: 0 },
 ]);
 function barWidth(v: number) {
   const max = funnel.value.samples || 1;
@@ -180,15 +184,15 @@ function lossRow({ row }: { row: any }) {
 
 async function loadFunnel() {
   loading.funnel = true;
-  try { funnel.value = unwrap(await statsApi.funnel()) ?? {}; } finally { loading.funnel = false; }
+  try { funnel.value = unwrap(await statsApi.funnel()) ?? {}; } catch { funnel.value = {}; } finally { loading.funnel = false; }
 }
 async function loadWin() {
   loading.win = true;
-  try { winRows.value = unwrap(await statsApi.winRate(winDim.value)) ?? []; } finally { loading.win = false; }
+  try { winRows.value = unwrap(await statsApi.winRate(winDim.value)) ?? []; } catch { winRows.value = []; } finally { loading.win = false; }
 }
 async function loadProfit() {
   loading.profit = true;
-  try { profitRows.value = unwrap(await statsApi.profit(profitDim.value)) ?? []; } finally { loading.profit = false; }
+  try { profitRows.value = unwrap(await statsApi.profit(profitDim.value)) ?? []; } catch { profitRows.value = []; } finally { loading.profit = false; }
 }
 
 function exportProfit() {
@@ -203,19 +207,23 @@ function exportProfit() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = `利润汇总-${dimLabel}.csv`; a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function loadThresholds() {
-  const t = unwrap(await configApi.getThresholds());
-  if (t) Object.assign(thresholds, { quote: +t.quote || 0, order: +t.order || 0, contract: +t.contract || 0 });
+  try {
+    const t = unwrap(await configApi.getThresholds());
+    if (t) Object.assign(thresholds, { quote: +t.quote || 0, order: +t.order || 0, contract: +t.contract || 0 });
+  } catch { /* 拦截器已提示 */ }
 }
 async function saveThresholds() {
+  if (savingThreshold.value) return;
   savingThreshold.value = true;
   try {
     await configApi.setThresholds({ quote: thresholds.quote, order: thresholds.order, contract: thresholds.contract });
     ElMessage.success('审批阈值已保存');
-  } finally { savingThreshold.value = false; }
+  } catch { /* 拦截器已提示 */ }
+  finally { savingThreshold.value = false; }
 }
 
 const orderDim = ref<'po' | 'customer' | 'factory' | 'currency'>('customer');
@@ -225,7 +233,8 @@ async function loadOrders() {
   try {
     const res: any = await statsApi.orders(orderDim.value);
     orderRows.value = res?.data ?? [];
-  } finally { loading.orders = false; }
+  } catch { orderRows.value = []; }
+  finally { loading.orders = false; }
 }
 
 onMounted(() => {
@@ -235,19 +244,20 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.page-container { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-.card-header { display: flex; justify-content: space-between; align-items: center; }
-.funnel { display: flex; flex-direction: column; gap: 14px; padding: 8px 0; }
-.funnel-step { position: relative; }
+.page-container { display: flex; flex-direction: column; gap: 12px; }
+.card-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 600; color: var(--indigo); }
+.funnel { display: flex; flex-direction: column; gap: 14px; padding: 6px 0; }
+.funnel-step { display: flex; flex-direction: column; gap: 5px; }
+.funnel-meta { display: flex; align-items: center; justify-content: space-between; font-size: 13.5px; }
+.funnel-label { color: var(--gray-9); font-weight: 500; }
+.funnel-rate { font-size: 12.5px; color: var(--gray-5); font-variant-numeric: tabular-nums; }
+.funnel-track { width: 100%; height: 32px; border-radius: 6px; background: var(--gray-0); overflow: hidden; }
 .funnel-bar {
-  height: 34px; border-radius: 6px; display: flex; align-items: center;
-  padding: 0 12px; color: #fff; transition: width .4s ease; min-width: 60px;
+  height: 100%; border-radius: 6px; display: flex; align-items: center;
+  padding: 0 12px; color: #fff; transition: width .35s var(--ease-out); min-width: 54px;
 }
-.funnel-num { font-weight: 700; font-size: 15px; }
-.funnel-label { position: absolute; top: 8px; right: 12px; color: #fff; font-size: 14px; opacity: .9; }
-.funnel-rate { font-size: 13px; color: #909399; margin-top: 4px; padding-left: 4px; }
-.funnel-summary { margin-top: 10px; font-size: 14px; color: #606266; }
-.funnel-summary b { color: var(--indigo, #1E3A5F); }
-.loss { color: #C04042; font-weight: 700; }
-:deep(.loss-row) { background: #fef0f0; }
+.funnel-num { font-weight: 700; font-size: 14.5px; font-variant-numeric: tabular-nums; }
+.funnel-summary { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--gray-0); font-size: 13.5px; color: var(--gray-7); }
+.funnel-summary b { color: var(--indigo); }
+.loss { color: var(--vermilion); font-weight: 700; }
 </style>

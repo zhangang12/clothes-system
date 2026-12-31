@@ -9,10 +9,18 @@
         <el-option v-for="[value, entry] in kinds" :key="value" :label="entry.label" :value="value"/>
       </el-select>
       <el-input v-model="search" clearable aria-label="搜索单号或业务对象" placeholder="单号、款号、客户 PO 或往来单位" @keyup.enter="searchDocs" @clear="searchDocs" />
-      <el-button @click="searchDocs">查询</el-button>
+      <el-button type="primary" @click="searchDocs">查询</el-button>
+      <el-button @click="resetFilters">重置</el-button>
       <span>共 {{ total }} 张待归类</span>
     </div>
-    <el-table v-loading="loading" :data="rows" border stripe empty-text="当前范围没有待归类的单据">
+    <el-table v-loading="loading" :data="rows" border stripe>
+      <template #empty>
+        <div v-if="loadFailed" class="empty-error">
+          <span>待归类单据加载失败</span>
+          <el-button size="small" @click="load">重新加载</el-button>
+        </div>
+        <span v-else>当前范围没有待归类的单据</span>
+      </template>
       <el-table-column label="单号 / 类型" min-width="154"><template #default="{row}">
         <span class="cell-main document-no">{{ row.no }}</span>
         <span class="cell-sub">{{ pendingKinds[row.kind as PendingKind]?.label }}</span>
@@ -133,7 +141,7 @@ const kind = ref<PendingKind | ''>('');
 const search = ref(''), keyword = ref('');
 const page = ref(1), size = 30, total = ref(0);
 const target = ref<number>(), note = ref('');
-const loading = ref(false), inspecting = ref(false), saving = ref(false), open = ref(false);
+const loading = ref(false), loadFailed = ref(false), inspecting = ref(false), saving = ref(false), open = ref(false);
 const preview = ref<InstanceType<typeof FilePreviewDialog>>();
 const fallbackLabels: Record<string,string> = {
   DRAFT: '草稿', PENDING: '待审批', APPROVED: '已批准', REJECTED: '已退回', PAID: '已付清', VOIDED: '已作废', PARTIAL: '部分付款',
@@ -149,8 +157,8 @@ function statusLabel(row: PendingDoc) {
 }
 function amount(row: PendingDoc) {
   if (row.amount == null || row.amount === '') return '—';
-  const value = Number(row.amount).toLocaleString('zh-CN', { maximumFractionDigits: 4 });
-  return row.currency ? value + ' ' + row.currency : value + '（币种待核对）';
+  const value = Number(row.amount).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return row.currency ? `${value} ${row.currency}` : `${value}（币种待核对）`;
 }
 const amountLabels: Partial<Record<PendingKind,string>> = {
   quotation:'报价合计（人民币）', order_main:'订单金额', contract:'合同金额', reconciliation:'对账金额',
@@ -174,6 +182,7 @@ let listSeq = 0;
 async function load() {
   const seq = ++listSeq;
   loading.value = true;
+  loadFailed.value = false;
   try {
     const res = await companyScopeApi.pending({page: page.value, size, kind: kind.value || undefined, keyword: keyword.value || undefined});
     if (seq !== listSeq) return;
@@ -184,10 +193,11 @@ async function load() {
     }
     rows.value = res.data;
   } catch {
-    if (seq === listSeq) { rows.value = []; total.value = 0; }
+    if (seq === listSeq) { rows.value = []; total.value = 0; loadFailed.value = true; }
   } finally { if (seq === listSeq) loading.value = false; }
 }
 function searchDocs() { keyword.value = search.value.trim(); changeFilter(); }
+function resetFilters() { kind.value = ''; search.value = ''; keyword.value = ''; changeFilter(); }
 function changeFilter() { page.value = 1; void load(); }
 let detailSeq = 0;
 async function inspect(row: Pick<PendingDoc, 'id' | 'kind'>) {

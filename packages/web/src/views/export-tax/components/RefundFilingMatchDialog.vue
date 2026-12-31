@@ -52,7 +52,7 @@
           <el-option v-for="b in preview.bankCandidates" :key="b.id" :value="Number(b.id)" :label="optionLabel(b)" />
         </el-select>
         <p v-else class="empty-bank-tip">
-          当前公司暂无未核销的银行电子退库流水，请先通过「一键导入原始文件」导入银行对账流水。
+          当前公司暂无未核销的银行电子退库流水，请先通过「导入原始文件」导入银行对账流水。
         </p>
       </div>
 
@@ -177,8 +177,8 @@ const canConfirm = computed(() =>
   && (bankState.value?.key === 'EXACT' || bankState.value?.key === 'OVER'),
 );
 const confirmLabel = computed(() => {
-  if (!preview.value) return '确认一键核销';
-  return `确认一键核销（${pendingContracts.value.length} 票 · ${selectedBankIds.value.length} 笔水单 · ¥${fmt(pendingTotal.value)}）`;
+  if (!preview.value) return '确认整批核销';
+  return `确认整批核销（${pendingContracts.value.length} 票 · ${selectedBankIds.value.length} 笔水单 · ¥${fmt(pendingTotal.value)}）`;
 });
 
 function optionLabel(bank: RefundFilingBankCandidate): string {

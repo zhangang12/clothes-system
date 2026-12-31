@@ -93,7 +93,7 @@
       </template>
     </el-dialog>
 
-    <RuleHint>可从样衣一键导入材料明细(品名在前);报价合计<b>超审批阈值需主管审批后才能发出</b>;发出后可被订单引用,<b>已成单不可再改</b>;转销售合同会自动建订单(数量留空待补矩阵)。</RuleHint>
+    <RuleHint>可从样衣导入材料明细(品名在前);报价合计<b>超审批阈值需主管审批后才能发出</b>;发出后可被订单引用,<b>已成单不可再改</b>;转销售合同会自动建订单(数量留空待补矩阵)。</RuleHint>
     <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="104px" :disabled="contentDisabled" class="form-body">
       <!-- 主要信息 -->
       <section-block title="▣ 主要信息" badge="18 字段">
@@ -115,7 +115,7 @@
             <!-- 不再无条件必填：直接客户没有中间商（2026-08-04 反馈同 #05）。
                  改为「中间商 / 最终买家至少填一个」，由下方 rules 的 validator 统一把关 -->
             <el-form-item label="中间商" prop="middlemanId">
-              <el-select v-model="form.middlemanId" filterable placeholder="选择中间商" style="width:100%" :no-data-text="customerEmpty" @change="onMiddleman">
+              <el-select v-model="form.middlemanId" filterable clearable placeholder="选择中间商" style="width:100%" :no-data-text="customerEmpty" @change="onMiddleman">
                 <el-option v-for="m in middlemen" :key="m.id" :label="`${m.customer_no} · ${m.name}`" :value="m.id" />
               </el-select>
             </el-form-item>
@@ -184,11 +184,11 @@
           <el-button size="small" :icon="Minus" :disabled="!selItems.length" @click="delItems">删除</el-button>
           <el-tooltip placement="top"
             content="在 Excel 中按列序复制后粘贴追加：部位｜品名｜门幅｜颜色｜供应商｜单位｜报价耗用｜人民币单价｜损耗%｜备注">
-            <el-button size="small" @click="pasteItems">📋 Excel 粘贴</el-button>
+            <el-button size="small" @click="pasteItems">Excel 粘贴</el-button>
           </el-tooltip>
           <!-- 直接导 Excel 文件（2026-08-10 Grace：老系统里已有报价，想直接导进来，
                不必先去建样衣再从样衣导入）。列名靠关键词自适应，不要求固定模板 -->
-          <el-button size="small" type="primary" plain @click="xlsxInput?.click()">📥 Excel 导入</el-button>
+          <el-button size="small" type="primary" plain @click="xlsxInput?.click()">Excel 导入</el-button>
           <input ref="xlsxInput" type="file" accept=".xlsx,.csv,.txt" style="display:none" @change="onXlsxPick" />
           <el-button size="small" type="primary" plain :icon="Download" @click="copyLinesDialog?.open('items')">从其它报价导入</el-button>
           <el-button size="small" :icon="Bottom" :disabled="!selItems.length" @click="moveItemsToFees(selItems)">移入费用明细</el-button>
@@ -1328,14 +1328,15 @@ onMounted(async () => {
 /* 「占用中」标记与关联单据 chips 同排;DocLinks 自带底色/边框,这里只排版 */
 .doc-links-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .doc-links-bar :deep(.doc-links) { flex: 1; min-width: 0; }
-.edit-page { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.edit-page { display: flex; flex-direction: column; gap: 14px; }
 .toolbar { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center;
   flex-wrap: wrap; row-gap: 8px;
-  background: var(--el-bg-color); padding: 10px 14px; border: 1px solid var(--el-border-color-light); border-radius: 6px; }
-/* P2：按钮多了以后左侧标题曾被挤成竖排（截图 04）；标题不参与压缩，空间不够让按钮区换行 */
+  background: var(--el-bg-color); padding: 10px 14px; border: 1px solid var(--el-border-color-light); border-radius: var(--r-lg); box-shadow: var(--shadow-xs); }
+/* 标题不参与压缩，空间不够让按钮区换行 */
 .title-wrap { display: flex; align-items: center; gap: 10px; white-space: nowrap; flex-shrink: 0; }
-.title { font-size: 16px; font-weight: 600; color: #1E3A5F; white-space: nowrap; }
+.title { font-size: 16px; font-weight: 600; color: var(--indigo); white-space: nowrap; }
 .ops { display: flex; gap: 8px; flex-wrap: wrap; }
+.ops :deep(.el-button + .el-button) { margin-left: 0; }
 .form-body { display: flex; flex-direction: column; gap: 14px; }
 .table-scroll { overflow-x: auto; }
 .calc { color: #C04042; font-weight: 600; }

@@ -12,24 +12,23 @@
         </div>
         <div class="head-right">
           <CompanyTransferButton v-if="contractId && transferSource" kind="contract" :source="transferSource" :has-unsaved-changes="draft.isDirty" />
-          <el-button v-if="editable" type="primary" :loading="saving" @click="save">💾 保存</el-button>
-          <!-- B023：没有编辑权限的账号连「保存备注」也不给——后端 PATCH 只放 ADMIN/BUSINESS，摆着点下去只会 403 -->
+          <el-button v-if="editable" type="primary" :loading="saving" @click="save">保存</el-button>
           <el-button v-if="!editable && contractId && canEdit" :loading="saving" @click="saveRemarkOnly">保存备注</el-button>
           <el-button v-if="canReviseContract" type="primary" plain @click="revisionDialog?.openSubmit(contractId!)">变更明细/单价</el-button>
           <el-button v-if="pendingRevision && canApproveRevision" type="warning" @click="revisionDialog?.openReview(contractId!)">审批变更</el-button>
           <el-button v-else-if="pendingRevision && canCancelRevision" type="warning" plain @click="revisionDialog?.openReview(contractId!)">查看待审变更</el-button>
-          <el-button v-if="editable" @click="importDialogVisible = true">{{ isProcess ? '🏭 选订单款号带入' : '🔵 选订单款号带入' }}</el-button>
+          <el-button v-if="editable" @click="openImportDialog">选订单款号带入</el-button>
           <el-button v-if="contractId && form.portal_status === 'DRAFT' && canEdit" type="warning" plain :loading="pushing" @click="doPush">
-            📤 {{ isProcess ? '推送工厂' : '推送供应商' }}
+            {{ isProcess ? '推送工厂' : '推送供应商' }}
           </el-button>
-          <el-button v-if="contractId" @click="doPrint">📄 生成 PDF</el-button>
-          <el-button v-if="contractId" @click="exportExcel">📊 导出Excel</el-button>
-          <el-button v-if="contractId && form.type === 'MATERIAL' && canEdit" plain @click="goSupplement">🧩 补料</el-button>
+          <el-button v-if="contractId" @click="doPrint">生成 PDF</el-button>
+          <el-button v-if="contractId" @click="exportExcel">导出Excel</el-button>
+          <el-button v-if="contractId && form.type === 'MATERIAL' && canEdit" plain @click="goSupplement">补料</el-button>
           <el-button v-if="contractId && canEdit" plain @click="goCopy">复制</el-button>
         </div>
       </div>
       <!-- 门户进度：待推送 ▸ 待盖章 ▸ 待发货 ▸ 待对账 ▸ 待开票（设计稿 E1） -->
-      <el-steps :active="portalStep" simple class="portal-steps">
+      <el-steps :active="portalStep" finish-status="success" simple class="portal-steps">
         <el-step title="待推送" /><el-step title="待盖章" /><el-step title="待发货" /><el-step title="待对账" /><el-step title="待开票" />
       </el-steps>
       <el-alert v-if="!editable && (contractId || !canEdit)" type="warning" :closable="false" show-icon :title="lockHint" />
@@ -98,7 +97,7 @@
               <div class="photo-cell">
                 <el-image v-if="guarantorPhotoView" :src="guarantorPhotoView" :preview-src-list="[guarantorPhotoView]" fit="cover" class="thumb" />
                 <el-upload :show-file-list="false" :http-request="(o: any) => uploadTo(o, (url) => (form.guarantor_id_photo = url), true)" accept="image/*" :disabled="!editable">
-                  <el-button size="small" plain>📎 {{ form.guarantor_id_photo ? '重新上传' : '点选上传(选填)' }}</el-button>
+                  <el-button size="small" plain>{{ form.guarantor_id_photo ? '重新上传' : '点选上传(选填)' }}</el-button>
                 </el-upload>
                 <el-button v-if="editable && form.guarantor_id_photo" size="small" link type="danger" @click="form.guarantor_id_photo = ''">清除</el-button>
               </div>
@@ -170,7 +169,7 @@
         <!-- #156（2026-09-24 YSM：「这交期能批量填吗」）：勾了行只填勾中的，一行没勾就填全部 -->
         <el-popover v-model:visible="bulkDateVisible" trigger="click" placement="bottom-start" :width="260">
           <template #reference>
-            <el-button size="small">📅 批量设交期</el-button>
+            <el-button size="small">批量设交期</el-button>
           </template>
           <div class="bulk-date">
             <el-date-picker v-model="bulkDate" type="date" value-format="YYYY-MM-DD" size="small" style="width:100%" placeholder="选一个交期" />
@@ -178,7 +177,7 @@
             <el-button size="small" type="primary" :disabled="!bulkDate || !form.materials.length" @click="applyBulkDate">应用</el-button>
           </div>
         </el-popover>
-        <el-button size="small" type="primary" plain @click="openImportDialog">📥 从订单带入</el-button>
+        <el-button size="small" type="primary" plain @click="openImportDialog">从订单带入</el-button>
       </div>
       <div class="table-bar">
         <div class="table-bar-left">
@@ -224,12 +223,12 @@
             <span v-if="overShippedQtyOf(row) > 0" class="shipped-over" :title="`已超发 ${fmtQty(overShippedQtyOf(row))}`">+{{ fmtQty(overShippedQtyOf(row)) }}</span>
           </template>
         </el-table-column>
-        <el-table-column :label="isProcess ? '加工单价(RMB) ✏️' : '单价(元)'" width="150">
+        <el-table-column :label="isProcess ? '加工单价(RMB)' : '单价(元)'" width="150">
           <template #default="{ row }">
             <div style="display:flex;align-items:center;gap:2px">
               <el-input-number v-model="row.unit_price" :min="0" :precision="4" size="small" :controls="false" style="flex:1" :disabled="!editable" />
               <el-tooltip content="取历史同款价(最近合同,P3#41)" placement="top">
-                <el-button v-if="editable" link size="small" @click="fetchPriceHint(row)">🕘</el-button>
+                <el-button v-if="editable" link size="small" @click="fetchPriceHint(row)">历史价</el-button>
               </el-tooltip>
             </div>
           </template>
@@ -252,7 +251,7 @@
               <!-- lazy：材料明细一页几十行，不加的话进页面就并发拉几十张原图（单张最大 1.9MB） -->
                 <el-image v-if="row.photo_url" :src="row.photo_url" :preview-src-list="[row.photo_url]" fit="cover" class="thumb-sm" lazy />
               <el-upload v-if="editable" :show-file-list="false" :http-request="(o: any) => uploadTo(o, (url) => (row.photo_url = url))" accept="image/*">
-                <el-button size="small" link>📷</el-button>
+                <el-button size="small" link>上传</el-button>
               </el-upload>
               <!-- #125 YSM：只有上传没有删除，传错了只能覆盖 -->
               <el-button v-if="editable && row.photo_url" size="small" link type="danger" title="移除照片" @click="row.photo_url = ''">✕</el-button>
@@ -359,7 +358,7 @@
         <el-descriptions-item :label="isProcess ? '受托方代表' : '甲方代表'">{{ selectedFactory?.contact_name || '—' }}</el-descriptions-item>
         <el-descriptions-item :label="isProcess ? '委托方代表' : '乙方代表'">{{ form.company_rep || '—' }}</el-descriptions-item>
         <el-descriptions-item label="签约时间">{{ form.sign_date || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="盖章方式">① 一键电子章(自动贴PDF落款)　② 上传纸质盖章合同照片</el-descriptions-item>
+        <el-descriptions-item label="盖章方式">① 电子章(自动贴PDF落款)　② 上传纸质盖章合同照片</el-descriptions-item>
         <!-- 签章状态（2026-12-09 单票核对闭环）：电子章 / 纸质盖章件 / 尚未签章，一眼看清缺什么 -->
         <el-descriptions-item :label="isProcess ? '受托方签章' : '甲方签章'" :span="2">
           <div class="stamp-state">
@@ -633,12 +632,18 @@ function formatRevisionSummary(row: any): string {
 async function onRevisionDone() {
   if (contractId.value) await loadDetail(contractId.value);
 }
-const pageTitle = computed(() =>
-  ({ MATERIAL: '材料合同 · 编辑（原料/辅料购销协议）', PROCESS: '生产加工合同 · 编辑（委托加工合同）', SUPPLEMENT: '补料合同 · 编辑' } as any)[form.type] ?? '合同编辑');
+const pageTitle = computed(() => {
+  const mode = !contractId.value ? '新建' : (editable.value ? '编辑' : '详情');
+  return ({
+    MATERIAL: `材料合同 · ${mode}（原料/辅料购销协议）`,
+    PROCESS: `生产加工合同 · ${mode}（委托加工合同）`,
+    SUPPLEMENT: `补料合同 · ${mode}`,
+  } as any)[form.type] ?? `合同${mode}`;
+});
 const typeLabel = (t: string) => ({ MATERIAL: '材料合同', PROCESS: '生产加工合同', SUPPLEMENT: '补料合同' } as any)[t] ?? t;
-const portalLabel = (s: string) => ({ DRAFT: '草稿', PUSHED: '已推送', STAMPED: '已盖章', SHIPPING: '出货中', RECONCILED: '已对账' } as any)[s] ?? s;
-const portalTagType = (s: string): any => ({ DRAFT: 'info', PUSHED: 'warning', STAMPED: 'primary', SHIPPING: 'success', RECONCILED: 'success' } as any)[s] ?? 'info';
-const portalStep = computed(() => ({ DRAFT: 0, PUSHED: 1, STAMPED: 2, SHIPPING: 3, RECONCILED: 4 } as any)[form.portal_status] ?? 0);
+const portalLabel = (s: string) => ({ DRAFT: '草稿', PUSHED: '已推送', STAMPED: '已盖章', SHIPPING: '出货中', RECONCILED: '已对账', COMPLETED: '已完成' } as any)[s] ?? s;
+const portalTagType = (s: string): any => ({ DRAFT: 'info', PUSHED: 'warning', STAMPED: 'primary', SHIPPING: 'success', RECONCILED: 'success', COMPLETED: 'success' } as any)[s] ?? 'info';
+const portalStep = computed(() => ({ DRAFT: 0, PUSHED: 1, STAMPED: 2, SHIPPING: 3, RECONCILED: 4, COMPLETED: 5 } as any)[form.portal_status] ?? 0);
 const termDefs = computed(() => (isProcess.value ? PROCESS_TERMS : MATERIAL_TERMS));
 
 // 引用数据
@@ -1176,7 +1181,7 @@ async function save() {
   finally { saving.value = false; }
 }
 async function saveRemarkOnly() {
-  if (!contractId.value) return;
+  if (!contractId.value || saving.value) return;
   saving.value = true;
   try { await contractApi.update(contractId.value, { remark: form.remark || '' }); ElMessage.success('备注已保存（其余字段已锁定）'); }
   catch (e: any) { errToast(e?.response?.data?.msg ?? '保存失败'); }
@@ -1354,16 +1359,30 @@ onMounted(async () => {
 .bulk-date-hint { font-size: 12px; color: var(--el-text-color-secondary); }
 .no-order-tip { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.4; margin-top: 2px; }
 .ordered-tag { margin-left: 4px; }
-.edit-page { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-.toolbar-card, .section-card { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: 6px; padding: 12px 16px; }
+.edit-page { display: flex; flex-direction: column; gap: 12px; }
+.toolbar-card {
+  position: sticky; top: 0; z-index: 6;
+  background: var(--el-bg-color); border: 1px solid var(--el-border-color-light);
+  border-radius: var(--r-lg); padding: 12px 16px; box-shadow: var(--shadow-xs);
+}
+.section-card {
+  background: var(--el-bg-color); border: 1px solid var(--el-border-color-light);
+  border-radius: var(--r-lg); padding: 14px 16px; box-shadow: var(--shadow-xs);
+}
 .head-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .head-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .head-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.page-title { font-size: 16px; font-weight: 600; color: #1E3A5F; }
+.head-right :deep(.el-button + .el-button) { margin-left: 0; }
+.page-title { font-size: 16px; font-weight: 600; color: var(--indigo); }
 .portal-steps { margin-top: 10px; }
-.sec-title { margin: 0 0 12px; font-size: 14px; color: #1E3A5F; }
-.sec-sub { font-size: 13px; color: var(--el-text-color-secondary); font-weight: 400; margin-left: 8px; }
-.ratio-hint { font-size: 13px; color: #3E8E7E; margin: 2px 0 0 130px; }
+.sec-title {
+  margin: -14px -16px 14px; padding: 10px 16px; font-size: 14px; font-weight: 600;
+  color: var(--indigo); background: var(--linen); border-bottom: 1px solid var(--linen-d);
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+}
+.sec-sub { font-size: 12.5px; color: var(--gray-5); font-weight: 400; margin-left: 8px; }
+.ratio-hint { font-size: 13px; color: #1F6B5B; margin: 2px 0 0 130px; }
+@media (max-width: 700px) { .ratio-hint { margin-left: 0; } }
 .ratio-hint.bad { color: #C04042; font-weight: 600; }
 .style-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .style-tag { font-size: 14px; }

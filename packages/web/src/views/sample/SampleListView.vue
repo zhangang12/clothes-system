@@ -95,13 +95,12 @@
         <el-table-column v-if="listCols.isVisible('maker')" prop="maker" label="制单人" width="100" show-overflow-tooltip :sortable="sortableLocal">
           <template #default="{ row }">{{ row.maker || '—' }}</template>
         </el-table-column>
-        <el-table-column v-if="listCols.isVisible('make_date')" prop="make_date" label="制单日期" width="114" :sortable="sortableLocal"><template #default="{ row }"><span class="num-nowrap">{{ row.make_date || '-' }}</span></template></el-table-column>
+        <el-table-column v-if="listCols.isVisible('make_date')" prop="make_date" label="制单日期" width="114" :sortable="sortableLocal"><template #default="{ row }"><span class="num-nowrap">{{ row.make_date || '—' }}</span></template></el-table-column>
         <el-table-column v-if="listCols.isVisible('ship_sample_date')" prop="ship_sample_date" label="寄出日期" width="114" :sortable="sortableLocal"><template #default="{ row }"><span class="num-nowrap">{{ row.ship_sample_date || '—' }}</span></template></el-table-column>
         <el-table-column v-if="listCols.isVisible('return_date')" prop="return_date" label="寄回日期" width="114" :sortable="sortableLocal"><template #default="{ row }"><span class="num-nowrap">{{ row.return_date || '—' }}</span></template></el-table-column>
         <el-table-column v-if="listCols.isVisible('status')" prop="status" label="状态" width="100" :sortable="sortableLocal" fixed="right">
           <template #default="{ row }">
-            <span v-if="row.status === 'ORDERED'" class="ordered">{{ statusLabel(row.status) }}</span>
-            <el-tag v-else :type="statusTag(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
+            <el-tag :type="row.status === 'ORDERED' ? 'success' : statusTag(row.status)" size="small">{{ statusLabel(row.status) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="操作" fixed="right" class-name="doc-action-cell" width="142">
@@ -116,7 +115,7 @@
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
           :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" @change="load" />
       </div>
-      <div class="tip">🟢「已成单」= 被客户报价转销售合同后自动置，绿色加粗显示（B1）。</div>
+      <div class="tip">「已成单」表示关联的客户报价已转销售合同。</div>
     </div>
 
     <QuoteSampleImportDialog v-if="showQuoteImport" @close="showQuoteImport = false" @done="search" />

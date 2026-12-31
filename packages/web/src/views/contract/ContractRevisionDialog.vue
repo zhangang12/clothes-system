@@ -451,14 +451,14 @@ async function doSubmit() {
 
 async function doApprove() {
   if (submitting.value || !contract.value || !revision.value) return;
+  submitting.value = true;
   try {
     await ElMessageBox.confirm(
       `确认批准本次合同变更？生效后合同总额将由 ${oldTotal.value.toFixed(2)} 更新为 ${Number(revision.value.details?.new_total ?? 0).toFixed(2)}，并同步通知供应商门户。`,
       '审批通过',
       { confirmButtonText: '确认通过并生效', cancelButtonText: '取消', type: 'warning' },
     );
-  } catch { return; }
-  submitting.value = true;
+  } catch { submitting.value = false; return; }
   try {
     const res: any = await contractApi.approveRevision(
       Number(contract.value.id),
@@ -497,14 +497,14 @@ async function doReject() {
 
 async function doCancel() {
   if (submitting.value || !contract.value || !revision.value) return;
+  submitting.value = true;
   try {
     await ElMessageBox.confirm('确认撤回本次待审批的合同变更申请？', '撤回变更', {
       confirmButtonText: '确认撤回',
       cancelButtonText: '取消',
       type: 'warning',
     });
-  } catch { return; }
-  submitting.value = true;
+  } catch { submitting.value = false; return; }
   try {
     await contractApi.cancelRevision(Number(contract.value.id), Number(revision.value.id));
     ElMessage.success('已撤回变更申请');

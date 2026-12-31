@@ -33,7 +33,7 @@
             <el-switch v-if="mode !== 'sync'" :model-value="singleItem.syncSettlement" :disabled="initializing || !syncAllowed(singleItem)" @update:model-value="setSyncSettlement(singleItem, $event)" />
             <span v-if="singleItem.loading" class="hint">正在读取关联结算单…</span>
             <span v-else-if="singleItem.loaded && !singleItem.candidates.length" class="hint warn">
-              暂未找到关联结算单，将先完成三源核销并标记为「待回写」，建单后可一键补同步。
+              暂未找到关联结算单，将先完成三源核销并标记为「待回写」，建单后可补同步。
             </span>
             <span v-else-if="singleItem.syncSettlement && !writableCandidates(singleItem).length" class="hint warn">
               关联结算单退税均已到账，不能重复回写；可关闭同步，仅核销三源记录。
@@ -90,7 +90,7 @@
           <span>已选合计 <b class="num">{{ fmtMoney(selectedTotal) }}</b></span>
           <span>流水余额 <b class="num">{{ fmtMoney(bankRemaining) }}</b></span>
           <span :class="{ bad: !totalDiffOk }">剩余差额 <b class="num">{{ fmtMoney(totalDiff) }}</b></span>
-          <el-button v-if="suggestion" size="small" link type="primary" @click="applySuggestion">一键采用推荐组合</el-button>
+          <el-button v-if="suggestion" size="small" link type="primary" @click="applySuggestion">采用推荐组合</el-button>
         </div>
         <el-table :data="contracts" border size="small" row-key="contractNo" max-height="300" class="merge-table">
           <el-table-column label="选择" width="56" align="center">
@@ -569,7 +569,7 @@ watch(() => props.modelValue, (visible) => { if (visible) void initialize(); }, 
 .merge-expand-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; font-size: 13px; }
 .merge-expand-head strong { color: var(--indigo); }
 .remark { margin-top: 2px; }
-.footer-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.footer-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .footer-hint { color: var(--gray-5); font-size: 12px; }
 .footer-hint.bad { color: var(--amber); }
 .footer-actions { display: flex; gap: 8px; margin-left: auto; }

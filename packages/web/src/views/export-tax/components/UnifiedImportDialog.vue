@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :model-value="modelValue" title="一键导入原始文件" width="min(880px, 96vw)" destroy-on-close
+  <el-dialog :model-value="modelValue" title="导入原始文件" width="min(880px, 96vw)" destroy-on-close
     :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving"
     @update:model-value="onVisible">
     <div class="import-head">

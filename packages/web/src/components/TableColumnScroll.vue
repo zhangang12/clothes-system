@@ -45,7 +45,13 @@ watch(() => props.table, (table, _, onCleanup) => {
 }, { immediate: true, flush: 'post' });
 
 function turn(direction: number) {
-  if (viewport) viewport.scrollLeft += direction * Math.max(100, Math.round(viewport.clientWidth / 2));
+  if (!viewport) return;
+  const delta = direction * Math.max(100, Math.round(viewport.clientWidth / 2));
+  if (typeof viewport.scrollBy === 'function') {
+    viewport.scrollBy({ left: delta, behavior: 'smooth' });
+  } else {
+    viewport.scrollLeft += delta;
+  }
 }
 function slide(event: Event) {
   if (viewport) viewport.scrollLeft = Number((event.target as HTMLInputElement).value);

@@ -5,11 +5,13 @@
         <el-button link :icon="Back" @click="goBack">返回</el-button>
         <span class="title">客户资料 · {{ modeLabel }}</span>
         <!-- 客户资料属机密单据(设计稿 01),与列表页「加密」列口径一致 -->
-        <el-tag size="small" type="danger" effect="plain">🔒 机密</el-tag>
+        <el-tag size="small" type="danger" effect="plain">机密</el-tag>
         <el-tag v-if="form.customerNo" size="small" type="primary">{{ form.customerNo }}</el-tag>
       </div>
-      <el-button v-if="!readonly" type="primary" :icon="Check" :loading="saving" @click="save">保存</el-button>
+      <div class="ops">
+        <el-button v-if="!readonly" type="primary" :icon="Check" :loading="saving" @click="save">保存</el-button>
         <el-button v-if="editId" :icon="CopyDocument" @click="copyAsNew">复制为新建</el-button>
+      </div>
     </div>
 
     <el-form ref="formRef" scroll-to-error :scroll-into-view-options="{ block: 'center', inline: 'nearest' }" :model="form" :rules="rules" label-width="104px" :disabled="readonly" class="form-body">
@@ -75,7 +77,7 @@
           <el-table-column label="手机号码" width="120"><template #default="{ row }"><el-input v-model="row.mobile" size="small" /></template></el-table-column>
           <el-table-column label="手机(1)" width="120"><template #default="{ row }"><el-input v-model="row.mobile1" size="small" /></template></el-table-column>
           <el-table-column label="手机(2)" width="120"><template #default="{ row }"><el-input v-model="row.mobile2" size="small" /></template></el-table-column>
-          <el-table-column label="电子邮件" min-width="150"><template #default="{ row }"><el-input v-model="row.email" size="small"><template #append><el-button :disabled="!row.email" size="small" @click="mailTo(row.email)">✉</el-button></template></el-input></template></el-table-column>
+          <el-table-column label="电子邮件" min-width="160"><template #default="{ row }"><el-input v-model="row.email" size="small"><template #append><el-button :disabled="!row.email" size="small" @click="mailTo(row.email)">发邮件</el-button></template></el-input></template></el-table-column>
           <el-table-column label="备注" min-width="110"><template #default="{ row }"><el-input v-model="row.remark" size="small" /></template></el-table-column>
         </el-table>
       </section-block>
@@ -87,7 +89,7 @@
           <el-table-column type="selection" width="40" />
           <el-table-column label="开户名称" min-width="140"><template #default="{ row }"><el-input v-model="row.accountName" size="small" :placeholder="form.name" /></template></el-table-column>
           <el-table-column label="开户银行" min-width="140"><template #default="{ row }"><el-input v-model="row.bankName" size="small" /></template></el-table-column>
-          <el-table-column label="银行帐号" min-width="150"><template #default="{ row }"><el-input v-model="row.bankAccount" size="small" /></template></el-table-column>
+          <el-table-column label="银行账号" min-width="150"><template #default="{ row }"><el-input v-model="row.bankAccount" size="small" /></template></el-table-column>
           <el-table-column label="银行地址" min-width="140"><template #default="{ row }"><el-input v-model="row.bankAddress" size="small" /></template></el-table-column>
           <el-table-column label="币种" width="100"><template #default="{ row }"><el-input v-model="row.currency" size="small" placeholder="USD/CNY" /></template></el-table-column>
           <el-table-column label="SWIFT" width="120"><template #default="{ row }"><el-input v-model="row.swiftCode" size="small" /></template></el-table-column>
@@ -95,27 +97,27 @@
         </el-table>
       </section-block>
 
-      <!-- 快件帐号子表 -->
-      <section-block title="▸ 明细表：快件帐号" badge="4 列">
+      <!-- 快件账号子表 -->
+      <section-block title="明细表：快件账号" badge="4 列">
         <subtable-ops :disabled="readonly" :can-del="!!selExpress.length" @add="addRow('expresses')" @del="delRow('expresses', selExpress)" hint="快件公司来自工厂资料" />
         <el-table :data="form.expresses" size="small" border @selection-change="(v: any[]) => selExpress = v">
           <el-table-column type="selection" width="40" />
           <el-table-column label="快件公司" min-width="180"><template #default="{ row }"><el-select v-model="row.company" size="small" allow-create filterable clearable style="width:100%"><el-option v-for="f in forwarders" :key="f" :label="f" :value="f" /></el-select></template></el-table-column>
-          <el-table-column label="帐号" min-width="150"><template #default="{ row }"><el-input v-model="row.account" size="small" /></template></el-table-column>
+          <el-table-column label="账号" min-width="150"><template #default="{ row }"><el-input v-model="row.account" size="small" /></template></el-table-column>
           <el-table-column label="付款方式" width="120"><template #default="{ row }"><el-select v-model="row.payMethod" size="small" clearable style="width:100%"><el-option label="到付" value="到付" /><el-option label="预付" value="预付" /></el-select></template></el-table-column>
           <el-table-column label="备注" min-width="140"><template #default="{ row }"><el-input v-model="row.remark" size="small" /></template></el-table-column>
         </el-table>
       </section-block>
 
-      <!-- 收货地址 + 唛头 -->
-      <section-block title="3. 收货地址 / 6. 唛头" badge="5 字段">
+      <!-- 收货地址与唛头 -->
+      <section-block title="收货地址与唛头" badge="5 字段">
         <el-form-item label="收货地址"><el-input v-model="form.deliveryAddress" type="textarea" :rows="2" /></el-form-item>
         <el-row :gutter="16">
           <el-col :span="12"><el-form-item label="正面唛头"><el-input v-model="form.frontMark" type="textarea" :rows="2" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="侧面唛头"><el-input v-model="form.sideMark" type="textarea" :rows="2" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="内盒文字"><el-input v-model="form.innerBoxText" type="textarea" :rows="2" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="客户备注"><el-input v-model="form.customerRemark" type="textarea" :rows="2" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item label="默认佣金率%"><el-input-number v-model="form.commissionRate" :min="0" :max="100" :precision="2" :controls="false" placeholder="建单自动带出(P3#36)" style="width:100%" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="默认佣金率%"><el-input-number v-model="form.commissionRate" :min="0" :max="100" :precision="2" :controls="false" placeholder="新建报价时自动带出" style="width:100%" /></el-form-item></el-col>
         </el-row>
       </section-block>
 
@@ -344,9 +346,10 @@ function buildDto() {
 }
 
 async function save() {
-  await formRef.value?.validate();
+  if (saving.value) return;
+  try { await formRef.value?.validate(); } catch { return; }
   const dto = buildDto();
-  if (!dto) return;                       // 有"填了一半会被丢掉"的行，已在 buildDto 里提示
+  if (!dto) return;
   if (!dto.contacts.length) { ElMessage.error('联系人子表不能为空'); return; }
   saving.value = true;
   try {
@@ -379,17 +382,19 @@ function copyAsNew() {
 </script>
 
 <style scoped>
-.edit-page { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
-.toolbar { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center;
-  background: var(--el-bg-color); padding: 10px 14px; border: 1px solid var(--el-border-color-light); border-radius: 6px; }
-.title-wrap { display: flex; align-items: center; gap: 10px; }
-.title { font-size: 16px; font-weight: 600; color: #1E3A5F; }
+.edit-page { display: flex; flex-direction: column; gap: 14px; }
+.toolbar { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: var(--el-bg-color); padding: 10px 14px; border: 1px solid var(--el-border-color-light); border-radius: var(--r-lg); box-shadow: var(--shadow-xs); }
+.ops { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ops :deep(.el-button + .el-button) { margin-left: 0; }
+.title-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.title { font-size: 16px; font-weight: 600; color: var(--indigo); }
 .form-body { display: flex; flex-direction: column; gap: 14px; }
-:deep(.section-block) { border: 1px solid var(--el-border-color-light); border-radius: 6px; overflow: hidden; }
-:deep(.section-head) { display: flex; align-items: center; gap: 8px; padding: 8px 14px;
-  background: #F5EDDC; border-bottom: 1px solid var(--el-border-color-light); }
-:deep(.section-title) { font-weight: 600; color: #1E3A5F; }
-:deep(.section-badge) { font-size: 13px; color: #C8901E; background: #fff; padding: 1px 8px; border-radius: 10px; }
+:deep(.section-block) { background: var(--el-bg-color); border: 1px solid var(--el-border-color-light); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-xs); }
+:deep(.section-head) { display: flex; align-items: center; gap: 8px; padding: 9px 14px;
+  background: var(--linen); border-bottom: 1px solid var(--linen-d); }
+:deep(.section-title) { font-weight: 600; color: var(--indigo); }
+:deep(.section-badge) { font-size: 12px; color: #8F4A1E; background: #fff; padding: 1px 8px; border-radius: 10px; }
 :deep(.section-body) { padding: 14px; }
 :deep(.subtable-ops) { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 :deep(.subtable-ops .hint) { font-size: 13px; color: var(--el-text-color-secondary); margin-left: auto; }

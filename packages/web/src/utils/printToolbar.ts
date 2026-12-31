@@ -129,7 +129,7 @@ export function buildPrintToolbarHtml(docKey?: string): string {
     `<div class="pdf-bar" data-doc-key="${key}" data-storage-key="${printToolbarStorageKey(key)}">`,
     '<button type="button" onclick="window.print()">打印 / 保存为 PDF</button>',
     '<span class="pdf-sep" aria-hidden="true"></span>',
-    '<button type="button" id="i9-print-fit" title="按正文实际高度自动计算缩放，把整张单据收进 1 页 A4">一键缩放到 1 页</button>',
+    '<button type="button" id="i9-print-fit" title="按正文实际高度自动计算缩放，把整张单据收进 1 页 A4">缩放到 1 页</button>',
     `<label class="pdf-field">缩放<select id="i9-print-zoom" aria-label="缩放比例">${zoomOptions}</select></label>`,
     `<label class="pdf-field">方向<select id="i9-print-orient" aria-label="纸张方向">${orientOptions}</select></label>`,
     `<label class="pdf-field">页边距<select id="i9-print-margin" aria-label="页边距">${marginOptions}</select></label>`,

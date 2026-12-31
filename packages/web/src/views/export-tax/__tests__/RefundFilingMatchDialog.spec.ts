@@ -57,7 +57,7 @@ async function pickFiles(wrapper: ReturnType<typeof mountDialog>, response: any)
 const stateText = (wrapper: ReturnType<typeof mountDialog>) =>
   wrapper.find('[data-state]').exists() ? wrapper.find('[data-state]').text() : '';
 const confirmButton = (wrapper: ReturnType<typeof mountDialog>) =>
-  wrapper.findAll('button').find(button => button.text().includes('确认一键核销'));
+  wrapper.findAll('button').find(button => button.text().includes('确认整批核销'));
 
 describe('RefundFilingMatchDialog 多笔银行退库水单合并核销', () => {
   beforeEach(() => {
@@ -80,7 +80,7 @@ describe('RefundFilingMatchDialog 多笔银行退库水单合并核销', () => {
     expect(select.attributes('collapse-tags-tooltip')).toBeDefined();
 
     const button = confirmButton(wrapper)!;
-    expect(button.text()).toContain('确认一键核销（1 票 · 2 笔水单 · ¥391,777.84）');
+    expect(button.text()).toContain('确认整批核销（1 票 · 2 笔水单 · ¥391,777.84）');
     expect(button.attributes('disabled')).toBeUndefined();
 
     await button.trigger('click');

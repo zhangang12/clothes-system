@@ -17,7 +17,7 @@
           <el-select v-model="query.type" clearable placeholder="全部类型" style="width:130px" @change="search">
             <el-option label="材料合同" value="MATERIAL" /><el-option label="加工合同" value="PROCESS" /><el-option label="补料合同" value="SUPPLEMENT" />
           </el-select>
-          <el-select v-model="query.portal_status" clearable placeholder="门户状态（当前停在哪一步）" style="width:150px" @change="search">
+          <el-select v-model="query.portal_status" clearable placeholder="门户状态" style="width:130px" @change="search">
             <el-option v-for="s in portalStatuses" :key="s.v" :label="s.l" :value="s.v" />
           </el-select>
           <el-button type="primary" @click="search">搜索</el-button>
@@ -204,23 +204,23 @@
         <h4 class="sec">材料明细</h4>
         <el-table :data="detail.materials || []" size="small" border>
           <el-table-column type="index" label="#" width="44" />
-          <el-table-column prop="item_name" label="材料名称" min-width="120" />
-          <el-table-column prop="spec" label="规格" width="100" />
+          <el-table-column prop="item_name" label="材料名称" min-width="120" show-overflow-tooltip />
+          <el-table-column prop="spec" label="规格" width="100" show-overflow-tooltip />
           <el-table-column prop="unit" label="单位" width="60" />
-          <el-table-column prop="unit_price" label="单价" width="90" align="right" />
-          <el-table-column prop="qty" label="数量" width="90" align="right" />
+          <el-table-column label="单价" width="90" align="right"><template #default="{ row }">{{ fmtPrice(row.unit_price) }}</template></el-table-column>
+          <el-table-column label="数量" width="90" align="right"><template #default="{ row }">{{ fmtQty(row.qty) }}</template></el-table-column>
           <el-table-column prop="qty_source" label="数量来源" width="110">
             <template #default="{ row }">
               <el-tag v-if="row.qty_source" size="small" :type="row.qty_source === '大货数' ? 'warning' : 'info'">{{ row.qty_source }}</el-tag>
               <span v-else>—</span>
             </template>
           </el-table-column>
-          <el-table-column prop="amount" label="金额" width="100" align="right" />
+          <el-table-column label="金额" width="100" align="right"><template #default="{ row }">{{ fmtMoney(row.amount) }}</template></el-table-column>
         </el-table>
 
         <h4 class="sec">门户流水 <el-tag v-if="detail.snapshot_json" size="small" type="success">已快照锁定</el-tag></h4>
         <el-timeline v-if="logs.length">
-          <el-timeline-item v-for="l in logs" :key="l.id" :timestamp="l.created_at" size="small">
+          <el-timeline-item v-for="l in logs" :key="l.id" :timestamp="fmtDateTime(l.created_at)" size="small">
             {{ actionLabel(l.action) }} · {{ l.operator }}（{{ l.operator_type === 'SUPPLIER' ? '供应商' : '内部' }}）
             <div v-if="l.remark" class="log-remark">
               <span v-if="remarkText(l.remark)">{{ remarkText(l.remark) }}</span>
@@ -265,7 +265,7 @@ import { factoryApi } from '@/api/factory';
 import { printContract } from '@/utils/contractPrint';
 import { exportContractExcel } from '@/utils/contractExcel';
 import { exportAll } from '@/utils/exportAll';
-import { fmtDateTime, todayStr } from '@/utils/format';
+import { fmtDateTime, fmtMoney, fmtPrice, fmtQty, todayStr } from '@/utils/format';
 import { companyApi } from '@/api/company';
 import { useAuthStore } from '@/stores/auth';
 import { attachmentUrls, UserRole } from '@i9/types';

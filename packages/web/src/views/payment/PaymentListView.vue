@@ -695,7 +695,7 @@
     </el-dialog>
 
     <!-- 财务付款（分批 v1.1：多次付款累计已付/未付，余额=0 整单转已付清；水单支持上传/拖拽/Ctrl+V 粘贴） -->
-    <el-dialog v-model="markPaidVisible" :title="payMode ? '💰 财务付款（可分批）' : '付款水单'" width="560px" @closed="resetSlip">
+    <el-dialog v-model="markPaidVisible" :title="payMode ? '财务付款（可分批）' : '付款水单'" width="560px" @closed="resetSlip">
       <el-descriptions :column="3" border size="small" style="margin-bottom:12px">
         <el-descriptions-item label="应付总额">{{ payTarget ? payableOf(payTarget).toFixed(2) : '—' }}</el-descriptions-item>
         <el-descriptions-item label="已付总额">{{ payTarget ? (+(payTarget.paid_total ?? 0)).toFixed(2) : '—' }}</el-descriptions-item>
@@ -751,7 +751,7 @@
               <div v-if="slipUrl" class="slip-preview" @click.stop>
                 <img v-if="slipPreviewKind === 'image' && slipPreviewUrl" :src="slipPreviewUrl" alt="付款水单" />
                 <div v-else-if="slipPreviewKind === 'pdf'" class="slip-pdf">
-                  📄 PDF 水单已上传
+                  PDF 水单已上传
                   <el-link type="primary" style="margin-left:6px" @click.stop="preview?.open(slipUrl, '付款水单')">查看</el-link>
                 </div>
                 <div v-else class="slip-pdf">已上传：{{ fileNameOf(slipUrl) || slipUrl }}</div>
@@ -776,7 +776,7 @@
       </el-form>
       <template #footer>
         <el-button @click="markPaidVisible = false">关闭</el-button>
-        <el-button v-if="payMode" type="primary" :loading="saving" :disabled="slipUploading" @click="doAddRecord">💰 确认付款</el-button>
+        <el-button v-if="payMode" type="primary" :loading="saving" :disabled="slipUploading" @click="doAddRecord">确认付款</el-button>
         <el-button v-else-if="slipOnlyMode" type="primary" :loading="saving" :disabled="slipUploading || !slipUrl" @click="doAttachSlip">{{ payTarget?.approval_status === 'PAID' ? '保存水单' : '上传并付清' }}</el-button>
       </template>
     </el-dialog>
@@ -2561,7 +2561,7 @@ function lineActions(row: any): RowAction[] {
   background: var(--el-color-success-light-9, #f0f9eb);
   box-shadow: 0 0 0 1px var(--el-color-success, #67c23a) inset;
 }
-.ocr-note { margin: 0 0 6px; color: var(--el-color-success, #529b2e); font-size: 13px; line-height: 1.5; }
+.ocr-note { margin: 0 0 6px; color: var(--gray-7); font-size: 13px; line-height: 1.5; }
 .rec-search, .rec-retry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 10px; }
 .rec-search .el-input { flex: 1 1 220px; }
 .contract-balances { display:grid; gap:6px; width:100%; min-width:0; line-height:1.6; }
@@ -2581,17 +2581,18 @@ function lineActions(row: any): RowAction[] {
 .page-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0; flex-wrap: wrap; }
 .page-toolbar .toolbar-tip { font-size: 13px; color: var(--el-text-color-secondary); }
 .page-toolbar .toolbar-actions { display: flex; align-items: center; gap: 8px; }
-/* 已付清 / 部分付款 行底色（2026-08-10 qiao）。用浅色底而非文字色：
-   财务是扫一列看状态的，整行着色一眼能分堆 */
-:deep(.el-table .pr-paid) > td { background: #f0f9eb !important; }
-:deep(.el-table .pr-partial) > td { background: #fdf6ec !important; }
+/* 已付清 / 部分付款 行底色：保留鼠标悬停反馈 */
+:deep(.el-table .pr-paid) > td { background: #ECF7EE; }
+:deep(.el-table .pr-partial) > td { background: #FDF5E6; }
+:deep(.el-table .pr-paid:hover) > td { background: #E1F2E4; }
+:deep(.el-table .pr-partial:hover) > td { background: #FAECD1; }
 .pr-legend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--el-text-color-secondary); }
 .lg { display: inline-block; width: 12px; height: 12px; border-radius: 2px; border: 1px solid var(--el-border-color); }
-.lg-paid { background: #f0f9eb; }
-.lg-partial { background: #fdf6ec; margin-left: 10px; }
+.lg-paid { background: #ECF7EE; }
+.lg-partial { background: #FDF5E6; margin-left: 10px; }
 .lg-tip { margin-left: 4px; }
 
-.page-container { padding: 16px; }
+.page-container { padding: 0; }
 .search-card { border: none; }
 .search-card :deep(.el-card__body) { padding: 12px 12px 0; }
 .table-toolbar { display: flex; justify-content: space-between; align-items: center; margin: 12px 0 8px; }

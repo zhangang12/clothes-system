@@ -11,9 +11,10 @@
         <el-table :data="preview.rows" size="small" border empty-text="本订单尚无同币种的出口收汇">
           <el-table-column prop="invoice_no" label="出口合同号" min-width="125" />
           <el-table-column prop="receipt_date" label="水单日期" width="103" />
-          <el-table-column prop="amount" label="本订单份额" /><el-table-column prop="other" label="其他结算已计" />
-          <el-table-column prop="current" label="本单已计" />
-          <el-table-column label="可再分摊"><template #default="{row}">{{ Number(Math.max(0,row.available-row.current).toFixed(4)) }}</template></el-table-column>
+          <el-table-column prop="amount" label="本订单份额" align="right"><template #default="{row}">{{ Number(row.amount ?? 0).toFixed(2) }}</template></el-table-column>
+          <el-table-column prop="other" label="其他结算已计" align="right"><template #default="{row}">{{ Number(row.other ?? 0).toFixed(2) }}</template></el-table-column>
+          <el-table-column prop="current" label="本单已计" align="right"><template #default="{row}">{{ Number(row.current ?? 0).toFixed(2) }}</template></el-table-column>
+          <el-table-column label="可再分摊" align="right"><template #default="{row}">{{ Number(Math.max(0,row.available-row.current).toFixed(2)).toFixed(2) }}</template></el-table-column>
           <el-table-column label="本批分摊总额" width="160"><template #default="{row}">
             <span v-if="row.legacy">请先核对 {{ row.legacy }} 的历史分摊</span>
             <el-input-number v-else v-model="row.selected" :min="0" :max="row.available" :precision="4" :controls="false" style="width:100%" />

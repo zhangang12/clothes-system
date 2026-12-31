@@ -6,22 +6,24 @@
         <div class="sub">{{ today }}</div>
       </div>
       <div class="quick">
-        <el-button v-if="canEdit" type="primary" :icon="Plus" @click="go('SampleCreate')">新建样衣</el-button>
-        <el-button v-if="canEdit" :icon="Plus" @click="go('QuoteCreate')">新建报价</el-button>
-        <el-button v-if="canEdit" :icon="Plus" @click="go('OrderCreate')">新建订单</el-button>
+        <el-button v-if="canEdit && auth.canMenu('samples')" type="primary" :icon="Plus" @click="go('SampleCreate')">新建样衣</el-button>
+        <el-button v-if="canEdit && auth.canMenu('quotes')" :icon="Plus" @click="go('QuoteCreate')">新建报价</el-button>
+        <el-button v-if="canEdit && auth.canMenu('orders')" :icon="Plus" @click="go('OrderCreate')">新建订单</el-button>
+        <el-button :icon="Refresh" :loading="loading" @click="loadAll">刷新</el-button>
       </div>
     </div>
 
     <!-- 待处理 -->
     <h2 v-if="visibleTodos.length || canClassify" class="section-title">待处理事项</h2>
-    <div v-if="visibleTodos.length || canClassify" class="todo-grid" v-loading="loading" :aria-busy="loading">
-      <button type="button" v-for="t in visibleTodos" :key="t.label" class="todo-card" :class="{ clear: t.count === 0 }" @click="goPath(t.route)">
-        <el-icon v-if="t.count === 0" class="todo-ok"><CircleCheck /></el-icon>
+    <div v-if="visibleTodos.length || canClassify" class="todo-grid" :aria-busy="loading">
+      <button type="button" v-for="t in visibleTodos" :key="t.label" class="todo-card" :class="{ clear: t.count === 0, 'is-loading': loading }" @click="goPath(t.route)">
+        <span v-if="loading" class="sk-num" aria-hidden="true" />
+        <el-icon v-else-if="t.count === 0" class="todo-ok"><CircleCheck /></el-icon>
         <span v-else-if="t.count != null" class="todo-num">{{ t.count }}</span>
         <span class="todo-label">
           {{ t.label }}
-          <small v-if="t.count === 0" class="todo-clear-txt">已清</small>
-          <small v-else-if="t.count == null && !loading" class="count-unavailable">暂不可用</small>
+          <small v-if="!loading && t.count === 0" class="todo-clear-txt">已清</small>
+          <small v-else-if="!loading && t.count == null" class="count-unavailable">暂不可用</small>
         </span>
         <el-icon class="todo-arrow"><ArrowRight /></el-icon>
       </button>
@@ -33,13 +35,14 @@
 
     <!-- 单据统计 -->
     <h2 v-if="visibleStats.length" class="section-title">单据统计</h2>
-    <div v-if="visibleStats.length" class="stat-grid" v-loading="loading" :aria-busy="loading">
+    <div v-if="visibleStats.length" class="stat-grid" :aria-busy="loading">
       <button type="button" v-for="s in visibleStats" :key="s.route" class="stat-card" :style="{ '--accent': s.color }" @click="goPath(s.route)">
         <span class="stat-icon"><el-icon :size="22"><component :is="s.icon" /></el-icon></span>
         <span class="stat-body">
           <span class="stat-label">{{ s.label }}</span>
-          <span v-if="s.count != null" class="stat-num">{{ s.count }}</span>
-          <span v-else :class="loading ? 'stat-num' : 'count-unavailable'">{{ loading ? '—' : '暂不可用' }}</span>
+          <span v-if="loading" class="sk-stat" aria-hidden="true" />
+          <span v-else-if="s.count != null" class="stat-num">{{ s.count }}</span>
+          <span v-else class="count-unavailable">暂不可用</span>
         </span>
         <el-icon class="stat-arrow"><ArrowRight /></el-icon>
       </button>
@@ -51,7 +54,7 @@
 import { ref, reactive, computed, onMounted, markRaw } from 'vue';
 import { useRouter } from 'vue-router';
 import {
-  Plus, ArrowRight, CircleCheck, Setting, Avatar, Goods, Document, List, Tickets, DataAnalysis, CreditCard, TrendCharts,
+  Plus, Refresh, ArrowRight, CircleCheck, Setting, Avatar, Goods, Document, List, Tickets, DataAnalysis, CreditCard, TrendCharts,
 } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth';
 import { UserRole } from '@i9/types';
@@ -111,57 +114,78 @@ function go(name: string) { router.push({ name }); }
 function goPath(p: string) { router.push(p); }
 const totalOf = (r: any) => r?.total ?? r?.data?.total ?? 0;
 
-onMounted(async () => {
-  // 只打有菜单权限的那些：无权限的接口现在是 403，打了只会在工作台冒红字
+async function loadAll() {
+  loading.value = true;
   const all = [...visibleStats.value, ...visibleTodos.value];
   const results = await Promise.allSettled(all.map((s) => s.api()));
   results.forEach((res, i) => { all[i].count = res.status === 'fulfilled' ? totalOf(res.value) : null; });
   loading.value = false;
-});
+}
+
+onMounted(loadAll);
 </script>
 
 <style scoped>
 .dashboard { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .hero {
   display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;
-  color: var(--indigo); padding: 16px 0 20px; border-bottom: 1px solid var(--gray-1);
+  color: var(--indigo); padding: 8px 0 18px; border-bottom: 1px solid var(--gray-1);
 }
-.hello { margin: 0; font-size: clamp(21px, 2.2vw, 28px); line-height: 1.25; font-weight: 700; }
-.sub { margin-top: 5px; font-size: 14px; color: var(--gray-5); }
+.hello { margin: 0; font-size: clamp(21px, 2.2vw, 27px); line-height: 1.25; font-weight: 700; letter-spacing: -0.01em; }
+.sub { margin-top: 5px; font-size: 13.5px; color: var(--gray-5); }
 .quick { display: flex; flex-wrap: wrap; gap: 8px; }
 .quick .el-button + .el-button { margin-left: 0; }
-.section-title { margin: 12px 0 0; color: var(--indigo); font-size: 17px; line-height: 1.4; }
+.section-title { margin: 10px 0 0; color: var(--indigo); font-size: 15.5px; font-weight: 600; line-height: 1.4; }
 .todo-grid, .stat-grid { display: grid; gap: 10px; }
-.todo-grid { grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); }
-.stat-grid { grid-template-columns: repeat(auto-fill, minmax(min(178px, 100%), 1fr)); }
+.todo-grid { grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); }
+.stat-grid { grid-template-columns: repeat(auto-fill, minmax(min(184px, 100%), 1fr)); }
 .stat-card, .todo-card {
   appearance: none; font: inherit; text-align: left; color: var(--gray-9);
   display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px 16px;
   background: var(--el-bg-color); border: 1px solid var(--el-border-color-light);
-  border-radius: var(--r-lg); cursor: pointer;
+  border-radius: var(--r-lg); cursor: pointer; box-shadow: var(--shadow-xs);
+  transition: border-color 0.16s var(--ease-out), box-shadow 0.16s var(--ease-out), transform 0.12s var(--ease-out);
 }
-.stat-card:hover, .todo-card:hover, .stat-card:focus-visible, .todo-card:focus-visible {
-  border-color: var(--indigo-l); box-shadow: var(--shadow-sm);
+@media (hover: hover) and (pointer: fine) {
+  .stat-card:hover, .todo-card:hover {
+    border-color: var(--indigo-l); box-shadow: var(--shadow-sm); transform: translateY(-1px);
+  }
 }
-.todo-card { min-height: 72px; }
-.todo-num { color: var(--rust-d); font-size: 25px; line-height: 1.15; font-weight: 700; font-variant-numeric: tabular-nums; }
-.todo-label, .stat-label { font-size: 14px; }
-.todo-ok { color: var(--teal); font-size: 23px; }
-.todo-clear-txt, .history-card small, .count-unavailable { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--gray-5); }
+.stat-card:active, .todo-card:active { transform: scale(0.985); }
+.stat-card:focus-visible, .todo-card:focus-visible { border-color: var(--indigo-l); box-shadow: var(--shadow-sm); }
+.todo-card { min-height: 74px; }
+.todo-num { min-width: 34px; color: var(--rust-d); font-size: 25px; line-height: 1.15; font-weight: 700; font-variant-numeric: tabular-nums; }
+.todo-label, .stat-label { font-size: 13.5px; }
+.todo-ok { color: var(--teal); font-size: 24px; flex: none; }
+.todo-clear-txt, .history-card small, .count-unavailable { display: block; margin-top: 3px; font-size: 12px; font-weight: 400; color: var(--gray-5); }
 .history-card strong { color: var(--indigo); font-size: 14px; }
-.todo-arrow, .stat-arrow { margin-left: auto; flex: none; color: var(--gray-5); }
+.todo-arrow, .stat-arrow { margin-left: auto; flex: none; color: var(--gray-3); transition: transform 0.15s var(--ease-out), color 0.15s var(--ease-out); }
+.stat-card:hover .stat-arrow, .todo-card:hover .todo-arrow { color: var(--indigo); transform: translateX(2px); }
 .stat-icon {
   width: 38px; height: 38px; border-radius: var(--r-md); flex: none; display: grid; place-items: center;
   color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, white);
 }
 .stat-body { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.stat-label { color: var(--gray-7); }
+.stat-label { color: var(--gray-5); }
 .stat-num { color: var(--indigo); font-size: 23px; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sk-num, .sk-stat {
+  display: inline-block; border-radius: 6px;
+  background: linear-gradient(90deg, var(--gray-0) 25%, #EAE5DA 50%, var(--gray-0) 75%);
+  background-size: 200% 100%;
+  animation: sk-shimmer 1.2s ease-in-out infinite;
+}
+.sk-num { width: 34px; height: 26px; flex: none; }
+.sk-stat { width: 42px; height: 22px; margin-top: 2px; }
+@keyframes sk-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (max-width: 580px) {
   .hero { padding: 4px 0 12px; }
   .stat-grid, .todo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat-card, .todo-card { padding: 12px; gap: 8px; }
   .todo-arrow, .stat-arrow { display: none; }
   .stat-icon { width: 30px; height: 30px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk-num, .sk-stat { animation: none; }
+  .stat-card, .todo-card, .todo-arrow, .stat-arrow { transition: none; }
 }
 </style>

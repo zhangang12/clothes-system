@@ -173,7 +173,7 @@
             </el-space>
             <span v-else>--</span>
           </el-descriptions-item>
-          <el-descriptions-item label="确认时间">{{ detailData.confirmed_at ?? '--' }}</el-descriptions-item>
+          <el-descriptions-item label="确认时间">{{ fmtDateTime(detailData.confirmed_at) }}</el-descriptions-item>
           <el-descriptions-item v-if="detailData.reviewed_by_name" label="业务复核">{{ detailData.reviewed_by_name }} · {{ fmtDateTime(detailData.reviewed_at) }}</el-descriptions-item>
           <el-descriptions-item v-if="detailData.confirmed_by_name" label="主管审批">{{ detailData.confirmed_by_name }}</el-descriptions-item>
           <el-descriptions-item v-if="detailData.business_remark" label="业务复核备注" :span="3">
@@ -183,7 +183,7 @@
             <span style="color:var(--el-color-danger)">{{ detailData.review_remark }}</span>
           </el-descriptions-item>
           <el-descriptions-item v-if="detailData.over_reason" label="超发放行原因" :span="3">
-            <span style="color:var(--el-color-warning)">⚠️ {{ detailData.over_reason }}</span>
+            <span style="color:var(--el-color-warning)">{{ detailData.over_reason }}</span>
           </el-descriptions-item>
         </el-descriptions>
         <template v-if="detailData.invoice_parts?.length">
@@ -513,7 +513,7 @@
     <!-- 改草稿：只放开非结构性字段 -->
     <!-- #178 业务复核：发完货才知道的扣款在这里加；改了扣款对账金额跟着变，主管批完后供应商门户才看得到 -->
     <el-dialog v-model="returnVisible" title="退回合同重新对账" width="490px" destroy-on-close>
-      <p>{{ returnRow?.reconcile_no }} · 对账金额 {{ returnRow?.total_amount }} {{ returnRow?.currency }}</p>
+      <p>{{ returnRow?.reconcile_no }} · 对账金额 {{ Number(returnRow?.total_amount ?? 0).toFixed(2) }} {{ returnRow?.currency }}</p>
       <p>退回后，本单退出有效对账清单，原发票信息留档，发货批次回到合同等待重新审批。</p>
       <el-input v-model="returnReason" type="textarea" maxlength="200" show-word-limit placeholder="填写退回原因" />
       <el-checkbox v-model="cancelRequests">同时撤销仅关联本单、尚未批准的未付申请</el-checkbox>
@@ -782,7 +782,7 @@ function subTypeLabel(s: string) {
   return (RECONCILE_SUBTYPE_LABEL as Record<string, string>)[s] ?? s;
 }
 function typeTag(t: string): any {
-  return { CONTRACT: '', NO_CONTRACT: 'warning', LABOR: 'success' }[t] ?? 'info';
+  return { CONTRACT: 'primary', NO_CONTRACT: 'warning', LABOR: 'success' }[t] ?? 'info';
 }
 
 const loading = ref(false);

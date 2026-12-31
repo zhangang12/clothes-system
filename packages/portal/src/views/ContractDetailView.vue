@@ -1,15 +1,17 @@
 <template>
-  <div class="contract-detail" v-if="contract.id">
-    <van-nav-bar class="detail-nav" title="合同详情">
+  <div class="contract-detail-shell">
+    <van-nav-bar class="detail-nav" title="合同详情" safe-area-inset-top>
       <template #left>
-        <button class="nav-action" type="button" @click="$router.back()"><van-icon name="arrow-left" />返回</button>
+        <button class="nav-action" type="button" @click="goBack"><van-icon name="arrow-left" />返回</button>
       </template>
       <template #right>
-        <button class="nav-action jump-button" type="button" aria-controls="contract-actions" @click="jumpToActions">
+        <button v-if="contract.id" class="nav-action jump-button" type="button" aria-controls="contract-actions" @click="jumpToActions">
           合同操作<van-icon name="arrow-down" />
         </button>
       </template>
     </van-nav-bar>
+
+    <div class="contract-detail" v-if="contract.id">
 
     <!-- 撤销重推提示：内部撤回修改后重新推送，供应商需重新核对盖章 -->
     <van-notice-bar
@@ -50,9 +52,9 @@
           <span class="amount-value">{{ contract.currency }} {{ (+contract.total_amount).toFixed(2) }}</span>
         </template>
       </van-cell>
-      <van-cell title="定金比例" :value="`${contract.deposit_ratio}%`" />
-      <van-cell title="中期款比例" :value="`${contract.mid_ratio}%`" />
-      <van-cell title="尾款比例" :value="`${contract.final_ratio}%`" />
+      <van-cell title="定金比例" :value="fmtRatio(contract.deposit_ratio)" />
+      <van-cell title="中期款比例" :value="fmtRatio(contract.mid_ratio)" />
+      <van-cell title="尾款比例" :value="fmtRatio(contract.final_ratio)" />
       <van-cell title="账期" :value="`${contract.account_period_days} 天`" />
       <van-cell v-if="contract.remark" title="备注" :value="contract.remark" />
     </van-cell-group>
@@ -70,8 +72,8 @@
         </template>
         <template #value>
           <div class="material-value">
-            <div>单价: {{ (+m.unit_price).toFixed(4) }}</div>
-            <div>数量: {{ m.qty }}</div>
+            <div>单价: {{ fmtUnitPrice(m.unit_price) }}</div>
+            <div>数量: {{ fmtQty(m.qty) }}</div>
             <div class="material-amount">小计: {{ (+m.amount).toFixed(2) }}</div>
           </div>
         </template>
@@ -84,7 +86,7 @@
         v-for="rev in appliedRevisions"
         :key="rev.id"
         :title="`总额 ${formatRevAmount(rev.old_total)} → ${formatRevAmount(rev.new_total)}`"
-        :value="rev.reviewed_at ? String(rev.reviewed_at).slice(0, 10) : ''"
+        :value="rev.reviewed_at ? fmtLocalDate(rev.reviewed_at) : ''"
         :label="formatPortalRevisionLabel(rev)"
         title-class="rev-title-cell"
         value-class="rev-date-cell"
@@ -106,7 +108,7 @@
         :key="i"
         :title="m.item_name"
         :label="`${m.part || ''} ${m.color || ''} ${m.unit || ''}`"
-        :value="`订量 ${m.final_purchase ?? m.total_purchase ?? 0}`"
+        :value="`订量 ${fmtQty(m.final_purchase ?? m.total_purchase ?? 0)}`"
       />
     </van-cell-group>
 
@@ -213,7 +215,7 @@
           </van-cell>
         </template>
         <div v-if="r.status === 'DRAFT' && r.review_remark" class="reject-remark">
-          ⚠️ 退回原因：{{ r.review_remark }}——批次已释放，请修正后重新勾选发起对账
+          退回原因：{{ r.review_remark }}。批次已释放，请修正后重新勾选发起对账。
         </div>
         <!-- #178：业务复核加的扣款，审批通过后才显示；金额已是扣完后的，开票按这个金额 -->
         <div v-if="r.deductions && r.deductions.length" class="deduction-list">
@@ -225,7 +227,7 @@
     <!-- Stamp info (shown after stamping) -->
     <van-cell-group v-if="contract.stamped_at" title="盖章信息" inset>
       <van-cell title="盖章账号" :value="contract.stamped_by_supplier" />
-      <van-cell title="盖章时间" :value="contract.stamped_at" />
+      <van-cell title="盖章时间" :value="fmtLocalDateTime(contract.stamped_at)" />
       <van-cell title="盖章方式" :value="contract.stamp_mode === 'PAPER' ? '纸质盖章照片' : '电子章'" />
       <van-cell v-if="contract.stamp_mode !== 'PAPER' && contract.factory?.seal_url" title="本厂电子章">
         <template #value>
@@ -250,8 +252,8 @@
         v-for="log in contract.logs"
         :key="log.id"
         :title="logActionLabel(log.action)"
-        :value="log.operator"
-        :label="log.created_at?.slice(0, 19)?.replace('T', ' ')"
+        :value="formatLogOperator(log.operator, log.operator_type)"
+        :label="[fmtLocalDateTime(log.created_at), log.remark].filter(Boolean).join(' · ')"
       />
     </van-cell-group>
 
@@ -321,7 +323,7 @@
         :loading="actioning"
         @click="showShipDialog = true"
       >
-        {{ contract.portal_status === 'STAMPED' ? '确认出货' : '继续发货（累计 ' + (contract.shipped_qty || 0) + '）' }}
+        {{ contract.portal_status === 'STAMPED' ? '确认出货' : '继续发货（累计 ' + fmtQty(contract.shipped_qty || 0) + '）' }}
       </van-button>
 
       <!-- 我要对账（设计稿 05 §C：至少一条发货被业务审批通过后可点）-->
@@ -339,7 +341,7 @@
 
       <van-button
         v-if="contract.portal_status === 'RECONCILED'"
-        type="default"
+        type="primary"
         block
         round
         size="large"
@@ -361,7 +363,7 @@
       >
         发货完成（本合同不再发货）
       </van-button>
-      <div v-if="contract.ship_done_at" class="await-hint">已宣布发货完成（{{ String(contract.ship_done_at).slice(0, 10) }}）——开票后本合同将标记「已完成」</div>
+      <div v-if="contract.ship_done_at" class="await-hint">已宣布发货完成（{{ fmtLocalDate(contract.ship_done_at) }}），开票后本合同将标记「已完成」</div>
       <div v-if="contract.portal_status === 'SHIPPING'" class="await-hint">可分批继续发货；发货经业务审批后可勾选对账，对账通过后解锁开票</div>
       <div class="document-tools">
         <van-button plain icon="printer" @click="doPrint">打印合同 / 存 PDF</van-button>
@@ -372,9 +374,10 @@
     <!-- 我要对账 Dialog：勾选已审批批次 → 自动算 → 推业务审批（设计稿 05 §C）-->
     <van-dialog
       v-model:show="showReconcileDialog"
-      title="🧾 我要对账"
+      title="我要对账"
       show-cancel-button
       confirm-button-text="确认对账 · 推业务审批"
+      :confirm-button-disabled="reconcileSubmitting"
       :before-close="handleReconcileClose"
     >
       <div class="invoice-form">
@@ -383,7 +386,7 @@
           <van-cell
             v-for="(s, i) in contract.shipments"
             :key="s.id"
-            clickable
+            :clickable="s.approval_status === 'APPROVED' && !s.reconcile_id"
             @click="toggleBatch(s)"
           >
             <template #title>
@@ -405,15 +408,16 @@
             <span class="amount-value">¥{{ selectedTotal.toFixed(2) }}</span>
           </template>
         </van-cell>
-        <div class="rec-hint">🧾 系统按合同单价×发货数量自动算；确认后推业务审批。</div>
+        <div class="rec-hint">系统按合同单价与发货数量自动计算，确认后推送业务复核。</div>
       </div>
     </van-dialog>
 
-    <!-- Shipping Dialog（批次累计 + 超发确认，设计稿 门户 B3/C4）-->
+    <!-- Shipping Dialog（批次累计 + 超发确认）-->
     <van-dialog
       v-model:show="showShipDialog"
       title="确认出货"
       show-cancel-button
+      :confirm-button-disabled="shipSubmitting"
       :before-close="handleShipClose"
     >
       <div class="invoice-form">
@@ -421,7 +425,7 @@
           v-model="shipForm.ship_address" label="收货地址" placeholder="默认合同发货地址,可临时改"
           type="textarea" rows="1" autosize
         />
-        <van-cell title="累计已发" :value="String(contract.shipped_qty || 0)" />
+        <van-cell title="累计已发" :value="fmtQty(contract.shipped_qty || 0)" />
         <van-cell v-if="(contract.materials ?? []).length > 1" title="按物料行填写实发数" center>
           <template #right-icon><van-switch v-model="shipByLine" size="20" /></template>
         </van-cell>
@@ -525,22 +529,35 @@
   </div>
 
   <div v-else class="loading-state">
-    <van-loading v-if="loadingDetail" type="spinner" size="36px" />
-    <!-- 加载失败（如越权 404）：错误文案 + 重试入口(L29) -->
+    <div v-if="loadingDetail" class="detail-skeleton" aria-busy="true">
+      <div class="sk-box">
+        <div class="sk-line sk-title"></div>
+        <div class="sk-line sk-body"></div>
+        <div class="sk-line sk-body"></div>
+        <div class="sk-line sk-short"></div>
+      </div>
+      <div class="sk-box">
+        <div class="sk-line sk-title"></div>
+        <div class="sk-line sk-body"></div>
+        <div class="sk-line sk-short"></div>
+      </div>
+    </div>
     <div v-else-if="loadError" class="load-error">
       <p>{{ loadError }}</p>
       <van-button size="small" type="primary" plain round @click="load">重新加载</van-button>
     </div>
   </div>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, onMounted, watch, getCurrentInstance } from 'vue';
 import { useRoute } from 'vue-router';
 import { showConfirmDialog, showSuccessToast, showToast } from 'vant';
 import { portalContractApi, portalProfileApi } from '../api/contract';
 import { uploadApi } from '../api/upload';
 import { useInvoiceOriginal, type InvoiceFile } from '../utils/invoiceOriginal';
+import { fmtLocalDate, fmtLocalDateTime, fmtQty, fmtRatio, fmtUnitPrice, logActionLabel, formatLogOperator } from '../utils/format';
 import { printContract } from '../utils/contractPrint';
 import { exportPortalContractExcel } from '../utils/contractExcel';
 
@@ -657,8 +674,12 @@ function toggleInvoiceRec(id: number) {
 const money = (n: number) => Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 async function addInvoiceFiles(selection: InvoiceFile | InvoiceFile[]) {
   if (invoiceSubmitting.value) return;
-  const batch = (Array.isArray(selection) ? selection : [selection]).map(file => {
-    let row = invoiceRows.value.find(r => !r.invoice_no && !r.invoice_amount && !r.files.length);
+  const files = Array.isArray(selection) ? selection : [selection];
+  if (files.length > 1 && invoiceRows.value.length === 1 && !invoiceRows.value[0].invoice_no && !invoiceRows.value[0].files.length) {
+    invoiceRows.value[0].invoice_amount = '';
+  }
+  const batch = files.map(file => {
+    let row = invoiceRows.value.find(r => !r.invoice_no && !r.files.length && (files.length === 1 || !r.invoice_amount));
     if (!row) { row = newInvoiceRow(); invoiceRows.value.push(row); }
     file.company = Number(contract.value.company_id);
     file.status = 'uploading';
@@ -680,12 +701,18 @@ function openInvoiceDialog(target?: typeof originalTarget.value) {
   invoiceRemark.value = '';
   selectedInvoiceRecIds.value = target ? [] : pendingReconciliations.value.map((r: any) => Number(r.id));
   const row = newInvoiceRow();
-  if (!target && pendingReconciliations.value.length > 1 && invoiceDue.value != null) {
+  if (!target && pendingReconciliations.value.length >= 1 && invoiceDue.value != null) {
     row.invoice_amount = invoiceDue.value.toFixed(2);
   }
   invoiceRows.value = target ? [] : [row];
   invoiceFiles.value = [];
   showInvoiceDialog.value = true;
+}
+
+const router = (getCurrentInstance()?.appContext.config.globalProperties as { $router?: any } | undefined)?.$router ?? null;
+function goBack() {
+  if (window.history.state?.back && router?.back) router.back();
+  else if (router?.replace) void router.replace('/portal/contracts');
 }
 
 const currentStep = computed(() => {
@@ -701,12 +728,6 @@ function typeLabel(t: string) {
 // 门户状态标签（设计稿：待盖章/待发货/待对账/待开票/已完成）
 function portalStatusLabel(s: string) {
   return ({ PUSHED: '待盖章', STAMPED: '待发货', SHIPPING: '待对账', RECONCILED: '待开票', COMPLETED: '已完成' } as Record<string, string>)[s] ?? s;
-}
-
-function logActionLabel(action: string) {
-  return (
-    { PUSH: '已推送', RECALL: '撤销推送', STAMP: '供应商盖章', SHIP: '确认出货', SHIP_DONE: '发货完成', WITHDRAW_SHIP: '撤回发货批次', INVOICE: '上传发票', INVOICE_FILE: '补传发票原件', RECONCILE: '对账完成', REVISE: '合同明细/单价变更生效', REVISE_SUBMIT: '提交变更申请', REVISE_REJECT: '驳回变更申请', REVISE_CANCEL: '撤回变更申请' } as Record<string, string>
-  )[action] ?? action;
 }
 
 const appliedRevisions = computed<any[]>(() => Array.isArray(contract.value?.revisions) ? contract.value.revisions : []);
@@ -997,6 +1018,9 @@ async function handleInvoiceClose(action: string) {
 }
 
 onMounted(load);
+watch(() => route.params.id, (next, prev) => {
+  if (next && next !== prev) void load();
+});
 </script>
 
 <style scoped>
@@ -1010,11 +1034,19 @@ onMounted(load);
 .invoice-entry { border: 1px solid #dce5e0; border-radius: 8px; margin: 8px 0; overflow: hidden; }
 .invoice-entry header { padding: 6px 12px; display: flex; align-items: center; justify-content: space-between; background: #eff5f2; }
 .invoice-merge-tip { margin: 6px 16px 2px; font-size: 12px; line-height: 1.6; color: #b26a00; }
+.contract-detail-shell { background: #FBF8F2; min-height: 100dvh; }
 .contract-detail {
   background: #FBF8F2;
-  min-height: 100vh;
-  padding-bottom: calc(80px + var(--van-tabbar-height, 50px) + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
 }
+.detail-skeleton { width: 100%; padding: 12px; display: grid; gap: 12px; }
+.sk-box { background: #fff; border-radius: 12px; padding: 16px; display: grid; gap: 10px; }
+.sk-line { height: 12px; border-radius: 6px; background: linear-gradient(90deg, #f2ede3 25%, #ebe4d6 50%, #f2ede3 75%); background-size: 200% 100%; animation: sk-pulse 1.4s ease-in-out infinite; }
+.sk-title { width: 48%; height: 15px; }
+.sk-body { width: 90%; }
+.sk-short { width: 62%; }
+@keyframes sk-pulse { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .sk-line { animation: none; } }
 .detail-nav { position: sticky; top: 0; z-index: 2; }
 .nav-action { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0; border: 0; color: #fff; background: transparent; font: inherit; cursor: pointer; }
 .jump-button { font-weight: 600; }
@@ -1085,7 +1117,7 @@ onMounted(load);
 .ship-line { display: flex; align-items: center; padding: 4px 16px; gap: 8px; }
 .line-name { flex: 1; font-size: 13px; }
 .line-sub { color: #999; font-size: 11px; }
-.line-input { width: 110px; flex: none; padding: 0; }
+.line-input { width: 112px; flex: none; padding: 4px 8px; border: 1px solid #d5dbd8; border-radius: 6px; background: #f8faf9; }
 .eseal-card {
   padding: 10px 12px;
   border-radius: 8px;

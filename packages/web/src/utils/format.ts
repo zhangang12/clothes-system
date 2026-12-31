@@ -35,3 +35,35 @@ export function todayStr(): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
+
+/** 统一空值占位 */
+export function fmtDash(v: unknown): string {
+  if (v == null || v === '') return '—';
+  return String(v);
+}
+
+/** 金额格式化：带千分位与两位小数；传入币种时前置币种代码（如 USD 1,234.50） */
+export function fmtMoney(v: unknown, currency?: string | null): string {
+  if (v == null || v === '') return '—';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  const num = n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const c = (currency ?? '').trim().toUpperCase();
+  return c ? `${c} ${num}` : num;
+}
+
+/** 单价格式化：保留 2 至 4 位有效小数，去除多余尾零（如 12.5000 → 12.50） */
+export function fmtPrice(v: unknown): string {
+  if (v == null || v === '') return '—';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+}
+
+/** 数量格式化：去除小数点后多余尾零（如 2100.0000 → 2100，12.5000 → 12.5） */
+export function fmtQty(v: unknown): string {
+  if (v == null || v === '') return '—';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  return String(Number(n.toFixed(4)));
+}

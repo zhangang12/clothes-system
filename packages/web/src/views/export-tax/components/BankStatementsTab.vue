@@ -8,17 +8,17 @@
         <el-option label="部分核销" value="PARTIAL" />
         <el-option label="已核销" value="MATCHED" />
       </el-select>
-      <el-date-picker v-model="dateFrom" type="date" value-format="YYYY-MM-DD" placeholder="交易日期起" class="filter-date" />
-      <el-date-picker v-model="dateTo" type="date" value-format="YYYY-MM-DD" placeholder="交易日期止" class="filter-date" />
+      <el-date-picker v-model="dateFrom" type="date" value-format="YYYY-MM-DD" placeholder="交易日期起" class="filter-date" @change="search" />
+      <el-date-picker v-model="dateTo" type="date" value-format="YYYY-MM-DD" placeholder="交易日期止" class="filter-date" @change="search" />
       <el-button type="primary" @click="search">查询</el-button>
       <el-button @click="resetFilters">重置</el-button>
     </div>
 
-    <div v-if="!loading && !rows.length" class="empty-state">
+    <div v-if="!loading && !rows.length && !keyword.trim() && !matchStatus && !dateFrom && !dateTo" class="empty-state">
       <div class="empty-icon" aria-hidden="true">⇩</div>
       <p class="empty-title">暂无银行电子退库流水</p>
-      <p class="empty-sub">从网银导出「银行对账流水」后，用右上角「一键导入原始文件」拖入，系统会自动精准筛出电子退库流水并忽略普通货款与支出。</p>
-      <el-button v-if="canWrite" type="primary" @click="emit('import')">一键导入原始文件</el-button>
+      <p class="empty-sub">从网银导出「银行对账流水」后，通过右上角「导入原始文件」上传，系统会自动筛选电子退库流水并忽略普通货款与支出。</p>
+      <el-button v-if="canWrite" type="primary" @click="emit('import')">导入原始文件</el-button>
     </div>
 
     <template v-else>

@@ -709,6 +709,7 @@ defineExpose({ open });
   color: var(--el-text-color-secondary);
 }
 .qcl-footer {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -723,5 +724,8 @@ defineExpose({ open });
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.qcl-footer-btns :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>

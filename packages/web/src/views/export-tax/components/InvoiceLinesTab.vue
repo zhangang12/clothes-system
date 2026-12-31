@@ -19,11 +19,11 @@
       <el-button size="small" @click="clearSelection">取消选择</el-button>
     </div>
 
-    <div v-if="!loading && !rows.length" class="empty-state">
+    <div v-if="!loading && !rows.length && !keyword.trim() && quickFilter === 'all'" class="empty-state">
       <div class="empty-icon" aria-hidden="true">⇩</div>
-      <p class="empty-title">{{ quickFilter === 'abnormal' ? '暂无红冲/作废发票' : quickFilter === 'pending' ? '没有待挂接合同号的发票' : '暂无退税进项发票' }}</p>
-      <p class="empty-sub">在电子税务局导出「全量发票查询导出结果」后，用右上角「一键导入原始文件」拖入即可自动解析并匹配合同号。</p>
-      <el-button v-if="canWrite && quickFilter !== 'abnormal'" type="primary" @click="emit('import')">一键导入原始文件</el-button>
+      <p class="empty-title">暂无退税进项发票</p>
+      <p class="empty-sub">在电子税务局导出「全量发票查询导出结果」后，通过右上角「导入原始文件」上传并自动匹配合同号。</p>
+      <el-button v-if="canWrite" type="primary" @click="emit('import')">导入原始文件</el-button>
     </div>
 
     <template v-else>

@@ -18,15 +18,15 @@
       <div class="table-cols-head">
         <strong>显示列</strong>
         <div class="table-cols-actions">
-          <button type="button" @click="state.showAll()">全部显示</button>
+          <button type="button" :disabled="state.hiddenCount.value === 0" @click="state.showAll()">全部显示</button>
           <button v-if="state.hasDefaults.value || state.hiddenCount.value > 0" type="button" @click="state.restoreDefault()">
             {{ state.hasDefaults.value ? '恢复默认' : '重置' }}
           </button>
         </div>
       </div>
       <div class="table-cols-grid">
-        <label v-for="col in state.options.value" :key="col.key" class="table-cols-item">
-          <input type="checkbox" :checked="state.isVisible(col.key)" @change="state.toggle(col.key)" />
+        <label v-for="col in state.options.value" :key="col.key" class="table-cols-item" :title="col.label">
+          <input type="checkbox" :checked="state.isVisible(col.key)" :disabled="isOnlyVisible(col.key)" @change="onToggle(col.key)" />
           <span>{{ col.label }}</span>
         </label>
       </div>
@@ -39,12 +39,22 @@
 import { Setting } from '@element-plus/icons-vue';
 import type { TableColumnsState } from '@/utils/tableColumns';
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   state: TableColumnsState<any>;
   note?: string;
 }>(), {
   note: '按账号在本机保存，隐藏列不影响数据保存与导出。',
 });
+
+function isOnlyVisible(key: string): boolean {
+  const opts = props.state.options.value;
+  const visibleCount = opts.filter((c: { key: string }) => props.state.isVisible(c.key)).length;
+  return visibleCount <= 1 && props.state.isVisible(key);
+}
+function onToggle(key: string) {
+  if (isOnlyVisible(key)) return;
+  props.state.toggle(key);
+}
 </script>
 
 <style scoped>
@@ -120,7 +130,12 @@ withDefaults(defineProps<{
   color: var(--indigo);
   cursor: pointer;
 }
-.table-cols-actions button:hover {
+.table-cols-actions button:disabled {
+  color: var(--gray-3);
+  cursor: default;
+  text-decoration: none;
+}
+.table-cols-actions button:hover:not(:disabled) {
   text-decoration: underline;
 }
 .table-cols-grid {

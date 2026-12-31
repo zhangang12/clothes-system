@@ -68,8 +68,15 @@ body {
 }
 
 /* 主按钮按压反馈 */
+.van-button--primary,
+.van-button--success,
+.van-button--default,
+.van-button--warning {
+  transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), opacity 120ms ease;
+}
 .van-button--primary:active,
-.van-button--success:active { opacity: 0.85; }
+.van-button--success:active,
+.van-button--warning:active { transform: scale(0.98); opacity: 0.9; }
 
 /* 弹窗圆角与标题 */
 .van-dialog { border-radius: 14px; }
@@ -78,4 +85,11 @@ body {
 /* 步骤条文案颜色微调 */
 .van-step--horizontal .van-step__title { font-size: 12px; }
 
-/* iOS 底部安全区由各吸底元素自带 env() 处理，这里只兜页面底色 */
+/* 减少动态效果降级 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

@@ -5,7 +5,7 @@
         <strong>内销开票与收款 · 人民币</strong>
         <el-input v-model="keyword" style="max-width: 280px" clearable placeholder="发票号、购方、款号或 PO" />
         <input ref="picker" type="file" accept=".xls,.xlsx" hidden @change="selectFile" />
-        <el-button type="primary" :disabled="busy" @click="picker?.click()">导入开具发票原表</el-button>
+        <el-button type="primary" :loading="busy" :disabled="busy" @click="picker?.click()">导入开具发票原表</el-button>
       </div>
     </template>
     <p>人民币按价税合计收款，货款中已含的退税不另计。有美元应收时，由财务逐笔填写抵减金额。</p>
@@ -30,7 +30,7 @@
       >
       <el-table-column label="状态" width="96"
         ><template #default="{ row }">
-          <el-tag :type="row.balance ? 'warning' : 'success'">{{
+          <el-tag size="small" :type="(!row.orders.length || row.invalid) ? 'info' : row.balance ? 'warning' : 'success'">{{
             !row.orders.length || row.invalid ? '待核对' : !row.balance ? '已收齐' : row.paid ? '部分收款' : '待收款'
           }}</el-tag>
         </template></el-table-column
@@ -41,13 +41,15 @@
         ></el-table-column
       >
     </el-table>
-    <el-pagination
-      v-if="rows.length > 20"
-      v-model:current-page="page"
-      :page-size="20"
-      :total="rows.length"
-      layout="total,prev,pager,next"
-    />
+    <div class="dom-pager">
+      <el-pagination
+        v-if="rows.length > 20"
+        v-model:current-page="page"
+        :page-size="20"
+        :total="rows.length"
+        layout="total,prev,pager,next"
+      />
+    </div>
   </el-card>
   <el-dialog
     v-model="preview"
@@ -380,9 +382,15 @@ small {
 }
 .summary {
   font-variant-numeric: tabular-nums;
-  background: #f0f6f5;
-  color: #1e4852;
-  padding: 12px;
+  background: var(--el-color-primary-light-9);
+  color: var(--indigo);
+  padding: 10px 14px;
+  border-radius: var(--r);
   margin: 14px 0;
+}
+.dom-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
 }
 </style>

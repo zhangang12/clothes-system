@@ -6,7 +6,7 @@
         <span class="company-chip">当前主体：{{ companyName }}</span>
       </div>
       <div class="head-actions" v-if="canWrite">
-        <el-button type="primary" :icon="Upload" @click="importVisible = true">一键导入原始文件</el-button>
+        <el-button type="primary" :icon="Upload" @click="importVisible = true">导入原始文件</el-button>
         <el-button type="primary" plain @click="filingVisible = true">退税申报表配水单</el-button>
       </div>
     </header>
@@ -46,11 +46,11 @@
             <el-button type="primary" @click="searchDeclarations">查询</el-button>
             <el-button @click="resetDeclarationFilters">重置</el-button>
           </div>
-          <div v-if="!declLoading && !declRows.length" class="empty-state">
+          <div v-if="!declLoading && !declRows.length && !declKeyword.trim() && !declState" class="empty-state">
             <div class="empty-icon" aria-hidden="true">⇩</div>
             <p class="empty-title">暂无报关明细</p>
             <p class="empty-sub">导入税务系统下载的「免退税申报 · 出口报关单管理」Excel 原表后，这里会列示逐条报关明细。</p>
-            <el-button v-if="canWrite" type="primary" @click="importVisible = true">一键导入原始文件</el-button>
+            <el-button v-if="canWrite" type="primary" @click="importVisible = true">导入原始文件</el-button>
           </div>
           <template v-else>
             <div class="table-bar">
@@ -159,7 +159,7 @@ const tabDefs = computed(() => {
   const pendingInvoices = Number(summary.value?.unmatchedInvoiceLines ?? 0);
   const openBanks = Number(summary.value?.openBankCount ?? 0);
   return [
-    { key: 'reconcile' as TabKey, label: '三源对账闭环', badge: '' },
+    { key: 'reconcile' as TabKey, label: '三源对账', badge: '' },
     { key: 'declarations' as TabKey, label: '报关明细', badge: '' },
     { key: 'invoices' as TabKey, label: '退税进项发票', badge: pendingInvoices ? '待挂接 ' + pendingInvoices : '' },
     { key: 'bank' as TabKey, label: '银行退库流水', badge: openBanks ? '未认领 ' + openBanks : '' },
@@ -170,7 +170,7 @@ const kpiCards = computed(() => {
   const data = summary.value;
   return [
     { key: 'pending', label: '待核销退税额', value: data ? fmtMoney(data.pendingRefundTotal) : '—', sub: '已配票待退库' },
-    { key: 'ready', label: '可一键核销', value: data ? Number(data.readyCount) + ' 票' : '—', sub: '可闭环' },
+    { key: 'ready', label: '可核销匹配', value: data ? Number(data.readyCount) + ' 票' : '—', sub: '金额精确匹配' },
     { key: 'invoices', label: '待挂接发票行', value: data ? Number(data.unmatchedInvoiceLines) + ' 行' : '—', sub: '点击筛选' },
     { key: 'bank', label: '未认领退库流水', value: data ? Number(data.openBankCount) + ' 笔' : '—', sub: data ? fmtMoney(data.openBankTotal) : '—' },
   ];

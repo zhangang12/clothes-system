@@ -13,7 +13,7 @@
   content: '↔'; font: 14px/12px Arial,sans-serif;
   border-inline: 1.5px solid currentColor; width: 14px; text-align: center;
 }
-.table-fit-button[aria-pressed=true] { background: #eaf1fa; border-color: #bdd0e8; }
+.table-fit-button[aria-pressed=true] { background: var(--el-color-primary-light-9); border-color: var(--el-color-primary-light-7); }
 .table-fit-button[aria-pressed=true]::after { content: '✓'; }
 .table-fit-button:hover { border-color: var(--indigo); }
 .table-fit-button:focus-visible { outline: 2px solid var(--indigo); outline-offset: 1px; }
@@ -55,7 +55,7 @@
   :is(.fit-sheet.fit-wrapped, table[data-screen-fit].fit-wrapped) > colgroup { display: none; }
   :is(.fit-sheet.fit-wrapped, table[data-screen-fit].fit-wrapped) > * > tr,
   table[data-screen-fit].fit-wrapped > tr {
-    display: flex; flex-wrap: wrap; align-items: stretch; border-bottom: 1px solid #c9d2dc;
+    display: flex; flex-wrap: wrap; align-items: stretch; border-bottom: 1px solid var(--gray-1);
   }
   :is(.fit-sheet.fit-wrapped, table[data-screen-fit].fit-wrapped) > * > tr > td,
   table[data-screen-fit].fit-wrapped > tr > td {

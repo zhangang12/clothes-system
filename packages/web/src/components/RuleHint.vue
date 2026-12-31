@@ -23,9 +23,9 @@ withDefaults(defineProps<{ tone?: 'gray' | 'teal' }>(), { tone: 'gray' });
   border: 1px solid var(--el-border-color-lighter);
 }
 .rule-hint.teal {
-  color: #2b6d60;
-  background: rgba(46, 139, 120, 0.07);
-  border: 1px solid rgba(46, 139, 120, 0.18);
+  color: var(--indigo);
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-8);
 }
 .rh-ic { margin-top: 2px; flex: none; opacity: 0.7; }
 .rh-body { flex: 1; }

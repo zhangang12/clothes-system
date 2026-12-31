@@ -15,45 +15,73 @@ import { progress, progressStart, progressDone } from '../utils/progress';
 // 慢慢逼近 90%、完成瞬间打满再淡出」，让等待有反馈而不虚报完成。
 const width = ref(0);
 const show = ref(false);
-let timer: number | undefined;
+let tickTimer: number | undefined;
+let delayTimer: number | undefined;
+let hideTimer: number | undefined;
+let resetTimer: number | undefined;
 
 const pending = computed(() => progress.pending);
 
+function clearAllTimers() {
+  window.clearInterval(tickTimer); tickTimer = undefined;
+  window.clearTimeout(delayTimer); delayTimer = undefined;
+  window.clearTimeout(hideTimer); hideTimer = undefined;
+  window.clearTimeout(resetTimer); resetTimer = undefined;
+}
+
 function start() {
-  window.clearInterval(timer);
-  show.value = true;
-  width.value = Math.max(width.value, 10);
-  timer = window.setInterval(() => {
-    width.value = Math.min(90, width.value + Math.max(0.4, (90 - width.value) * 0.06));
-  }, 160);
+  window.clearInterval(tickTimer); tickTimer = undefined;
+  window.clearTimeout(hideTimer); hideTimer = undefined;
+  window.clearTimeout(resetTimer); resetTimer = undefined;
+  if (show.value && width.value < 100) return;
+  if (delayTimer) return;
+  // 延迟 120ms 显现，避免极快请求闪烁顶栏进度条
+  delayTimer = window.setTimeout(() => {
+    delayTimer = undefined;
+    if (progress.pending <= 0) return;
+    show.value = true;
+    width.value = 12;
+    tickTimer = window.setInterval(() => {
+      width.value = Math.min(90, width.value + Math.max(0.5, (90 - width.value) * 0.07));
+    }, 160);
+  }, 120);
 }
 
 function finish() {
-  window.clearInterval(timer);
+  window.clearInterval(tickTimer); tickTimer = undefined;
+  window.clearTimeout(delayTimer); delayTimer = undefined;
+  if (!show.value) { width.value = 0; return; }
   width.value = 100;
-  window.setTimeout(() => {
-    if (progress.pending > 0) return; // 淡出前又来了新请求，交给下一轮 start
+  hideTimer = window.setTimeout(() => {
+    hideTimer = undefined;
+    if (progress.pending > 0) return;
     show.value = false;
-    window.setTimeout(() => { if (!show.value) width.value = 0; }, 260);
-  }, 180);
+    resetTimer = window.setTimeout(() => {
+      resetTimer = undefined;
+      if (!show.value) width.value = 0;
+    }, 240);
+  }, 160);
 }
 
 watch(pending, (n) => {
-  if (n > 0 && (!show.value || width.value >= 100)) start();
-  else if (n === 0 && show.value) finish();
+  if (n > 0) start();
+  else finish();
 });
 
 // 路由跳转也计入（懒加载路由的 chunk 下载正好被覆盖到）。
-// 配对守卫：重复导航/守卫重定向时 vue-router 会短路——不跑 beforeEach 却仍触发
-// afterEach，直接成对 +- 会把计数扣穿。只有本轮 beforeEach 真的 +1 过才允许 -1，
-// 保证 pending 不负数、不残留。
+// 配对守卫：重复导航/守卫重定向时 vue-router 会短路，只有本轮 beforeEach 真的 +1 过才允许 -1。
 let routePending = 0;
 const router = useRouter();
-router.beforeEach(() => { routePending += 1; progressStart(); });
-router.afterEach(() => { if (routePending > 0) { routePending -= 1; progressDone(); } });
-router.onError(() => { if (routePending > 0) { routePending -= 1; progressDone(); } });
+const offBefore = router.beforeEach(() => { routePending += 1; progressStart(); });
+const offAfter = router.afterEach(() => { if (routePending > 0) { routePending -= 1; progressDone(); } });
+const offErr = router.onError(() => { if (routePending > 0) { routePending -= 1; progressDone(); } });
 
-onBeforeUnmount(() => window.clearInterval(timer));
+onBeforeUnmount(() => {
+  clearAllTimers();
+  offBefore();
+  offAfter();
+  offErr();
+});
 </script>
 
 <style scoped>

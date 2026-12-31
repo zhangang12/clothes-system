@@ -30,7 +30,7 @@
           <div class="summary-actions">
             <el-button size="small" :loading="loading" @click="load">刷新</el-button>
             <template v-if="canWrite">
-              <el-button v-if="suggestionAction === 'EXACT_SINGLE'" size="small" type="primary" @click="emit('open-match', detail)">一键核销</el-button>
+              <el-button v-if="suggestionAction === 'EXACT_SINGLE'" size="small" type="primary" @click="emit('open-match', detail)">核销匹配</el-button>
               <el-button v-else-if="suggestionAction === 'MERGE'" size="small" type="primary" @click="emit('open-merge', detail)">合并核销</el-button>
               <el-button v-else-if="pendingSyncMatchId" size="small" type="warning" @click="emit('open-sync', detail, pendingSyncMatchId)">补回写结算</el-button>
             </template>
@@ -141,7 +141,7 @@
               <span class="suggest-type">{{ suggestionLabel }}</span>
             </div>
             <el-button v-if="canWrite" size="small" type="primary" @click="suggestionAction === 'MERGE' ? emit('open-merge', detail) : emit('open-match', detail)">
-              {{ suggestionAction === 'MERGE' ? '合并核销' : '一键核销' }}
+              {{ suggestionAction === 'MERGE' ? '合并核销' : '核销匹配' }}
             </el-button>
           </div>
           <p v-else class="block-empty">尚未核销，也未找到匹配的银行电子退库流水。</p>

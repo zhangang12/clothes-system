@@ -170,7 +170,7 @@
     <template #footer>
       <div class="pd-footer">
         <el-button link @click="restoreDefault">恢复默认</el-button>
-        <span class="pd-foot-tip">排版只存在这台电脑，换电脑需重设</span>
+        <span class="pd-foot-tip">排版偏好仅保存在当前浏览器</span>
         <el-button @click="visible = false">取消</el-button>
         <el-button type="primary" :icon="Printer" @click="confirm">保存并打印</el-button>
       </div>
@@ -180,6 +180,7 @@
 
 <script setup lang="ts">
 import { ref, computed, reactive, watch, onBeforeUnmount } from 'vue';
+import { ElMessageBox } from 'element-plus';
 import { Printer } from '@element-plus/icons-vue';
 import {
   SAMPLE_BLOCKS, SAMPLE_META_FIELDS, SAMPLE_MAT_COLS,
@@ -389,7 +390,7 @@ function onFrameLoad() {
       transition: border-color 0.12s, border-width 0.12s;
     }
     .pd-margin-guide:hover::after, .pd-margin-guide.active::after {
-      border-left: 2px solid #2563eb;
+      border-left: 2px solid #1E3A5F;
     }
     .pd-tbl-wrap { position: relative; width: 100%; }
     .pd-col-handle {
@@ -401,17 +402,17 @@ function onFrameLoad() {
       background: transparent; transition: background 0.12s;
     }
     .pd-col-handle:hover::after, .pd-col-handle.active::after {
-      background: #2563eb;
+      background: #1E3A5F;
     }
     .pd-photo-wrap {
       position: relative; display: inline-flex; line-height: 0; border-radius: 4px;
     }
     .pd-photo-wrap:hover, .pd-photo-wrap.active {
-      outline: 2px dashed rgba(37, 99, 235, 0.7); outline-offset: 2px;
+      outline: 2px dashed rgba(30, 58, 95, 0.72); outline-offset: 2px;
     }
     .pd-photo-grip {
       position: absolute; right: -5px; bottom: -5px; width: 16px; height: 16px;
-      border-radius: 50%; background: #2563eb; color: #fff; border: 2px solid #fff;
+      border-radius: 50%; background: #D17A40; color: #fff; border: 2px solid #fff;
       box-shadow: 0 1px 4px rgba(15, 23, 42, 0.3); cursor: nwse-resize; z-index: 18;
       display: flex; align-items: center; justify-content: center;
       font-size: 9px; line-height: 1; opacity: 0.72; transition: opacity 0.12s, transform 0.12s;
@@ -716,7 +717,12 @@ function onFrameLoad() {
   syncHandlePositions();
 }
 
-function restoreDefault() {
+async function restoreDefault() {
+  try {
+    await ElMessageBox.confirm('确定恢复默认排版设置吗。当前自定义列宽与顺序将被清除。', '恢复默认', {
+      type: 'warning', confirmButtonText: '恢复默认', cancelButtonText: '取消',
+    });
+  } catch { return; }
   resetLayout(props.docKey);
   reload();
 }
@@ -748,7 +754,7 @@ defineExpose({
 </script>
 
 <style scoped>
-.pd { display: flex; gap: 14px; height: 70vh; }
+.pd { display: flex; gap: 14px; height: min(68dvh, 640px); }
 .pd-panel { width: 276px; flex: none; overflow: auto; padding-right: 6px; }
 .pd-sec { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
 .pd-sec > label, .pd-sec-row > label { width: 42px; flex: none; color: var(--el-text-color-regular); }
@@ -768,7 +774,7 @@ defineExpose({
 .pd-tip { font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.6; margin: 6px 0 10px; }
 .pd-group { margin-bottom: 12px; }
 .pd-group-hd { font-size: 12px; font-weight: 600; color: var(--el-text-color-regular); margin-bottom: 4px; display: flex; justify-content: space-between; }
-.pd-count { font-weight: 400; color: var(--el-text-color-placeholder); }
+.pd-count { font-weight: 400; color: var(--gray-5); }
 .pd-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--el-border-color-lighter); border-radius: 4px; }
 .pd-list li { display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-bottom: 1px solid var(--el-border-color-lighter); cursor: grab; }
 .pd-list li:last-child { border-bottom: 0; }
@@ -792,7 +798,7 @@ defineExpose({
 /* A4 在 96dpi 下 794px 宽；横版 1123px。配合 iframe 内真实 padding(mm)，所见即所得 */
 .pd-paper { width: 794px; min-height: 1123px; border: 0; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.12); display: block; margin: 0 auto; }
 .pd-paper.land { width: 1123px; min-height: 794px; }
-.pd-foot-tip { font-size: 12px; color: var(--el-text-color-placeholder); margin-right: auto; margin-left: 10px; }
+.pd-foot-tip { font-size: 12px; color: var(--gray-5); margin-right: auto; margin-left: 10px; }
 .pd-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .pd-footer > .el-button { margin-inline-start: 0; }
 @media (max-width: 700px) {

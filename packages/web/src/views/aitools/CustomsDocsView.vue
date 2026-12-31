@@ -374,7 +374,7 @@
           <span>⑥ 生成结果</span>
           <div>
             <el-button :icon="Upload" :loading="archiving" :disabled="exporting" @click="archiveAll">生成并存档</el-button>
-            <el-button type="primary" :icon="Download" :loading="exporting" :disabled="archiving" @click="exportAll">一键导出三份</el-button>
+            <el-button type="primary" :icon="Download" :loading="exporting" :disabled="archiving" @click="exportAll">导出全部三份</el-button>
           </div>
         </div>
       </template>
@@ -408,7 +408,7 @@
         <!-- 对账：放第一个，先看数对不对，再看单据内容 -->
         <el-tab-pane name="recon">
           <template #label>
-            <span :class="{ danger: recon.badCount }">对账 {{ recon.badCount ? `⚠ ${recon.badCount}` : '✓' }}</span>
+            <span :class="{ danger: recon.badCount }">对账 {{ recon.badCount ? `差异 ${recon.badCount}` : '一致' }}</span>
           </template>
           <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
             title="三个口径摆一起逐款核对：PO 件数（＝发票件数，发票不经装箱）／箱单件数（装箱后各行合计）／装柜计划件数（按款号汇总）。任一列对不上就标红——总数一致不代表每个款号都一致。" />
@@ -681,6 +681,7 @@ import RowActions, { type RowAction } from '@/components/RowActions.vue';
 import { computed, markRaw, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { todayStr } from '@/utils/format';
 import { ArrowRight, Download, Upload, UploadFilled } from '@element-plus/icons-vue';
 import {
   scanPoWorkbook, rowsToPoLines, packLines, packTotals, aggregateByStyle, consigneesOf,
@@ -1127,8 +1128,11 @@ watch(styleRows, (rows) => {
   }
 }, { immediate: true });
 
-// 编辑态一变就落本地：业务维护一次，下次打开还在
-watch([specs, () => pack.netBasis], () => saveStyleSpecs(specs.value, pack.netBasis), { deep: true });
+let specSaveTimer: ReturnType<typeof setTimeout> | null = null;
+watch([specs, () => pack.netBasis], () => {
+  if (specSaveTimer) clearTimeout(specSaveTimer);
+  specSaveTimer = setTimeout(() => { saveStyleSpecs(specs.value, pack.netBasis); }, 250);
+}, { deep: true });
 
 /** 这一款按当前设置会装成什么样——就地看见效果，不用翻到结果区 */
 function styleOutcome(style: string): string {
@@ -1141,13 +1145,14 @@ function styleOutcome(style: string): string {
 }
 
 function exportSpecs() {
-  const blob = new Blob([JSON.stringify(toSpecFile(specs.value, new Date().toISOString().slice(0, 10), pack.netBasis), null, 2)],
+  const blob = new Blob([JSON.stringify(toSpecFile(specs.value, todayStr(), pack.netBasis), null, 2)],
     { type: 'application/json' });
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(blob);
+  a.href = url;
   a.download = '款号装箱预设.json';
   a.click();
-  URL.revokeObjectURL(a.href);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
   ElMessage.success(`已导出 ${specCount.value} 个款号的预设`);
 }
 

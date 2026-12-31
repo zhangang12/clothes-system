@@ -10,9 +10,9 @@
           <el-dropdown trigger="click" @command="onMore">
             <el-button plain>···</el-button>
             <template #dropdown><el-dropdown-menu>
-              <el-dropdown-item command="print">🖨 打印当前列表</el-dropdown-item>
-              <el-dropdown-item command="copy">📋 复制到剪贴板</el-dropdown-item>
-              <el-dropdown-item command="cols">👁 自定义显示列</el-dropdown-item>
+              <el-dropdown-item command="print">打印当前列表</el-dropdown-item>
+              <el-dropdown-item command="copy">复制到剪贴板</el-dropdown-item>
+              <el-dropdown-item command="cols">自定义显示列</el-dropdown-item>
               <el-dropdown-item command="reset">↺ 重置筛选</el-dropdown-item>
             </el-dropdown-menu></template>
           </el-dropdown>
@@ -84,7 +84,7 @@
         </el-table-column>
         <el-table-column v-if="listCols.isVisible('last_trade_date')" label="最后交易日期" width="114">
           <template #default="{ row }">
-            <span class="num-nowrap" :class="{ overdue: isOverdue(row.last_trade_date) }"><template v-if="isOverdue(row.last_trade_date)">⚠ </template>{{ row.last_trade_date || '-' }}</span>
+            <span class="num-nowrap" :class="{ overdue: isOverdue(row.last_trade_date) }">{{ row.last_trade_date || '-' }}</span>
           </template>
         </el-table-column>
         <el-table-column v-if="listCols.isVisible('can_invoice')" label="开票" width="62" align="center">
@@ -112,7 +112,7 @@
         <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total"
           :page-sizes="[10, 20, 50, 100]" layout="sizes, prev, pager, next" @change="load" />
       </div>
-      <div class="tip">💡「最后交易日期」超过 90 天未更新的记录以红色标记，提示关注长期无往来厂商。</div>
+      <div class="tip">「最后交易日期」超过 90 天未更新的记录以红色标记，提示关注长期无往来厂商。</div>
     </div>
 
     <csv-import-dialog v-model="showImport" title="工厂资料"

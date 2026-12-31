@@ -1,25 +1,19 @@
 <template>
-  <!-- 右下角悬浮泡泡（带未读回复红点）。登录页/未登录不显示 -->
+  <!-- 问题反馈抽屉：由顶栏反馈图标或「我的」入口唤起，避免悬浮球遮挡 375px 屏价格与按钮 -->
   <template v-if="visible">
-    <div class="fb-fab" @click="openPanel">
-      <span class="fb-ico">💬</span>
-      <span class="fb-txt">反馈</span>
-      <span v-if="unread > 0" class="fb-dot">{{ unread > 99 ? '99+' : unread }}</span>
-    </div>
-
     <!-- 我的反馈与回复 -->
-    <van-popup v-model:show="panelOpen" position="bottom" round :style="{ height: '72%' }">
+    <van-popup v-model:show="panelOpen" position="bottom" round safe-area-inset-bottom :style="{ height: '72dvh' }">
       <div class="pnl">
         <div class="pnl-hd">
           我的反馈与回复
-          <van-button size="mini" type="primary" @click="startNew">我要反馈</van-button>
+          <van-button size="small" type="primary" @click="startNew">我要反馈</van-button>
         </div>
         <div class="pnl-body">
-          <van-empty v-if="!loading && !mineList.length" description="还没有提过反馈" />
+          <van-empty v-if="!loading && !mineList.length" description="暂无反馈记录" />
           <van-loading v-if="loading" class="pnl-loading">加载中…</van-loading>
           <div v-for="fb in mineList" :key="fb.id" class="fb-card" :class="{ unread: fb.reply && !fb.reply_read }">
             <div class="fb-card-hd">
-              <span class="fb-time">{{ fmt(fb.created_at) }}</span>
+              <span class="fb-time">{{ fmtLocalDateTime(fb.created_at) }}</span>
               <van-tag :type="fb.status === 'HANDLED' ? 'success' : 'warning'">
                 {{ fb.status === 'HANDLED' ? '已处理' : '待处理' }}
               </van-tag>
@@ -28,7 +22,7 @@
             <div v-if="fb.reply" class="fb-reply">
               <div class="fb-reply-hd">管理员回复<span v-if="!fb.reply_read" class="fb-new">未读</span></div>
               <div class="fb-reply-txt">{{ fb.reply }}</div>
-              <div class="fb-reply-time">{{ fmt(fb.reply_at) }}</div>
+              <div class="fb-reply-time">{{ fmtLocalDateTime(fb.reply_at) }}</div>
             </div>
           </div>
         </div>
@@ -36,7 +30,7 @@
     </van-popup>
 
     <!-- 提交反馈 -->
-    <van-popup v-model:show="open" position="bottom" round :style="{ height: '68%' }" @closed="reset">
+    <van-popup v-model:show="open" position="bottom" round safe-area-inset-bottom :style="{ height: '68dvh' }" @closed="reset">
       <div class="pnl">
         <div class="pnl-hd">问题反馈</div>
         <div class="pnl-body">
@@ -71,6 +65,7 @@ import { showToast } from 'vant';
 import { feedbackApi } from '../api/feedback';
 import { uploadApi } from '../api/upload';
 import { usePortalAuthStore } from '../stores/auth';
+import { fmtLocalDateTime, PORTAL_FEEDBACK_OPEN_EVENT, PORTAL_FEEDBACK_UNREAD_EVENT } from '../utils/format';
 
 const route = useRoute();
 const auth = usePortalAuthStore();
@@ -89,25 +84,34 @@ const unread = ref(0);
 const mineList = ref<any[]>([]);
 let timer: any = null;
 
-const fmt = (d: string) => (d ? new Date(d).toLocaleString('zh-CN') : '');
+function emitUnread(count: number) {
+  window.dispatchEvent(new CustomEvent<number>(PORTAL_FEEDBACK_UNREAD_EVENT, { detail: count }));
+}
 
 async function refreshUnread() {
-  if (!visible.value) { unread.value = 0; return; }
-  try { const r: any = await feedbackApi.unread(); unread.value = (r.data ?? r)?.count ?? 0; }
-  catch { /* 未登录/网络问题静默，不打扰供应商干活 */ }
+  if (!visible.value) { unread.value = 0; emitUnread(0); return; }
+  try {
+    const r: any = await feedbackApi.unread();
+    const count = (r.data ?? r)?.count ?? 0;
+    unread.value = count;
+    emitUnread(count);
+  } catch { /* 未登录/网络问题静默 */ }
 }
 
 async function openPanel() {
+  if (!visible.value) return;
   panelOpen.value = true;
   loading.value = true;
   try {
     const r: any = await feedbackApi.mine({ page: 1, size: 50 });
     mineList.value = r.data ?? [];
-    // 打开即把未读回复标记已读 → 消红点（与 PC 端行为一致）
     const ids = mineList.value.filter((f) => f.reply && !f.reply_read).map((f) => f.id);
-    await Promise.all(ids.map((id) => feedbackApi.markRead(id).catch(() => {})));
-    mineList.value.forEach((f) => { if (ids.includes(f.id)) f.reply_read = 1; });
+    if (ids.length) {
+      await Promise.allSettled(ids.map((id) => feedbackApi.markRead(id)));
+      mineList.value.forEach((f) => { if (ids.includes(f.id)) f.reply_read = 1; });
+    }
     unread.value = 0;
+    emitUnread(0);
   } catch { /* 拦截器已提示 */ } finally { loading.value = false; }
 }
 
@@ -141,7 +145,11 @@ function beforeDelete(item: any) {
 function reset() { content.value = ''; files.value = []; urls.value = []; }
 
 async function submit() {
-  if (!content.value.trim()) return;
+  if (saving.value || !content.value.trim()) return;
+  if (files.value.some((f) => f.status === 'uploading')) {
+    showToast('图片仍在上传中，请稍候提交');
+    return;
+  }
   saving.value = true;
   try {
     await feedbackApi.create({
@@ -149,52 +157,43 @@ async function submit() {
       images: urls.value.length ? [...urls.value] : undefined,
       page_url: pageUrl.value,
     });
-    showToast('反馈已提交，感谢！');
+    showToast('反馈已提交');
     open.value = false;
     refreshUnread();
   } catch { /* 拦截器已提示 */ } finally { saving.value = false; }
 }
 
-// 登录后（token 出现）立刻拉一次，免得供应商刚登进来看不到红点
 watch(visible, (v) => { if (v) refreshUnread(); });
-onMounted(() => { refreshUnread(); timer = setInterval(refreshUnread, 60000); });
-onBeforeUnmount(() => { if (timer) clearInterval(timer); });
+onMounted(() => {
+  refreshUnread();
+  timer = setInterval(refreshUnread, 60000);
+  window.addEventListener(PORTAL_FEEDBACK_OPEN_EVENT, openPanel);
+});
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer);
+  window.removeEventListener(PORTAL_FEEDBACK_OPEN_EVENT, openPanel);
+});
 </script>
 
 <style scoped>
-/* 泡泡避开底部 TabBar 与 iPhone 安全区，否则会被挡住 */
-.fb-fab {
-  position: fixed; right: 14px; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); z-index: 999;
-  width: 48px; height: 48px; border-radius: 50%;
-  background: #D17A40; color: #fff; box-shadow: 0 4px 14px rgba(209, 122, 64, .42);
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
-}
-.fb-fab:active { transform: scale(.94); }
-.fb-ico { font-size: 16px; line-height: 1; }
-.fb-txt { font-size: 11px; line-height: 1; }
-.fb-dot {
-  position: absolute; top: -4px; right: -4px; min-width: 17px; height: 17px; padding: 0 4px;
-  border-radius: 9px; background: #ee0a24; color: #fff; font-size: 11px; line-height: 17px; text-align: center;
-}
-
 .pnl { display: flex; flex-direction: column; height: 100%; }
 .pnl-hd {
-  flex: none; padding: 12px 16px; font-size: 15px; font-weight: 600;
+  flex: none; padding: 12px 16px; font-size: 15px; font-weight: 600; color: var(--dx-ink, #23343A);
   border-bottom: 1px solid #f0f0f0; display: flex; align-items: center; justify-content: space-between;
 }
 .pnl-body { flex: 1; overflow: auto; padding: 8px 12px 16px; }
 .pnl-loading { padding: 24px 0; text-align: center; }
 .pnl-ft { flex: none; display: flex; gap: 10px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid #f0f0f0; }
 
-.fb-card { border: 1px solid #ebedf0; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
-.fb-card.unread { border-color: #D17A40; background: #fff8f2; }
+.fb-card { border: 1px solid #ebedf0; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; background: #fff; }
+.fb-card.unread { border-color: var(--dx-rust, #D17A40); background: #fff8f2; }
 .fb-card-hd { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.fb-time { font-size: 12px; color: #969799; }
-.fb-content { font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
-.fb-reply { margin-top: 8px; padding: 8px 10px; background: #f7f8fa; border-radius: 6px; }
-.fb-reply-hd { font-size: 12px; color: #1E3A5F; font-weight: 600; margin-bottom: 4px; }
-.fb-new { margin-left: 6px; color: #ee0a24; font-weight: 400; }
-.fb-reply-txt { font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
-.fb-reply-time { font-size: 11px; color: #969799; margin-top: 4px; }
-.fb-ctx { font-size: 12px; color: #969799; padding: 4px 16px 0; word-break: break-all; }
+.fb-time { font-size: 12px; color: var(--dx-gray, #6F7178); }
+.fb-content { font-size: 14px; line-height: 1.6; color: var(--dx-ink, #23343A); white-space: pre-wrap; word-break: break-word; }
+.fb-reply { margin-top: 8px; padding: 8px 10px; background: #F4F8F6; border-radius: 6px; }
+.fb-reply-hd { font-size: 12px; color: var(--dx-green-d, #24705F); font-weight: 600; margin-bottom: 4px; }
+.fb-new { margin-left: 6px; color: var(--dx-red, #C04042); font-weight: 500; }
+.fb-reply-txt { font-size: 13px; line-height: 1.7; color: var(--dx-ink, #23343A); white-space: pre-wrap; word-break: break-word; }
+.fb-reply-time { font-size: 11px; color: var(--dx-gray, #6F7178); margin-top: 4px; }
+.fb-ctx { font-size: 12px; color: var(--dx-gray, #6F7178); padding: 4px 16px 0; word-break: break-all; }
 </style>

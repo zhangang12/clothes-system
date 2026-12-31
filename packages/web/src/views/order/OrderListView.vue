@@ -17,23 +17,13 @@
             @keyup.enter="search" @clear="search">
             <template #prefix><el-icon><Search /></el-icon></template>
           </el-input>
+          <el-select v-model="query.status" clearable placeholder="全部状态" style="width:132px" @change="search">
+            <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
+          </el-select>
           <el-button type="primary" @click="search">搜索</el-button>
           <el-button @click="reset">清空</el-button>
-          <ListFilterToggle v-model="showAdvanced" controls="order-advanced-filters"
-            :values="[query.status]" />
         </div>
       </div>
-      <el-collapse-transition>
-        <div id="order-advanced-filters" v-show="showAdvanced" class="advanced">
-          <el-form inline>
-            <el-form-item label="状态">
-              <el-select v-model="query.status" clearable placeholder="全部" style="width:140px" @change="search">
-                <el-option v-for="s in statuses" :key="s.value" :label="s.label" :value="s.value" />
-              </el-select>
-            </el-form-item>
-          </el-form>
-        </div>
-      </el-collapse-transition>
     </div>
 
     <div class="table-card">

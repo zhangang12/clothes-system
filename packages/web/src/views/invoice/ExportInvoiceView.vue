@@ -172,9 +172,9 @@
              避免「详情/收汇 / 单票核对 / 修改归属客户 / 更多」在窄屏互相挤压成「详情/...」 -->
         <!-- 窄表遵循全局 .business-list-table 设计：不冻结右列，整行横向滚动；操作列收窄+少于直显按钮，
              滚动到最右时「详情/收汇 + 更多」完整显示，不再被压成「详情/...」 -->
-        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" :width="smallScreen ? 170 : 360">
+        <el-table-column label="操作" :fixed="smallScreen ? false : 'right'" class-name="doc-action-cell" :width="smallScreen ? 156 : 230">
           <template #default="{ row }">
-            <RowActions :direct-count="smallScreen ? 1 : 3" :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
+            <RowActions :direct-count="smallScreen ? 1 : 2" :items="invoiceRowActions(row)" :context="row.invoice.invoice_no" transfer-kind="export_invoice" :source="row.invoice" @transferred="afterTransfer" />
           </template>
         </el-table-column>
       </el-table>
@@ -380,7 +380,7 @@
           <el-table-column label="收汇汇率" min-width="86" align="right"><template #default="{ row }">{{ row.exchange_rate != null ? Number(row.exchange_rate).toFixed(4) : '—' }}</template></el-table-column>
           <el-table-column label="结汇日期" width="105"><template #default="{ row }">{{ row.conversion_date || '—' }}</template></el-table-column>
           <el-table-column :label="'结汇（' + (detail.currency || 'USD') + '）'" min-width="105" align="right"><template #default="{ row }">{{ optionalAmount(row.conversion_amount) }}</template></el-table-column>
-          <el-table-column label="结汇汇率" min-width="87" align="right"><template #default="{ row }">{{ row.conversion_rate != null ? Number(row.conversion_rate) : '—' }}</template></el-table-column>
+          <el-table-column label="结汇汇率" min-width="87" align="right"><template #default="{ row }">{{ row.conversion_rate != null ? Number(row.conversion_rate).toFixed(4) : '—' }}</template></el-table-column>
           <el-table-column label="折合人民币" min-width="110" align="right"><template #default="{ row }">{{ optionalAmount(row.conversion_cny) }}</template></el-table-column>
           <el-table-column label="可用人民币" min-width="110" align="right"><template #default="{ row }">{{ optionalAmount(row.available_cny) }}</template></el-table-column>
           <el-table-column label="水单" width="65" align="center">

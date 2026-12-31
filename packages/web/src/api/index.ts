@@ -44,7 +44,8 @@ export const http = axios.create({
 
 http.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
-    progressStart(); // 顶部进度条：请求在途计数 +1
+    const quiet = (config as any).silentProgress === true || (config as any).telemetry === true;
+    if (!quiet) progressStart(); // 顶部进度条：仅前台业务请求计入在途计数
     const token = localStorage.getItem('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
@@ -56,14 +57,18 @@ http.interceptors.request.use(
     return config;
   },
   (err) => {
-    progressDone();
+    if (!((err?.config as any)?.silentProgress === true || (err?.config as any)?.telemetry === true)) {
+      progressDone();
+    }
     return Promise.reject(err);
   },
 );
 
 http.interceptors.response.use(
   (res: AxiosResponse) => {
-    progressDone();
+    if (!((res.config as any)?.silentProgress === true || (res.config as any)?.telemetry === true)) {
+      progressDone();
+    }
     if (res.data.code !== 0) {
       errToast(res.data.msg);
       return Promise.reject(new Error(res.data.msg));
@@ -71,7 +76,9 @@ http.interceptors.response.use(
     return res.data;
   },
   (err) => {
-    progressDone();
+    if (!((err?.config as any)?.silentProgress === true || (err?.config as any)?.telemetry === true)) {
+      progressDone();
+    }
     const status = err.response?.status;
     const onLogin = window.location.pathname.endsWith('/login');
     // 遥测（前端错误上报）撞 401 时**不能**触发跳登录页：

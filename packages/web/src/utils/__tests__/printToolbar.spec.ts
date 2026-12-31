@@ -80,7 +80,7 @@ describe('需求 4：打印工具栏控件齐全', () => {
 
   it('一键缩放到 1 页 / 缩放 / 方向 / 页边距 / 图片高度 / 恢复默认 六类控件都在', () => {
     expect(html).toContain('id="i9-print-fit"');
-    expect(html).toContain('一键缩放到 1 页');
+    expect(html).toContain('缩放到 1 页');
     expect(html).toContain('id="i9-print-zoom"');
     expect(html).toContain('id="i9-print-orient"');
     expect(html).toContain('id="i9-print-margin"');

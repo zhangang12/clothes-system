@@ -125,51 +125,49 @@ export function printContract(
 
   const stampState = detail.stamped_at
     ? `已盖章（${esc(detail.stamped_by_supplier)} · ${d10(detail.stamped_at)}${detail.stamp_mode === 'PAPER' ? ' · 纸质盖章照片留档' : ' · 电子章'}）`
-    : '（尚未盖章——可在门户上传电子章一键盖章，或打印本页纸质盖章后拍照回传）';
+    : '（尚未盖章，可在门户上传电子章并确认盖章，或打印本页纸质盖章后拍照回传）';
   // 电子章贴图：已电子盖章且工厂库配置章图→贴甲方/受托方落款；本司章有配置即贴
   const factorySeal = detail.stamped_at && detail.stamp_mode !== 'PAPER' && f.seal_url
     ? `<img class="seal-img" src="${esc(f.seal_url)}" alt="供应商电子章">` : '';
   const companySeal = company?.seal_url
     ? `<img class="seal-img" src="${esc(company.seal_url)}" alt="本司电子章">` : '';
 
-  const html = `<!doctype html><html lang="zh"><head><meta charset="utf-8">
+  const html = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>合同-${esc(detail.contract_no)}</title>
 <style>
   @page { size: A4; margin: 14mm; }
   * { box-sizing: border-box; }
-  body { font-family:"Microsoft YaHei","PingFang SC","Songti SC",sans-serif; color:#1a1a1a; font-size:12px; }
-  .head { text-align:center; border-bottom:2px solid #1E3A5F; padding-bottom:8px; }
-  .company { font-size:16px; font-weight:700; color:#1E3A5F; }
+  body { font-family:"Microsoft YaHei","PingFang SC","Songti SC",sans-serif; color:#1a1a1a; font-size:12px; margin:0; padding:12px; }
+  .head { text-align:center; border-bottom:2px solid #23343A; padding-bottom:8px; }
+  .company { font-size:16px; font-weight:700; color:#23343A; }
   .title { font-size:20px; font-weight:700; letter-spacing:3px; margin-top:4px; }
-  .sub { font-size:11px; color:#666; margin-top:2px; }
+  .sub { font-size:11px; color:#5F636C; margin-top:2px; }
   .meta { display:grid; grid-template-columns:1fr 1fr; gap:2px 16px; margin:12px 0; }
   .meta b { color:#555; font-weight:600; }
-  h3 { font-size:13px; color:#1E3A5F; margin:14px 0 4px; border-left:3px solid #D17A40; padding-left:6px; }
+  h3 { font-size:13px; color:#23343A; margin:14px 0 4px; border-left:3px solid #2E8B78; padding-left:6px; }
   table { width:100%; border-collapse:collapse; }
   th, td { border:1px solid #ccc; padding:4px 6px; }
-  th { background:#f2f5f8; color:#1E3A5F; font-weight:600; }
+  th { background:#EFF5F2; color:#23343A; font-weight:600; }
   td.c { text-align:center; } td.r { text-align:right; }
   .totals { margin-top:10px; text-align:right; font-size:13px; }
   .totals b { color:#C04042; font-size:15px; }
   .pay { margin-top:8px; } .pay span { display:inline-block; margin-right:20px; }
   .clause, .term { margin:6px 0; line-height:1.7; }
-  .term b { color:#1E3A5F; }
+  .term b { color:#23343A; }
   .term.guarantor { background:#FBF3E2; padding:6px 8px; border-radius:4px; }
   .sign { margin-top:36px; display:flex; justify-content:space-between; gap:12px; }
   .sign > div { flex:1; position:relative; }
-  .stamp-hint { font-size:11px; color:#666; margin-top:4px; }
+  .stamp-hint { font-size:11px; color:#5F636C; margin-top:4px; }
   .seal-img { position:absolute; top:-34px; left:96px; width:110px; height:110px; object-fit:contain; opacity:.88; mix-blend-mode:multiply; pointer-events:none; }
-  @media screen { body { max-width:820px; margin:20px auto; } }
-  /* 屏幕上的兜底操作条：onload 自动 print 在部分移动浏览器（微信 X5 等）会静默无反应，
-     此前页面上没有任何可点的按钮，用户只能干瞪眼。打印时用 @media print 隐藏。 */
-  .print-bar { position:sticky; top:0; display:flex; gap:8px; align-items:center;
-    padding:8px 10px; margin:-20px -10px 12px; background:#2E8B78; color:#fff; font-size:13px; }
-  .print-bar button { padding:5px 14px; border:0; border-radius:4px; background:#fff; color:#2E8B78; font-size:13px; }
+  @media screen { body { max-width:820px; margin:0 auto; padding:12px; } }
+  .print-bar { position:sticky; top:0; display:flex; flex-wrap:wrap; gap:8px; align-items:center;
+    padding:8px 10px; margin:-12px -12px 12px; background:#2E8B78; color:#fff; font-size:13px; z-index:10; }
+  .print-bar button { padding:5px 14px; border:0; border-radius:4px; background:#fff; color:#24705F; font-weight:600; font-size:13px; }
   @media print { .print-bar { display:none !important; } }
 </style></head><body onload="try{window.print()}catch(e){}">
   <div class="print-bar">
-    <button onclick="window.print()">🖨 打印 / 另存为 PDF</button>
-    <span>没自动弹出打印窗口？点左边按钮；在打印目标里选「另存为 PDF」即可存成文件。</span>
+    <button onclick="window.print()">打印 / 另存为 PDF</button>
+    <span>如未自动弹出打印窗口，可点击左侧按钮并选择「另存为 PDF」。</span>
   </div>
   <div class="head">
     <div class="company">${esc(companyName)}</div>

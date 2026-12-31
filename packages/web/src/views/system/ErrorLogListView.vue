@@ -4,9 +4,9 @@
       <div class="toolbar">
         <div class="tools-left">
           <el-radio-group v-model="query.status" size="default" @change="reload">
-            <el-radio-button label="">全部</el-radio-button>
-            <el-radio-button label="OPEN">未处理</el-radio-button>
-            <el-radio-button label="HANDLED">已处理</el-radio-button>
+            <el-radio-button value="">全部</el-radio-button>
+            <el-radio-button value="OPEN">未处理</el-radio-button>
+            <el-radio-button value="HANDLED">已处理</el-radio-button>
           </el-radio-group>
           <span class="muted">同类报错自动去重聚合，记录操作输入/输出上下文，便于排查</span>
         </div>
@@ -69,7 +69,7 @@
     </div>
 
     <!-- 详情：操作上下文 -->
-    <el-drawer v-model="detailOpen" :title="cur?.error_type || '报错详情'" size="640px">
+    <el-drawer v-model="detailOpen" :title="cur?.error_type || '报错详情'" size="min(640px, 95vw)">
       <template v-if="cur">
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="接口">{{ cur.method }} {{ cur.path }}</el-descriptions-item>

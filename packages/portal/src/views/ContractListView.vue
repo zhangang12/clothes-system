@@ -1,6 +1,6 @@
 <template>
   <div class="portal-contracts">
-    <van-tabs v-model:active="activeTab" sticky @change="onTabChange">
+    <van-tabs v-model:active="activeTab" sticky :offset-top="46" :swipe-threshold="7" @change="onTabChange">
       <van-tab title="全部" name="" />
       <van-tab title="待盖章" name="PUSHED" />
       <van-tab title="待发货" name="STAMPED" />
@@ -9,20 +9,18 @@
       <van-tab title="已完成" name="COMPLETED" />
     </van-tabs>
 
-    <!-- 跨合同合并发货(P3#29):同地址一车货勾多张合同,一套物流分摊 -->
     <div class="merge-bar">
-      <van-button size="small" type="primary" plain round icon="logistics" @click="openMergeShip">
+      <van-button size="small" type="primary" plain round icon="logistics" :loading="mergeOpening" @click="openMergeShip">
         合并发货（跨合同）
       </van-button>
-      <!-- #135 一张发票开多张合同（已对账、待开票的） -->
-      <van-button size="small" type="primary" plain round icon="balance-list-o" @click="openMergeInvoice">
+      <van-button size="small" type="primary" plain round icon="balance-list-o" :loading="invoiceOpening" @click="openMergeInvoice">
         合并开票（一张发票）
       </van-button>
     </div>
 
     <van-dialog
       v-model:show="showInvoiceDialog"
-      title="🧾 合并开票"
+      title="合并开票"
       show-cancel-button
       confirm-button-text="提交发票"
       :confirm-button-disabled="invoiceSubmitting || !!invoiceHint"
@@ -59,7 +57,7 @@
 
     <van-dialog
       v-model:show="showMergeDialog"
-      title="🚚 合并发货"
+      title="合并发货"
       show-cancel-button
       confirm-button-text="确认发货"
       :confirm-button-disabled="mergeSubmitting"
@@ -88,10 +86,17 @@
       </div>
     </van-dialog>
 
-    <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
+    <van-pull-refresh v-model="refreshing" class="contracts-pull" @refresh="onRefresh">
       <div v-if="refreshFailed" class="refresh-failed" role="status">
         <span>刷新失败，当前显示上次的合同。</span>
         <van-button size="small" plain type="primary" @click="loadMore">重新加载</van-button>
+      </div>
+      <div v-if="loading && !list.length" class="skeleton-list" aria-busy="true">
+        <div v-for="n in 3" :key="n" class="sk-card">
+          <div class="sk-line sk-title"></div>
+          <div class="sk-line sk-body"></div>
+          <div class="sk-line sk-short"></div>
+        </div>
       </div>
       <van-list
         v-model:loading="loading"
@@ -112,7 +117,7 @@
           <div class="card-body">
             <span class="type-label">{{ typeLabel(c.type) }}</span>
             <span v-if="c.style_nos" class="style-nos">款号 {{ c.style_nos }}</span>
-            <span class="amount">{{ c.currency }} {{ (+c.total_amount).toFixed(2) }}</span>
+            <span class="amount">{{ fmtCurrency(c.total_amount, c.currency) }}</span>
           </div>
           <div class="card-footer">
             <span>账期 {{ c.account_period_days }} 天</span>
@@ -126,35 +131,46 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, getCurrentInstance } from 'vue';
 import { showConfirmDialog, showSuccessToast } from 'vant';
 import { portalContractApi } from '../api/contract';
+import { fmtCurrency } from '../utils/format';
 import { useInvoiceOriginal } from '../utils/invoiceOriginal';
 import { pickedTotal, mergeInvoiceError, invoiceCandidateKey, type InvoiceableContract } from '../utils/mergeInvoice';
 
+const vmGlobals = getCurrentInstance()?.appContext.config.globalProperties as { $route?: any; $router?: any } | undefined;
+const route = vmGlobals?.$route ?? null;
+const router = vmGlobals?.$router ?? null;
 const list = ref<any[]>([]);
 const loading = ref(false);
 const finished = ref(false);
 const refreshing = ref(false);
-const activeTab = ref('');
+const mergeOpening = ref(false);
+const invoiceOpening = ref(false);
+const activeTab = ref(typeof route?.query?.status === 'string' ? route.query.status : '');
 // 待我处理(P2#27):待盖章/待发货/待对账/待开票=可操作,已完成=仅查看
 const actionable = (st: string) => ['PUSHED', 'STAMPED', 'SHIPPING', 'RECONCILED'].includes(st);
 
 // ── 跨合同合并发货(P3#29) ──
 const showMergeDialog = ref(false);
-const mergeSubmitting = ref(false); // 防连点(M12):before-close 异步期间禁用重复确认
+const mergeSubmitting = ref(false);
 const mergeCandidates = ref<any[]>([]);
 const mergeSelected = ref<number[]>([]);
 const mergeQty = ref<Record<number, string>>({});
 const mergeForm = ref({ express_company: '', express_no: '', ship_address: '', remark: '' });
 async function openMergeShip() {
-  const res: any = await portalContractApi.list({ page: 1, size: 100 });
-  const all = res?.data ?? [];
-  mergeCandidates.value = all.filter((c: any) => ['STAMPED', 'SHIPPING'].includes(c.portal_status));
-  mergeSelected.value = [];
-  mergeQty.value = {};
-  mergeForm.value = { express_company: '', express_no: '', ship_address: '', remark: '' };
-  showMergeDialog.value = true;
+  if (mergeOpening.value) return;
+  mergeOpening.value = true;
+  try {
+    const res: any = await portalContractApi.list({ page: 1, size: 100 });
+    const all = res?.data ?? [];
+    mergeCandidates.value = all.filter((c: any) => ['STAMPED', 'SHIPPING'].includes(c.portal_status));
+    mergeSelected.value = [];
+    mergeQty.value = {};
+    mergeForm.value = { express_company: '', express_no: '', ship_address: '', remark: '' };
+    showMergeDialog.value = true;
+  } catch { /* 拦截器已提示 */ }
+  finally { mergeOpening.value = false; }
 }
 function toggleMerge(id: number) {
   const i = mergeSelected.value.indexOf(id);
@@ -206,14 +222,23 @@ const { files: invoiceFiles, url: invoiceUrl, hint: invoiceHint, upload: onMerge
 const invoiceForm = ref({ invoice_no: '', invoice_amount: '', remark: '' });
 const invoiceTotal = computed(() => pickedTotal(invoiceCandidates.value, invoiceSelected.value));
 async function openMergeInvoice() {
-  const res: any = await portalContractApi.invoiceable();
-  invoiceCandidates.value = ((res?.data ?? res) ?? []).map((c: any) => ({
-    ...c,
-    contract_id: Number(c.contract_id),
-    reconcile_id: c.reconcile_id != null ? Number(c.reconcile_id) : null,
-  }));
-  invoiceSelected.value = [];
-  invoiceFiles.value = [];
+  if (invoiceOpening.value) return;
+  invoiceOpening.value = true;
+  try {
+    const res: any = await portalContractApi.invoiceable();
+    invoiceCandidates.value = ((res?.data ?? res) ?? []).map((c: any) => ({
+      ...c,
+      contract_id: Number(c.contract_id),
+      reconcile_id: c.reconcile_id != null ? Number(c.reconcile_id) : null,
+    }));
+    invoiceSelected.value = [];
+    invoiceFiles.value = [];
+  } catch {
+    invoiceOpening.value = false;
+    return;
+  } finally {
+    invoiceOpening.value = false;
+  }
   invoiceForm.value = { invoice_no: '', invoice_amount: '', remark: '' };
   showInvoiceDialog.value = true;
 }
@@ -311,6 +336,12 @@ function onRefresh() {
 }
 
 function onTabChange() {
+  if (router?.replace && route?.query) {
+    const query: Record<string, any> = { ...route.query };
+    if (activeTab.value) query.status = activeTab.value;
+    else delete query.status;
+    void router.replace({ query });
+  }
   list.value = [];
   refreshing.value = false;
   return onRefresh();
@@ -319,7 +350,17 @@ function onTabChange() {
 </script>
 
 <style scoped>
-.portal-contracts { background: var(--dx-canvas, #FBF8F2); min-height: 100vh; padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px)); }
+.portal-contracts { background: var(--dx-canvas, #FBF8F2); min-height: calc(100dvh - 46px); padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+.portal-contracts :deep(.van-tab) { padding: 0 4px; font-size: 13px; }
+.contracts-pull { min-height: calc(100dvh - 150px); }
+.skeleton-list { padding: 12px; display: grid; gap: 12px; }
+.sk-card { background: #fff; border-radius: 12px; padding: 16px; box-shadow: 0 1px 4px rgba(35, 52, 58, 0.05); display: grid; gap: 10px; }
+.sk-line { height: 12px; border-radius: 6px; background: linear-gradient(90deg, #f2ede3 25%, #ebe4d6 50%, #f2ede3 75%); background-size: 200% 100%; animation: sk-pulse 1.4s ease-in-out infinite; }
+.sk-title { width: 52%; height: 15px; }
+.sk-body { width: 88%; }
+.sk-short { width: 64%; }
+@keyframes sk-pulse { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .sk-line { animation: none; } }
 .contract-card {
   display: block;
   color: inherit;
@@ -330,9 +371,9 @@ function onTabChange() {
   padding: 14px 16px;
   border-left: 4px solid transparent;
   box-shadow: 0 1px 4px rgba(35, 52, 58, 0.06);
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  transition: transform 0.12s cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.12s ease, background-color 0.12s ease;
 }
-.contract-card:active { background: #f5f9f7; }
+.contract-card:active { background: #f5f9f7; transform: scale(0.985); }
 /* 左侧色条 = 当前阶段颜色，翻列表时一眼分层 */
 .edge-PUSHED { border-left-color: var(--dx-amber, #C8901E); }
 .edge-STAMPED { border-left-color: var(--dx-rust, #D17A40); }
@@ -347,7 +388,6 @@ function onTabChange() {
   margin-bottom: 8px;
 }
 .contract-no { min-width: 0; overflow-wrap: anywhere; font-size: 15px; font-weight: 600; color: #23343A; }
-/* 状态徽章：品牌色胶囊(浅底深字) */
 .status-pill {
   padding: 3px 10px;
   border-radius: 999px;
@@ -366,11 +406,11 @@ function onTabChange() {
   border: 1px solid #fed7aa;
   flex: none;
 }
-.st-PUSHED { background: #FBF1DA; color: #A87715; }
-.st-STAMPED { background: #FBE8DD; color: #B86530; }
-.st-SHIPPING { background: #E8F4F0; color: #24705F; }
-.st-RECONCILED { background: #E9EEF1; color: #4A6572; }
-.st-COMPLETED { background: #F1F2F3; color: #85888C; }
+.st-PUSHED { background: #FBF1DA; color: #8A5804; }
+.st-STAMPED { background: #FBE8DD; color: #8F4A1E; }
+.st-SHIPPING { background: #E6F3EE; color: #1B5E4F; }
+.st-RECONCILED { background: #E9EEF1; color: #364F5A; }
+.st-COMPLETED { background: #F1F2F3; color: #5A5E63; }
 .card-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -378,27 +418,27 @@ function onTabChange() {
   align-items: center;
   margin-bottom: 6px;
 }
-.type-label { font-size: 13px; color: #646566; }
+.type-label { font-size: 13px; color: #575b60; }
 .style-nos { grid-column: 1 / -1; grid-row: 2; font-size: 13px; color: #575b60; overflow-wrap: anywhere; }
-.amount { grid-column: 2; grid-row: 1; font-size: 16px; font-weight: 600; color: #a15528; font-variant-numeric: tabular-nums; }
+.amount { grid-column: 2; grid-row: 1; font-size: 16px; font-weight: 600; color: #9A4E1F; font-variant-numeric: tabular-nums; }
 .card-footer {
   display: flex;
   justify-content: space-between;
   align-items: center;
   font-size: 12px;
-  color: #969799;
+  color: #6F7178;
 }
 .card-link { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; font-weight: 600; color: var(--dx-green-d); }
 .refresh-failed { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px; padding: 10px 12px; background: #fff; border-radius: 8px; font-size: 13px; }
-.merge-bar { padding: 8px 16px 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.merge-bar { padding: 10px 12px 2px; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .merge-amt { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .merge-total { padding: 8px 16px; font-size: 13px; }
 .invoice-upload { display: flex; align-items: flex-start; gap: 12px; padding: 10px 16px; }
 .upload-label { font-size: 14px; color: #646566; width: 6.2em; flex-shrink: 0; }
-.merge-form { max-height: 60vh; overflow-y: auto; padding-bottom: 8px; }
-.merge-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 16px; gap: 8px; }
+.merge-form { max-height: 60dvh; overflow-y: auto; padding-bottom: 8px; }
+.merge-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px; gap: 8px; }
 .merge-label { display: block; font-size: 13px; line-height: 1.4; }
-.merge-sub { color: #999; font-size: 11px; }
-.merge-input { width: 100px; flex: none; padding: 0; }
-.rec-hint { font-size: 12px; color: #999; padding: 8px 16px 4px; }
+.merge-sub { color: #6F7178; font-size: 11.5px; }
+.merge-input { width: 108px; flex: none; padding: 4px 8px; border: 1px solid #d5dbd8; border-radius: 6px; background: #f8faf9; }
+.rec-hint { font-size: 12px; color: #6F7178; padding: 8px 16px 4px; line-height: 1.5; }
 </style>

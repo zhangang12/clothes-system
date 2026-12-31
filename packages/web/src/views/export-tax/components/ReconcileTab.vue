@@ -1,5 +1,5 @@
 <template>
-  <section class="reconcile-tab" aria-label="三源对账闭环">
+  <section class="reconcile-tab" aria-label="三源对账">
     <div class="filter-bar">
       <el-input v-model="keyword" class="filter-keyword" placeholder="出口合同号 / 报关单号 / 发票号" clearable
         @clear="search" @keyup.enter="search" />
@@ -14,11 +14,11 @@
       <el-button @click="resetFilters">重置</el-button>
     </div>
 
-    <div v-if="!loading && !rows.length" class="empty-state">
+    <div v-if="!loading && !rows.length && !keyword.trim() && !status && !checkStatus && !onlyRecommended" class="empty-state">
       <div class="empty-icon" aria-hidden="true">⇩</div>
       <p class="empty-title">暂无三源对账数据</p>
       <p class="empty-sub">先导入电子税务局报关单、全量进项发票与银行退库流水，系统会自动比对配票并推荐核销方案。</p>
-      <el-button v-if="canWrite" type="primary" @click="emit('import')">一键导入原始文件</el-button>
+      <el-button v-if="canWrite" type="primary" @click="emit('import')">导入原始文件</el-button>
     </div>
 
     <template v-else>
@@ -94,11 +94,11 @@
             <el-tag v-else type="info" size="small">未核销</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="136" fixed="right" class-name="ops-cell">
+        <el-table-column label="操作" width="172" fixed="right" class-name="ops-cell">
           <template #default="{ row }">
             <div class="row-ops">
               <template v-if="canWrite">
-                <el-button v-if="canSingle(row)" size="small" type="primary" @click="emit('open-match', row)">一键核销</el-button>
+                <el-button v-if="canSingle(row)" size="small" type="primary" @click="emit('open-match', row)">核销匹配</el-button>
                 <el-button v-else-if="canMerge(row)" size="small" type="primary" @click="emit('open-merge', row)">合并核销</el-button>
                 <el-button v-else-if="canSync(row)" size="small" type="warning" @click="emit('open-sync', row)">补回写结算</el-button>
               </template>
@@ -270,7 +270,7 @@ defineExpose({ reload, search, resetFilters });
   background: var(--el-color-primary-light-9); color: var(--indigo); font-size: 20px;
 }
 .empty-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--gray-9); }
-.empty-sub { margin: 0 0 6px; max-width: 560px; text-align: center; font-size: 13px; line-height: 1.7; color: var(--gray-5); }
+.empty-sub { margin: 0 0 6px; max-width: 640px; text-align: center; font-size: 13px; line-height: 1.7; color: var(--gray-5); }
 .contract-link {
   border: 0; background: none; padding: 0; cursor: pointer;
   color: var(--indigo); font: inherit; font-weight: 600;

@@ -155,7 +155,7 @@ describe('出口退税 4-Tab 工作台', () => {
     expect(w.findAll('.kpi-card')).toHaveLength(4);
     const tabs = w.findAll('.tab-btn');
     expect(tabs).toHaveLength(4);
-    expect(tabs[0].text()).toContain('三源对账闭环');
+    expect(tabs[0].text()).toContain('三源对账');
     expect(tabs[1].text()).toContain('报关明细');
     expect(tabs[2].text()).toContain('退税进项发票');
     expect(tabs[3].text()).toContain('银行退库流水');
@@ -226,15 +226,15 @@ describe('出口退税 4-Tab 工作台', () => {
     expect(biz.text()).toContain('S26DTX0107');
     const bizOps = biz.findAll('.row-ops .el-button').map((button) => button.text());
     expect(bizOps).toContain('明细');
-    expect(bizOps).not.toContain('一键核销');
+    expect(bizOps).not.toContain('核销匹配');
     expect(bizOps).not.toContain('撤销');
-    expect(biz.text()).not.toContain('一键导入原始文件');
+    expect(biz.text()).not.toContain('导入原始文件');
     biz.unmount();
 
     const finance = mountAs(UserRole.FINANCE);
     await flushPromises();
-    expect(finance.text()).toContain('一键导入原始文件');
-    expect(finance.findAll('.row-ops .el-button').map((button) => button.text())).toContain('一键核销');
+    expect(finance.text()).toContain('导入原始文件');
+    expect(finance.findAll('.row-ops .el-button').map((button) => button.text())).toContain('核销匹配');
     finance.unmount();
   });
 

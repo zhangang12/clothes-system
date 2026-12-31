@@ -8,16 +8,16 @@
         </div>
       </template>
       <el-table :data="list" v-loading="loading" border stripe>
-        <el-table-column label="默认" width="70" align="center">
+        <el-table-column label="默认" width="76" align="center">
           <template #default="{ row }">
             <el-tag v-if="row.is_default" type="success" size="small">默认</el-tag>
-            <el-button v-else-if="isAdmin" link size="small" @click="doSetDefault(row)">设默认</el-button>
+            <el-button v-else-if="isAdmin" link type="primary" size="small" :loading="busyId === row.id" @click="doSetDefault(row)">设默认</el-button>
           </template>
         </el-table-column>
-        <el-table-column prop="name" label="公司全称" min-width="200" />
-        <el-table-column prop="tax_no" label="税号" width="160"><template #default="{ row }">{{ row.tax_no || '—' }}</template></el-table-column>
-        <el-table-column prop="bank_name" label="开户行" width="160"><template #default="{ row }">{{ row.bank_name || '—' }}</template></el-table-column>
-        <el-table-column prop="bank_account" label="账号" width="180"><template #default="{ row }">{{ row.bank_account || '—' }}</template></el-table-column>
+        <el-table-column prop="name" label="公司全称" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="tax_no" label="税号" width="170" show-overflow-tooltip><template #default="{ row }">{{ row.tax_no || '—' }}</template></el-table-column>
+        <el-table-column prop="bank_name" label="开户行" width="170" show-overflow-tooltip><template #default="{ row }">{{ row.bank_name || '—' }}</template></el-table-column>
+        <el-table-column prop="bank_account" label="账号" width="190" show-overflow-tooltip><template #default="{ row }">{{ row.bank_account || '—' }}</template></el-table-column>
         <el-table-column v-if="isAdmin" label="操作" fixed="right" class-name="doc-action-cell" width="136">
           <template #default="{ row }">
             <RowActions :items="companyActions(row)" :context="row.name" :record-id="row.id" />
@@ -43,7 +43,7 @@
           <el-col :span="12"><el-form-item label="银行账号"><el-input v-model="form.bankAccount" /></el-form-item></el-col>
         </el-row>
         <el-form-item label="电子章">
-          <FileUpload v-model="form.sealUrl" :limit="1" accept="image/*" list-type="picture-card" tip="合同 PDF 落款自动贴本司章（A3）" />
+          <FileUpload v-model="form.sealUrl" :limit="1" accept="image/*" list-type="picture-card" tip="合同 PDF 落款自动贴入本司电子章" />
         </el-form-item>
         <el-form-item label="备注"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item>
         <el-form-item label="设为默认"><el-switch v-model="form.isDefault" /></el-form-item>
@@ -74,6 +74,7 @@ const isAdmin = computed(() => authStore.hasRole(UserRole.ADMIN));
 
 const loading = ref(false);
 const saving = ref(false);
+const busyId = ref<number | null>(null);
 const list = ref<any[]>([]);
 const unwrap = (res: any) => res?.data ?? res;
 
@@ -102,7 +103,8 @@ function openEdit(row: any) {
   dlgVisible.value = true;
 }
 async function doSave() {
-  await formRef.value?.validate();
+  if (saving.value) return;
+  try { await formRef.value?.validate(); } catch { return; }
   saving.value = true;
   try {
     const dto = {
@@ -116,19 +118,30 @@ async function doSave() {
     window.dispatchEvent(new Event(COMPANY_OPTIONS_CHANGED));
     dlgVisible.value = false;
     load();
-  } finally { saving.value = false; }
+  } catch { /* 拦截器已提示 */ }
+  finally { saving.value = false; }
 }
 async function doSetDefault(row: any) {
-  await companyApi.setDefault(row.id);
-  window.dispatchEvent(new Event(COMPANY_OPTIONS_CHANGED));
-  ElMessage.success('已设为默认主体');
-  load();
+  if (busyId.value !== null) return;
+  busyId.value = row.id;
+  try {
+    await companyApi.setDefault(row.id);
+    window.dispatchEvent(new Event(COMPANY_OPTIONS_CHANGED));
+    ElMessage.success('已设为默认主体');
+    load();
+  } catch { /* 拦截器已提示 */ }
+  finally { busyId.value = null; }
 }
 async function doRemove(id: number) {
-  await companyApi.remove(id);
-  window.dispatchEvent(new Event(COMPANY_OPTIONS_CHANGED));
-  ElMessage.success('删除成功');
-  load();
+  if (busyId.value !== null) return;
+  busyId.value = id;
+  try {
+    await companyApi.remove(id);
+    window.dispatchEvent(new Event(COMPANY_OPTIONS_CHANGED));
+    ElMessage.success('删除成功');
+    load();
+  } catch { /* 拦截器已提示 */ }
+  finally { busyId.value = null; }
 }
 
 function companyActions(row: any): RowAction[] {
@@ -140,6 +153,5 @@ function companyActions(row: any): RowAction[] {
 </script>
 
 <style scoped>
-.page-container { padding: 16px; }
-.card-header { display: flex; justify-content: space-between; align-items: center; }
+.card-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; font-weight: 600; color: var(--indigo); }
 </style>

@@ -104,7 +104,7 @@
             <el-form-item label="PO号" prop="customerPo" required>
               <el-input v-model="form.customerPo" :maxlength="255" placeholder="PO号" :readonly="multiplePos" @input="syncSinglePo('po_no', $event)">
                 <template v-if="!headerLocked && !multiplePos" #append>
-                  <el-tooltip placement="top" :content="matrixPoNos.length ? `从下方矩阵带入：${matrixPoNos.join('、')}` : '下方「尺码数量搭配」里填/导入 PO 号后可一键带入'">
+                  <el-tooltip placement="top" :content="matrixPoNos.length ? `从下方矩阵带入：${matrixPoNos.join('、')}` : '下方「尺码数量搭配」里填/导入 PO 号后可批量带入'">
                     <el-button :disabled="!matrixPoNos.length" @click="fillPoFromMatrix()">从 PO 列带入</el-button>
                   </el-tooltip>
                 </template>
@@ -159,7 +159,7 @@
             <el-button size="small" :icon="CopyDocument" :disabled="!selSizes.length" @click="copyMatrixRows">复制行</el-button>
           </el-tooltip>
           <el-button size="small" @click="addPoCol">＋ 加 PO 列</el-button>
-          <el-button size="small" type="primary" plain @click="excelDialog = true">📋 Excel 导入</el-button>
+          <el-button size="small" type="primary" plain @click="excelDialog = true">Excel 导入</el-button>
           <!-- #76 qiao：直接读客人发来的 PO 原件（每家格式不同，第一次核对列对应后按客户记住） -->
           <el-button size="small" type="primary" plain @click="customerPoOpen=true">导入客人 PO</el-button>
           <el-button size="small" link @click="poDialog=true">手动选列</el-button>
@@ -223,7 +223,7 @@
         </div>
         <!-- 总数量搭配（不分 PO，系统自动汇总） -->
         <div v-if="summaryRows.length" class="matrix-summary">
-          <div class="summary-title">📊 总数量搭配（不分 PO · 系统按款·色·码汇总所有 PO）</div>
+          <div class="summary-title">总数量搭配（不分 PO · 系统按款·色·码汇总所有 PO）</div>
           <el-table :data="summaryRows" size="small" border>
             <el-table-column prop="style_no" label="款号" min-width="120" />
             <el-table-column prop="color" label="颜色" width="100" />
@@ -413,14 +413,14 @@
                 <el-tooltip content="按材料累计工厂实发量，含待审核批次，已驳回和撤回的批次不计。无可核对明细时显示横线。">
                   <span>实际发货<wbr>数量</span>
                 </el-tooltip>
-                <el-button link type="primary" :loading="refreshingShipped" @click="refreshShipped">刷新</el-button>
+                <el-button link type="primary" :disabled="false" :loading="refreshingShipped" @click="refreshShipped">刷新</el-button>
               </template>
               <template #default="{ row }">{{ row.shippedQty ?? '—' }}</template>
             </el-table-column>
             <el-table-column v-if="matVisible('remark')" label="备注" min-width="100"><template #default="{ row }"><el-input v-model="row.remark" :disabled="rowLocked(row)" size="small" /></template></el-table-column>
             <el-table-column v-if="!matReadonly" label="操作" class-name="doc-action-cell" width="60" fixed="right">
               <template #default="{ $index }">
-                <el-tooltip content="复制这一行插到下面（#118：同一种料多个颜色，复制后只改颜色）" placement="top">
+                <el-tooltip content="复制这一行插到下方（同一种料多个颜色可快速复制后修改颜色）" placement="top">
                   <el-button link size="small" @click="copyMatLine($index)">复制</el-button>
                 </el-tooltip>
               </template>
@@ -469,9 +469,9 @@
         <p>② <b>改完直接按保存</b>再上传即可（不用另存为 CSV）；手里的旧 CSV 模板照样能传；③ 系统校验（款号/尺码/数值，异常行红色标出）；④ 确认入库生成搭配表。</p>
       </div>
       <div class="excel-ops">
-        <el-button size="small" @click="downloadTemplate">📥 下载模板（Excel · 含当前矩阵）</el-button>
+        <el-button size="small" @click="downloadTemplate">下载模板（Excel · 含当前矩阵）</el-button>
         <input ref="csvFileRef" type="file" accept=".xlsx,.csv,.txt" style="display:none" @change="onCsvPicked" />
-        <el-button size="small" type="primary" plain @click="csvFileRef?.click()">📤 上传（Excel / CSV）</el-button>
+        <el-button size="small" type="primary" plain @click="csvFileRef?.click()">上传（Excel / CSV）</el-button>
       </div>
       <template v-if="excelPreview">
         <div class="excel-check" :class="{ bad: excelErrors.length }">
@@ -494,7 +494,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="importDialog" title="从报价一键导入" width="480px">
+    <el-dialog v-model="importDialog" title="从报价导入" width="480px">
       <!-- 远程搜索（同 #108）：报价已 117 条，本地过滤只能在前 100 条里找 -->
       <el-select
         v-model="importQuoteId" filterable remote reserve-keyword :remote-method="searchQuotes"

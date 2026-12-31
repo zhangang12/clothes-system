@@ -161,7 +161,11 @@ router.onError((err, to) => {
   sessionStorage.setItem(RELOAD_FLAG, '1');
   window.location.assign(to.fullPath); // 用目标地址重载，用户停在他本来要去的页面
 });
-// 成功进入任意页面就清掉标记，让下次发版仍有一次自动恢复的机会
-router.afterEach(() => { sessionStorage.removeItem(RELOAD_FLAG); });
+// 成功进入任意页面就清掉标记，让下次发版仍有一次自动恢复的机会，并同步浏览器页签标题
+router.afterEach((to) => {
+  sessionStorage.removeItem(RELOAD_FLAG);
+  const title = to.meta?.title as string | undefined;
+  document.title = title ? `${title} · DATEX 服装智造` : 'DATEX 服装智造管理系统';
+});
 
 export default router;

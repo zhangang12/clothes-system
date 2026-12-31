@@ -15,6 +15,8 @@ export interface RemoteOptionsCfg<T> {
   fetch: (kw: string) => Promise<T[]>;
   /** 每次取多少条 */
   size?: number;
+  /** 可选防抖毫秒数（默认 0 保持即时触发） */
+  debounceMs?: number;
 }
 
 /**
@@ -33,9 +35,9 @@ export function useRemoteOptions<T>(cfg: RemoteOptionsCfg<T>) {
   // 请求序号：快速连打几个字会并发几次搜索，先发的慢响应后到会把后发的结果盖掉，
   // 选项列表与输入框里的关键字对不上（B147）。只认最后一次发出的那次。
   let seq = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
 
-  async function search(kw: string): Promise<void> {
-    const mine = ++seq;
+  async function run(kw: string, mine: number): Promise<void> {
     loading.value = true;
     try {
       const rows = await cfg.fetch((kw ?? '').trim());
@@ -45,6 +47,22 @@ export function useRemoteOptions<T>(cfg: RemoteOptionsCfg<T>) {
     } finally {
       if (mine === seq) loading.value = false;
     }
+  }
+
+  function search(kw: string): Promise<void> {
+    if (timer) { clearTimeout(timer); timer = null; }
+    const mine = ++seq;
+    const wait = cfg.debounceMs ?? 0;
+    if (wait > 0 && (kw ?? '').trim() !== '') {
+      loading.value = true;
+      return new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          timer = null;
+          void run(kw, mine).then(resolve);
+        }, wait);
+      });
+    }
+    return run(kw, mine);
   }
 
   return { options, loading, search };

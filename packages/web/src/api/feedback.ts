@@ -11,7 +11,7 @@ export const feedbackApi = {
   mine: (params?: { page?: number; size?: number }) =>
     http.get<unknown, any>('/feedbacks/mine', { params }),
   unread: () =>
-    http.get<unknown, any>('/feedbacks/mine/unread'),
+    http.get<unknown, any>('/feedbacks/mine/unread', { silent: true, silentProgress: true } as any),
   markRead: (id: number) =>
     http.patch<unknown, any>(`/feedbacks/${id}/read`),
 };

@@ -35,6 +35,15 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          vue: ['vue', 'vue-router', 'pinia'],
+          vant: ['vant'],
+          utils: ['axios', 'dayjs'],
+        },
+      },
+    },
   },
   test: {
     environment: 'jsdom',

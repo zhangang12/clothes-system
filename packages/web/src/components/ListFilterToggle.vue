@@ -12,7 +12,11 @@ import { computed } from 'vue';
 import { ArrowUp, ArrowDown } from '@element-plus/icons-vue';
 const props = defineProps<{ modelValue: boolean; controls: string; values: unknown[] }>();
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>();
-const count = computed(() => props.values.filter(value => value != null && String(value).trim() !== '').length);
+const count = computed(() => props.values.filter((value) => {
+  if (value == null || value === false) return false;
+  if (Array.isArray(value)) return value.some((item) => item != null && String(item).trim() !== '');
+  return String(value).trim() !== '';
+}).length);
 </script>
 
 <style scoped>

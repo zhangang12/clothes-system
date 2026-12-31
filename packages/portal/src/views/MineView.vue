@@ -12,12 +12,13 @@
     <van-cell-group inset class="mine-menu">
       <van-cell
         title="本厂电子章"
-        icon="stamp-o"
+        icon="certificate"
         is-link
-        :value="sealUrl ? '已上传' : '未上传'"
-        :value-class="sealUrl ? 'seal-ok' : 'seal-miss'"
+        :value="profileLoaded ? (sealUrl ? '已上传' : '未上传') : '加载中'"
+        :value-class="!profileLoaded ? '' : sealUrl ? 'seal-ok' : 'seal-miss'"
         @click="sealShow = true"
       />
+      <van-cell title="问题反馈与回复" icon="chat-o" is-link @click="openFeedback" />
       <van-cell title="修改密码" icon="lock" is-link @click="pwdShow = true" />
     </van-cell-group>
 
@@ -60,7 +61,9 @@
       title="修改密码"
       show-cancel-button
       confirm-button-text="确定修改"
+      :confirm-button-disabled="pwdSubmitting"
       :before-close="handlePwdClose"
+      @closed="pwd = { old_password: '', new_password: '', confirm: '' }"
     >
       <div class="pwd-form">
         <van-field
@@ -89,17 +92,24 @@ import { usePortalAuthStore } from '../stores/auth';
 import { http } from '../api/index';
 import { portalProfileApi } from '../api/contract';
 import { uploadApi } from '../api/upload';
+import { PORTAL_FEEDBACK_OPEN_EVENT } from '../utils/format';
 
 const auth = usePortalAuthStore();
 const router = useRouter();
 const pwdShow = ref(false);
+const pwdSubmitting = ref(false);
 const pwd = ref({ old_password: '', new_password: '', confirm: '' });
 const STRONG = /^(?=.*[A-Za-z])(?=.*\d).{8,64}$/;
 
 const factoryName = ref('');
 const sealUrl = ref<string | null>(null);
+const profileLoaded = ref(false);
 const sealShow = ref(false);
 const sealSaving = ref(false);
+
+function openFeedback() {
+  window.dispatchEvent(new Event(PORTAL_FEEDBACK_OPEN_EVENT));
+}
 
 async function loadProfile() {
   try {
@@ -108,6 +118,7 @@ async function loadProfile() {
     factoryName.value = p?.factory_name ?? '';
     sealUrl.value = p?.seal_url ?? null;
   } catch { /* 不阻断我的页面 */ }
+  finally { profileLoaded.value = true; }
 }
 
 async function onSealRead(item: any) {
@@ -142,21 +153,24 @@ async function clearSeal() {
 }
 
 async function handlePwdClose(action: string) {
-  if (action === 'cancel') { pwd.value = { old_password: '', new_password: '', confirm: '' }; return true; }
+  if (pwdSubmitting.value) return false;
+  if (action === 'cancel') return true;
   if (!pwd.value.old_password) { showToast('请输入原密码'); return false; }
   if (!STRONG.test(pwd.value.new_password)) { showToast('新密码须 ≥8 位且含字母和数字'); return false; }
   if (pwd.value.new_password !== pwd.value.confirm) { showToast('两次输入的新密码不一致'); return false; }
+  pwdSubmitting.value = true;
   try {
     await http.patch('/auth/change-password', {
       old_password: pwd.value.old_password,
       new_password: pwd.value.new_password,
     });
     showSuccessToast('密码已修改，请重新登录');
-    pwd.value = { old_password: '', new_password: '', confirm: '' };
-    setTimeout(() => { auth.clearAuth(); router.push('/portal/login'); }, 800);
+    setTimeout(() => { auth.clearAuth(); router.replace('/portal/login'); }, 800);
     return true;
   } catch {
-    return false; // 拦截器已按后端 msg 提示(如「原密码不正确」)
+    return false;
+  } finally {
+    pwdSubmitting.value = false;
   }
 }
 
@@ -165,7 +179,7 @@ async function doLogout() {
     await showConfirmDialog({ title: '退出登录', message: '确认退出当前账号？' });
   } catch { return; }
   auth.clearAuth();
-  router.push('/portal/login');
+  router.replace('/portal/login');
 }
 
 onMounted(loadProfile);
@@ -173,7 +187,7 @@ onMounted(loadProfile);
 
 <style scoped>
 .mine-page {
-  min-height: calc(100vh - 46px);
+  min-height: calc(100dvh - 46px);
   background: var(--dx-canvas, #FBF8F2);
   padding-bottom: calc(70px + env(safe-area-inset-bottom, 0px));
 }

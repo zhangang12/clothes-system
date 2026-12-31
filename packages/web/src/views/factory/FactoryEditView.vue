@@ -129,7 +129,7 @@
       <section-block title="2. 财务信息" badge="5 字段">
         <el-row :gutter="16">
           <el-col :span="8"><el-form-item label="开户银行"><el-input v-model="form.bankName" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="银行帐号"><el-input v-model="form.bankAccount" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="银行账号"><el-input v-model="form.bankAccount" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="公司税号"><el-input v-model="form.taxNo" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="开票电话"><el-input v-model="form.invoicePhone" /></el-form-item></el-col>
           <el-col :span="16"><el-form-item label="开票地址"><el-input v-model="form.invoiceAddress" /></el-form-item></el-col>
@@ -139,15 +139,15 @@
       <section-block title="3. 财务信息(2)" badge="5 字段">
         <el-row :gutter="16">
           <el-col :span="8"><el-form-item label="开户银行(2)"><el-input v-model="form.bankName2" /></el-form-item></el-col>
-          <el-col :span="8"><el-form-item label="银行帐号(2)"><el-input v-model="form.bankAccount2" /></el-form-item></el-col>
+          <el-col :span="8"><el-form-item label="银行账号(2)"><el-input v-model="form.bankAccount2" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="公司税号(2)"><el-input v-model="form.taxNo2" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="开票电话(2)"><el-input v-model="form.invoicePhone2" /></el-form-item></el-col>
           <el-col :span="16"><el-form-item label="开票地址(2)"><el-input v-model="form.invoiceAddress2" /></el-form-item></el-col>
         </el-row>
       </section-block>
 
-      <!-- 5. 备注信息 -->
-      <section-block title="5. 备注信息" badge="7 字段">
+      <!-- 4. 备注信息 -->
+      <section-block title="4. 备注信息" badge="7 字段">
         <el-row :gutter="16">
           <el-col :span="8"><el-form-item label="法人代表"><el-input v-model="form.legalRep" /></el-form-item></el-col>
           <el-col :span="8"><el-form-item label="注册资金"><el-input v-model="form.registeredCapital" type="number" /></el-form-item></el-col>
@@ -340,10 +340,11 @@ function buildDto() {
 }
 
 async function save() {
-  await formRef.value?.validate();
+  if (saving.value) return;
+  try { await formRef.value?.validate(); } catch { return; }
   const dto = buildDto();
-  if (!dto) return;                       // 有"填了一半会被丢掉"的联系人行，已在 buildDto 里提示
-  if (!dto.contacts.length) { ElMessage.error('必须输入至少一个联系人！'); return; }
+  if (!dto) return;
+  if (!dto.contacts.length) { ElMessage.error('必须输入至少一个联系人'); return; }
   saving.value = true;
   try {
     if (editId.value) {
@@ -354,7 +355,8 @@ async function save() {
       ElMessage.success('创建成功');
     }
     router.push({ name: 'Factories' });
-  } finally {
+  } catch { /* 拦截器已提示 */ }
+  finally {
     saving.value = false;
   }
 }

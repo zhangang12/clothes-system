@@ -109,10 +109,10 @@
 
     <!-- 重置密码 -->
     <el-dialog v-model="resetOpen" title="重置密码" width="420px" @closed="resetPwd = ''">
-      <el-form label-width="88px">
+      <el-form label-width="88px" @submit.prevent="STRONG.test(resetPwd) && submitReset()">
         <el-form-item label="账号">{{ resetTarget?.username || resetTarget?.account }}</el-form-item>
         <el-form-item label="新密码" required>
-          <el-input v-model="resetPwd" type="password" show-password placeholder="≥8 位，含字母和数字" @keyup.enter="submitReset" />
+          <el-input v-model="resetPwd" type="password" show-password placeholder="≥8 位，含字母和数字" />
         </el-form-item>
         <p class="muted" style="margin-left:88px">重置后请把新密码告知对方，并提醒其登录后自行修改。</p>
       </el-form>

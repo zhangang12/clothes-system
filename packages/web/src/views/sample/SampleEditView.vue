@@ -122,7 +122,7 @@
           <el-button size="small" :icon="Plus" @click="addMaterial">添加行</el-button>
           <el-button size="small" :icon="CopyDocument" :disabled="!selMaterials.length" @click="copyMaterials">复制行</el-button>
           <el-button size="small" :icon="Minus" :disabled="!selMaterials.length" @click="removeMaterials">删除</el-button>
-          <el-button size="small" @click="openSheetImport">📥 表格导入</el-button>
+          <el-button size="small" @click="openSheetImport">表格导入</el-button>
           <!-- 批量设置供应商（勾选行一次性设置，滑雪服材料多行同一供应商场景） -->
           <el-select v-model="batchSupplierId" size="small" filterable clearable placeholder="批量设置供应商" style="width:200px">
             <el-option v-for="f in factories" :key="f.id" :label="f.name" :value="f.id" />
@@ -131,7 +131,7 @@
           <!-- 整列粘贴供应商（2026-08-12 daisy：「供应商这栏希望可以复制粘贴，不需要一个个去重复找再点」）。
                「批量设置」只解决"几十行同一个供应商"；她的场景是**每行不同、名单在 Excel 里**，
                所以要能把一整列贴进来。 -->
-          <el-button size="small" :disabled="bizDisabled" @click="pasteSuppliers">📋 粘贴供应商列</el-button>
+          <el-button size="small" :disabled="bizDisabled" @click="pasteSuppliers">粘贴供应商列</el-button>
           <span class="hint">勾选后「复制行」整行复制；品名每款单独录入；「实际耗用」「拉链长度」由版师填；可点右上角「列设置」显示或隐藏不常用列</span>
         </div>
         <TableColumnScroll :table="materialLookupTable" />
@@ -185,7 +185,7 @@
                   <!-- lazy：同上，只加载视口内那几行的图 -->
                   <el-image v-if="row.image" :src="row.image" :preview-src-list="[row.image]" fit="cover" class="mat-thumb" lazy />
                   <el-upload v-if="!bizDisabled || pmEnabled" :show-file-list="false" :http-request="(o: any) => uploadMatImage(o, row)" accept="image/*">
-                    <el-button size="small" link>📷</el-button>
+                    <el-button size="small" link>传图</el-button>
                   </el-upload>
                   <!-- 同 #125：裸 el-upload 只有上传没有删除 -->
                   <el-button v-if="(!bizDisabled || pmEnabled) && row.image" size="small" link type="danger" title="移除图片" @click="row.image = ''">✕</el-button>
@@ -195,7 +195,7 @@
             <el-table-column v-if="!patternmaker && editId && matCols.isVisible('purchase')" label="采购" width="96" align="center">
               <template #default="{ row }">
                 <el-tooltip :content="purchasedNo[row.id] ? `本次已生成 ${purchasedNo[row.id]}，可再生成一张（补料二轮）` : '为该行生成无合同费用对账单(打样材料,金额=数量×参考价)'" placement="top">
-                  <el-button link type="warning" size="small" :loading="purchasing.has(row.id)" :disabled="!row.id" @click="doPurchase(row)">🟠生成采购</el-button>
+                  <el-button link type="warning" size="small" :loading="purchasing.has(row.id)" :disabled="!row.id" @click="doPurchase(row)">生成采购</el-button>
                 </el-tooltip>
               </template>
             </el-table-column>
@@ -247,13 +247,13 @@
             </el-form-item>
           </el-col>
         </el-row>
-        <div class="hint">💡 版师填各轮「数量 + 工价单价」保存后,工价合计自动生成对账单 → 联动付款申请。</div>
+        <div class="hint">版师填写各轮数量与工价单价并保存后，工价合计自动生成对账单并关联付款申请。</div>
       </section-block>
 
       <!-- 变更记录 -->
-      <section-block v-if="editId" title="▣ 变更记录" badge="">
+      <section-block v-if="editId" title="变更记录" badge="">
         <el-timeline v-if="versions.length">
-          <el-timeline-item v-for="v in versions" :key="v.id" :timestamp="v.created_at" size="small">
+          <el-timeline-item v-for="v in versions" :key="v.id" :timestamp="fmtDateTime(v.created_at)" size="small">
             {{ actionLabel(v.action) }}{{ v.remark ? ` · ${v.remark}` : '' }}
           </el-timeline-item>
         </el-timeline>
@@ -262,8 +262,8 @@
     </el-form>
     <PrintDesigner ref="designer" doc-key="sample" @print="(l: any) => doPrint(l)" />
 
-    <!-- 材料电子表格导入（用户反馈：工艺单 xlsx/csv 直接导入，不定格式靠列映射） -->
-    <el-dialog v-model="sheetDialog" title="📥 材料电子表格导入" width="960px" @closed="resetSheetImport">
+    <!-- 材料电子表格导入 -->
+    <el-dialog v-model="sheetDialog" title="材料电子表格导入" width="960px" @closed="resetSheetImport">
       <div class="sheet-import">
         <div class="sheet-upload">
           <el-button size="small" type="primary" plain @click="sheetFileInput?.click()">选择文件（.xlsx / .csv）</el-button>
@@ -351,7 +351,7 @@ import { parseSheetFile, guessMapping, rowsToMaterials, MATERIAL_FIELDS } from '
 import { useFormDraft } from '@/utils/formDraft';
 import { SAMPLE_CATEGORIES, SAMPLE_STATUS_LABEL, QUOTE_STATUS_LABEL, UserRole, SAMPLE_EDITABLE_STATUSES, SAMPLE_PM_EDITABLE_STATUSES } from '@i9/types';
 import { customerEmptyText } from '@/utils/customerEmptyHint';
-import { todayStr } from '@/utils/format';
+import { fmtDateTime, todayStr } from '@/utils/format';
 import { moveItem } from '@/utils/tableRowDrag';
 
 const SectionBlock = (props: { title: string; badge?: string }, { slots }: any) =>

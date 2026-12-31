@@ -247,7 +247,7 @@
         <div class="dialog-section-bar">
           <h3>成本明细行（对账付款汇总·含税）</h3>
           <div v-if="detailData.status === 'DRAFT' && (canEdit || canCrossCompany)" class="section-action-group">
-            <el-button v-if="isCrossDetail && canCrossCompany" size="small" :loading="syncingCross" title="一键拉取出口主体收入退税 + 成本主体面辅料/加工成本" @click="doSyncCross">同步双主体数据</el-button>
+            <el-button v-if="isCrossDetail && canCrossCompany" size="small" :loading="syncingCross" title="拉取出口主体收入退税与成本主体面辅料/加工成本" @click="doSyncCross">同步双主体数据</el-button>
             <el-button v-else-if="!isCrossDetail && canCrossCompany" size="small" :loading="refreshing" title="重取出货件数，并按本订单对账付款重建成本快照" @click="doRefreshCost">刷新付款汇总</el-button>
             <el-button v-if="canEdit" size="small" type="primary" @click="openAddCost">+ 添加成本行</el-button>
           </div>
@@ -352,7 +352,7 @@
         <el-divider content-position="left">变更记录（改值留痕 · 原值→新值）</el-divider>
         <el-table :data="changeLogs" border size="small" max-height="220">
           <el-table-column prop="created_at" label="时间" width="160">
-            <template #default="{ row }">{{ String(row.created_at ?? '').slice(0, 19).replace('T', ' ') }}</template>
+            <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
           </el-table-column>
           <el-table-column prop="field" label="字段/事件" width="140">
             <template #default="{ row }">{{ fieldLabel(row.field) }}</template>
@@ -937,8 +937,8 @@ const changeLogs = ref<any[]>([]);
 const fieldLabel = (f: string) => ({
   exchange_rate: '结算汇率', invoice_amount_usd: '发票金额$', receipt_usd: '实际收汇$',
   freight_fee: '运杂费', express_fee: '快邮费', sample_fee: '打样费', other_fee: '其它费用',
-  tax_refund: '出口退税', RECALC: '🔄 刷新付款汇总', REOPEN: '🔴 红冲重开(版本快照)',
-  CROSS_COMPANY_SYNC: '🔄 同步双主体数据', PULL_INVOICE: '同步发票收汇',
+  tax_refund: '出口退税', RECALC: '刷新付款汇总', REOPEN: '红冲重开(版本快照)',
+  CROSS_COMPANY_SYNC: '同步双主体数据', PULL_INVOICE: '同步发票收汇',
 } as Record<string, string>)[f] ?? f;
 async function loadChangeLogs() {
   try {

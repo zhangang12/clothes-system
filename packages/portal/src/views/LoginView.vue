@@ -89,22 +89,23 @@ async function handleLogin() {
 
 <style scoped>
 .portal-login {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   background:
     repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.025) 0 2px, transparent 2px 6px),
     linear-gradient(160deg, #2E8B78 0%, #23343A 62%, #1A272C 100%);
+  padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
-.portal-brand { text-align: center; padding: 64px 0 30px; color: #fff; }
+.portal-brand { text-align: center; padding: 56px 0 28px; color: #fff; }
 .portal-mark {
   width: 74px; height: 74px; border-radius: 18px; background: #fff; padding: 6px;
   box-sizing: border-box; object-fit: contain;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
 }
 .portal-name { font-size: 30px; font-weight: 800; font-style: italic; letter-spacing: 4px; margin-top: 12px; }
-.portal-desc { font-size: 13px; letter-spacing: 4px; margin-top: 4px; color: rgba(255, 255, 255, 0.75); }
+.portal-desc { font-size: 13px; letter-spacing: 4px; margin-top: 4px; color: rgba(255, 255, 255, 0.85); }
 
 .login-card {
   margin: 0 20px;
@@ -116,16 +117,19 @@ async function handleLogin() {
 .card-title { font-size: 16px; font-weight: 600; color: var(--dx-ink, #23343A); padding: 0 20px 12px; }
 .login-fields { margin: 0 12px; border: 1px solid #EDEAE2; border-radius: 10px; }
 .login-btn-wrap { margin: 18px 16px 4px; }
-.login-hint { text-align: center; font-size: 12px; color: #9aa0a6; padding: 10px 16px 6px; }
+.login-hint { text-align: center; font-size: 12.5px; color: #5F636C; padding: 10px 16px 6px; line-height: 1.5; }
 
 .login-footer {
   margin-top: auto;
   text-align: center;
   font-size: 12px;
   letter-spacing: 1px;
-  color: rgba(255, 255, 255, 0.45);
+  color: rgba(255, 255, 255, 0.72);
   padding: 24px 0 20px;
 }
 .login-problem { margin: 10px 14px; color: #a53721; font-size: 14px; line-height: 1.5; }
-.show-password { border: 0; background: none; color: #18695a; padding: 0 4px; }
+.show-password {
+  border: 0; background: none; color: #18695a; min-width: 44px; min-height: 36px;
+  padding: 0 6px; display: inline-flex; align-items: center; justify-content: center;
+}
 </style>

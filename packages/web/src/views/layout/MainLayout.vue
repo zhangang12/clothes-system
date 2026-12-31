@@ -1,22 +1,25 @@
 <template>
   <el-container class="layout">
     <el-aside v-if="!narrow" :width="collapsed ? '64px' : '220px'" class="side">
-      <div class="logo" :class="{ mini: collapsed }">
+      <button type="button" class="logo" :class="{ mini: collapsed }" aria-label="返回工作台" @click="router.push('/dashboard')">
         <img src="/datex-mark.png" alt="" class="logo-mark-img" />
         <span v-show="!collapsed" class="logo-text">DATEX<small>服装智造</small></span>
-      </div>
+      </button>
       <SidebarMenu :collapsed="collapsed" />
     </el-aside>
-    <el-drawer v-else v-model="menuOpen" title="主菜单" direction="ltr" size="min(280px, 84vw)"
+    <el-drawer v-else v-model="menuOpen" :show-close="true" direction="ltr" size="min(280px, 84vw)"
       class="workspace-nav-drawer" append-to-body>
+      <template #header>
+        <div class="drawer-brand">
+          <img src="/datex-mark.png" alt="" class="logo-mark-img" />
+          <span class="logo-text">DATEX<small>服装智造</small></span>
+        </div>
+      </template>
       <SidebarMenu @select="menuOpen = false" />
     </el-drawer>
     <el-container class="workspace">
       <el-header class="topbar">
         <div class="top-left">
-          <!-- 【别用原生 title】(2026-08-12) 原生提示由浏览器画在元素**正下方**，
-               而这个按钮下面紧挨着就是标签栏——提示框会盖住第一个页签，看着像界面坏了。
-               改用 el-tooltip 放到右侧：位置可控、样式跟全站一致，也不挡任何可点的东西。 -->
           <el-tooltip :content="menuLabel" placement="right" :show-after="400" :offset="6">
             <span class="toggle-wrap">
               <button class="side-toggle" :aria-label="menuLabel" :aria-expanded="narrow ? menuOpen : !collapsed"
@@ -25,19 +28,53 @@
               </button>
             </span>
           </el-tooltip>
-          <div class="crumb"><span class="crumb-home">工作台</span><span v-if="pageTitle" class="crumb-sep">/</span>{{ pageTitle }}</div>
+          <el-tooltip :content="crumbTooltip" placement="bottom-start" :show-after="500" :disabled="!crumbTooltip">
+            <nav class="crumb" aria-label="当前位置">
+              <button type="button" class="crumb-link" :class="{ 'crumb-only': !pageTitle }" @click="router.push('/dashboard')">工作台</button>
+              <template v-if="parentCrumb">
+                <span class="crumb-sep">/</span>
+                <button type="button" class="crumb-link" @click="router.push(parentCrumb.path)">{{ parentCrumb.title }}</button>
+              </template>
+              <template v-if="pageTitle">
+                <span class="crumb-sep">/</span>
+                <span class="crumb-current">{{ pageTitle }}</span>
+              </template>
+            </nav>
+          </el-tooltip>
         </div>
-        <label v-if="!inPending" class="company-picker">
-          <span>当前主体</span>
-          <select aria-label="切换当前主体" :value="currentCompany?.id || ''" :disabled="!optionsLoaded || !companyOptions.length" @change="switchCompany">
-            <option v-if="!currentCompany" value="">{{ scopeLoading ? '加载中…' : '未选择公司' }}</option>
-            <option v-for="company in companyOptions" :key="company.id" :value="company.id">{{ company.name }}</option>
-          </select>
-        </label>
-        <span v-else class="shared-label">两家公司共用</span>
+        <button type="button" class="quick-jump-btn" aria-label="打开快捷跳转" @click="quickJumpOpen = true">
+          <el-icon><Search /></el-icon>
+          <span class="qj-btn-text">快捷跳转</span>
+          <kbd class="qj-btn-kbd">{{ isMac ? '⌘K' : 'Ctrl K' }}</kbd>
+        </button>
+        <div v-if="!inPending" class="company-picker">
+          <span class="company-label">当前主体</span>
+          <el-dropdown trigger="click" :disabled="!optionsLoaded || !companyOptions.length" @command="switchCompanyById">
+            <button type="button" class="company-chip" :disabled="!optionsLoaded || !companyOptions.length" aria-label="切换当前主体">
+              <span class="company-dot" :class="{ active: !!currentCompany }"></span>
+              <span class="company-name">{{ currentCompany?.name || (scopeLoading ? '加载中…' : '未选择公司') }}</span>
+              <el-icon class="caret"><CaretBottom /></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item
+                  v-for="company in companyOptions"
+                  :key="company.id"
+                  :command="company.id"
+                  :class="{ 'is-current-company': company.id === currentCompany?.id }"
+                >
+                  <span>{{ company.name }}</span>
+                  <el-icon v-if="company.id === currentCompany?.id" style="margin-left:10px;color:var(--indigo)"><Check /></el-icon>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
+        <span v-else class="shared-label">跨主体共用视图</span>
         <ApprovalInbox v-if="currentCompany && !inPending && inboxMode && auth.userId && canMenu('reconciliations')"
           :key="`${auth.userId}:${currentCompany.id}:${inboxMode}`" :user-id="auth.userId" :mode="inboxMode" />
-        <el-dropdown>
+        <FeedbackWidget />
+        <el-dropdown trigger="click">
           <button type="button" class="user-chip" :aria-label="(auth.realName || '用户') + '的账号菜单'">
             <span class="avatar">{{ (auth.realName || 'U').charAt(0) }}</span>
             <span class="user-name">{{ auth.realName || '用户' }}</span>
@@ -52,7 +89,7 @@
         </el-dropdown>
       </el-header>
       <TabsBar />
-      <el-main class="main" @input.capture="markEdited" @change.capture="markEdited">
+      <el-main ref="mainRef" class="main" @input.capture="markEdited" @change.capture="markEdited">
         <div v-if="!ready && route.name !== 'CompanyProfiles'" class="scope-status" role="status">
           <span v-if="scopeLoading">正在加载本司主体…</span>
           <template v-else>
@@ -76,13 +113,12 @@
       </el-main>
     </el-container>
   </el-container>
-  <!-- 右下角问题反馈悬浮入口(所有登录用户可用) -->
-  <FeedbackWidget />
   <ChangePasswordDialog v-model="pwdDialog" />
+  <QuickJumpDialog v-model="quickJumpOpen" />
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue';
+import { computed, ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { companyScopeApi } from '@/api/companyScope';
 import { currentCompany, companyOptions, COMPANY_OPTIONS_CHANGED, initializeCompany, rememberCompany } from '@/utils/companyScope';
@@ -97,6 +133,7 @@ import FeedbackWidget from '../../components/FeedbackWidget.vue';
 import TabsBar from '../../components/TabsBar.vue';
 import SidebarMenu from './SidebarMenu.vue';
 import ChangePasswordDialog from '../../components/ChangePasswordDialog.vue';
+import QuickJumpDialog from '../../components/QuickJumpDialog.vue';
 
 const auth = useAuthStore();
 const inboxMode = computed(() => auth.role === UserRole.BUSINESS ? 'review'
@@ -105,11 +142,28 @@ const router = useRouter();
 const route = useRoute();
 provideListReturnPosition(router, () => auth.userId && currentCompany.value?.id ? `${auth.userId}:${currentCompany.value.id}` : '');
 const pwdDialog = ref(false);
+const quickJumpOpen = ref(false);
+const mainRef = ref<any>();
+const isMac = /mac/i.test(navigator.platform || navigator.userAgent || '');
 const scopeLoading = ref(true);
 const optionsLoaded = ref(false);
 const ready = computed(() => optionsLoaded.value && !!currentCompany.value);
 const inPending = computed(() => route.name === 'PendingCompanyDocs');
 let active = true;
+
+function onGlobalKeydown(e: KeyboardEvent) {
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  if (!mod) return;
+  const k = e.key.toLowerCase();
+  if (k === 'k') {
+    e.preventDefault();
+    quickJumpOpen.value = !quickJumpOpen.value;
+  } else if (k === 'b' && !narrow.value) {
+    e.preventDefault();
+    toggleSide();
+  }
+}
+
 async function loadCompanies() {
   scopeLoading.value = true;
   const token = auth.token;
@@ -126,25 +180,32 @@ async function loadCompanies() {
 }
 onMounted(() => {
   viewport?.addEventListener('change', syncViewport);
+  window.addEventListener('keydown', onGlobalKeydown);
   void loadCompanies();
   window.addEventListener(COMPANY_OPTIONS_CHANGED, loadCompanies);
 });
 onBeforeUnmount(() => {
   active = false;
   viewport?.removeEventListener('change', syncViewport);
+  window.removeEventListener('keydown', onGlobalKeydown);
   window.removeEventListener(COMPANY_OPTIONS_CHANGED, loadCompanies);
 });
 const otherEdits = ref(false);
-watch(() => route.fullPath, () => { otherEdits.value = false; });
+watch(() => route.fullPath, async (next, prev) => {
+  otherEdits.value = false;
+  if (next !== prev) {
+    await nextTick();
+    const el = mainRef.value?.$el ?? mainRef.value;
+    if (el && typeof el.scrollTop === 'number') el.scrollTop = 0;
+  }
+});
 function markEdited() {
   if (['FactoryCreate', 'FactoryEdit', 'CustomerCreate', 'CustomerEdit', 'AiCustomsDocs'].includes(String(route.name))) {
     otherEdits.value = true;
   }
 }
-async function switchCompany(event: Event) {
-  const select = event.target as HTMLSelectElement;
-  const next = companyOptions.value.find(company => company.id === Number(select.value));
-  select.value = String(currentCompany.value?.id ?? '');
+async function switchCompanyById(id: number | string) {
+  const next = companyOptions.value.find(company => company.id === Number(id));
   if (!next || !auth.userId || next.id === currentCompany.value?.id) return;
   if (hasUnsavedForm() || otherEdits.value) {
     try {
@@ -155,7 +216,6 @@ async function switchCompany(event: Event) {
   }
   rememberCompany(auth.userId, next.id);
   useTabsStore().reset();
-  // 旧页面未完成的请求仍属于旧主体。重新进入模块列表时才启用新主体，并移除旧单号与筛选参数。
   const modulePath = '/' + route.path.split('/')[1];
   window.location.replace(router.resolve(modulePath).href);
 }
@@ -179,13 +239,41 @@ function toggleSide() {
   localStorage.setItem(SIDE_KEY, collapsed.value ? '1' : '0');
 }
 
+const PARENT_CRUMBS: Array<{ prefix: string; title: string; path: string }> = [
+  { prefix: '/factories/', title: '工厂管理', path: '/factories' },
+  { prefix: '/customers/', title: '客户管理', path: '/customers' },
+  { prefix: '/samples/', title: '样衣管理', path: '/samples' },
+  { prefix: '/quotes/', title: '客户报价', path: '/quotes' },
+  { prefix: '/orders/', title: '订单管理', path: '/orders' },
+  { prefix: '/contracts/', title: '合同管理', path: '/contracts' },
+  { prefix: '/reconciliations/', title: '对账管理', path: '/reconciliations' },
+  { prefix: '/settlements/', title: '结算清单', path: '/settlements' },
+  { prefix: '/export-invoices/', title: '出口发票', path: '/export-invoices' },
+  { prefix: '/ai-tools/', title: 'AI工具集', path: '/ai-tools' },
+  { prefix: '/finance/', title: '财务核算', path: '/finance/dashboard' },
+];
+
 // 标题统一取路由 meta.title（页签栏同源），工作台本身不再重复显示在面包屑右侧
 const pageTitle = computed(() => {
   const t = (route.meta?.title as string) || '';
   return t === '工作台' ? '' : t;
 });
+const parentCrumb = computed(() => PARENT_CRUMBS.find((p) => route.path.startsWith(p.prefix) && p.path !== route.path) ?? null);
+const crumbTooltip = computed(() => {
+  const parts = ['工作台'];
+  if (parentCrumb.value) parts.push(parentCrumb.value.title);
+  if (pageTitle.value) parts.push(pageTitle.value);
+  return parts.length >= 3 ? parts.join(' / ') : '';
+});
 
-function logout() {
+async function logout() {
+  if (hasUnsavedForm() || otherEdits.value) {
+    try {
+      await ElMessageBox.confirm('当前单据有未保存的修改。退出登录将清空未保存内容，是否继续。', '退出登录', {
+        type: 'warning', confirmButtonText: '退出登录', cancelButtonText: '返回保存',
+      });
+    } catch { return; }
+  }
   useTabsStore().reset(); // 换账号后不该看到上一个人开的页签
   auth.clearAuth();
   router.push('/login');
@@ -202,10 +290,12 @@ function logout() {
   transition: width 0.2s var(--ease);
 }
 .logo {
-  height: 60px; flex: none; display: flex; align-items: center; gap: 10px;
-  padding: 0 20px; background: var(--indigo-d); color: #fff;
-  overflow: hidden; white-space: nowrap;
+  width: 100%; height: 60px; flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 0 20px; border: 0; background: var(--indigo-d); color: #fff;
+  overflow: hidden; white-space: nowrap; cursor: pointer; text-align: left;
+  transition: background-color 0.15s var(--ease-out);
 }
+.logo:hover { background: #102136; }
 .logo.mini { padding: 0; justify-content: center; }
 .logo-mark-img {
   width: 34px; height: 34px; border-radius: 8px; background: #fff; padding: 3px;
@@ -215,56 +305,104 @@ function logout() {
   display: flex; flex-direction: column; line-height: 1.15;
   font-size: 18px; font-weight: 800; letter-spacing: 2px; font-style: italic;
 }
-.logo-text small { font-size: 10px; font-weight: 400; letter-spacing: 3px; font-style: normal; color: #8FB8AE; }
-:global(.workspace-nav-drawer .el-drawer__header) { margin: 0; padding: 16px 18px; color: var(--indigo); font-weight: 600; }
+.logo-text small { font-size: 10px; font-weight: 400; letter-spacing: 3px; font-style: normal; color: #C9D3DF; }
+.drawer-brand { display: flex; align-items: center; gap: 10px; color: #fff; }
+:global(.workspace-nav-drawer .el-drawer__header) {
+  margin: 0; padding: 14px 18px; background: var(--indigo-d); color: #fff; font-weight: 600;
+}
+:global(.workspace-nav-drawer .el-drawer__close-btn) { color: #C9D3DF; }
+:global(.workspace-nav-drawer .el-drawer__close-btn:hover) { color: #fff; }
 :global(.workspace-nav-drawer .el-drawer__body) { padding: 0; display: flex; background: var(--indigo); }
 
 /* 顶栏：白底米边 */
 .topbar {
-  height: 60px; background: #fff; border-bottom: 1px solid var(--gray-1);
-  display: flex; align-items: center; justify-content: space-between; padding: 0 20px;
+  height: 56px; background: #fff; border-bottom: 1px solid var(--gray-1);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 20px;
 }
-.company-picker, .shared-label { display: inline-flex; align-items: center; gap: 8px; margin: 0 12px; font-size: 13px; color: var(--gray-7); white-space: nowrap; }
-.company-picker select { color: var(--indigo); border: 1px solid var(--gray-1); border-radius: var(--r); padding: 5px; max-width: min(260px, 37vw); background: #fff; font: inherit; }
+.quick-jump-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 10px; border: 1px solid var(--gray-1); border-radius: var(--r-md);
+  background: var(--canvas); color: var(--gray-5); font: inherit; font-size: 13px;
+  cursor: pointer; white-space: nowrap;
+  transition: border-color 0.15s var(--ease-out), color 0.15s var(--ease-out), background-color 0.15s var(--ease-out);
+}
+.quick-jump-btn:hover { border-color: var(--indigo-l); color: var(--indigo); background: #fff; }
+.qj-btn-kbd {
+  font-family: var(--font-mono); font-size: 11px; color: var(--gray-5);
+  background: #fff; border: 1px solid var(--gray-1); border-radius: 4px; padding: 0 4px; line-height: 17px;
+}
+.company-picker, .shared-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--gray-5); white-space: nowrap; }
+.company-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 32px; padding: 0 10px; border: 1px solid var(--gray-1); border-radius: var(--r-md);
+  background: #fff; color: var(--indigo); font: inherit; font-size: 13px; font-weight: 500;
+  cursor: pointer; max-width: min(240px, 36vw);
+  transition: border-color 0.15s var(--ease-out), background-color 0.15s var(--ease-out);
+}
+.company-chip:hover:enabled { border-color: var(--indigo-l); background: var(--el-color-primary-light-9); }
+.company-chip:disabled { opacity: 0.6; cursor: default; }
+.company-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--gray-3); flex: none; }
+.company-dot.active { background: var(--teal); }
+.company-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:global(.is-current-company) { color: var(--indigo); font-weight: 600; background: var(--el-color-primary-light-9); }
+.shared-label {
+  height: 28px; padding: 0 10px; border-radius: 999px;
+  background: var(--gray-0); color: var(--gray-7); font-size: 12.5px;
+}
 .scope-status { padding: 30px; text-align: center; color: var(--gray-7); }
-@media (max-width: 720px) { .company-picker span { display: none; } .company-picker { margin: 0 4px; } }
 .top-left { margin-right: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
 .toggle-wrap { display: inline-flex; }
 .side-toggle {
   display: flex; align-items: center; justify-content: center;
   width: 32px; height: 32px; border: none; border-radius: var(--r);
   background: transparent; color: var(--gray-5); font-size: 18px; cursor: pointer;
-  transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
+  transition: background-color 0.15s var(--ease-out), color 0.15s var(--ease-out);
 }
 .side-toggle:hover { background: var(--gray-0); color: var(--indigo); }
-.crumb { font-size: 14px; color: var(--gray-9); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.crumb-home { color: var(--gray-5); font-weight: 400; }
-.crumb-sep { margin: 0 8px; color: var(--gray-3); }
-.user-chip { font: inherit; background: transparent; border: 0; white-space: nowrap; display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; color: var(--gray-7); padding: 4px 8px; border-radius: 8px; transition: background-color 0.15s var(--ease); }
+.crumb {
+  display: flex; align-items: center; min-width: 0;
+  font-size: 14px; color: var(--gray-9); font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.crumb-link {
+  padding: 2px 4px; border: 0; border-radius: 4px; background: transparent;
+  font: inherit; color: var(--gray-5); font-weight: 400; cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s var(--ease-out), background-color 0.15s var(--ease-out);
+}
+.crumb-link:hover { color: var(--indigo); background: var(--gray-0); }
+.crumb-link.crumb-only { color: var(--gray-9); font-weight: 600; }
+.crumb-current { color: var(--gray-9); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.crumb-sep { margin: 0 3px; color: var(--gray-3); }
+.user-chip { font: inherit; background: transparent; border: 0; white-space: nowrap; display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 14px; color: var(--gray-7); padding: 4px 8px; border-radius: 8px; transition: background-color 0.15s var(--ease-out); }
 .user-chip:hover { background: var(--gray-0); }
 .user-name { max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
 .avatar {
   flex: none;
   width: 30px; height: 30px; border-radius: 50%;
   background: var(--indigo); color: #fff;
-  display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 600;
+  display: flex; align-items: center; justify-content: center; font-size: 13.5px; font-weight: 600;
 }
-.caret { color: var(--gray-3); font-size: 13px; }
+.caret { color: var(--gray-3); font-size: 13px; flex: none; }
 
-/* 内容区：米白 */
-.main { min-width: 0; background: var(--canvas); padding: 20px 24px; }
+/* 内容区：米白（收紧内边距以提升 1366px 表格可用宽度） */
+.main { min-width: 0; background: var(--canvas); padding: 16px 20px; }
+@media (max-width: 1120px) {
+  .qj-btn-text, .qj-btn-kbd { display: none; }
+  .company-label { display: none; }
+}
 @media (max-width: 860px) {
-  .topbar { height: 52px; gap: 8px; padding: 0 12px; }
-  .company-picker { margin: 0; min-width: 0; }
-  .company-picker select { width: 100%; min-width: 0; }
+  .topbar { height: 52px; gap: 6px; padding: 0 12px; }
   .side-toggle { flex: none; width: 36px; height: 36px; background: var(--gray-0); }
   .main { padding: 12px; }
   .user-chip { gap: 4px; padding: 3px; }
+  .company-chip { max-width: 42vw; }
 }
 @media (max-width: 580px) {
-  .crumb, .user-name, .caret { display: none; }
-  .company-picker { flex: 1; }
-  .company-picker select { max-width: 100%; }
+  .crumb-link, .crumb-sep, .user-name, .caret { display: none; }
+  .crumb-current { display: inline; max-width: 34vw; font-size: 13.5px; }
+  .company-picker { min-width: 0; }
+  .company-chip { max-width: 32vw; }
 }
 
 @media (prefers-reduced-motion: reduce) {

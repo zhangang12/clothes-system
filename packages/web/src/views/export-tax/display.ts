@@ -76,7 +76,7 @@ export const INVOICE_CHECK_STATUS: Record<ReconcileInvoiceCheckStatus, { label: 
 export const RECONCILE_STATUS_LABEL: Record<ReconcileMatchStatus, string> = {
   CLOSED: '已核销',
   MATCHED_PENDING_SYNC: '待回写结算',
-  READY_TO_MATCH: '可一键核销',
+  READY_TO_MATCH: '可核销匹配',
   INVOICED_WAIT_BANK: '已配票待退库',
   WAIT_INVOICE: '待配票',
 };
