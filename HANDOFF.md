@@ -630,6 +630,14 @@
   - **P1**：财务各模块阻断补齐具体票号、流水号、差额、期间与来源菜单入口；15 个管理端列表与报表统一接入失败重试态；`CsvImportDialog` 与业务表单补齐行列号定位及表头模板核验；补齐跨模块冲突单号输出、门户跨厂发票撞号脱敏、禁选说明、微信打印引导及个人页/反馈页加载失败重试态。
   - **P2**：补齐剩余 1,294 处 DTO 中文校验提示，统一书面陈述语与标点并清理 4 处 `e?.response?.data?.msg` 重复取值笔误。
 
+- **【待办 · 排期后置】重复客户档案归并清理（`LOJAS RIACHUELO S.A.`：保留 `CM027`，合并并删除 `CM028`）**：
+  - **现状**：`CM027`（`id=29`，类型「最终买家」，已维护结汇方式 `90`、账期 `178` 天、有效出口发票 `13` 张）与 `CM028`（`id=30`，`LOJAS RIACHUELO S.A. (中间商)`，类型「中间商」）授权人及占位联系人一致；`CM028` 当前被 `417` 条有效单据引用（样衣 `180` 条、报价 `155` 条、订单 `82` 条），无法在前台直接删除。
+  - **后续方案**：待业务确认低峰窗口期后，先备份生产数据库，再在单事务内将 `sample_garment`、`quotation`、`order_main` 中指向 `id=30` 的记录统一迁移至 `id=29` 并补齐 `buyer_id`/`buyer_name`（报价单同步 `buyer_no='CM027'`）；报价单与订单清空冗余中间商名，样衣将带 `(中间商)` 的名称规范为 `LOJAS RIACHUELO S.A.`（避免样衣列表客户列为空）；清空 `CM027` 的关联中间商，逻辑删除 `CM028`（`deleted=1`）并清理重复授权。
+
+- **【待办 · 排期后置】订单编辑页关联报价与客户名称同步修复（`O-20261225-001` 排查发现）**：
+  - `packages/api/src/modules/order/order.service.ts`：`update()` 可更新字段清单补齐 `quote_id`、`customer_id`（并同步 `middleman_name`/`buyer_name`）；`create()` 补齐按 `customer_id`/`buyer_id` 回填 `middleman_name`/`buyer_name`。
+  - `packages/web/src/views/order/OrderEditView.vue`：`onQuoteChange` 同步回显 `middlemanName`/`buyerName`；传入 `QuoteMaterialsPicker` 的客户参数在草稿已切换 `form.quoteId` 时优先采用所选报价客户 `quoteCustomerId`，避免残留旧 `orderCustomerId` 导致补入材料校验失配。
+
 - 管理端列表与材料表均已接入右上角「列设置」（`TableColumnConfig` + `useTableColumns`，按账号存入本机 `localStorage`），隐藏列不影响保存与导出；供应商门户登录限流调整已随本轮一并发布。
 - 对账提醒回归可在本地测试库运行 `infra/scripts/deep-test.sh` 的 `test_reconciliation_inboxes`，按工厂提交、业务复核、主管退回、再复核和主管审批顺序核对两端清单。无需处理正式单据。
 - 表格适配只改显示。新增 Element Plus 表格自动接入，原生表格和自绘列表使用 v-fit-table。可用 packages/e2e/tests/table-fit.spec.ts 回归订单列表、材料输入、勾选和宽度切换，不改正式单据。
